@@ -1,0 +1,489 @@
+import { isSavedAttempt, reconcileLaunch } from './remote-reconcile.js';
+
+const SCHEMA = 'axstack-placement/1';
+const MAX_AGE = 60_000;
+const LIMIT = 4096;
+const ROLES = {
+  'axstack-reviewer': ['review'], 'axstack-scout': ['research'],
+  'axstack-verifier': ['test'], 'axstack-sweeper': ['general'],
+  'axstack-council': ['research', 'design', 'review'],
+};
+const object = (v) => v !== null && typeof v === 'object'
+  && !Array.isArray(v);
+const id = (v) => typeof v === 'string'
+  && /^[A-Za-z0-9][A-Za-z0-9._:%-]{0,511}(?![\s\S])/.test(v);
+const count = (v) => Number.isSafeInteger(v) && v >= 0;
+const unique = (values) => new Set(values).size === values.length;
+const exact = (v, keys) => object(v)
+  && Object.keys(v).length === keys.length
+  && keys.every((key) => Object.hasOwn(v, key));
+const canonical = (v) => JSON.stringify(v, (_, item) => object(item)
+  ? Object.fromEntries(
+    Object.keys(item).sort().map((k) => [k, item[k]]),
+  )
+  : item);
+const equal = (a, b) => canonical(a) === canonical(b);
+const path = (v) => typeof v === 'string' && v.length <= 1024
+  && v.split('/').every((part) => /^[\w.-]+(?![\s\S])/.test(part)
+    && !['.', '..', '.git'].includes(part.toLowerCase()));
+const absolute = (v) => typeof v === 'string' && v.startsWith('/')
+  && path(v.slice(1));
+const timestamp = (v) => typeof v === 'string'
+  && Number.isFinite(Date.parse(v)) && new Date(v).toISOString() === v
+  ? Date.parse(v) : NaN;
+
+function historyItems(history, driver, now) {
+  const { boundary, pages } = history ?? {};
+  const items = [];
+  if (!count(boundary?.position + 1) || !count(boundary?.observedAt)
+    || boundary.observedAt > now || boundary.position >= LIMIT
+    || !Array.isArray(pages) || !pages.length || pages.length > 128) {
+    return { items, complete: false };
+  }
+  const seen = new Set();
+  for (const [index, page] of pages.entries()) {
+    const read = page?.read;
+    const more = index < pages.length - 1;
+    if (page?.afterPosition !== items.length - 1
+      || read?.thread?.threadId !== driver.threadId
+      || read.thread.itemCount !== boundary.position + 1
+      || !Array.isArray(read.items)
+      || (more && !read.items.length)
+      || items.length + read.items.length > boundary.position + 1
+      || read.nextPosition !== (read.items.at(-1)?.position ?? null)) {
+      return { items, complete: false };
+    }
+    for (const item of read.items) {
+      if (!id(item?.itemId) || seen.has(item.itemId)
+        || item.position !== items.length) {
+        return { items, complete: false };
+      }
+      seen.add(item.itemId);
+      items.push(item);
+    }
+    if (read.hasMore !== more) return { items, complete: false };
+  }
+  const last = items.at(-1);
+  return { items, complete: (last?.position ?? -1) === boundary.position
+    && (last?.itemId ?? null) === boundary.itemId };
+}
+
+function transition(item, driver, runs, through) {
+  if (['dynamic_tool', 'command_execution'].includes(item.type)) {
+    return null;
+  }
+  const text = typeof item.text === 'string' ? item.text : '';
+  const truncated = item.textTruncated === true
+    && item.type === 'assistant_message'
+    && item.sourceThreadId === driver.threadId;
+  let record;
+  if (typeof text === 'string' && text.length <= 65_536
+    && text.trimStart().startsWith('{')) {
+    try { record = JSON.parse(text); } catch { /* Apparent record. */ }
+  }
+  if (!truncated && record?.schema !== SCHEMA
+    && !text.includes('axstack-placement')) return null;
+  const at = timestamp(item.updatedAt);
+  const authentic = item.type === 'assistant_message'
+    && item.visibility === 'local' && item.createdBy === 'agent'
+    && item.creationSource === 'provider' && item.senderThreadId == null
+    && item.sourceThreadId === driver.threadId
+    && item.status === 'completed' && item.textTruncated === false
+    && runs.has(item.runId) && at <= through
+    && text === JSON.stringify(record);
+  return { item, record, at, authentic };
+}
+
+function validReservation(record, driver) {
+  const { scope, binding, host, projectPath, label } = record;
+  const { writerLabs } = record;
+  const fields = ['schema', 'kind', 'reservationId', 'scope', 'binding',
+    'host', 'projectPath', 'label', 'writerLabs'];
+  const paths = scope?.paths;
+  return exact(record, fields) && id(host) && absolute(projectPath)
+    && typeof label === 'string' && label.length <= 128
+    && /^[\p{L}\p{N}_. ()@-]+(?![\s\S])/u.test(label)
+    && exact(scope, ['parentThreadId', 'grantId', 'briefDigest', 'repo',
+      'base', 'requiredHead', 'ref', 'dependencies', 'paths'])
+    && scope.parentThreadId === driver.threadId && id(scope.grantId)
+    && typeof scope.briefDigest === 'string'
+    && /^[a-f0-9]{64}(?![\s\S])/.test(scope.briefDigest)
+    && typeof scope.repo === 'string'
+    && /^[a-z0-9.-]+\/[a-z0-9_.-]+\/[a-z0-9_.-]+(?![\s\S])/
+      .test(scope.repo)
+    && [scope.base, scope.requiredHead].every((v) =>
+      typeof v === 'string' && /^[a-f0-9]{40}(?![\s\S])/.test(v))
+    && Array.isArray(scope.dependencies)
+    && scope.dependencies.every((dep) => id(dep?.id)
+      && dep.state === 'verified')
+    && Array.isArray(paths) && paths.length > 0 && paths.every(path)
+    && unique(paths) && Array.isArray(writerLabs)
+    && writerLabs.every(id)
+    && exact(binding, ['environmentId', 'projectId', 'lab',
+      'quotaPoolId', 'model', 'providerInstanceId', 'runtimeMode',
+      'options', 'isolation', 'role'])
+    && [binding.environmentId, binding.projectId, binding.lab,
+      binding.quotaPoolId, binding.model, binding.providerInstanceId,
+      binding.runtimeMode].every(id)
+    && object(binding.options) && binding.isolation === 'shared'
+    && Object.hasOwn(ROLES, binding.role);
+}
+
+function matchesAttempt(row, entry, driver) {
+  const { record, item, at } = entry;
+  const attempt = record.attempt;
+  const { scope, binding, label, projectPath } = row.reservation;
+  const { recheck } = row;
+  const keys = ['schema', 'kind', 'reservationId', 'recheckItemId',
+    'attempt'];
+  if (!exact(record, keys) || !isSavedAttempt(attempt) || !recheck
+    || recheck.record.outcome !== 'pass'
+    || record.recheckItemId !== recheck.item.itemId
+    || attempt.parent.environmentId !== driver.environmentId
+    || attempt.parent.threadId !== driver.threadId
+    || attempt.parent.runId !== item.runId
+    || recheck.item.runId !== item.runId
+    || !(recheck.at <= timestamp(attempt.savedAt)
+      && timestamp(attempt.savedAt) <= at
+      && at < recheck.record.expiresAt)) return false;
+  if (!ROLES[binding.role].includes(attempt.target.role)) return false;
+  const expected = {
+    ...binding, label, projectPath, role: attempt.target.role,
+  };
+  delete expected.lab;
+  delete expected.quotaPoolId;
+  return equal(attempt.target, expected)
+    && equal(attempt.writerLabs, row.reservation.writerLabs)
+    && equal(attempt.inputs, {
+      grantId: scope.grantId, briefSha256: scope.briefDigest,
+      repository: scope.repo.split('/').slice(1).join('/'),
+      base: scope.base, head: scope.requiredHead, paths: scope.paths,
+    });
+}
+
+function collectTransitions(items, driver, verifiedRuns, through) {
+  const runs = new Set(verifiedRuns.filter((run) =>
+    run?.environmentId === driver.environmentId
+    && run.threadId === driver.threadId && id(run.runId))
+    .map(({ runId }) => runId));
+  const rows = new Map();
+  const identities = new Map();
+  let unmatched = false;
+  for (const item of items) {
+    const entry = transition(item, driver, runs, through);
+    if (!entry) continue;
+    const { record, at, authentic } = entry;
+    const key = record?.reservationId;
+    const row = rows.get(key);
+    if (!authentic || record?.schema !== SCHEMA || !id(key)) {
+      if (row && record?.kind !== 'reserve') row.conflict = true;
+      else unmatched = true;
+      continue;
+    }
+    if (record.kind === 'reserve') {
+      if (!validReservation(record, driver) || row) {
+        if (row) row.conflict = true;
+        unmatched = true;
+        continue;
+      }
+      rows.set(key, {
+        reservation: record, item, at, recheck: null, saves: [],
+        calls: [], conflict: false,
+      });
+    } else if (!row) {
+      unmatched = true;
+    } else if (record.kind === 'recheck') {
+      const valid = exact(record, ['schema', 'kind', 'reservationId',
+        'reservationItemId', 'outcome', 'expiresAt'])
+        && record.reservationItemId === row.item.itemId
+        && ['pass', 'fail'].includes(record.outcome)
+        && count(record.expiresAt)
+        && at >= (row.recheck?.at ?? row.at)
+        && (record.outcome === 'fail'
+          || (at < record.expiresAt
+            && record.expiresAt - at <= MAX_AGE));
+      if (valid && row.recheck?.record.outcome !== 'fail'
+        && !row.saves.length) row.recheck = entry;
+      else row.conflict = true;
+    } else if (record.kind === 'save') {
+      row.saves.push(entry);
+      if (row.saves.length !== 1
+        || !matchesAttempt(row, entry, driver)) {
+        row.conflict = true;
+      }
+      for (const field of ['attemptId', 'marker', 'clientRequestId']) {
+        const value = record.attempt?.[field];
+        if (!id(value)) continue;
+        const identity = `${field}:${value}`;
+        const earlier = identities.get(identity);
+        if (earlier) earlier.conflict = row.conflict = true;
+        identities.set(identity, row);
+      }
+    } else {
+      row.conflict = true;
+    }
+  }
+  return { rows, unmatched };
+}
+
+function rawCall(item) {
+  if (item.type !== 'dynamic_tool') return null;
+  const text = typeof item.text === 'string' ? item.text : '';
+  let tool;
+  try { tool = JSON.parse(text); } catch { /* Incomplete tool item. */ }
+  const name = tool?.toolName ??
+    text.match(/^\s*\{\s*"toolName"\s*:\s*"([^"]+)"/)?.[1];
+  if (!name || typeof name !== 'string') return { unknown: true };
+  if (!/(^|[._])delegate_task$/.test(name)) return null;
+  if (item.textTruncated !== false || !object(tool?.input)
+    || typeof tool.input.task !== 'string') return { unknown: true };
+  const lines = tool.input.task.split(/\r?\n/);
+  const markerLines = lines.filter((line) =>
+    line.startsWith('Placement-Original: '));
+  const reservationLines = lines.filter((line) =>
+    line.startsWith('Placement-Reservation: '));
+  const marker = markerLines[0]?.slice('Placement-Original: '.length);
+  const reservationId =
+    reservationLines[0]?.slice('Placement-Reservation: '.length);
+  return {
+    marker, reservationId, clientRequestId: tool.input.clientRequestId,
+    unknown: markerLines.length > 1 || reservationLines.length > 1
+      || (marker != null && !id(marker))
+      || (reservationId != null && !id(reservationId)),
+  };
+}
+
+function attachCalls(items, rows, driver) {
+  let complete = true;
+  for (const item of items) {
+    const call = rawCall(item);
+    if (!call) continue;
+    if (call.unknown || item.sourceThreadId !== driver.threadId
+      || item.visibility !== 'local') {
+      complete = false;
+      continue;
+    }
+    const matches = [...rows.values()].filter((row) =>
+      call.reservationId === row.reservation.reservationId
+      || row.saves.some(({ record: { attempt } }) =>
+        (id(call.marker) && attempt?.marker === call.marker)
+        || (id(call.clientRequestId)
+          && attempt?.clientRequestId === call.clientRequestId)));
+    if (!matches.length && (call.marker != null
+      || call.reservationId != null)) complete = false;
+    for (const row of matches) {
+      const saved = row.saves[0];
+      row.calls.push(item);
+      if (matches.length !== 1 || row.calls.length > 1 || !saved
+        || saved.record.attempt?.marker !== call.marker
+        || saved.record.attempt?.clientRequestId
+          !== call.clientRequestId
+        || call.reservationId !== row.reservation.reservationId
+        || item.position <= saved.item.position
+        || item.runId !== saved.item.runId) row.conflict = true;
+    }
+  }
+  return complete;
+}
+
+function closure(row, proofs, items) {
+  const check = row.recheck;
+  if (check?.record.outcome !== 'fail') return false;
+  return proofs.some((proof) => {
+    const end = items.get(proof?.throughItemId);
+    return end && end.position >= check.item.position
+      && proof.reservationId === row.reservation.reservationId
+      && proof.reservationItemId === row.item.itemId
+      && proof.recheckItemId === check.item.itemId
+      && proof.zeroSubmissions === true
+      && proof.laterSubmissionPossible === false
+      && ![...row.calls, ...row.saves.map(({ item }) => item)]
+        .some((item) => item.position <= end.position);
+  });
+}
+
+function reconcile(row, observations, items, now, verifyNonlaunch) {
+  if (!row.saves.length || row.conflict) return {};
+  const saved = row.saves[0];
+  const attempt = saved.record.attempt;
+  const reports = [];
+  for (const observation of observations) {
+    if (observation?.reservationId !== row.reservation.reservationId) {
+      continue;
+    }
+    const end = items.get(observation.throughItemId);
+    const at = observation.observedAt;
+    if (!end || end.position < saved.item.position || !count(at)
+      || !(at >= saved.at && at >= timestamp(end.updatedAt)
+        && at <= now)
+      || row.calls.some((item) => item.position > end.position
+        && timestamp(item.updatedAt) <= at)) return { conflict: true };
+    const report = reconcileLaunch(attempt, observation.evidence,
+      new Date(now).toISOString(), verifyNonlaunch);
+    reports.push({ report, at, end });
+  }
+  reports.sort((a, b) => a.at - b.at);
+  const last = reports.at(-1);
+  if (!last) return {};
+  const settled = ({ ok, state, settledEffects }) => ok
+    && (state === 'nonlaunch'
+      || (settledEffects && ['terminal', 'stopped'].includes(state)));
+  const prior = reports.slice(0, -1);
+  const conflict = prior.some(({ report }) =>
+    (settled(report) && (!settled(last.report)
+      || report.state !== last.report.state))
+    || (report.ok && report.original && last.report.ok
+      && (!last.report.original
+        || report.original.runId !== last.report.original.runId
+        || report.original.threadId !== last.report.original.threadId
+        || (report.original.taskId && last.report.original.taskId
+          && report.original.taskId !== last.report.original.taskId))));
+  const laterCall = row.calls.some((item) =>
+    item.position > last.end.position);
+  return { report: last.report, conflict: conflict || laterCall,
+    released: !conflict && !laterCall && settled(last.report) };
+}
+
+const covers = (a, b) => a === b || b.startsWith(`${a}/`);
+const overlap = (a, b) => covers(a.toLowerCase(), b.toLowerCase())
+  || covers(b.toLowerCase(), a.toLowerCase());
+const forScope = (row, scope) =>
+  Object.entries(scope).every(([key, value]) => (key === 'host'
+    ? row.reservation.host : row.reservation.binding[key]) === value);
+
+function capacityCount(limit, cover, rows, scope, credit, now, maxAge) {
+  if (!limit || !cover || cover.observedAt !== limit.observedAt
+    || cover.expiresAt !== limit.expiresAt || limit.clock !== 'driver'
+    || !(limit.observedAt <= now && now < limit.expiresAt
+      && now - limit.observedAt < maxAge)
+    || ![cover.limit, cover.occupied, cover.disjoint].every(count)
+    || !Array.isArray(cover.included) || !unique(cover.included)
+    || cover.included.length + cover.disjoint !== cover.occupied) {
+    return null;
+  }
+  const matching = rows.filter((row) => forScope(row, scope));
+  const included = new Set(cover.included);
+  if ([...included].some((id) => !matching.some((row) =>
+    row.id === id && row.at <= limit.observedAt))) return null;
+  const held = matching.filter(({ charged }) => charged);
+  const additional = held.filter(({ id }) => !included.has(id)).length;
+  const free = cover.limit - cover.occupied - additional;
+  const creditInOccupancy = credit != null && included.has(credit.id);
+  const creditInHeld = credit != null && !creditInOccupancy
+    && held.includes(credit);
+  return {
+    ...scope, held: held.length, occupied: cover.occupied,
+    reserved: additional, free, rankFree: free
+      + Number(creditInOccupancy || creditInHeld),
+    occupiedForRank: cover.occupied - Number(creditInOccupancy),
+    reservedForRank: additional - Number(creditInHeld),
+  };
+}
+
+function only(rows, matches) {
+  const matching = rows.filter(matches);
+  return matching.length === 1 ? matching[0] : null;
+}
+
+function accountCapacity(evidence, coverage, rows, credit, now) {
+  const slots = (evidence.slots ?? []).map((slot) => {
+    const cover = only(coverage.slots, (row) =>
+      equal(row?.scope, slot.scope));
+    const valid = cover && slot.limit === cover.limit
+      && slot.occupied === cover.occupied && slot.reserved === 0
+      && slot.authority === 'fixture'
+      && slot.source === 'placement-fixture';
+    return valid ? capacityCount(slot, cover, rows, slot.scope,
+      credit, now, MAX_AGE) : null;
+  });
+  const pools = (evidence.quotaPools ?? []).map((pool) => capacityCount(
+    pool, only(coverage.pools, (row) => row?.id === pool.id), rows,
+    { quotaPoolId: pool.id }, credit, now, 90_000));
+  return {
+    slots: slots.filter(Boolean), pools: pools.filter(Boolean),
+    evidence: {
+      ...evidence,
+      slots: (evidence.slots ?? []).flatMap((slot, i) =>
+        slots[i] ? [{ ...slot, occupied: slots[i].occupiedForRank,
+          reserved: slots[i].reservedForRank }] : []),
+      quotaPools: (evidence.quotaPools ?? []).filter((_, i) =>
+        pools[i]?.rankFree > 0),
+    },
+  };
+}
+
+/**
+ * Derive fixture ranker inputs from trusted, captured observations.
+ * The caller owns coverage, authenticity and serialization. The helper
+ * retains no state and provides no submission eligibility.
+ */
+export function derivePlacement({
+  evidence, driver, history, verifiedRuns, coverage, now,
+  closures = [], reconciliations = [], verifyNonlaunch = undefined,
+  forReservation = undefined,
+}) {
+  const view = historyItems(history, driver, now);
+  const cutoff = history?.boundary?.observedAt;
+  const fresh = count(cutoff) && now - cutoff < MAX_AGE;
+  const items = new Map(view.items.map((item) => [item.itemId, item]));
+  const { rows, unmatched } = collectTransitions(view.items, driver,
+    verifiedRuns, cutoff);
+  const complete = attachCalls(view.items, rows, driver)
+    && view.complete && !unmatched;
+  const reservations = [...rows].map(([id, row]) => {
+    const closed = closure(row, closures, items);
+    const receipt = complete && fresh
+      ? reconcile(row, reconciliations, items, now, verifyNonlaunch)
+      : {};
+    const conflict = row.conflict || receipt.conflict === true
+      || (closed && (row.saves.length > 0 || row.calls.length > 0));
+    const released = complete && fresh && !conflict
+      && (closed || receipt.released);
+    return {
+      id, reservation: row.reservation, itemId: row.item.itemId,
+      runId: row.item.runId, at: row.at,
+      recheck: row.recheck, save: row.saves[0] ?? null,
+      submissionCount: row.calls.length,
+      closed, conflict, charged: !released,
+      receipt: receipt.report ?? null,
+    };
+  });
+
+  const credit = reservations.find((row) =>
+    row.id === forReservation && row.charged
+    && !row.closed && !row.conflict
+    && equal(row.reservation.scope, evidence.work.scope)
+    && equal(row.reservation.writerLabs, evidence.work.writerLabs)
+    && evidence.routes.some((route) =>
+      route.host === row.reservation.host
+      && equal(route.binding, row.reservation.binding)
+      && route.fleet?.inputs?.checkoutPath
+        === row.reservation.projectPath));
+  const candidate = credit ? {
+    ...evidence, routes: evidence.routes.filter(({ host }) =>
+      host === credit.reservation.host),
+  } : evidence;
+  const capacity = accountCapacity(candidate, coverage, reservations,
+    credit, now);
+  const knownCapacity = candidate.routes.some(({ host, binding }) =>
+    capacity.slots.some((slot) => slot.host === host)
+    && capacity.slots.some((slot) => slot.lab === binding?.lab)
+    && capacity.pools.some((pool) =>
+      pool.quotaPoolId === binding?.quotaPoolId));
+  const scope = evidence.work.scope;
+  const overlapping = reservations.some((row) => row.charged
+    && row !== credit && row.reservation.scope.repo === scope.repo
+    && row.reservation.scope.paths.some((a) =>
+      scope.paths.some((b) => overlap(a, b))));
+  const scoped = driver.environmentId === evidence.local.environmentId
+    && driver.threadId === scope.parentThreadId;
+  const hold = !complete ? 'placement history incomplete or unmatched'
+    : !fresh ? 'placement history stale'
+    : !scoped ? 'placement driver mismatch'
+    : forReservation != null && !credit ? 'reservation unavailable'
+    : overlapping ? 'assignment overlaps a charged reservation'
+    : !knownCapacity ? 'placement capacity unavailable'
+    : null;
+  return { ...capacity, evidence: hold ? null : capacity.evidence,
+    hold, reservations, grantsAuthority: false };
+}
