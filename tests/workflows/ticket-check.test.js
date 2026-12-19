@@ -721,3 +721,9 @@ test.each(['covered', 'outside scope'])('one %s ask escalates normal and path ch
     expect(result.out).toBe('');
   }
 });
+
+test('spec mode explains unsupported file extensions', () => {
+  expect(invoke('--spec', 'spec.txt')).toMatchObject({
+    exitCode: 2, err: expect.stringContaining('--spec requires a .md or .markdown file'),
+  });
+});
