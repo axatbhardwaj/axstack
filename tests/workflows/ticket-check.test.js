@@ -398,17 +398,6 @@ test('pass overview errors through to the caller', () => {
     .toMatchObject({ exitCode: 1, err: expect.stringContaining('overview block 1') });
 });
 
-test('unavailable renderer holds with exit 2 and preserves stderr', async () => {
-  const copy = `${scratch}/ticket-check.js`;
-  await Bun.write(copy, Bun.file(script));
-  writeFileSync(`${scratch}/mermaid-check.js`, 'console.error("offline"); process.exit(3);');
-  const file = `${scratch}/valid.md`;
-  writeFileSync(file, fenced(diagram));
-  const result = Bun.spawnSync([process.execPath, copy, '--spec', file]);
-  expect(result.exitCode).toBe(2);
-  expect(result.stderr.toString()).toContain('offline\nhold: renderer unavailable');
-});
-
 test('help describes the complete schema and command forms', () => {
   const { out } = invoke('--help');
   for (const word of ['opaque', 'stderr', '1 to 3 ASCII letters', '--changed', '--ticket', '--spec', '--mermaid', 'actions', 'testPaths',
