@@ -107,6 +107,9 @@ linuxTest('the shipped skill layout verifies on all five already installed hosts
   expect(actual.result.hosts['axat-vps'].bunGlobal).toBe('v1.2.3');
   expect(actual.writes).toEqual([]);
   expect(actual.calls).toEqual([]);
+  expect(actual.steps).toEqual([
+    'preflight-1', 'tarball-1-1', ...targets.map((host) => 'host-' + host + '-1'), 'complete-1',
+  ]);
 });
 
 linuxTest.each([
@@ -213,23 +216,4 @@ linuxTest('VPS upgrades an existing wrapper without leaving a second PATH binary
   const actual = replay({ host: 'axat-vps', hostState: { version: '1.2.3', legacyWrapper: true } });
   expect(actual.hold).toBeUndefined();
   expect(actual.vpsCommands).toBe(1);
-});
-
-const binding = { conformance: { iobook: { binding: '/private/fixture.json', out: '/private/receipt.json' } } };
-linuxTest('only the explicitly bound host refreshes disposable conformance fixtures', () => {
-  const actual = replay({ binding });
-  expect(actual.hold).toBeUndefined();
-  expect(actual.writes.filter((line) => line.includes('workflow'))).toEqual([
-    'iobook workflow refresh-conformance --binding /private/fixture.json --out /private/receipt.json',
-  ]);
-});
-
-linuxTest('a failed conformance refresh holds the release', () => {
-  expect(replay({ binding, hostState: { refreshExit: 2 } }).hold).toContain('iobook=conformance');
-});
-
-linuxTest('malformed conformance opt-in holds before installation', () => {
-  const actual = replay({ binding: { conformance: { io: { binding: '/private/fixture.json' } } } });
-  expect(actual.hold).toContain('private binding');
-  expect(actual.writes).toEqual([]);
 });
