@@ -26,7 +26,7 @@ test('wakes exactly the bound idle owner for hourly PR activity', () => {
   expect(replayed.agents).toEqual([{
     at: '2026-11-27T00:00:05.000Z',
     options: { thread: { threadId: replayed.ownerId },
-      brief: `AXSTACK-WAKE axstack-watch-backstops@1 run ${replayed.runId}\nOwner ${replayed.ownerId} slot 1` },
+      brief: `AXSTACK-WAKE axstack-watch-backstops@2 run ${replayed.runId}\nOwner ${replayed.ownerId} slot 1` },
     queue: 'started',
   }]);
   expect(replayed.triggers ?? []).toEqual([]);
@@ -151,7 +151,7 @@ test('unknown activity coverage wakes with a fixed gap in the run and an IDs-onl
   })]);
   expect(replayed.agents).toHaveLength(1);
   expect(replayed.agents[0].options.brief.split('\n')).toEqual([
-    `AXSTACK-WAKE axstack-watch-backstops@1 run ${replayed.runId}`, `Owner ${replayed.ownerId} slot 1`,
+    `AXSTACK-WAKE axstack-watch-backstops@2 run ${replayed.runId}`, `Owner ${replayed.ownerId} slot 1`,
   ]);
 });
 
@@ -346,6 +346,26 @@ test('owner parking during delivery prevents the child wake', () => {
   expect(replayed.result.decision).toBe('parked');
   expect(replayed.slots[0].payload.bounced).toHaveLength(1);
   expect(replayed.childMessages[0]).toEqual([]);
+});
+
+test('an unsent card is recomputed after owner history becomes readable', () => {
+  const replayed = replay({
+    rounds: 2, children: [{ hold: 'push' }, {}],
+    hideDuringStep: { prefix: 'wake-readback-', nth: 1 },
+    siblingSequence: [{ working: true, next: 'second step' }],
+  });
+  expect(replayed.slots[0].payload.cards).toHaveLength(1);
+  expect(replayed.result.decision).toBe('complete');
+  expect(keys(replayed, 'Card')).toEqual([]);
+});
+
+test('recovers child send keys before retrying an unchanged hold', () => {
+  const replayed = replay({
+    failAck: 'child', rerun: 1, children: [{ hold: 'read' }],
+  });
+  expect(replayed.results[0].reason).toContain('failure after send');
+  expect(replayed.result.decision).toBe('complete');
+  expect(replayed.childMessages[0]).toHaveLength(1);
 });
 
 for (const sibling of [{ hidden: true }, { working: true }]) {
