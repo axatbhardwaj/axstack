@@ -1,13 +1,13 @@
 # Native workflow health
 
-Run `axstack workflow health --input -` (or pass a saved file path) with a zoned ISO timestamp `at` and one observation per opted-in host in `hosts`. The helper is read-only and stateless. Exit codes: `0` complete facts (including operational failures), `1` invalid input, `2` incomplete facts or activation hold.
+Run `axstack workflow health --input -` (or pass a saved file path) with a zoned ISO timestamp `at` and one observation per opted-in host in `hosts`. The helper is read-only and stateless. Exit codes: `0` complete facts (including operational failures), `1` invalid input, `2` incomplete facts.
 
 ## Collect one observation per host
 
 Run `axstack workflow observe` locally or over bounded noninteractive SSH on every opted-in host:
 
 ```sh
-axstack workflow observe --base-dir "$T3_BASE" --conformance "$T3_RECEIPT" \
+axstack workflow observe --base-dir "$T3_BASE" \
   --registry-token-file "$T3_REGISTRY_TOKEN_FILE"
 ```
 
@@ -19,7 +19,7 @@ axstack workflow observe --base-dir "$T3_BASE" --conformance "$T3_RECEIPT" \
 | --- | --- |
 | `host`, `evidence` | Bound host label and observation source reference. |
 | `manifest`, `catalog` | Opt-in manifest (`~/.t3/.axstack-workflows.json`) and shipped [catalog.json](../skills/axstack/workflows/catalog.json) (defaults to packaged catalog when omitted). |
-| `t3`, `conformance` | Live `serverVersion`, `cliVersion`, `environment` (`userdata/environment-id`), and private conformance receipt. |
+| `t3` | Live `serverVersion`, `cliVersion`, and `environment` (`userdata/environment-id`). |
 | `registry` | `workflows.subscribe` snapshot (`workflows` and `definition.problem`); absent leaves loader diagnostics `unknown`. |
 | `activeRuns`, `shows` | `t3 workflow list --status <running\|waiting\|paused> --json` (500-entry cap cannot prove absence) and `t3 workflow show --json <run-id>`. |
 | `policies`, `agents` | Per-`name@version` trigger/timing bindings and optional active-step native thread health (`healthy` or `wedged`). |
@@ -34,7 +34,7 @@ t3 workflow start axstack-load-probe --base-dir "$T3_BASE" --key "$PROBE_SLOT_KE
 ## Trigger bindings
 
 - **On-demand (`"kind": "on-demand"`):** Supply a positive `progressTimeoutMs` when active runs exist (native `ask`, `sleep`, or `wait` counts as progress).
-  - `axstack-release-reinstall@11`: on-demand on `axat-vps` (see [Release reinstall](host-operations.md#release-reinstall)).
+  - `axstack-release-reinstall@12`: on-demand on `axat-vps` (see [Release reinstall](host-operations.md#release-reinstall)).
   - `axstack-watch-backstops@2`: on-demand on opted-in hosts (`progressTimeoutMs: 14400000`); do not bind a due-slot trigger.
 - **Scheduled (`"kind": "scheduled"`):** Supply `intervalMs`, stable `firstDueAt`, and exact native `triggerId` (without version).
   - `axstack-fleet-cleanup@10`: `intervalMs: 1800000`, `triggerId: "axstack-fleet-cleanup/every:1800000"`.

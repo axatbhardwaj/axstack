@@ -70,7 +70,7 @@ See [Getting started](docs/getting-started.md) and [Guides](docs/guides.md) for 
 - **Single cross-lab reviewer:** One `axstack-reviewer` pass at the exact SHA excludes every lab that authored or repaired the diff. Exit `2` if no other lab remains; never silently fall back to the same lab.
 - **Guarded auto-merge:** Authorized own PRs below staging merge with `--merge` after green CI, independent approval, resolved findings and all other gates. Sensitive paths trigger enhanced review. Explicit repository stops remain binding. Staging or higher and live effects including releases require human consent. Peer PRs never auto-merge. See [PR gates and automatic merge](docs/workflows.md#pr-gates-and-automatic-merge).
 - **Visual defaults:** Diagram-led explanations default to prose and native Mermaid; non-diagram visuals default to checked inline T3 pages; `axstack-publish` writes standalone HTML; `axstack-anatomy` runs only on explicit isometric/physical-object requests.
-- **Opt-in host automation:** Installation enables no workflow or timer. Native T3 workflows require explicit conformance and opt-in; the two stateless systemd user timers (`axstack-default-sync`, `axstack-single-server`) remain disabled until explicitly enabled.
+- **Opt-in host automation:** Installation enables no workflow or timer. Native T3 workflows require explicit opt-in with a private binding; the two stateless systemd user timers (`axstack-default-sync`, `axstack-single-server`) remain disabled until explicitly enabled.
 
 ## Documentation
 
@@ -84,7 +84,7 @@ See [Getting started](docs/getting-started.md) and [Guides](docs/guides.md) for 
 | [Workflows](docs/workflows.md) | Role policy, quota pacing, PR gates, stop paths, visual rules, and release flow. |
 | [Installation](docs/installation.md) | CLI subcommands, harness paths, safety guarantees, upgrades, and troubleshooting. |
 | [Host operations](docs/host-operations.md) | T3 host setup, timers, `axstack load`, private previews, and 5-host release reinstall. |
-| [Workflow activation](docs/workflow-activation.md) | Native T3 workflow conformance, opt-in bindings, and roll forward/back. |
+| [Workflow activation](docs/workflow-activation.md) | Native T3 workflow opt-in, bindings, and roll forward/back. |
 | [Workflow health](docs/workflow-health.md) | Read-only observation and health checks for opted-in native workflows. |
 | [Skill writing](docs/skill-writing.md) | Authoring concise, self-contained skills and behavioral checks. |
 

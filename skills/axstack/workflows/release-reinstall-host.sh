@@ -149,13 +149,6 @@ for existing in "$installed" "$global"; do
     hold newer
   fi
 done
-if [[ $action == refresh ]]; then
-  ready || hold unknown
-  [[ -n ${fixture_binding:-} && -n ${receipt_path:-} ]] || hold unknown
-  "$cli" workflow refresh-conformance --binding "$fixture_binding" --out "$receipt_path" >/dev/null 2>&1 || hold conformance
-  emit refreshed
-  exit 0
-fi
 if ready; then receipt 'done'; exit 0; fi
 [[ $default_sync == 'active enabled' && $single_server == 'active enabled' ]] || hold timer
 if [[ $action == probe ]]; then emit pending; exit 0; fi

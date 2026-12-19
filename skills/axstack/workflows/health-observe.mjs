@@ -153,16 +153,13 @@ async function observeRuntime(base, tokenPath, manifest) {
 export async function runWorkflowObservation(flags) {
   const base = flags['base-dir'];
   const tokenPath = flags['registry-token-file'];
-  if (!base?.startsWith('/') || !flags.conformance?.startsWith('/') || (tokenPath && !tokenPath.startsWith('/'))) {
-    throw new Error('observe requires absolute --base-dir and --conformance paths and an absolute token file path if supplied');
+  if (!base?.startsWith('/') || (tokenPath && !tokenPath.startsWith('/'))) {
+    throw new Error('observe requires an absolute --base-dir path and an absolute token file path if supplied');
   }
   const manifest = await readJson(base + '/.axstack-workflows.json');
-  const receipt = await readJson(flags.conformance);
-  const { version, environment, suite, status } = receipt ?? {};
   const runtime = await observeRuntime(base, tokenPath, manifest);
   console.log(JSON.stringify({
     reachable: true, evidence: 'local T3 CLI and statev2.sqlite', manifest, catalog: workflowVersions(catalog),
-    conformance: receipt ? { version, environment, suite, status } : null,
     ...runtime,
   }));
 }

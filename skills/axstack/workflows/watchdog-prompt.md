@@ -13,8 +13,8 @@ Pass the collector JSON and a zoned observation time to
 Keep unreachable or incomplete hosts visible as unknown.
 
 Report per host and workflow version in the sweep thread. Include definition load
-problems, missed due slots, stalled invocations, paused or stale runs, and
-conformance holds on new activations. Cite run IDs and source evidence.
+problems, missed due slots, stalled invocations, and paused or stale runs.
+Cite run IDs and source evidence.
 Preserve uncertainty and keep private paths, credentials and raw snapshots out
 of the report.
 

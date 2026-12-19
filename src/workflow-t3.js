@@ -3,7 +3,6 @@ import { supportsWorkflowT3, WORKFLOW_T3_FLOOR } from '../skills/axstack/workflo
 import { workflowRegistry } from '../skills/axstack/workflows/health-registry.mjs';
 import { join } from './posixpath.js';
 
-export { CONFORMANCE_SUITE } from '../skills/axstack/workflows/workflow-contract.mjs';
 const TERMINAL = new Set(['completed', 'stopped', 'skipped', 'cancelled']);
 // T3 0.1.16 refuses a start with exactly this stderr line and exit 1 until it has loaded a workflow file.
 const NOT_LOADED = 'This server defines no workflows yet. Add a file to the workflows folder of its T3 home.';
@@ -21,12 +20,6 @@ export function workflowT3Version(t3) {
     throw new Error(`workflow activation requires T3 >= ${WORKFLOW_T3_FLOOR}`);
   }
   return version;
-}
-
-export function t3Environment(base) {
-  const environment = readFileSync(join(base, 'userdata/environment-id'), 'utf8').trim();
-  if (!environment) throw new Error('T3 environment identity is missing');
-  return environment;
 }
 
 export function requireRunningT3Version(base, version) {

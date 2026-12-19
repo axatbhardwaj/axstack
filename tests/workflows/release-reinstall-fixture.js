@@ -182,10 +182,7 @@ if (name === 'npm' || name === 'curl') {
   } else if (args.includes('--property=DropInPaths')) console.log(fixture.dropIn ?? '');
   else process.exit(98);
 } else if (name === 'fake-install') {
-  if (args[0] === 'workflow') {
-    emit('write ' + local + ' ' + args.join(' '));
-    process.exit(state(local).refreshExit ?? 0);
-  } else if (args[0] === 'reinstall') {
+  if (args[0] === 'reinstall') {
     emit('write ' + local + ' reinstall ' + args[1]);
     const fixture = state(local);
     if (fixture.exit) process.exit(fixture.exit);
@@ -270,11 +267,11 @@ if (name === 'npm' || name === 'curl') {
   function registry(fixture) {
     writeFileSync(registryFile, JSON.stringify(fixture));
   }
-  function changeBinding({ digest: changed, scriptDigest, missingHost, wrongLocalHostname, agent, insecureBinding, conformance } = {}) {
+  function changeBinding({ digest: changed, scriptDigest, missingHost, wrongLocalHostname, agent, insecureBinding } = {}) {
     const hosts = { ...routes };
     if (missingHost) delete hosts.io;
     const binding = JSON.stringify({
-      hosts, conformance, localHostname: wrongLocalHostname ? 'wrong-host' : Bun.spawnSync(['hostname']).stdout.toString().trim().split('.')[0],
+      hosts, localHostname: wrongLocalHostname ? 'wrong-host' : Bun.spawnSync(['hostname']).stdout.toString().trim().split('.')[0],
       reinstallScript: script, reinstallDigest: scriptDigest ?? digest(readFileSync(script)),
       globalBun: bin + '/bun-global', project: server.project,
       bun: agent ? bin + '/fixture-rpc' : process.execPath, t3: agent ? bin + '/fixture-t3' : server.t3, roles: server.root + '/roles.json',

@@ -186,7 +186,7 @@ Removes only unchanged manifest-owned files (use `--force` to also remove edited
 | `axstack dispatch` | Capabilities-checked dispatch targets for the 7 roles, judged `--council --phase` panels and stateless `--evidence` checks. |
 | `axstack pr` | Read-only PR gate facts (`axstack pr facts`): driver-supplied effects, sensitive paths, repository stops, commit hygiene, Merge Queue safety, reviews, scope lock. |
 | `axstack load` | Parallel fleet host CPU/load, disk IOPS (spike-dampened), IO PSI, and RAM sampler. |
-| `axstack workflow` | Native T3 workflow `conformance` (alias `refresh-conformance`), `opt-in`, `remove`, `observe`, and `health`. |
+| `axstack workflow` | Native T3 workflow `opt-in`, `remove`, `observe`, and `health`. |
 
 The npm package also declares `axstack-quota` and `axnet-load` bins, so that npm and Bun global installs link them. Do not point `axstack-quota`, `axstack-pr`, `axstack-dispatch` or `axnet-load` at a compiled `dist/axstack` from `bun run build:aot`, because such a link keeps the old release after the next upgrade. To remove a stale alias, inspect it with `ls -l` and remove it with `rm`.
 

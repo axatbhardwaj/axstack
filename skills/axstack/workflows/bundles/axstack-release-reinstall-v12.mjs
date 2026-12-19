@@ -954,13 +954,6 @@ for existing in "$installed" "$global"; do
     hold newer
   fi
 done
-if [[ $action == refresh ]]; then
-  ready || hold unknown
-  [[ -n \${fixture_binding:-} && -n \${receipt_path:-} ]] || hold unknown
-  "$cli" workflow refresh-conformance --binding "$fixture_binding" --out "$receipt_path" >/dev/null 2>&1 || hold conformance
-  emit refreshed
-  exit 0
-fi
 if ready; then receipt 'done'; exit 0; fi
 [[ $default_sync == 'active enabled' && $single_server == 'active enabled' ]] || hold timer
 if [[ $action == probe ]]; then emit pending; exit 0; fi
@@ -975,7 +968,7 @@ if ready; then receipt 'done'; else receipt mismatch; fi
 
 // release-reinstall-runtime.mjs
 var NAME = "axstack-release-reinstall";
-var VERSION = 11;
+var VERSION = 12;
 var IDENTITY = NAME + "@" + VERSION;
 var routes = { io: "xzat@io", iobook: "iobook", iobox: "xzat@iobox", iosatellite: "xzat@iosatellite", "axat-vps": "local" };
 var hosts = Object.keys(routes);
@@ -1004,9 +997,6 @@ var json2 = (input) => {
     return null;
   }
 };
-function validConformance(map) {
-  return map === undefined || map && typeof map === "object" && !Array.isArray(map) && Object.entries(map).every(([host, value]) => hosts.includes(host) && abs(value?.binding) && abs(value.out) && value.binding !== value.out);
-}
 async function readBinding(base) {
   try {
     const record = json2(await bytes(base + "/.axstack-workflows.json", true))?.workflows?.[IDENTITY];
@@ -1016,7 +1006,7 @@ async function readBinding(base) {
     if (!await matches2(record.bindingDigest, data))
       return null;
     const binding = json2(data);
-    if (!binding || !validConformance(binding.conformance) || privatePaths.some((key) => !abs(binding[key])) || !/^\/[a-zA-Z0-9._/-]+$/.test(binding.globalBun) || !binding.hosts || Object.keys(binding.hosts).length !== hosts.length || hosts.some((id) => binding.hosts[id] !== routes[id]) || typeof binding.localHostname !== "string" || !/^[a-zA-Z0-9-]+$/.test(binding.localHostname) || !Number.isInteger(binding.pollSeconds) || binding.pollSeconds < 0 || binding.pollSeconds > 60)
+    if (!binding || privatePaths.some((key) => !abs(binding[key])) || !/^\/[a-zA-Z0-9._/-]+$/.test(binding.globalBun) || !binding.hosts || Object.keys(binding.hosts).length !== hosts.length || hosts.some((id) => binding.hosts[id] !== routes[id]) || typeof binding.localHostname !== "string" || !/^[a-zA-Z0-9-]+$/.test(binding.localHostname) || !Number.isInteger(binding.pollSeconds) || binding.pollSeconds < 0 || binding.pollSeconds > 60)
       return null;
     if (binding.localHostname !== hostname().split(".")[0])
       return { wrongHost: true };
@@ -1095,8 +1085,6 @@ function result(stdout, release, host, action) {
   const [prefix, kind, ...data] = fields;
   if (prefix !== "AXSTACK" || /[\n\r]/.test(stdout.trim()))
     return null;
-  if (action === "refresh" && kind === "refreshed" && !data.length)
-    return { state: "refreshed" };
   if (kind === "hold" && data.length === 1 && ["unknown", "busy", "newer", "readback", "timer"].includes(data[0])) {
     return { state: data[0] };
   }
@@ -1127,11 +1115,8 @@ async function hostRead(config, host, version, action) {
   const route = config.hosts[host];
   const local = route === "local";
   const args = ["-s", "--", action, host, version.slice(1), ...local ? [config.globalBun] : []];
-  const fixtures = config.conformance?.[host];
   const input = action === "apply" ? "reinstall=" + quoted(config.script) + `
-` + release_reinstall_host_default : action === "refresh" ? `fixture_binding=${quoted(fixtures.binding)}
-receipt_path=${quoted(fixtures.out)}
-${release_reinstall_host_default}` : release_reinstall_host_default;
+` + release_reinstall_host_default : release_reinstall_host_default;
   const { code, stdout } = local ? await command("bash", args, { input, timeout: 300000 }) : await command("ssh", [...sshOptions, route, "bash " + args.join(" ")], { input, timeout: 300000 });
   if (code !== 0)
     return { state: code === 255 ? "unreachable" : "unknown-transport" };
@@ -1287,19 +1272,6 @@ var axstack_release_reinstall_default = workflow(NAME, {
     }
     const pending = Object.keys(outstanding);
     if (!pending.length) {
-      for (const host of hosts) {
-        yield* observe("refresh-" + host, Effect.gen(function* () {
-          const config = yield* Effect.promise(() => readBinding(base));
-          if (!config || config.wrongHost)
-            return yield* hold(reason.binding);
-          if (!config.conformance?.[host])
-            return "not requested";
-          const observation = yield* Effect.promise(() => hostRead(config, host, version, "refresh"));
-          if (observation.state !== "refreshed")
-            return yield* hold(host + "=conformance refresh failed or unverified");
-          return "refreshed";
-        }));
-      }
       return yield* observe("complete-" + round, Effect.gen(function* () {
         const stale = yield* Effect.promise(() => latest(version));
         if (stale)
