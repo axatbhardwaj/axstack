@@ -27,7 +27,6 @@ function fixture(origin = loopback) {
   const runtimeRecord = { pid: 123, startedAt: date, serverVersion: '0.1.12', origin };
   writeFileSync(runtime, JSON.stringify(runtimeRecord));
   writeFileSync(`${userdata}/environment-id`, 'fixture-environment');
-  writeFileSync(`${root}/receipt.json`, '{}');
   writeFileSync(token, 'mock-registry-value', { mode: 0o600 });
   writeFileSync(`${root}/bin/t3`, `#!/bin/sh\n${String.raw`
 set -eu
@@ -74,7 +73,7 @@ globalThis.WebSocket = class extends EventTarget {
 function observe(files, { registry = false, changeRuntime, wrongOwner = false } = {}) {
   const args = [
     ...(registry ? ['--preload', files.preload] : []), cli, 'workflow', 'observe',
-    '--base-dir', files.base, '--conformance', `${files.root}/receipt.json`,
+    '--base-dir', files.base,
     ...(registry ? ['--registry-token-file', files.token] : []),
   ];
   const result = Bun.spawnSync([process.execPath, ...args], {
@@ -242,7 +241,7 @@ function scheduledSlot(files, observed, firstDueAt = '2026-01-01T08:00:00Z') {
     }] })),
     stderr: 'pipe',
   });
-  expect(result.exitCode, result.stderr.toString()).toBe(2); // The fixture has no registry or conformance receipt.
+  expect(result.exitCode, result.stderr.toString()).toBe(2); // The fixture has no registry.
   return JSON.parse(result.stdout.toString()).hosts[0].workflows[0].checks.dueSlot;
 }
 
