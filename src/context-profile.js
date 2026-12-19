@@ -33,5 +33,7 @@ export function parseContextProfile(sources) {
     if (directory === 'modules') modules.push(parseModule(name, text));
     else hosts.push(parseHostCard(name, text));
   }
+  // Match readHosts' stem order, because a shared prefix sorts differently with the file extension.
+  hosts.sort((left, right) => left.host < right.host ? -1 : 1);
   return { core, legacy, modules, hosts: hosts.length ? hosts : null };
 }
