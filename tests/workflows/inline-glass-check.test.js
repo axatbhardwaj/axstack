@@ -82,6 +82,10 @@ for (const [name, override] of [
   ['selector', '<style>a{color:light-dark(red,blue)}</style>'],
   ['layer', '<style>@layer page{a{color:light-dark(red,blue)}}</style>'],
   ['media', '<style>@media(prefers-color-scheme:dark){a{color:red}}</style>'],
+  ['one-shot script', `<script>
+    document.links[0].style.color =
+      matchMedia('(prefers-color-scheme: dark)').matches ? 'red' : 'blue';
+  </script>`],
   ['script', `<script>
     const scheme = matchMedia('(prefers-color-scheme: dark)');
     function update() {
@@ -99,6 +103,31 @@ for (const [name, override] of [
       });
     }), timeout);
 }
+
+for (const condition of [
+  "matchMedia('(prefers-color-scheme: dark)').matches",
+  'innerWidth === 360',
+  'innerWidth === 728',
+]) {
+  test.skipIf(!browser)(`one-shot shell paint for ${condition}`, () =>
+    withDocument(sourceLink + `<script>
+      if (${condition}) document.body.style.background = 'red';
+    </script>`, file => inspect(file, 2, 'transparent-shell')), timeout);
+}
+
+test.skipIf(!browser)('one-shot layout stays consistent through load', () =>
+  withDocument(sourceLink + `<script>
+    const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+    const width = innerWidth;
+    const early = !document.querySelector('footer');
+    document.body.style.background = 'red';
+    addEventListener('load', () => {
+      if (early && document.querySelector('footer') && width === innerWidth &&
+          dark === matchMedia('(prefers-color-scheme: dark)').matches) {
+        document.body.style.background = 'transparent';
+      }
+    });
+  </script><footer>End</footer>`, file => inspect(file, 0)), timeout);
 
 test.skipIf(!browser)('solid browser controls still fail glass', () =>
   withDocument(`<style>html{background:transparent}</style>
