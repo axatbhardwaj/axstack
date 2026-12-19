@@ -219,7 +219,7 @@ function writeFacts(index, next) {
   const id = childIds[index];
   const current = projections.get(id);
   const fresh = childProjection(id);
-  if (current) current.messages = [...fresh.messages, ...current.messages.filter(({ role }) => role !== 'assistant')];
+  if (current) current.messages = [...current.messages.filter(({ role }) => role !== 'assistant'), ...fresh.messages];
   else projections.set(id, fresh);
 }
 for (let index = 0; index < childIds.length; index++) writeFacts(index);
@@ -487,7 +487,9 @@ Object.assign(globalThis, {
         get: unit(() => ({ value: store.get(key) })),
         set: (value) => unit(() => {
           if (!tx) throw new Error('claim was written outside store.transaction');
-          if (settings.failAck && !injected && agents.length && key.endsWith(':acked')) {
+          const failAck = settings.failAck === 'child' ? Object.keys(value.bounced ?? {}).length
+            : settings.failAck && agents.length;
+          if (failAck && !injected && key.endsWith(':acked')) {
             injected = true;
             throw new Error('injected failure after send');
           }
