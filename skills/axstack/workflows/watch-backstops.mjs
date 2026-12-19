@@ -91,8 +91,14 @@ export function childInput(ownerId, childId, projection, view, host, environment
     ...(workspace != null && { workspace }) };
 }
 
+function readableHistory(messages) {
+  return Array.isArray(messages) && messages.every((message) =>
+    message && typeof message.id === 'string' &&
+    Number.isFinite(timestamp(message.createdAt)));
+}
+
 export function serverTexts(messages, threadId) {
-  if (!Array.isArray(messages)) return null;
+  if (!readableHistory(messages)) return null;
   return messages.filter((message) => message?.threadId === threadId &&
     message.createdBy === 'system' && message.creationSource === 'server' &&
     typeof message.text === 'string').map(({ text }) => text);
@@ -112,7 +118,7 @@ export function foldKeys(prior, target, texts, owner = false) {
     if (!header.startsWith(prefix) || !validId(header.slice(prefix.length)) ||
         !validId(sender) || (owner && sender !== target)) continue;
     for (const key of keys) {
-      const [kind, child, hash, word, hold] = key.split(' ');
+      const [kind, child, hash, word] = key.split(' ');
       if (owner && kind === 'Screen' && validId(child) && digest.test(hash) && word === undefined) {
         next.screens[child] = hash;
       } else if (owner && kind === 'Card' && digest.test(child) && hash === undefined) {
@@ -169,8 +175,7 @@ export function timerPlan(receipt, consumed, now) {
 }
 
 export function activity(messages, ownerId, since, now) {
-  if (!Array.isArray(messages) || messages.some((message) =>
-    !message || typeof message.id !== 'string' || !Number.isFinite(timestamp(message.createdAt)))) {
+  if (!readableHistory(messages)) {
     return { decision: 'wake', activity: 'unknown', gap: 'native PR message coverage is unavailable' };
   }
   const native = messages.find((message) => message.threadId === ownerId && message.createdBy === 'agent' && message.creationSource === 'server' &&
