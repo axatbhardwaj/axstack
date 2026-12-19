@@ -51,17 +51,14 @@ Have three fresh judges also identify unsupported assumptions, missing decisions
 and closure conditions, so that challenges guide stopping. Hold leaks and gaps
 until both digests, six runs, bindings and sources verify.
 
-Count every launch attempt against 12 per session and reserve all remaining
-seats including judges before each launch, because retries cost calls.
-Retry only missing seats on identical verified inputs. Reuse seats only on
-verified matching digests and bindings. On changed packet invalidate all
-judgments, because ranks depend on inputs. Before asking require six fresh
-calls per changed brief or uncovered evidenced decision, because judges alone
-cannot add branches. Refreeze with answers for uncovered changes to user,
-goal, failure, coverage or constraints that could reverse a choice.
-Reuse judged branches free. If short, retain record, report gaps and pause
-until Axat explicitly renews budget, because spend survives silence and restarts
-even under new names.
+Count every attempt and automatically renew each 12-call pacing window to
+reserve remaining seats including judges, because retries cost calls.
+Follow Council recovery without asking for calls, because counts track usage.
+On changed packet invalidate all judgments, because ranks depend on inputs.
+Before asking require six fresh calls per changed brief or uncovered evidenced
+decision, because judges alone cannot add branches. Refreeze with answers for
+uncovered changes to user, goal, failure, coverage or constraints that could
+reverse a choice. Reuse judged branches free.
 
 **Order.** Start with most outside-lab points. Merge by decision keeping all
 supported branches and evidenced objections across six runs, because rank
