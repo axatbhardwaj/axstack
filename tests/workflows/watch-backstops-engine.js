@@ -509,6 +509,8 @@ Object.assign(globalThis, {
     agent: { try: (_name, options) => unit(() => {
       agents.push({ at: new Date(now).toISOString(), options, queue: settings.busy ? 'queued' : 'started' });
       const target = options.thread.threadId;
+      const thread = { threadId: target };
+      const done = { outcome: 'done', value: 'Child task completed without an assistant result.', thread };
       if (target === ownerId) changeDuringDelivery();
       if (target === ownerId && settings.dropHistoryAfterSend && slots.length === 1) {
         hideOwnerMessages = true;
@@ -519,7 +521,7 @@ Object.assign(globalThis, {
           createdAt: new Date(now).toISOString(), text: options.brief,
         });
         syncProjection();
-        return { outcome: 'done' };
+        return done;
       }
       if (settings.delivery !== 'missing') {
         const message = {
@@ -546,7 +548,8 @@ Object.assign(globalThis, {
         write(root + '/view.json', view);
       }
       syncProjection();
-      return { outcome: ['ambiguous', 'missing'].includes(settings.delivery) ? 'failed' : 'done' };
+      return ['ambiguous', 'missing'].includes(settings.delivery) ?
+        { outcome: 'failed', reason: "the agent's turn was cut short: failed", thread } : done;
     }) },
   },
 });
