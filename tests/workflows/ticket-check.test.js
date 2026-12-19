@@ -384,28 +384,18 @@ function spec(markdown) {
 
 const fenced = source => `~~~mermaid\n${source}\n~~~\n`;
 
-test('spec requires an ELK flowchart in the first Mermaid fence', () => {
+test('spec rejects an isolated ticket map and unreadable input holds', () => {
+  expect(invoke('--spec', `${scratch}/absent.md`).exitCode).toBe(2);
   expect(spec('# no diagram').exitCode).toBe(1);
   expect(spec(fenced('sequenceDiagram') + fenced(diagram)).exitCode).toBe(1);
   const fallback = diagram.replace('  layout: elk\n', '').replace('flowchart TB', 'flowchart TB\n%% layout-fallback: legacy');
   expect(spec(fenced(fallback) + fenced(diagram)).exitCode).toBe(1);
-  expect(spec(`~~~js\nx\n~~~\n${fenced(diagram)}`)).toMatchObject({ exitCode: 0, out: 'Spec diagram ok.\n' });
+  expect(spec(`~~~js\nx\n~~~\n${fenced(diagram)}`).exitCode).toBe(1);
 });
 
 test('pass overview errors through to the caller', () => {
   expect(spec(fenced(diagram.replace('flowchart TB', 'flowchart LR'))))
     .toMatchObject({ exitCode: 1, err: expect.stringContaining('overview block 1') });
-});
-
-test('unavailable renderer holds with exit 2 and preserves stderr', async () => {
-  const copy = `${scratch}/ticket-check.js`;
-  await Bun.write(copy, Bun.file(script));
-  writeFileSync(`${scratch}/mermaid-check.js`, 'console.error("offline"); process.exit(3);');
-  const file = `${scratch}/valid.md`;
-  writeFileSync(file, fenced(diagram));
-  const result = Bun.spawnSync([process.execPath, copy, '--spec', file]);
-  expect(result.exitCode).toBe(2);
-  expect(result.stderr.toString()).toContain('offline\nhold: renderer unavailable');
 });
 
 test('help describes the complete schema and command forms', () => {
@@ -730,4 +720,10 @@ test.each(['covered', 'outside scope'])('one %s ask escalates normal and path ch
     expect(result.exitCode).toBe(1);
     expect(result.out).toBe('');
   }
+});
+
+test('spec mode explains unsupported file extensions', () => {
+  expect(invoke('--spec', 'spec.txt')).toMatchObject({
+    exitCode: 2, err: expect.stringContaining('--spec requires a .md or .markdown file'),
+  });
 });

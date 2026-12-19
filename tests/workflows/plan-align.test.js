@@ -5,6 +5,8 @@ import { requires, ruleText } from './prose-contract.js';
 const skills = `${import.meta.dir}/../../skills`;
 const read = (path) => readFileSync(`${skills}/${path}.md`, 'utf8');
 const plan = read('axstack-plan/SKILL');
+const spec = plan.split('## Spec and tickets')[1]
+  .split('## Before writing')[0];
 const parallel = read('axstack/references/parallel-first');
 const runtime = read('axstack/references/t3-runtime');
 
@@ -17,13 +19,37 @@ test('Align opens intake and scopes design before building', () => {
   expect(first).toMatch(/rungs 1–2.*sketch.*concept map/i);
 });
 
-test('plan validates the map and shows the checked design', () => {
-  const spec = ruleText(plan.split('## Spec and tickets')[1]);
-  expect(spec).toMatch(/multi-ticket.*concepts and syncs/);
-  expect(spec).toMatch(/ticket-check.*until it passes/);
-  expect(spec).toMatch(/designDiagram.*--mermaid/);
-  expect(spec).toMatch(/first ELK diagram.*--spec/);
-  expect(spec).toMatch(/diagram inline.*spec or map.*owner/);
+test('plan keeps one generated design diagram per ticket map', () => {
+  const rules = ruleText(spec);
+  expect(rules).toMatch(/multi-ticket.*concepts and syncs/);
+  expect(rules).toMatch(/ticket-check.*until it passes/);
+  expect(requires(spec, /one/, /designDiagram/, /--mermaid/))
+    .toBe(true);
+  expect(requires(spec, /map diagram inline/, /owner/)).toBe(true);
+});
+
+test('new or amended specs require three explained views', () => {
+  expect(requires(spec, /new or amended spec/, /exactly three Mermaid/))
+    .toBe(true);
+  expect(requires(spec, /each view/, /own Markdown section/,
+    /explanatory prose/)).toBe(true);
+  expect(requires(spec, /C4 container.*first/, /ELK/, /flowchart TB/,
+    /named system boundary/, /types in parentheses/,
+    /labeled relationships/)).toBe(true);
+  expect(requires(spec, /stateDiagram-v2/, /actual transitions/))
+    .toBe(true);
+  expect(requires(spec, /sequenceDiagram/, /domain/, /`alt`/, /`else`/,
+    /main.*failure/, /message.*each branch/)).toBe(true);
+});
+
+test('spec review checks structure and reconciles meaning', () => {
+  expect(requires(spec, /ticket-check/, /--spec/, /before.*acceptance/))
+    .toBe(true);
+  expect(requires(spec, /show all three.*inline/i, /owner/)).toBe(true);
+  expect(requires(spec, /reconcile/, /diagrams/, /prose/, /glossary/,
+    /actual failure behavior/)).toBe(true);
+  expect(requires(spec, /ticket acceptance checks/, /diagram elements/,
+    /glossary names/)).toBe(true);
 });
 
 test('the matrix controls writers and every author diff is checked', () => {
@@ -66,7 +92,6 @@ for (const [script, prose] of [
 }
 
 test('specs name integration boundaries and proof', () => {
-  const spec = plan.split('## Spec and tickets')[1];
   expect(requires(spec, /name/i, /consumed and produced interfaces/i,
     /parallel slices/i, /integration check/i)).toBe(true);
 });
@@ -104,9 +129,11 @@ test('packaged links to parallel delivery resolve to headings', () => {
   expect(broken).toEqual([]);
 });
 
-test('amendments retain a separate record before dependent work', () => {
-  const spec = plan.split('## Spec and tickets')[1];
-  expect(requires(spec, /pin amendments separately/i, /get acceptance before dependent work/i)).toBe(true);
+test('spec edits reopen acceptance and renew scope votes', () => {
+  expect(requires(spec, /diagram or text edit/i, /accepted spec/,
+    /draft/i, /pin amendments separately/i,
+    /renew acceptance and scope votes/i, /before dependent work/i))
+    .toBe(true);
 });
 
 test('local documents use a digest without a PR', () => {

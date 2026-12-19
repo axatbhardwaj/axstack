@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { checkSpecModel, specErrors, specKind } from './spec-diagrams.js';
 import { mkdirSync } from 'node:fs';
 import { mermaidFigure } from './mermaid-figure.js';
 import { exportBrowserSvgs, MERMAID_VERSION, RendererUnavailable } from './mermaid-export.js';
@@ -19,6 +20,8 @@ const HELP = `Usage: bun mermaid-check.js [options] <file.md|file.mmd>
 Check Mermaid source with pinned Pele ${PELE_VERSION}.
   --expect             Require at least one Mermaid fence (default)
   --no-expect          Allow Markdown without Mermaid fences
+  --spec               Check three explained Markdown sections, C4 containers first,
+                       then state and sequence in either order. Reads only unless exporting.
   --overview           Require an overview flowchart as block 1 (tiered TB by default)
   --svg-out <dir>      Write checked SVGs and print source and SVG SHA-256 digests
                        ELK-capable views spawn Chromium offline and clean up its temporary profile
@@ -31,7 +34,7 @@ Check Mermaid source with pinned Pele ${PELE_VERSION}.
   --pele <path>        Use an alternate copy of the pinned renderer
   --allow-type <type>  Allow one additional type explicitly requested by the user
   --help               Show this help
-Exit codes: 0 pass, 1 input/contract/render failure, 2 usage, 3 renderer unavailable before page output (including a deadline).`;
+Exit codes: 0 pass, 1 input/contract/render failure, 2 usage or unreadable spec, 3 renderer unavailable before page output (including a deadline).`;
 
 const TYPES = new Set(['flowchart', 'sequenceDiagram', 'stateDiagram-v2', 'erDiagram', 'timeline']);
 const ELK_TYPES = new Set(['flowchart', 'stateDiagram-v2', 'erDiagram', 'classDiagram', 'mindmap', 'requirementDiagram']);
@@ -47,12 +50,15 @@ const sha256 = (bytes) => new Bun.CryptoHasher('sha256').update(bytes).digest('h
 function optionsFor(args) {
   const options = {
     path: '', renderer: PELE_PATH, svgDir: '', figureDir: '', browser: '', browserNoSandbox: false,
-    width: TARGET_WIDTH, extraType: '', expect: true, overview: false,
+    width: TARGET_WIDTH, extraType: '', expect: true, overview: false, spec: false,
   };
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
     if (arg === '--expect' || arg === '--no-expect') {
       options.expect = arg === '--expect';
+    } else if (arg === '--spec') {
+      options.spec = true;
+      options.overview = true;
     } else if (arg === '--overview') {
       options.overview = true;
     } else if (arg === '--browser-no-sandbox') {
@@ -74,19 +80,54 @@ function optionsFor(args) {
       options.path = arg;
     }
   }
+  if (options.spec && /\.mmd$/i.test(options.path)) return undefined;
   return /\.(?:mmd|md|markdown)$/i.test(options.path) ? options : undefined;
 }
 
-function markdownBlocks(markdown) {
+function hasProse(markdown) {
+  const omit = () => '';
+  const text = Bun.markdown.render(markdown, {
+    code: omit, codespan: omit, heading: omit, image: omit, html: omit,
+  });
+  return /[\p{L}\p{N}]/u.test(text
+    .replace(/<(code|pre)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<[^>]*>/g, ''));
+}
+
+function visibleLine(line, comment) {
+  // Skip paired backtick runs so literal comment markers stay inside code spans.
+  const tokens = /(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|<!--/g;
+  let visible = '';
+  let start = 0;
+  while (true) {
+    if (comment) {
+      const end = line.indexOf('-->', start);
+      if (end < 0) return { visible: visible + '\n', comment: true };
+      start = end + 3;
+      comment = false;
+    }
+    tokens.lastIndex = start;
+    let token = tokens.exec(line);
+    while (token?.[1]) token = tokens.exec(line);
+    if (!token) return { visible: visible + line.slice(start), comment: false };
+    visible += line.slice(start, token.index);
+    start = tokens.lastIndex;
+    comment = true;
+  }
+}
+
+function markdownBlocks(markdown, spec) {
   const blocks = [];
   const lines = markdown.split(/(?<=\n)/);
   let fence;
+  let section;
+  let comment = false;
   for (const [index, line] of lines.entries()) {
     const text = line.trimEnd();
     if (fence) {
       const marker = text.trimStart();
       if (marker.startsWith(fence.marker) && [...marker].every((char) => char === fence.marker[0])) {
-        if (fence.mermaid) blocks.push({ source: fence.source, line: fence.line, firstLine: fence.line + 1 });
+        if (fence.mermaid) blocks.push({ source: fence.source, line: fence.line, firstLine: fence.line + 1, section });
         fence = undefined;
       } else if (fence.mermaid) {
         // Drop container indentation while preserving the payload's whitespace and line endings.
@@ -95,8 +136,16 @@ function markdownBlocks(markdown) {
       }
       continue;
     }
-    const opening = text.match(/^([ \t]*(?:(?:[-+*]|\d+[.)])[ \t]+)?)(`{3,}|~{3,})(.*)$/);
-    if (!opening || (opening[2][0] === '`' && opening[3].includes('`'))) continue;
+    if (spec && !comment && /^(?: {4}| {0,3}\t)/.test(text)) continue;
+    const opening = !comment && text.match(/^([ \t]*(?:(?:[-+*]|\d+[.)])[ \t]+)?)(`{3,}|~{3,})(.*)$/);
+    if (!opening || (opening[2][0] === '`' && opening[3].includes('`'))) {
+      if (!spec) continue;
+      const result = visibleLine(line, comment);
+      comment = result.comment;
+      if (/^ {0,3}#{1,6}\s+\S/.test(result.visible)) section = { text: '' };
+      else if (section) section.text += result.visible;
+      continue;
+    }
     fence = {
       marker: opening[2],
       indent: opening[1].length,
@@ -106,6 +155,13 @@ function markdownBlocks(markdown) {
     };
   }
   if (fence?.mermaid) throw new Error(`unclosed Mermaid fence at line ${fence.line}`);
+  if (spec) {
+    for (const block of blocks) {
+      if (block.section) block.section.prose ??= hasProse(block.section.text);
+      block.metadata = sourceHeader(block.source);
+      block.kind = specKind(block.metadata.type);
+    }
+  }
   return blocks;
 }
 
@@ -302,10 +358,7 @@ function checkLayout(body, headerIndex, type, elk) {
   throw new Error('layout rule: use config.layout: elk or omit layout and put exactly one %% layout-fallback: <reason> immediately after the diagram header');
 }
 
-function sourceRules(source, extraType) {
-  const init = source.match(/%%\s*\{\s*(init|initialize)\b/i);
-  if (init) throw new Error(`${init[1]} directive is forbidden`);
-
+function sourceHeader(source) {
   const lines = source.split(/\r?\n/);
   const opening = lines.findIndex((line) => line.trim());
   const frontmatter = lines[opening] === '---';
@@ -315,6 +368,14 @@ function sourceRules(source, extraType) {
   const body = lines.slice(closing + 1);
   const headerIndex = body.findIndex((line) => line.trim() && !line.trimStart().startsWith('%%'));
   const type = body[headerIndex]?.trim().split(/[\s;]/)[0];
+  return { lines, opening, closing, frontmatter, body, headerIndex, type };
+}
+
+function sourceRules(source, extraType, metadata) {
+  const init = source.match(/%%\s*\{\s*(init|initialize)\b/i);
+  if (init) throw new Error(`${init[1]} directive is forbidden`);
+
+  const { lines, opening, closing, frontmatter, body, headerIndex, type } = metadata ?? sourceHeader(source);
   if (!TYPES.has(type) && (!type || type !== extraType)) {
     throw new Error(`unsupported diagram type: ${type ?? '(empty)'}`);
   }
@@ -346,12 +407,14 @@ function sourceRules(source, extraType) {
     }
   }
   checkAccentHues([...accentStrokes.values()]);
-  return { type, elk, fallback, accentStrokes };
+  return { type, elk, fallback, accentStrokes, header: body[headerIndex] };
 }
+
+const overviewDirection = 'overview block 1 must be a flowchart TB unless a dense overview uses LR';
 
 function overviewWarnings(type, model, dense) {
   if (type !== 'flowchart' || (model.direction !== 'TB' && !(dense && model.direction === 'LR'))) {
-    throw new Error('overview block 1 must be a flowchart TB unless a dense overview uses LR');
+    throw new Error(overviewDirection);
   }
   if (!dense && !model.subgraphs.length) throw new Error('overview block 1 must have at least one subgraph');
 
@@ -497,6 +560,21 @@ function embeddedSvg(svg, accentStrokes) {
       accentStrokes.has(value.trim().toLowerCase()) ? `${separator}stroke:var(--_c)` : declaration)}"`);
 }
 
+export function scanSpec(source) {
+  const blocks = markdownBlocks(source, true);
+  const errors = specErrors(blocks);
+  const first = blocks[0]?.metadata;
+  if (errors.length && first?.type === 'flowchart' &&
+      !/^\s*flowchart\s+TB\b/.test(first.body[first.headerIndex])) {
+    errors.unshift(overviewDirection);
+  }
+  return { blocks, errors };
+}
+
+export function renderSpec(path, blocks) {
+  return renderBlocks(optionsFor(['--spec', path]), blocks, true);
+}
+
 async function main(args) {
   if (args.length === 1 && args[0] === '--help') {
     console.log(HELP);
@@ -508,10 +586,22 @@ async function main(args) {
     return 2;
   }
 
+  let source;
+  try {
+    source = await Bun.file(options.path).text();
+  } catch (error) {
+    console.error(`${options.path}: ${error.message}`);
+    return options.spec ? 2 : 1;
+  }
   let blocks;
   try {
-    const source = await Bun.file(options.path).text();
-    blocks = /\.mmd$/i.test(options.path) ? [{ source, line: 1, firstLine: 1 }] : markdownBlocks(source);
+    if (options.spec) {
+      const spec = scanSpec(source);
+      if (spec.errors.length) throw new Error(spec.errors.join('\n'));
+      blocks = spec.blocks;
+    } else {
+      blocks = /\.mmd$/i.test(options.path) ? [{ source, line: 1, firstLine: 1 }] : markdownBlocks(source, false);
+    }
     if (!blocks.length && options.overview) throw new Error('overview block 1 is missing');
     if (!blocks.length && options.expect) throw new Error('no Mermaid fences found');
   } catch (error) {
@@ -523,6 +613,10 @@ async function main(args) {
     return 0;
   }
 
+  return renderBlocks(options, blocks);
+}
+
+async function renderBlocks(options, blocks, quiet = false) {
   let pele;
   try {
     pele = await loadRenderer(options.renderer);
@@ -540,12 +634,13 @@ async function main(args) {
     const number = index + 1;
     const where = `${options.path} block ${number} (line ${block.line})`;
     try {
-      const { type, elk, fallback, accentStrokes } = sourceRules(block.source, options.extraType);
+      const { type, elk, fallback, accentStrokes, header } = sourceRules(block.source, options.extraType, block.metadata);
       const model = parseDiagram(pele, block.source, type);
-      const overview = options.overview && index === 0;
+      const overview = options.overview && index === 0 && (!options.spec || type === 'flowchart');
       const overEdgeLimit = edgeCount(model) > DENSE_EDGES;
       const dense = overview && type === 'flowchart' && overEdgeLimit;
       const warnings = checkModel(type, model, overview, dense);
+      if (options.spec) checkSpecModel(type, model, elk, header);
       const digest = sha256(block.source);
       const id = `mermaid-${number}-${digest.slice(0, 12)}`;
       const { svg, width } = pele.render(block.source, { idPrefix: id });
@@ -559,11 +654,13 @@ async function main(args) {
     } catch (error) {
       const location = error.line ? ` at line ${block.firstLine + error.line - 1}, column ${error.column}` : '';
       const message = error instanceof pele.PeleError ? `Pele parse/render failure${location}: ${error.message}` : error.message;
-      console.error(`${where}: ${message}`);
+      const kind = block.kind ? `${block.kind} diagram: ` : '';
+      console.error(`${where}: ${kind}${message}`);
       failed = true;
     }
   }
   if (failed) return 1;
+  if (quiet) return 0;
 
   try {
     const browserViews = exporting ? views.filter(({ type }) => ELK_TYPES.has(type)) : [];

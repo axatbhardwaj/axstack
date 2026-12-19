@@ -15,8 +15,8 @@ the decision and stop at the requested outcome.
    Check the request, plan and open work, pin revisions and trace a caller
    to its result. For rung 0 (inside one
    module's existing interface) use one ticket with no fan-out, because one
-   author suffices. For rungs 1–2 require a sketch and concept map in the spec,
-   so that dependencies show.
+   author suffices. For rungs 1–2 use the spec views for the sketch and
+   concept map, so that dependencies show.
 2. Track **defi-com** work only in Linear via Executor. Access Notion only
    via Executor with the intended account. Before launch check
    lead, cycle, start date, status, assignee, scope and dependencies. Leave
@@ -58,19 +58,43 @@ and open decisions. Include approach, rationale, alternatives, constraints,
 exclusions, risks and rollback. Detail capability inputs, outputs,
 dependencies, failures and observable acceptance. Address applicable data
 ownership, compatibility, security and rollout.
-Distinguish facts, proposals and estimates. Link sources.
-Edit drafts in place and resolve conflicts before seeking approval.
+Distinguish facts, proposals and estimates. Link sources. Edit drafts
+in place.
+
+Require exactly three Mermaid diagrams in each new or amended spec, so
+that acceptance covers structure and behavior. Give each view its own
+Markdown section with explanatory prose before or after its fence, so
+that readers can interpret the view.
+
+- Put the C4 container view first as an ELK `flowchart TB` with
+  `layout: elk`, a named system boundary, node types in parentheses and
+  labeled relationships, so that responsibilities are visible. Show
+  relevant processes, stores and external systems, so that dependencies
+  are visible.
+- Use `stateDiagram-v2` with actual transitions, so that readers can see
+  when states change.
+- Use `sequenceDiagram` with domain-labeled `alt` and `else` for the
+  main and failure paths and a message in each branch, so that readers
+  can see what callers receive.
+
+Run [`ticket-check`](../axstack/scripts/ticket-check.js) with `--spec`
+before seeking acceptance, because invalid specs block handoff. Review
+actual failure behavior and reconcile diagrams and prose against the
+glossary, because syntax cannot establish meaning. Show all three spec
+views and each map diagram inline to the owner, so that they can check
+them.
+On any diagram or text edit to an accepted spec return to draft, pin
+amendments separately and renew acceptance and scope votes before
+dependent work, because approval applies to the exact revision.
 
 Read back the approved revision and split multi-ticket maps into concepts
 and syncs, so that each slice is demonstrable. Name consumed and produced
 interfaces, parallel slices and the integration check, so that authors agree
-on boundaries. Set `designDiagram` from `--mermaid` and check the spec's
-first ELK diagram with `--spec`, so that
-[ticket-check](../axstack/scripts/ticket-check.js) catches drift. Run
-`ticket-check` until it passes, because errors block handoff. Show the
-diagram inline with every spec or map shown to the owner, so that they
-can check it. Verify proof rules out false success. Pin amendments separately
-and get acceptance before dependent work.
+on boundaries. Cite owned diagram elements in ticket acceptance checks
+using glossary names, so that proof traces to the spec. Set one
+`designDiagram` per map from `--mermaid`, so that it reflects scope.
+Run `ticket-check` until it passes, because errors block handoff.
+Verify proof rules out false success.
 
 One authorized publisher files tickets and checks links, scope, owners and
 dependency direction against the draft.
