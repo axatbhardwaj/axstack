@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import * as evidenceModule from '../../skills/axstack/scripts/council-evidence.js';
 
 const check = (evidence, expected = {}) => evidenceModule.checkEvidence?.(evidence, expected);
@@ -266,3 +267,48 @@ for (const model of ['gemini-4-hydrogen', 'gemini-helium']) {
     expect(errors((doc) => { doc.judges[2].model = model; })).toMatch(/judge google.*gemini-4-neon/);
   });
 }
+
+test('judge delivery must match every frozen slice despite a correct packet digest', () => {
+  const dir = mkdtempSync(`${process.env.TMPDIR}/council-delivery-`);
+  try {
+    const script = new URL('../../skills/axstack/scripts/council-evidence.js', import.meta.url).pathname;
+    const input = dir + '/private.json';
+    const delivered = dir + '/outputs.json';
+    const run = (command, arg) => Bun.spawnSync([process.execPath, script, command, input, arg]);
+    const proposals = ['a', 'b', 'c'].map(id => ({ run: `run:thread:${id}:ordinal:1` }));
+    const packet = PACKET.padEnd(1023, 'x') + '🪶' + '中'.repeat(3169) + '\n';
+    expect(Buffer.byteLength(packet)).toBe(10535);
+    const freeze = text => writeFileSync(input, JSON.stringify({ proposals, packet: text, packetDigest: sha(text) }));
+    freeze(packet);
+    const parts = [];
+    for (let index = 1; index <= 11; index++) {
+      const result = run('slice', String(index));
+      expect(result.exitCode).toBe(0);
+      const part = JSON.parse(result.stdout.toString());
+      expect(part).toEqual({ index, total: 11, text: part.text });
+      expect(Buffer.byteLength(part.text)).toBeLessThanOrEqual(1024);
+      expect(part.text.isWellFormed()).toBe(true);
+      parts.push(part);
+    }
+    expect(parts.map(p => p.text).join('')).toBe(packet);
+    const verify = outputs => {
+      writeFileSync(delivered, JSON.stringify(outputs));
+      return run('verify', delivered).exitCode;
+    };
+    expect(verify(parts)).toBe(0);
+    const truncated = parts.map(p => p.index === 6 ? { ...p, text: p.text.slice(340), packetDigest: sha(packet) } : p);
+    expect(verify(truncated)).toBe(1);
+    expect(verify(parts.toSpliced(5, 1))).toBe(1);
+    expect(verify(parts.toReversed())).toBe(1);
+    expect(verify(parts.toSpliced(5, 1, parts[4]))).toBe(1);
+    for (const arg of ['0', '01', '12', '1x']) expect(run('slice', arg).exitCode).toBe(1);
+    freeze(packet + '!');
+    expect(verify(parts)).toBe(1);
+    freeze(packet + proposals[0].run);
+    const leak = run('slice', '1');
+    expect(leak.exitCode).toBe(1);
+    expect(leak.stdout.toString()).toBe('');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
