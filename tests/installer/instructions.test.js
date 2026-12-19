@@ -21,6 +21,8 @@ describe('owned instruction block primitives', () => {
     expect(block).toEndWith('<!-- axstack:end -->');
     expect(block).toContain('installed `axstack` skill');
     expect(block).toContain('`references/t3-runtime.md`');
+    expect(block).toContain('project access before placing drivers');
+    expect(block).toContain('Colocate workers pending rollout.');
     expect(block).not.toMatch(/\]\([^)]*t3-runtime\.md\)/);
     expect(renderInstructionBlock.length).toBe(0);
     expect(block).not.toMatch(/opus|claude|codex/i);
