@@ -1,0 +1,146 @@
+import { expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { observePaint } from '../../skills/axstack-explain/assets/paint-activity.js';
+import { chromiumWallTimeout, dumpChromiumPage, findChromium } from '../../skills/axstack/scripts/mermaid-export.js';
+
+function replay(times, flash = false) {
+  let now = 0;
+  let mutation;
+  let opaque = false;
+  const clock = {
+    document: { getAnimations: () => [] },
+    performance: { now: () => now },
+    MutationObserver: class {
+      constructor(callback) { mutation = callback; }
+      observe() {}
+      disconnect() {}
+    },
+    setTimeout: queueMicrotask,
+    requestAnimationFrame(callback) {
+      queueMicrotask(() => {
+        now = times.shift();
+        if (flash) {
+          opaque = true;
+          mutation();
+          opaque = false;
+          mutation();
+        }
+        callback();
+      });
+    },
+  };
+  return observePaint(() => {
+    if (now === undefined) throw Error('trace ended');
+    return {
+      width: 360, dark: false, findings: opaque ? [{ rule: 'flash' }] : [],
+      elements: [{ target: 'body', shell: true, alpha: Number(opaque), image: 'none' }],
+    };
+  }, clock);
+}
+
+test('quiet requires both elapsed time and consecutive frames', async () => {
+  await expect(replay(Array(8).fill(500))).rejects.toThrow('trace ended');
+  await expect(replay(Array(20).fill(199))).rejects.toThrow('trace ended');
+  expect((await replay(Array(9).fill(200))).unstable).toBeFalsy();
+  await expect(observePaint(() => null, {
+    document: { getAnimations: () => [] },
+    MutationObserver: class { observe() {} disconnect() {} },
+  })).rejects.toThrow(/evidence/);
+});
+
+test('between-frame flashes reset quiet and preserve transient evidence at the limit', async () => {
+  const result = await replay(Array.from({ length: 100 }, (_, i) => i * 25), true);
+  expect(result.unstable).toBe(true);
+  expect(result.painted).toContainEqual(expect.objectContaining({ alpha: 1 }));
+  expect(result.findings).toContainEqual({ rule: 'flash' });
+});
+
+async function exercise(observe, mode) {
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  const { body } = document;
+  // CSSOM changes bypass MutationObserver. The frame reads must catch them.
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('body {}');
+  document.adoptedStyleSheets = [sheet];
+  const style = mode <= 4 ? sheet.cssRules[0].style : body.style;
+  let n = 0;
+  function toggle() {
+    style.background = ++n % 2 ? 'white' : 'transparent';
+  }
+  if (mode === 'finite' || mode === 'endless') {
+    body.animate({ backgroundColor: ['white', 'transparent'] }, {
+      duration: 60000, fill: 'both', iterations: mode === 'finite' ? 1 : Infinity,
+    });
+  } else if (mode === 'slow') {
+    body.insertAdjacentHTML('beforeend', '<div>row</div>'.repeat(3000));
+  } else if (mode === 'burst') {
+    toggle();
+    setTimeout(toggle, 60);
+  } else if (mode >= 75) {
+    setInterval(toggle, mode);
+  } else {
+    let count = 0;
+    requestAnimationFrame(function tick() {
+      if (++count % mode === 0) toggle();
+      requestAnimationFrame(tick);
+    });
+  }
+  const result = await observe(() => {
+    const elements = [...document.querySelectorAll('body, div')].map((element) => {
+      const background = getComputedStyle(element).backgroundColor;
+      const alpha = Number(background === 'rgb(255, 255, 255)');
+      return { shell: true, target: element.localName, background, alpha, image: 'none' };
+    });
+    return { width: innerWidth, dark: false, elements, findings: [] };
+  });
+  parent.postMessage({
+    mode, unstable: !!result.unstable, alpha: result.elements[0].alpha,
+    flash: result.painted?.some((paint) => paint.alpha === 1) ?? false,
+    rules: result.findings.map((finding) => finding.rule),
+  }, '*');
+}
+
+const browser = findChromium();
+test.skipIf(!browser)('Chromium observes consecutive frames, intervals and finite paint', async () => {
+  const scratch = mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/paint-`);
+  const modes = [1, 2, 4, 75, 87, 100, 'slow', 'burst', 'finite', 'endless'];
+  try {
+    const page = `${scratch}/page.html`;
+    await Bun.write(page, `<body><pre></pre><iframe hidden></iframe><script>
+      const hold = document.querySelector('iframe');
+      hold.contentDocument.open();
+      const results = [];
+      onmessage = ({ data }) => {
+        results.push(data);
+        if (results.length === ${modes.length}) {
+          document.querySelector('pre').textContent = JSON.stringify(results);
+          hold.remove();
+        }
+      };
+      for (const mode of ${JSON.stringify(modes)}) {
+        const frame = document.createElement('iframe');
+        frame.style.cssText = 'position:absolute;inset:0;width:360px';
+        frame.sandbox = 'allow-scripts';
+        frame.srcdoc = '<body><script>onload = () => (' + ${JSON.stringify(exercise.toString())}
+          + ')((' + ${JSON.stringify(observePaint.toString())} + '),' + JSON.stringify(mode)
+          + ').catch(error => parent.postMessage({error:String(error)}, "*"))<\\/script>';
+        document.body.append(frame);
+      }
+    </script>`);
+    const dom = await dumpChromiumPage(browser, page);
+    const results = JSON.parse(dom.match(/<pre>([^<]+)<\/pre>/)[1]);
+    expect(results.filter((entry) => entry.error)).toEqual([]);
+    for (const mode of modes) {
+      const result = results.find((entry) => entry.mode === mode);
+      if (typeof mode === 'number' || mode === 'endless') {
+        expect(result.unstable, String(mode)).toBe(true);
+        expect(result.rules).toContain('rest-state-unstable');
+        if (mode !== 'endless') expect(result.flash).toBe(true);
+      } else {
+        expect(result).toEqual({ mode, unstable: false, alpha: 0, flash: false, rules: [] });
+      }
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}, chromiumWallTimeout() + 5000);
