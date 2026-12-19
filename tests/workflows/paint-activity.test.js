@@ -82,6 +82,14 @@ async function exercise(observe, mode) {
     body.animate({ backgroundColor: ['white', 'transparent'] }, {
       duration: 60000, fill: 'both', iterations: mode === 'finite' ? 1 : Infinity,
     });
+  } else if (mode === 'recurring') {
+    setInterval(() => body.animate({ background: ['white', 'transparent'] }, 80), 100);
+  } else if (mode === 'custom') {
+    sheet.replaceSync('@keyframes b{50%{--bg:white}}body{background:var(--bg,transparent);animation:b 2s infinite}');
+  } else if (mode === 'spinner') {
+    body.animate({ transform: ['none', 'rotate(360deg)'] }, { duration: 2000, iterations: Infinity });
+  } else if (mode === 'frozen') {
+    body.animate({ background: ['white', 'transparent'] }, { duration: 60000, fill: 'both' }).playbackRate = 0;
   } else if (mode === 'slow') {
     body.insertAdjacentHTML('beforeend', '<div>row</div>'.repeat(3000));
   } else if (mode === 'burst') {
@@ -112,14 +120,15 @@ async function exercise(observe, mode) {
   parent.postMessage({
     mode, unstable: !!result.unstable, alpha: result.elements[0].alpha,
     flash: result.painted?.some((paint) => paint.alpha === 1) ?? false,
-    rules: result.findings.map((finding) => finding.rule),
+    findings: result.findings,
   }, '*');
 }
 
 const browser = findChromium();
 test.skipIf(!browser)('Chromium observes consecutive frames, intervals and finite paint', async () => {
   const scratch = mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/paint-`);
-  const modes = [1, 2, 4, 75, 87, 100, 'interval', 'slow', 'burst', 'finite', 'endless'];
+  const modes = [1, 2, 4, 75, 87, 100, 'interval', 'slow', 'burst', 'finite', 'endless',
+    'recurring', 'custom', 'spinner', 'frozen'];
   try {
     const page = `${scratch}/page.html`;
     await Bun.write(page, `<body><pre></pre><iframe hidden></iframe><script>
@@ -154,12 +163,18 @@ test.skipIf(!browser)('Chromium observes consecutive frames, intervals and finit
     expect(results.filter((entry) => entry.error)).toEqual([]);
     for (const mode of modes) {
       const result = results.find((entry) => entry.mode === mode);
-      if (typeof mode === 'number' || mode === 'endless') {
+      if (mode === 'recurring' || mode === 'custom') {
+        expect(result.unstable, mode).toBe(true);
+        expect(result.findings).toContainEqual({
+          rule: 'rest-state-unstable', target: 'body',
+          detail: expect.stringMatching(mode === 'custom' ? /--bg/ : /10 sampling windows/),
+        });
+      } else if (typeof mode === 'number' || mode === 'endless') {
         expect(result.unstable, String(mode)).toBe(true);
-        expect(result.rules).toContain('rest-state-unstable');
+        expect(result.findings).toContainEqual(expect.objectContaining({ rule: 'rest-state-unstable' }));
         if (mode !== 'endless') expect(result.flash).toBe(true);
       } else {
-        expect(result).toEqual({ mode, unstable: false, alpha: 0, flash: false, rules: [] });
+        expect(result).toEqual({ mode, unstable: false, alpha: 0, flash: false, findings: [] });
       }
     }
   } finally {
