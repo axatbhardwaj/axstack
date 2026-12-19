@@ -113,6 +113,25 @@ test('sync holds on a source basename with invalid UTF-8', () => {
     .toThrow(`Cannot safely observe ${modules}`);
 });
 
+test('inventory records HOME only as a directory image', () => {
+  const mode = 0o750;
+  chmodSync(home, mode);
+  const files = contextFiles(home);
+  const observed = observeInventory(files, [], [''], false);
+  expect(observed.dirs).toEqual(new Map([
+    ['', { mode, gid: lstatSync(home).gid }],
+  ]));
+  expect(observed.listings.size).toBe(0);
+  expect(() => observeInventory(files, [''], [], false))
+    .toThrow(/^unsafe context input$/);
+  for (const bad of ['/.config', '.config//axstack', '.config/']) {
+    expect(() => observeInventory(files, [bad], [], false))
+      .toThrow(/^unsafe context input$/);
+    expect(() => observeInventory(files, [], [bad], false))
+      .toThrow(/^unsafe context input$/);
+  }
+});
+
 test('inventory safely reports redirected and invalid requests', () => {
   symlinkSync('..', `${home}/${hosts}`);
   const files = contextFiles(home);
