@@ -270,7 +270,7 @@ for (const model of ['gemini-4-hydrogen', 'gemini-helium']) {
 }
 
 test('judge delivery must match every frozen slice despite a correct packet digest', () => {
-  const dir = mkdtempSync(`${process.env.TMPDIR}/council-delivery-`);
+  const dir = mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/council-delivery-`);
   try {
     const script = new URL('../../skills/axstack/scripts/council-evidence.js', import.meta.url).pathname;
     const input = dir + '/private.json';
