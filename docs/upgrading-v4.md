@@ -286,6 +286,7 @@ axstack pr review --repo $REPO --base $BASE --head $HEAD --json
   "baseRefOid": "$BASE",
   "baseTipOid": "$BASE",
   "ciRuns": [{"workflow": "ci", "event": "pull_request", "id": 1, "attempt": 1, "headSha": "$HEAD", "testedBaseSha": "$BASE"}],
+  "ciRunsTruncated": false,
   "authorLabs": ["claude"],
   "unresolvedThreads": 0,
   "checks": [{"name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS"}],
