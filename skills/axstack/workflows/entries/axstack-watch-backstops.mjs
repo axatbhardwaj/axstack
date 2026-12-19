@@ -129,13 +129,13 @@ function wakeOwner(ownerId, binding, entry, lease, runId, tick, keys) {
 function preflight(ownerId, binding, entry, lease, runId, tick, bounce) {
   return Effect.gen(function* () {
     const { config, receipt } = yield* readControl(ownerId, binding);
-    const { child, run, hold: digest, decision } = bounce;
+    const { child, run: plannedRun, hold: holdDigest, decision } = bounce;
     if (receipt.state !== 'active' || !receipt.children.includes(child)) return false;
     const prior = yield* readAck(entry);
     const facts = yield* Effect.promise(() => relayFacts(base, config, ownerId, [child], prior));
     const current = facts.payload?.bounced[0];
     yield* saveAck(entry, prior, facts.acked);
-    if (facts.gaps.length || current?.run !== run || current.hold !== digest ||
+    if (facts.gaps.length || current?.run !== plannedRun || current.hold !== holdDigest ||
         current.decision !== decision) return false;
     const fresh = yield* Effect.promise(() => control(base, ownerId));
     if (fresh.receipt?.state !== 'active' || !sameBinding(binding, fresh.receipt.binding) ||
@@ -154,9 +154,9 @@ function wakeChild(ownerId, binding, entry, lease, runId, tick, bounce, stepId) 
     const ready = yield* step('recheck-child-' + stepId,
       preflight(ownerId, binding, entry, lease, runId, tick, bounce));
     if (!ready) return { sent: false };
-    const { child, run, hold: digest } = bounce;
+    const { child, run: plannedRun, hold: holdDigest } = bounce;
     const brief = `AXSTACK-WAKE ${IDENTITY} run ${runId}\nOwner ${ownerId} slot ${tick}\n` +
-      `Child ${child} run ${run} hold ${digest}`;
+      `Child ${child} run ${plannedRun} hold ${holdDigest}`;
     const result = yield* T3.agent.try('wake-child-' + stepId, {
       thread: { threadId: child }, brief,
     });
