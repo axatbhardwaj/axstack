@@ -67,6 +67,7 @@ test('between-frame flashes reset quiet and preserve transient evidence at the l
 
 async function exercise(observe, mode) {
   await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  while (innerWidth !== 360) await new Promise(requestAnimationFrame);
   const { body } = document;
   // CSSOM changes bypass MutationObserver. The frame reads must catch them.
   const sheet = new CSSStyleSheet();
