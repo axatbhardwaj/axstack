@@ -48,7 +48,7 @@ function pinnedEnv(root) {
     LC_ALL: 'C',
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_SYSTEM: '/dev/null',
-    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_GLOBAL: `${root}/gitconfig`,
     GIT_ATTR_NOSYSTEM: '1',
     GIT_NO_REPLACE_OBJECTS: '1',
     GIT_AUTHOR_NAME: 'Fixture',
@@ -61,9 +61,8 @@ function pinnedEnv(root) {
 }
 
 function fixture(initialContent = 'old\n') {
-  const root = mkdtempSync(
-    `${process.env.TMPDIR}/quarantine-fixture-`,
-  );
+  const tmp = (process.env.TMPDIR || '/tmp').replace(/\/+$/, '');
+  const root = mkdtempSync(`${tmp}/quarantine-fixture-`);
   scratch.push(root);
   const writer = `${root}/writer`;
   const env = pinnedEnv(root);
