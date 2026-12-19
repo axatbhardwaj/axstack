@@ -1,0 +1,483 @@
+import { afterEach, expect, test } from 'bun:test';
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
+import {
+  exportBundle,
+  inspectCheckout,
+  pullPlacement,
+  runTrustedGit,
+} from '../../skills/axstack/scripts/placement-transfer.js';
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+const limits = { addressSpaceBytes: 536870912, cpuSeconds: 15,
+  wallMs: 30000 };
+const script = new URL(
+  '../../skills/axstack/scripts/placement-transfer.js',
+  import.meta.url,
+).pathname;
+const roots = new Set();
+
+function git(repo, ...args) {
+  const result = Bun.spawnSync(['/usr/bin/git', '-C', repo, ...args], {
+    env: {
+      PATH: '/usr/bin:/bin',
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_AUTHOR_NAME: 'Fixture',
+      GIT_COMMITTER_NAME: 'Fixture',
+      GIT_AUTHOR_EMAIL: 'fixture@example.com',
+      GIT_COMMITTER_EMAIL: 'fixture@example.com',
+      GIT_AUTHOR_DATE: '2025-01-01T00:00:00Z',
+      GIT_COMMITTER_DATE: '2025-01-01T00:00:00Z',
+    },
+  });
+  if (result.exitCode !== 0) throw Error(decoder.decode(result.stderr));
+  return decoder.decode(result.stdout).trim();
+}
+
+async function fixture() {
+  const root = await mkdtemp(`${process.env.TMPDIR}/placement-`);
+  roots.add(root);
+  const repo = `${root}/repo`;
+  const worktree = `${root}/checkout`;
+  const scratch = `${root}/scratch`;
+  const origin = 'https://github.com/example/disposable.git';
+  await mkdir(repo);
+  await mkdir(scratch, { mode: 0o700 });
+  git(repo, 'init', '-b', 'main');
+  git(repo, 'remote', 'add', 'origin', origin);
+  await writeFile(
+    `${repo}/.gitattributes`, 'work.txt filter=fixture\n',
+  );
+  await writeFile(`${repo}/work.txt`, 'base fixture\n');
+  await writeFile(`${repo}/run.sh`, '#!/bin/sh\n');
+  await chmod(`${repo}/run.sh`, 0o755);
+  await symlink('work.txt', `${repo}/link`);
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-m', 'base');
+  const base = git(repo, 'rev-parse', 'HEAD');
+  git(repo, 'worktree', 'add', '-b', 'fixture-work', worktree, base);
+  await writeFile(`${worktree}/work.txt`, 'writer fixture\n');
+  git(worktree, 'add', 'work.txt');
+  git(worktree, 'commit', '-m', 'writer');
+  const tip = git(worktree, 'rev-parse', 'HEAD');
+  const gitDir = `${repo}/.git/worktrees/checkout`;
+  const source = await readFile(script);
+  const exporter = Bun.CryptoHasher.hash('sha256', source, 'hex');
+  const input = {
+    version: 1,
+    attempt: 'placement-test',
+    base,
+    tip,
+    headRef: 'refs/heads/fixture-work',
+    maxBytes: 64 * 1024,
+    route: {
+      proof: 'a'.repeat(64),
+      exporter,
+      quarantine: 'b'.repeat(64),
+      isolation: {
+        inspector: true, exporter: true, config: true,
+        scratch: true, snapshot: true,
+      },
+      host: Bun.spawnSync(['/usr/bin/hostname'])
+        .stdout.toString()
+        .trim(),
+      address: '100.100.10.11',
+      user: 'fixture',
+      script,
+      origin,
+      worktree,
+      gitDir,
+      commonDir: `${repo}/.git`,
+      scratchRoot: scratch,
+    },
+  };
+  return { input, root, repo, worktree, scratch, gitDir };
+}
+
+afterEach(async () => {
+  for (const root of roots)
+    await rm(root, { recursive: true, force: true });
+  roots.clear();
+});
+
+test('observes clean packed HEAD and exact starting base', async () => {
+  const { input, repo, scratch } = await fixture();
+  git(repo, 'pack-refs', '--all');
+  git(repo, 'gc', '--prune=now');
+  expect(await inspectCheckout(input)).toMatchObject({
+    status: 'verified',
+    head: input.tip,
+    worktree: input.route.worktree,
+  });
+  expect(
+    await inspectCheckout({
+      ...input,
+      tip: input.base,
+      headRef: 'refs/heads/main',
+      route: {
+        ...input.route,
+        worktree: repo,
+        gitDir: input.route.commonDir,
+      },
+    }),
+  ).toMatchObject({ status: 'verified', head: input.base });
+  expect(await readdir(scratch)).toEqual([]);
+});
+
+test('exports one v2 ref and ignores worker config', async () => {
+  const { input, root, gitDir, scratch } = await fixture();
+  const marker = `${root}/external-command-ran`;
+  const sentinel = `${root}/sentinel`;
+  await writeFile(sentinel, `#!/bin/sh\ntouch ${marker}\n`, {
+    mode: 0o755,
+  });
+  await writeFile(
+    `${root}/include`,
+    `[filter "fixture"]\n clean = ${sentinel}\n required = true\n`,
+  );
+  const common = input.route.commonDir;
+  await writeFile(
+    `${common}/config`,
+    `\n[include]\n path = ${root}/include\n` +
+      `[core]\n fsmonitor = ${sentinel}\n hooksPath = ${root}\n`,
+    { flag: 'a' },
+  );
+  await writeFile(
+    `${root}/reference-transaction`, `#!/bin/sh\ntouch ${marker}\n`,
+    { mode: 0o755 },
+  );
+  await writeFile(
+    `${gitDir}/config.worktree`, `[core]\n fsmonitor = ${sentinel}\n`,
+  );
+  await mkdir(`${common}/refs/replace`);
+  await writeFile(
+    `${common}/refs/replace/${input.tip}`, `${input.base}\n`,
+  );
+  const result = await exportBundle(input);
+  expect(result).toMatchObject({ status: 'verified', head: input.tip });
+  const data = decoder.decode(result.bundle);
+  expect(data.startsWith('# v2 git bundle\n')).toBe(true);
+  expect(data).toContain(`-${input.base} base\n`);
+  expect(data).toContain(
+    `${input.tip} refs/heads/axstack-transfer/${input.attempt}\n\nPACK`,
+  );
+  await expect(lstat(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await readdir(scratch)).toEqual([]);
+  expect(
+    await readFile(`${common}/refs/heads/fixture-work`, 'utf8'),
+  ).toBe(`${input.tip}\n`);
+});
+
+test('holds dirty data or wrong identity', async () => {
+  const { input, worktree, scratch } = await fixture();
+  for (const route of [
+    { isolation: { ...input.route.isolation, snapshot: false } },
+    { proof: '' },
+    { exporter: 'a'.repeat(64) },
+    { host: 'wrong-host' },
+    { origin: 'https://github.com/example/wrong' },
+    { gitDir: input.route.commonDir },
+    { worktree: `${worktree}/..` },
+    { script: `${script};false` },
+    { script: `/tmp\n${script}` },
+  ]) {
+    expect(
+      await inspectCheckout({
+        ...input,
+        route: {
+          ...input.route,
+          ...route,
+        },
+      }),
+    ).toMatchObject({ status: 'hold' });
+  }
+  expect(
+    await inspectCheckout({ ...input, tip: input.base }),
+  ).toMatchObject({ status: 'hold' });
+  const workFile = `${worktree}/work.txt`;
+  await writeFile(workFile, 'dirty fixture\n');
+  expect(await inspectCheckout(input)).toMatchObject({
+    status: 'hold',
+  });
+  git(worktree, 'add', 'work.txt');
+  await writeFile(workFile, 'writer fixture\n');
+  expect(await inspectCheckout(input)).toMatchObject({
+    status: 'hold',
+  });
+  git(worktree, 'reset', '--', 'work.txt');
+  await chmod(workFile, 0o755);
+  expect(await inspectCheckout(input)).toMatchObject({
+    status: 'hold',
+  });
+  await chmod(workFile, 0o644);
+  await writeFile(`${worktree}/extra`, 'extra fixture\n');
+  expect(await exportBundle(input)).toMatchObject({ status: 'hold' });
+  expect(await readdir(scratch)).toEqual([]);
+});
+
+test('settled export failures clean scratch', async () => {
+  const { input, scratch } = await fixture();
+  for (const [request, reason] of [
+    [{ ...input, maxBytes: 16 }, /byte bound/],
+    [{ ...input, maxBytes: 256 }, /output bound/],
+    [{ ...input, base: input.tip }, /sole parent/],
+  ]) {
+    expect(await exportBundle(request)).toMatchObject({
+      status: 'hold', reason: expect.stringMatching(reason),
+    });
+    expect(await readdir(scratch)).toEqual([]);
+  }
+});
+
+test('a killed exporter leaves scratch reserved', async () => {
+  const { input, worktree, scratch } = await fixture();
+  for (let i = 0; i < 32; i++) {
+    await writeFile(`${worktree}/fixture-${i}`, `fixture ${i}\n`);
+  }
+  git(worktree, 'add', '.');
+  git(worktree, 'commit', '--amend', '--no-edit');
+  input.tip = git(worktree, 'rev-parse', 'HEAD');
+  const child = Bun.spawn(
+    [process.execPath, '--no-env-file', script, 'export'],
+    {
+      stdin: encoder.encode(JSON.stringify(input)),
+      stdout: 'ignore',
+      stderr: 'ignore',
+    },
+  );
+  const path = `${scratch}/${input.attempt}`;
+  try {
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline) {
+      if (await lstat(path).catch(() => null)) break;
+      await Bun.sleep(1);
+    }
+    child.kill('SIGSTOP');
+    expect((await lstat(path)).isDirectory()).toBe(true);
+    const processDir = `/proc/${child.pid}/task/${child.pid}`;
+    expect(await readFile(`${processDir}/children`, 'utf8')).toBe('');
+    const held = await exportBundle(input);
+    expect(held).toMatchObject({
+      status: 'hold',
+      reason: expect.stringMatching(/reconcile/),
+    });
+  } finally {
+    child.kill('SIGKILL');
+    await child.exited;
+  }
+  expect(await exportBundle(input)).toMatchObject({
+    status: 'hold',
+    reason: expect.stringMatching(/reconcile/),
+  });
+  expect(await readdir(scratch)).toEqual([input.attempt]);
+});
+
+test('pull pins SSH and rejects invalid frames', async () => {
+  const { input } = await fixture();
+  const result = await exportBundle(input);
+  expect(result.status).toBe('verified');
+  const { bundle, ...identity } = result;
+  const framed = (data) => {
+    const header = JSON.stringify({ ...identity, bytes: data.length });
+    return Buffer.concat([Buffer.from(`${header}\n`), data]);
+  };
+  const frame = framed(bundle);
+  const pull = (data, exitCode = 0) =>
+    pullPlacement(input, 'export', (argv, options) => {
+      expect(argv[0]).toBe('/usr/bin/ssh');
+      expect(argv).toContain('ForwardAgent=no');
+      expect(argv).toContain('StrictHostKeyChecking=yes');
+      expect(argv).toContain(`HostName=${input.route.address}`);
+      expect(argv).toContain(`HostKeyAlias=${input.route.host}`);
+      expect(argv.slice(-4)).toEqual([
+        input.route.host,
+        '/usr/bin/bun', '--no-env-file', `${script} export`,
+      ]);
+      expect(JSON.parse(decoder.decode(options.stdin))).toEqual(input);
+      return {
+        stdout: new Blob([data]).stream(),
+        stderr: new Blob([]).stream(),
+        exited: Promise.resolve(exitCode),
+        kill() {},
+      };
+    });
+  expect(await pull(frame)).toMatchObject({
+    status: 'verified',
+    head: input.tip,
+    bundle,
+  });
+  const wrong = Buffer.from(frame);
+  const pos = wrong.indexOf(input.tip);
+  wrong[pos] = wrong[pos] === 97 ? 98 : 97;
+  const short = framed(bundle.subarray(0, -1));
+  for (const data of [
+    wrong,
+    frame.subarray(0, -1),
+    short,
+    Buffer.concat([frame, new Uint8Array(input.maxBytes + 8192)]),
+  ]) {
+    expect(await pull(data)).toMatchObject({ status: 'hold' });
+  }
+  expect(await pull(frame, 255)).toMatchObject({ status: 'hold' });
+  let spawned = false;
+  expect(
+    await pullPlacement(
+      {
+        ...input,
+        route: { ...input.route, address: '192.0.2.1' },
+      },
+      'export',
+      () => {
+        spawned = true;
+      },
+    ),
+  ).toMatchObject({ status: 'hold' });
+  expect(spawned).toBe(false);
+});
+
+test('runner constrains quarantine argv', async () => {
+  const { input, repo, root } = await fixture();
+  const gitDir = `${root}/isolated`;
+  await mkdir(gitDir, { mode: 0o700 });
+  git(repo, 'clone', '--bare', '--no-local', repo, gitDir);
+  git(gitDir, 'config', '--remove-section', 'remote.origin');
+  const args = ['cat-file', '-t', input.tip];
+  await expect(runTrustedGit({ gitDir, args, maxBytes: 8192 }))
+    .rejects.toThrow(/limits/);
+  for (const change of [{ cpuSeconds: 16 }, { wallMs: 100 },
+    { addressSpaceBytes: 1024 }]) {
+    await expect(runTrustedGit({
+      gitDir, args, maxBytes: 8192, limits: { ...limits, ...change },
+    })).rejects.toThrow(/limits/);
+  }
+  const call = (args, stdin, maxBytes = 8192) =>
+    runTrustedGit({ gitDir, args, stdin, maxBytes, limits });
+  const result = await call(['cat-file', '-t', input.tip]);
+  expect(result.stdout).toBeInstanceOf(Uint8Array);
+  expect(result.stderr).toBeInstanceOf(Uint8Array);
+  expect(result.exitCode).toBe(0);
+  expect(result.limitsApplied).toBe(true);
+  expect(decoder.decode(result.stdout)).toBe('commit\n');
+  const missing = await call(['cat-file', '-t', 'e'.repeat(40)]);
+  expect(missing.exitCode).not.toBe(0);
+  expect(missing.limitsApplied).toBe(true);
+  const walk = [
+    'rev-list', '--objects', '--no-object-names',
+    input.tip,
+    `^${input.base}`,
+  ];
+  const objects = decoder.decode((await call(walk)).stdout);
+  expect(objects).toContain(input.tip);
+  const sizes = [
+    'cat-file',
+    '--batch-check=%(objectname) %(objecttype) %(objectsize)',
+  ];
+  expect(
+    decoder.decode((await call(sizes, encoder.encode(objects))).stdout),
+  ).toMatch(new RegExp(`${input.tip} commit [0-9]+\n`));
+  const diff = [
+    'diff-tree', '-r', '-t', '--raw', '-z', '--no-renames',
+    '--no-commit-id',
+    input.base,
+    input.tip,
+    '--',
+  ];
+  expect(decoder.decode((await call(diff)).stdout)).toContain(
+    'work.txt\0',
+  );
+  await expect(
+    call(['-c', 'core.hooksPath=/tmp', ...walk]),
+  ).rejects.toThrow();
+  await expect(call(['cat-file', '-t', 'HEAD'])).rejects.toThrow();
+  await expect(
+    call(['cat-file', '-t', `${input.tip}\n`]),
+  ).rejects.toThrow();
+  await expect(call(sizes, encoder.encode('HEAD\n'))).rejects.toThrow();
+  await expect(call(walk, undefined, 1)).rejects.toThrow(/bound/);
+  await chmod(gitDir, 0o777);
+  await expect(call(walk)).rejects.toThrow(/permissions/);
+  await chmod(gitDir, 0o700);
+  const config = `${gitDir}/config`;
+  await writeFile(config, '[include]\n path = /dev/null\n', {
+    flag: 'a',
+  });
+  await expect(call(walk)).rejects.toThrow(/config/);
+});
+
+test('exports exact objects across a move', async () => {
+  const { input, repo, worktree, root } = await fixture();
+  git(worktree, 'reset', '--hard', input.base);
+  await mkdir(`${worktree}/docs`);
+  await writeFile(
+    `${worktree}/docs/in.txt`, 'same blob after rename\n',
+  );
+  git(worktree, 'add', 'docs');
+  git(worktree, 'commit', '-m', 'base with nested file');
+  input.base = git(worktree, 'rev-parse', 'HEAD');
+  git(worktree, 'mv', 'docs/in.txt', 'in.txt');
+  git(worktree, 'commit', '-m', 'move the last file');
+  input.tip = git(worktree, 'rev-parse', 'HEAD');
+  git(repo, 'update-ref', 'refs/heads/fixture-base', input.base);
+  const exportRun = Bun.spawnSync(
+    [process.execPath, '--no-env-file', script, 'export'],
+    { stdin: encoder.encode(JSON.stringify(input)) },
+  );
+  expect(exportRun.stderr.toString()).toBe('');
+  expect(exportRun.exitCode).toBe(0);
+  const headerEnd = exportRun.stdout.indexOf('\n');
+  const bundle = exportRun.stdout.subarray(headerEnd + 1);
+  const pack = bundle.subarray(bundle.indexOf('\n\n') + 2);
+  const gitDir = `${root}/bare`;
+  await mkdir(gitDir, { mode: 0o700 });
+  git(gitDir, 'init', '--bare');
+  git(gitDir, 'fetch', repo, 'refs/heads/fixture-base');
+  const call = (args, stdin) =>
+    runTrustedGit({ gitDir, args, stdin, maxBytes: 8192, limits });
+  const unpack = ['index-pack', '--stdin', '--strict', '--fix-thin'];
+  const indexed = await call(unpack, pack);
+  expect(decoder.decode(indexed.stderr)).toBe('');
+  expect(indexed.exitCode).toBe(0);
+  const hash = decoder.decode(indexed.stdout).trim().split(/\s+/).pop();
+  const verify = await call([
+    'verify-pack', '-v', `${gitDir}/objects/pack/pack-${hash}.idx`,
+  ]);
+  expect(verify.exitCode).toBe(0);
+  const packed = decoder.decode(verify.stdout).match(/^[0-9a-f]{40}/gm);
+  const walk = await call(['rev-list', '--objects', '--no-object-names',
+    input.tip, `^${input.base}`]);
+  expect(packed.sort()).toEqual(
+    decoder.decode(walk.stdout).trim().split('\n').sort(),
+  );
+  const diff = await call(['diff-tree', '-r', '-t', '--raw', '-z',
+    '--no-renames', '--no-commit-id', input.base, input.tip, '--']);
+  expect(decoder.decode(diff.stdout)).toContain('docs/in.txt\0');
+  expect(decoder.decode(diff.stdout)).toContain('\0in.txt\0');
+});
+
+test('help describes packaged effects', () => {
+  const result = Bun.spawnSync([
+    process.execPath,
+    '--no-env-file',
+    script,
+    '--help',
+  ]);
+  expect(result.exitCode).toBe(0);
+  const help = decoder.decode(result.stdout);
+  for (const phrase of [
+    'inspect', 'export', 'pull', 'SSH', 'scratch', 'interrupted',
+    'services', 'Exit',
+  ]) {
+    expect(help).toContain(phrase);
+  }
+});
