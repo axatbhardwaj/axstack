@@ -1,9 +1,9 @@
 import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { observePaint } from '../../skills/axstack-explain/assets/paint-activity.js';
-import { chromiumWallTimeout, dumpChromiumPage, findChromium } from '../../skills/axstack/scripts/mermaid-export.js';
+import { chromiumWallTimeout, dumpChromiumPage, findChromium, RendererUnavailable } from '../../skills/axstack/scripts/mermaid-export.js';
 
-function replay(times, flash = false) {
+function replay(times, { flash, interval } = {}) {
   let now = 0;
   let mutation;
   let opaque = false;
@@ -19,6 +19,7 @@ function replay(times, flash = false) {
     requestAnimationFrame(callback) {
       queueMicrotask(() => {
         now = times.shift();
+        if (interval) opaque = now < 1000 && Math.floor(now / 100) % 2 === 1;
         if (flash) {
           opaque = true;
           mutation();
@@ -48,8 +49,17 @@ test('quiet requires both elapsed time and consecutive frames', async () => {
   })).rejects.toThrow(/evidence/);
 });
 
+test('ten 100ms ticks settle after five changed windows', async () => {
+  const times = Array.from({ length: 60 }, (_, i) => (i + 1) * 20);
+  const result = await replay(times, { interval: true });
+  expect(result.unstable).toBeFalsy();
+  expect(result.elements[0].alpha).toBe(0);
+  expect(result.findings).toEqual([]);
+  expect(times).toHaveLength(0);
+});
+
 test('between-frame flashes reset quiet and preserve transient evidence at the limit', async () => {
-  const result = await replay(Array.from({ length: 100 }, (_, i) => i * 25), true);
+  const result = await replay(Array.from({ length: 101 }, (_, i) => i * 20), { flash: true });
   expect(result.unstable).toBe(true);
   expect(result.painted).toContainEqual(expect.objectContaining({ alpha: 1 }));
   expect(result.findings).toContainEqual({ rule: 'flash' });
@@ -57,6 +67,7 @@ test('between-frame flashes reset quiet and preserve transient evidence at the l
 
 async function exercise(observe, mode) {
   await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  while (innerWidth !== 360) await new Promise(requestAnimationFrame);
   const { body } = document;
   // CSSOM changes bypass MutationObserver. The frame reads must catch them.
   const sheet = new CSSStyleSheet();
@@ -76,6 +87,11 @@ async function exercise(observe, mode) {
   } else if (mode === 'burst') {
     toggle();
     setTimeout(toggle, 60);
+  } else if (mode === 'interval') {
+    const timer = setInterval(() => {
+      toggle();
+      if (n === 10) clearInterval(timer);
+    }, 100);
   } else if (mode >= 75) {
     setInterval(toggle, mode);
   } else {
@@ -103,7 +119,7 @@ async function exercise(observe, mode) {
 const browser = findChromium();
 test.skipIf(!browser)('Chromium observes consecutive frames, intervals and finite paint', async () => {
   const scratch = mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/paint-`);
-  const modes = [1, 2, 4, 75, 87, 100, 'slow', 'burst', 'finite', 'endless'];
+  const modes = [1, 2, 4, 75, 87, 100, 'interval', 'slow', 'burst', 'finite', 'endless'];
   try {
     const page = `${scratch}/page.html`;
     await Bun.write(page, `<body><pre></pre><iframe hidden></iframe><script>
@@ -127,7 +143,13 @@ test.skipIf(!browser)('Chromium observes consecutive frames, intervals and finit
         document.body.append(frame);
       }
     </script>`);
-    const dom = await dumpChromiumPage(browser, page);
+    const dom = await dumpChromiumPage(browser, page).catch((error) => {
+      if (!(error instanceof RendererUnavailable)
+        || !error.message.startsWith('Chromium sandbox startup failed (')) throw error;
+      // Only this synthetic fixture may retry without the browser sandbox.
+      console.warn('Chromium sandbox startup failed. Retrying the paint fixture with --no-sandbox.');
+      return dumpChromiumPage(browser, page, { browserNoSandbox: true });
+    });
     const results = JSON.parse(dom.match(/<pre>([^<]+)<\/pre>/)[1]);
     expect(results.filter((entry) => entry.error)).toEqual([]);
     for (const mode of modes) {
@@ -143,4 +165,4 @@ test.skipIf(!browser)('Chromium observes consecutive frames, intervals and finit
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
-}, chromiumWallTimeout() + 5000);
+}, 2 * chromiumWallTimeout() + 5000);

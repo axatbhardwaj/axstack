@@ -3,7 +3,7 @@ export async function observePaint(readGlass, scope = window) {
   const { document, performance } = scope;
   const findings = new Map();
   const painted = new Map();
-  const maxWindows = 5;
+  const maxWindows = 10;
   let endless = false;
 
   function finishAnimations() {
