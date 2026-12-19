@@ -238,6 +238,21 @@ test('cold recovery identifies an unsafe writer lock', () => {
   expectHeldAt(LOCK);
 });
 
+for (const withWriter of [false, true]) {
+  const condition = withWriter ? 'with a writer' : 'without a writer';
+  test(`cold recovery identifies unsafe HOME ${condition}`, () => {
+    if (withWriter) {
+      expect(leaveJournal(SOURCE_STATE, syncPlan())).toContain(extra);
+      rmSync(file(extra));
+      expect(reload().recovery).toBe('commit');
+    }
+    chmodSync(home, 0o775);
+    expectHeldAt('HOME');
+    expect(existsSync(file(LOCK))).toBe(withWriter);
+    expect(existsSync(file(PENDING))).toBe(withWriter);
+  });
+}
+
 test('cold recovery resumes an install after directory reconciliation', () => {
   rmSync(file(hosts), { recursive: true });
   const directory = '.config/opencode';
