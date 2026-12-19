@@ -116,8 +116,10 @@ function rank(evidence, now = NOW) {
   }).placement.routes[0] ?? null;
 }
 
-function savedAttempt(evidence, sequence, runId, at) {
-  const { binding, fleet } = evidence.routes[0];
+function savedAttempt(
+  evidence, sequence, runId, at, route = evidence.routes[0],
+) {
+  const { binding, fleet } = route;
   const scope = evidence.work.scope;
   const { lab, quotaPoolId, ...target } = binding;
   expect([lab, quotaPoolId]).toEqual(['openai', POOL]);
@@ -127,7 +129,8 @@ function savedAttempt(evidence, sequence, runId, at) {
     parent: { ...driver, runId }, savedAt: iso(at),
     target: {
       ...target, label: LABEL, projectPath: fleet.inputs.checkoutPath,
-      role: 'review',
+      role: binding.role === 'axstack-author'
+        ? 'implementation' : 'review',
     },
     inputs: {
       grantId: scope.grantId, briefSha256: scope.briefDigest,
@@ -162,6 +165,8 @@ function peer(attempt, status = 'running', settled = false) {
   const { environmentId, projectId, model } = target;
   const { providerInstanceId } = target;
   const active = status === 'running';
+  const worktreePath = target.isolation === 'worktree'
+    ? '/fixture/worker-worktree' : null;
   const threadId = `peer-${attempt.attemptId}`;
   const runId = `run-${threadId}`;
   const link = `[Fixture](t3-thread://v2/${environmentId}/${threadId})`;
@@ -173,7 +178,7 @@ function peer(attempt, status = 'running', settled = false) {
       environmentId: driver.environmentId, threadId: driver.threadId,
     },
     status, providerInstanceId, model, runtimeMode: target.runtimeMode,
-    worktreePath: null, latestRunId: runId, runCount: 1, itemCount: 3,
+    worktreePath, latestRunId: runId, runCount: 1, itemCount: 3,
     activeRunId: active ? runId : null, settled: false,
     pendingRequestCount: 0, pendingBackgroundTasks: [],
   };
@@ -221,7 +226,7 @@ function peer(attempt, status = 'running', settled = false) {
         },
         workspace: {
           projectId, projectPath: target.projectPath,
-          isolation: 'shared', worktreePath: null,
+          isolation: target.isolation, worktreePath,
         },
       },
       effects: { ...bound, source: 'verified-effects', settled },
@@ -229,7 +234,8 @@ function peer(attempt, status = 'running', settled = false) {
         ...bound, source: 'verified-output', itemId: 'answer',
         textSha256: new Bun.CryptoHasher('sha256')
           .update(answer).digest('hex'),
-        head: attempt.inputs.head, paths: [],
+        head: worktreePath ? HEAD : attempt.inputs.head,
+        paths: worktreePath ? attempt.inputs.paths : [],
       },
     },
   };
@@ -299,10 +305,17 @@ function append(store, runId, kind, fields, now = NOW) {
 function recordCall(store, attempt, reservationId, runId, at) {
   const item = append(store, runId, 'activity', {}, at);
   item.type = 'dynamic_tool';
+  const {
+    role, isolation, runtimeMode, environmentId, projectId,
+    providerInstanceId, model, options,
+  } = attempt.target;
   item.text = JSON.stringify({
     toolName: 't3-code-direct.delegate_task',
     input: {
       clientRequestId: attempt.clientRequestId,
+      role, isolation, runtimeMode,
+      target: { environmentId, projectId, providerInstanceId, model,
+        options },
       task: [
         'Fixture launch',
         `Placement-Reservation: ${reservationId}`,
@@ -310,18 +323,19 @@ function recordCall(store, attempt, reservationId, runId, at) {
       ].join('\n'),
     },
   });
+  return item;
 }
 
-function activity(store, now) {
+function activity(store, now, size = 2) {
   const items = structuredClone(store.items);
   const thread = { threadId: driver.threadId, itemCount: items.length };
   const pages = [];
-  for (let i = 0; i < items.length || i === 0; i += 2) {
-    const batch = items.slice(i, i + 2);
+  for (let i = 0; i < items.length || i === 0; i += size) {
+    const batch = items.slice(i, i + size);
     pages.push({ afterPosition: i - 1, read: {
       thread, items: batch,
       nextPosition: batch.at(-1)?.position ?? null,
-      hasMore: i + 2 < items.length,
+      hasMore: i + size < items.length,
     } });
   }
   return {
@@ -349,8 +363,9 @@ function coverageFor(evidence) {
 
 function derive(store, evidence, options = {}) {
   const now = options.now ?? NOW + 100;
+  const pageSize = store.items.length > 200 ? 100 : 2;
   return derivePlacement({
-    evidence, driver, now, history: activity(store, now),
+    evidence, driver, now, history: activity(store, now, pageSize),
     verifiedRuns: store.runs, coverage: coverageFor(evidence),
     closures: store.closures, reconciliations: store.reconciliations,
     ...options,
@@ -419,7 +434,10 @@ function driverRun(
       outcome: pass ? 'pass' : 'fail', expiresAt: startAt + 40,
     }, at);
     if (!pass || stopBeforeSave) return null;
-    const attempt = savedAttempt(evidence, sequence, runId, at + 1);
+    const route = evidence.routes.find(({ host }) =>
+      host === row.reservation.host);
+    const attempt = savedAttempt(evidence, sequence, runId, at + 1,
+      route);
     append(store, runId, 'save', {
       reservationId, recheckItemId: recheck.itemId, attempt,
     }, at + 1);
@@ -908,5 +926,276 @@ test('reciprocal read of pinned Git objects preserves shared checkout',
       CHECK_AT);
     expect(initial.ok).toBe(true);
     expect(snapshot()).toEqual(before);
+  },
+);
+
+function note(store, type, text, fields = {}) {
+  const item = append(store, RUN, 'fixture', {});
+  Object.assign(item, { type, text }, fields);
+  return item;
+}
+
+function grownHistory(store, through, after, size = 2) {
+  const history = activity(store, NOW + 100, size);
+  const position = through?.position ?? -1;
+  history.boundary = {
+    position, itemId: through?.itemId ?? null, observedAt: NOW + 100,
+  };
+  history.pages = history.pages.slice(0, Math.floor(
+    Math.max(0, position) / size,
+  ) + 1);
+  history.pages.forEach(({ read }, index) => {
+    read.thread = { ...read.thread, itemCount: after + index };
+    read.hasMore = true;
+  });
+  return history;
+}
+
+test('self-read growth preserves the complete pinned prefix', () => {
+  const store = emptyStore();
+  const wire = transport();
+  const evidence = evidenceFor(['src/first']);
+  const run = driverRun(RUN, store, wire);
+  const reserved = run.reserve(evidence, 'first');
+  note(store, 'reasoning', 'First page return');
+  const boundary = note(store, 'reasoning', 'Pinned boundary');
+  note(store, 'dynamic_tool', JSON.stringify({
+    toolName: 't3-code.t3_thread_read',
+    input: { threadId: driver.threadId },
+  }), { status: 'running' });
+  const history = grownHistory(store, boundary, 4);
+  const sibling = evidenceFor(['src/sibling']);
+  const facts = derive(store, sibling, { history });
+  expect(facts.hold).toBeNull();
+  expect(facts.reservations).toMatchObject([{
+    itemId: reserved.itemId, charged: true,
+  }]);
+  expect(rank(facts.evidence, NOW + 100)?.host).toBe(HOST);
+  expect(history.pages.at(-1).read.nextPosition).toBe(3);
+  expect(wire.calls).toEqual([]);
+
+  for (const change of ['gap', 'duplicate', 'truncated page',
+    'wrong pin', 'invalid pin type', 'wrong thread', 'wrong cursor',
+    'wrong next position',
+    'decreasing count']) {
+    const bad = structuredClone(history);
+    const last = bad.pages[1];
+    if (change === 'gap') last.read.items[0].position++;
+    if (change === 'duplicate') {
+      last.read.items[0].itemId = reserved.itemId;
+    }
+    if (change === 'truncated page') bad.pages[0].read.hasMore = false;
+    if (change === 'wrong pin') bad.boundary.itemId = 'different-pin';
+    if (change === 'invalid pin type') {
+      bad.boundary.position = { toString: null };
+    }
+    if (change === 'wrong thread') last.read.thread.threadId = 'other';
+    if (change === 'wrong cursor') last.afterPosition++;
+    if (change === 'wrong next position') last.read.nextPosition++;
+    if (change === 'decreasing count') last.read.thread.itemCount = 3;
+    expect(derive(store, sibling, { history: bad }).hold).toBeTruthy();
+  }
+});
+
+test('history beyond 4096 items preserves earlier charges', () => {
+  const store = emptyStore();
+  const evidence = evidenceFor(['src/sibling']);
+  const wire = transport();
+  const run = driverRun(RUN, store, wire);
+  const reserve = run.reserve(evidence, 'first');
+  for (let i = 0; i < 5_000; i++) note(store, 'reasoning', 'Fixture');
+  const late = run.reserve(evidenceFor(['src/late']), 'late');
+  expect(late.position).toBeGreaterThan(4096);
+  const history = activity(store, NOW + 100, 100);
+  const disjoint = evidenceFor(['src/disjoint']);
+  const facts = derive(store, disjoint, { history });
+  expect(facts.hold).toBeNull();
+  expect(facts.reservations).toMatchObject([{
+    itemId: reserve.itemId, charged: true,
+  }, { itemId: late.itemId, charged: true }]);
+});
+
+test('ordinary schema prose leaves disjoint placement eligible', () => {
+  const store = emptyStore();
+  const wire = transport();
+  const first = evidenceFor(['src/first']);
+  const sibling = evidenceFor(['src/sibling']);
+  start(first, store, wire, 'before');
+  for (const type of ['subagent', 'reasoning', 'user_message',
+    'assistant_message']) {
+    note(store, type, 'I checked the axstack-placement/1 protocol.');
+  }
+  note(store, 'subagent', JSON.stringify({
+    schema: 'axstack-placement/1', kind: 'release',
+    reservationId: 'made-up',
+  }));
+  note(store, 'assistant_message', '{"schema":{"toString":null}}');
+  expect(derive(store, sibling).hold).toBeNull();
+  const forged = append(store, RUN, 'release', {
+    reservationId: 'first',
+  });
+  forged.creationSource = 'mcp';
+  const facts = derive(store, sibling);
+  expect(facts.reservations).toMatchObject([{
+    charged: true, conflict: true,
+  }]);
+  expect(rank(facts.evidence, NOW + 100)?.host).toBe(HOST);
+  note(store, 'assistant_message', '{"schema":"axstack-placement/1",');
+  expect(derive(store, sibling).hold).toBeTruthy();
+  expect(wire.calls).toEqual([]);
+});
+
+test('an observed call past the cut-off requires a reread', () => {
+  const store = emptyStore();
+  const wire = transport();
+  const evidence = evidenceFor(['src/first']);
+  const run = driverRun(RUN, store, wire);
+  run.reserve(evidence, 'first');
+  const attempt = run.save(evidence, 'first', 'first');
+  const boundary = store.items.at(-1);
+  recordCall(store, attempt, 'first', RUN, NOW + 7);
+  const history = grownHistory(store, boundary, 4);
+  const prior = derive(store, evidence, {
+    history, forReservation: 'first',
+  });
+  expect(prior.reservations[0].submissionCount).toBe(0);
+  expect(prior.hold).toBeTruthy();
+  const fresh = derive(store, evidence);
+  expect(fresh.reservations[0].submissionCount).toBe(1);
+  expect(run.submit(evidence, 'first', NOW + 12, false)).toBe(false);
+  expect(wire.calls).toEqual([]);
+});
+
+test.each([
+  ['environmentId', 'other-env'], ['projectId', 'other-project'],
+  ['providerInstanceId', 'other-provider'], ['model', 'other-model'],
+  ['options', { reasoningEffort: 'low' }],
+  ['runtimeMode', 'auto'], ['role', 'implementation'],
+  ['isolation', 'worktree'], ['clientRequestId', { toString: null }],
+])('call binding rejects mismatched %s', (field, value) => {
+  const store = emptyStore();
+  const wire = transport();
+  const evidence = evidenceFor(['src/first']);
+  const attempt = start(evidence, store, wire, 'before');
+  const item = recordCall(store, attempt, 'first', RUN, NOW + 10);
+  const tool = JSON.parse(item.text);
+  const scope = Object.hasOwn(tool.input, field)
+    ? tool.input : tool.input.target;
+  scope[field] = value;
+  item.text = JSON.stringify(tool);
+  const facts = derive(store, evidence);
+  expect(facts.reservations).toMatchObject([{
+    conflict: true, charged: true, submissionCount: 1,
+  }]);
+  const sibling = derive(store, evidenceFor(['src/sibling']));
+  const affectsCapacity =
+    ['environmentId', 'providerInstanceId', 'model'].includes(field);
+  expect(rank(sibling.evidence, NOW + 100)?.host ?? null)
+    .toBe(affectsCapacity ? null : HOST);
+});
+
+function writerEvidence(paths) {
+  const evidence = evidenceFor(paths, NOW, BASE, BASE);
+  evidence.work.target.role = 'axstack-author';
+  for (const route of evidence.routes) {
+    route.binding.role = 'axstack-author';
+    route.binding.isolation = 'worktree';
+    route.dispatch.binding = structuredClone(route.binding);
+    route.fleet.inputs.defaultTip = BASE;
+    if (route.host === HOST) {
+      const versions = { exporterVersion: '1', quarantineVersion: '1' };
+      route.installedTransfer = versions;
+      route.transfer = {
+        clock: 'peer', observedAt: NOW - 100, expiresAt: NOW + 59_900,
+        ...versions, host: route.host,
+        environmentId: route.environmentId,
+        projectId: route.projectId, originHost: evidence.local.host,
+        originEnvironmentId: evidence.local.environmentId,
+        originProjectId: evidence.local.projectId,
+        isolatedAccess: true, commitCount: 1,
+      };
+    }
+  }
+  return evidence;
+}
+
+test('writer restart with the same run ID cannot resubmit',
+  () => {
+    const evidence = writerEvidence(['src/first']);
+    expect(rank(evidence)?.binding).toMatchObject({
+      role: 'axstack-author', isolation: 'worktree',
+    });
+    const store = emptyStore();
+    const wire = transport();
+    expect(() => start(evidence, store, wire, true))
+      .toThrow('interrupted inside delegate_task');
+    const replay = structuredClone(store);
+    const attempt = JSON.parse(replay.items[2].text).attempt;
+    expect(attempt.target).toMatchObject({
+      role: 'implementation', isolation: 'worktree',
+    });
+    const resumed = driverRun(RUN, replay, wire, NOW + 11);
+    const resubmitted = resumed.submit(evidence, 'first', NOW + 11,
+      false);
+    expect(resubmitted).toBe(false);
+    expect(wire.calls).toEqual(['attempt-first']);
+    expect(wire.peers).toHaveLength(1);
+    observe(replay, 'first', search(attempt, wire.peers[0]));
+    expect(derive(replay, evidence).reservations).toMatchObject([{
+      charged: true, receipt: { ok: true, state: 'live' },
+    }]);
+    const recorded = structuredClone(store);
+    const inFlight = recordCall(recorded, attempt, 'first', RUN,
+      NOW + 10);
+    inFlight.status = 'running';
+    observe(recorded, 'first', search(attempt, wire.peers[0]));
+    const wake = driverRun(WAKE, recorded, wire, NOW + 110);
+    expect(wake.submit(evidence, 'first', NOW + 111, false))
+      .toBe(false);
+    expect(wire.calls).toEqual(['attempt-first']);
+    expect(wire.peers).toHaveLength(1);
+    const sibling = writerEvidence(['src/sibling']);
+    const active = derive(recorded, sibling);
+    expect(active.reservations).toMatchObject([{
+      charged: true, submissionCount: 1, conflict: false,
+      receipt: { ok: true, state: 'live' },
+    }]);
+    expect(rank(active.evidence, NOW + 100)?.host).toBe(HOST);
+    const finished = peer(attempt, 'completed', true);
+    observe(recorded, 'first', search(attempt, finished));
+    expect(derive(recorded, sibling).reservations).toMatchObject([{
+      charged: false,
+      receipt: { state: 'terminal', settledEffects: true },
+    }]);
+    const result = received(attempt, finished);
+    expect(compareFinal(attempt, result, CHECK_AT).ok).toBe(true);
+  },
+);
+
+test('writer and reader reservations bind their own isolation and role',
+  () => {
+    const writer = writerEvidence(['src/first']);
+    const reader = evidenceFor(['src/first']);
+    for (const [evidence, wrong] of [
+      [writer, 'shared'], [reader, 'worktree'],
+    ]) {
+      const store = emptyStore();
+      const run = driverRun(RUN, store, transport());
+      const item = run.reserve(evidence, 'first');
+      expect(item).toBeTruthy();
+      const reserve = JSON.parse(item.text);
+      reserve.binding.isolation = wrong;
+      item.text = JSON.stringify(reserve);
+      expect(derive(store, evidence).hold).toBeTruthy();
+    }
+    const store = emptyStore();
+    const attempt = start(writer, store, transport(), 'before');
+    const item = store.items.at(-1);
+    const save = JSON.parse(item.text);
+    save.attempt.target.role = 'general';
+    item.text = JSON.stringify(save);
+    expect(attempt.target.role).toBe('implementation');
+    expect(derive(store, writer).reservations)
+      .toMatchObject([{ charged: true, conflict: true }]);
   },
 );
