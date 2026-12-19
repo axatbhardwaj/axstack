@@ -436,8 +436,13 @@ function changeDuringDelivery() {
   }
 }
 Object.assign(globalThis, {
-  Effect: { gen, promise: unit, fail: (error) => unit(() => { throw error; }) },
-  Option: { isSome: (box) => box.value !== undefined },
+  Effect: {
+    gen, promise: unit, void: unit(() => undefined),
+    fail: (error) => unit(() => { throw error; }),
+    map: (effect, fn) => unit(async () => fn(await effect.run())),
+    flatMap: (effect, fn) => unit(async () => fn(await effect.run()).run()),
+  },
+  Option: { isSome: (box) => box.value !== undefined, getOrNull: (box) => box.value ?? null },
   Schema: { String: {}, Boolean: {}, Json: {}, Struct: () => ({}) },
   T3: {
     workflow: (_name, config, body) => ({ config, body }),
