@@ -22,3 +22,21 @@ test('the parent budgets a complete panel even on retries', () => {
   expect(requires(align, /12/, /attempt/i, /reserve/i, /remaining/i, /judges/i)).toBe(true);
   expect(requires(align, /changed packet/i, /invalidate/i, /judgments/i)).toBe(true);
 });
+
+const council = readFileSync(new URL('../../skills/axstack-council/SKILL.md', import.meta.url), 'utf8');
+
+test('attempt 13 needs automatic pacing renewal and the same recovery rules', () => {
+  expect(align).not.toMatch(/until Axat explicitly renews budget/i);
+  expect(requires(align, /12/, /automatically/i, /renew/i, /pacing/i)).toBe(true);
+  expect(requires(align, /Council/i, /recovery/i)).toBe(true);
+  expect(requires(council, /count/i, /every attempt/i, /restarts/i)).toBe(true);
+  expect(requires(council, /quota/i, /spend/i, /credentials/i, /consent/i)).toBe(true);
+});
+
+test('one truncated delivery leaves verified seats intact and a bounded retry', () => {
+  expect(requires(council, /retain/i, /verified seats/i, /bindings/i)).toBe(true);
+  checkRule(council, t => requires(t, /retry only/i, /missing/i, /once/i, /identical/i, /correct/i),
+    'Retry only missing seats once on identical inputs after correcting delivery.', [[/only/i, 'all'], [/once/i, 'forever']]);
+  expect(requires(council, /stop/i, /progress/i, /report/i, /resume/i)).toBe(true);
+  expect(requires(council, /verify/i, /T3/i, /outputs/i, /judge/i)).toBe(true);
+});
