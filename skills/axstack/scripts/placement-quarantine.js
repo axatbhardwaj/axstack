@@ -6,6 +6,11 @@ const MAX_EXPANDED_BYTES = 64 * 1024 * 1024;
 const MAX_OBJECTS = 4096;
 const MAX_HEADER_BYTES = 4096;
 const MAX_GIT_OUTPUT = 4 * 1024 * 1024;
+const GIT_LIMITS = Object.freeze({
+  addressSpaceBytes: 536870912,
+  cpuSeconds: 15,
+  wallMs: 30000,
+});
 const PACK_HEADER_BYTES = 12;
 const PACK_TRAILER_BYTES = 20;
 const oid = '[0-9a-f]{40}';
@@ -122,11 +127,13 @@ async function gitText(run, context, args, reason, stdin) {
   try {
     result = await run({
       gitDir: context.gitDir, args, maxBytes: MAX_GIT_OUTPUT,
+      limits: GIT_LIMITS,
       ...(stdin === undefined ? {} : { stdin }),
     });
   } catch {
     throw new Rejection(reason);
   }
+  requireFact(result?.limitsApplied === true, 'git-limits-unconfirmed');
   const output = decodeUtf8(result?.stdout);
   requireFact(result?.exitCode === 0 && output !== null, reason);
   return output;
@@ -258,7 +265,9 @@ async function removeAddedFiles(packDir, before) {
 /**
  * The caller supplies a fresh driver-owned bare gitDir seeded with
  * the trusted base history and holds exclusive access until this
- * resolves. The pinned runner owns Git and config checks.
+ * resolves. The pinned runner owns Git and config checks and must
+ * enforce the fixed address-space, CPU and wall limits for each call.
+ * Seven calls take at most 210 seconds of bounded Git execution.
  * The caller retains accepted objects and discards the quarantine
  * after cleanup failures. After interruption, wait for Git to stop
  * before discarding it.
