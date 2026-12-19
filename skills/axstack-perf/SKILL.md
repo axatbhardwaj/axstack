@@ -1,6 +1,6 @@
 ---
 name: axstack-perf
-description: Use for performance diagnosis, benchmark design or bounded optimization of a measured user path.
+description: When measuring or improving performance on a user path.
 ---
 
 # Performance
