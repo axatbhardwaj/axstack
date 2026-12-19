@@ -653,13 +653,14 @@ test('draft guidance follows the shipped command order and retains rollout gates
   const offsets = steps.map((step) => draft.indexOf(step));
   expect(offsets.every((at, i) => at >= 0 && (i === 0 || at > offsets[i - 1])))
     .toBe(true);
+  expect(draft).toMatch(/Rank[^.]+reserve[^.]+recheck[^.]+sav[^.]+submit/);
   for (const phrase of ['inert fixtures', 'core.md', 'rollout consent',
     'distinct-host overlap trial', 'verified capacity source',
     'stop new remote placement', 'retain receipts and writer objects']) {
     expect(draft).toContain(phrase);
   }
   for (const guide of [docs, read('docs/host-operations.md')]) {
-    expect(guide).toContain('Colocate workers pending rollout.');
+    expect(guide).toContain("Keep workers on their driver's host pending rollout.");
     expect(guide).not.toContain('worker-placement.md');
   }
   const transferHelp = run(scripts + 'placement-transfer.js',
