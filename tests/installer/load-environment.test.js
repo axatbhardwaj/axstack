@@ -31,7 +31,7 @@ test('installed axnet-load ignores project dotenv and preserves explicit setting
   writeFileSync(join(bin, 'sh'), [
     '#!/bin/sh',
     'printf "%s\\n" "0.10 0.10 0.10 1/100 1" "MemTotal: 8388608 kB" "MemAvailable: 6291456 kB"',
-    'printf "%s\\n" "${AXSTACK_LOAD_FIXTURE_CPUS:-4}"',
+    `printf "%s\\n" "\${AXSTACK_LOAD_FIXTURE_CPUS:-4}"`,
     'printf "%s\\n" "---IO---" "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"',
     'printf "%s\\n" "---DISK1---" "10.0 0.0" "8 0 sda 1 0 0 0 1"',
     'printf "%s\\n" "---DISK2---" "11.0 0.0" "8 0 sda 1 0 0 0 1"',
