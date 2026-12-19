@@ -7,6 +7,13 @@ import { verifyQuarantine } from
   '../../skills/axstack/scripts/placement-quarantine.js';
 
 const git = '/usr/bin/git';
+const limits = {
+  addressSpaceBytes: 536870912, cpuSeconds: 15, wallMs: 30000,
+};
+const bounded = [
+  '/usr/bin/timeout', '--signal=KILL', '30s',
+  '/usr/bin/prlimit', '--as=536870912:536870912', '--cpu=15:15', '--',
+];
 const ref = 'refs/heads/axstack-transfer/quarantine-fixture';
 const oid = '[0-9a-f]{40}';
 const sizes = '--batch-check=%(objectname) %(objecttype) %(objectsize)';
@@ -116,9 +123,14 @@ function fixture(initialContent = 'old\n') {
     const calls = [];
     async function runTrustedGit(request) {
       const { gitDir: dir, args, stdin, maxBytes } = request;
-      if (dir !== gitDir || Object.keys(request).some(
-        (key) => !['gitDir', 'args', 'stdin', 'maxBytes'].includes(key),
-      )) throw new Error('Unapproved Git context');
+      const fields = ['gitDir', 'args', 'stdin', 'maxBytes', 'limits'];
+      const extraField = Object.keys(request).some(
+        (key) => !fields.includes(key),
+      );
+      if (dir !== gitDir || extraField) {
+        throw new Error('Unapproved Git context');
+      }
+      expect(request.limits).toEqual(limits);
       if (readFileSync(`${dir}/config`).toString() !== cleanConfig) {
         throw new Error('Untrusted repository config');
       }
@@ -137,7 +149,7 @@ function fixture(initialContent = 'old\n') {
         expect(ids).toMatch(/^(?:[0-9a-f]{40}\n)+$/);
       }
       const command = [
-        git, '--no-replace-objects', `--git-dir=${dir}`,
+        ...bounded, git, '--no-replace-objects', `--git-dir=${dir}`,
         ...config.flatMap((setting) => ['-c', setting]), ...args,
       ];
       calls.push(command);
@@ -148,8 +160,10 @@ function fixture(initialContent = 'old\n') {
           run.stdout.length + run.stderr.length > maxBytes) {
         throw new Error('Git output overflow');
       }
+      if (run.exitCode !== 0) throw new Error('Bounded Git failed');
       return {
         exitCode: run.exitCode, stdout: run.stdout, stderr: run.stderr,
+        limitsApplied: true,
       };
     }
     return {
@@ -199,7 +213,7 @@ test('retains the exact one-commit result without refs', async () => {
   const f = fixture();
   const tip = edited(f);
   const q = f.quarantine(tip, f.bundle(tip));
-  const result = await q.runVerified();
+  const result = await q.runVerified({ limits: { wallMs: 1 } });
   expect(result).toMatchObject({
     status: 'verified', start: f.base, tip, gitDir: q.gitDir,
     changedPaths: ['docs/in.txt'],
@@ -210,13 +224,59 @@ test('retains the exact one-commit result without refs', async () => {
   expect(q.refs()).toBe(0);
   expect(q.calls).toHaveLength(7);
   for (const call of q.calls) {
-    expect(call.slice(0, 3)).toEqual([
+    expect(call.slice(0, bounded.length)).toEqual(bounded);
+    expect(call.slice(bounded.length, bounded.length + 3)).toEqual([
       git, '--no-replace-objects', `--git-dir=${q.gitDir}`,
     ]);
-    expect(call.slice(3, 11)).toEqual(
+    expect(call.slice(bounded.length + 3, bounded.length + 11)).toEqual(
       config.flatMap((setting) => ['-c', setting]),
     );
   }
+});
+
+test('requires OS-limit confirmation before unpacking', async () => {
+  const f = fixture();
+  const tip = edited(f);
+  const q = f.quarantine(tip, f.bundle(tip));
+  const result = await q.runVerified({}, async (request) => {
+    const { exitCode, stdout, stderr } = await q.runTrustedGit(request);
+    return { exitCode, stdout, stderr };
+  });
+  expect(result).toEqual({
+    status: 'rejected', reason: 'git-limits-unconfirmed',
+  });
+  expect(q.calls).toHaveLength(1);
+  expect(q.files()).toEqual(q.initial);
+});
+
+for (const [phase, calls] of [['index-pack', 2], ['verify-pack', 3]]) {
+  test(`requires OS-limit confirmation from ${phase}`, async () => {
+    const f = fixture();
+    const tip = edited(f);
+    const q = f.quarantine(tip, f.bundle(tip));
+    const result = await q.runVerified({}, async (request) => {
+      const run = await q.runTrustedGit(request);
+      return { ...run, limitsApplied: request.args[0] !== phase };
+    });
+    expect(result).toEqual({
+      status: 'rejected', reason: 'git-limits-unconfirmed',
+    });
+    expect(q.calls).toHaveLength(calls);
+    expect(q.files()).toEqual(q.initial);
+    expect(q.hasObject(tip)).toBe(false);
+  });
+}
+
+test('fixture Git limits are applied by the OS', () => {
+  const result = Bun.spawnSync([
+    ...bounded, '/usr/bin/cat', '/proc/self/limits',
+  ], { env: { LC_ALL: 'C' } });
+  expect(result.exitCode).toBe(0);
+  const current = result.stdout.toString();
+  expect(current).toMatch(/^Max cpu time +15 +15 +seconds *$/m);
+  expect(current).toMatch(
+    /^Max address space +536870912 +536870912 +bytes *$/m,
+  );
 });
 
 test('accepts a scoped rename and directory deletion', async () => {
