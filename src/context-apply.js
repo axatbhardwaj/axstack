@@ -6,7 +6,9 @@ import { observeInventory } from './context-inventory.js';
 import {
   SOURCE_DIRS, SOURCE_STATE, encodeJournal, journalDirectories,
 } from './context-journal.js';
-import { beginWriter, parentOf, readWriter } from './context-lock.js';
+import {
+  ContextRecoveryError, beginWriter, parentOf, readWriter,
+} from './context-lock.js';
 import { MANIFEST, encode, sameFile, snapshot } from './context-state.js';
 import {
   clearJournal, inspectTransaction, newDir, readJournal, requireImage,
@@ -126,8 +128,7 @@ export function applyContext(files, state, changes, profile, restore, afterWrite
     applyPlan(files, restore ? 'restore' : profile ? 'install' : 'uninstall',
       entries, [], path => { if (path !== MANIFEST) afterWrite?.(path); }, verifyInput);
   } catch (error) {
-    if (error.message.includes('reconciliation') ||
-        error.message.startsWith('Cannot safely observe ')) gaps.push(error.message);
+    if (error instanceof ContextRecoveryError) gaps.push(error.message);
     throw error;
   }
 }
