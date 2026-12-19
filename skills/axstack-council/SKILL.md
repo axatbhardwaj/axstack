@@ -7,8 +7,8 @@ description: Use for substantive planning, independent comparisons or automatic 
 
 Follow [contracts](../axstack/references/contracts.md) and
 [T3 preflight](../axstack/references/t3-runtime.md#preflight-and-binding).
-Run needed phases only. Recovery requires changed approach and red-to-green
-proof before fresh independent review, because advice needs validation.
+Run needed phases only. Recovery requires a changed approach and red-to-green
+regression proof before fresh independent review, because advice needs proof.
 Council never grants approval or resets [rounds](../axstack-implement/SKILL.md#3-publish-and-review).
 
 1. Draft one brief with question, revision, criteria, exclusions, evidence,
@@ -18,7 +18,8 @@ Council never grants approval or resets [rounds](../axstack-implement/SKILL.md#3
    for `scout`, `research`, `alignment`, `spec` (default), `tickets` or
    `recovery`. Use `--budget` for budget research and `--tokens` for Haiku.
    Hold missing seats on exit 2, because quorum matters. Disclose Fable fallback.
-3. Enforce verbatim `seatRules` in brief and packet, because effort biases votes.
+3. Seats must apply `seatRules` verbatim in brief and packet, because effort
+   biases votes.
    Freeze and send one brief to three parallel blind read-only `delegate_task`
    calls via `proposals[].delegateArgs`. Hide seats and interim results.
 4. Always judge. Strip names, model credits, run links and metadata.
