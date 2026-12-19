@@ -11,7 +11,7 @@ accepts input that 5.0.0 rejected.
 | `axstack dispatch --capabilities` | exit 1 | Give every provider the full shape below |
 | `axstack dispatch --now` | exit 1 | Use RFC 3339 with seconds and `Z`, `+HH:MM` or `+HHMM` |
 | `axstack fleet facts` with `hosts` | exit 1 | Drop `hosts`, or give each host a `card` object |
-| `mermaid-check.js --overview` and `ticket-check.js --spec` | exit 1 | Draw the overview TB in labeled tiers |
+| `mermaid-check.js --overview` and `ticket-check.js --spec` | exit 1 | Draw labeled TB tiers and complete all three spec views |
 | Council packet with a model credit | exit 2 | Remove the credit and judge the packet again |
 | `axstack bind` with other flags and `--help` | exit 1 | Run `axstack bind --help` alone |
 | `axstack state` with other flags and `--help` | exit 1 | Run `axstack state --help` alone |
@@ -340,13 +340,20 @@ may skip tiers and keeps natural-size labels. 5.0.0 counted invisible `~~~`
 links toward the 25, while 6.0.0 counts only drawn edges. An overview that was
 dense only through invisible links now meets the ordinary rules: TB, at least
 one labeled tier, and labels of at least 12px at 860px.
-`ticket-check.js --spec` runs the same overview check on a spec's first
-diagram.
+For spec handoff, `ticket-check.js --spec` runs `mermaid-check.js --spec`.
+Put the ELK C4 container flowchart TB first and give it a named boundary,
+typed nodes and labeled relationships. Follow it with two views in either order,
+a state diagram with a transition and a sequence diagram with messages
+on labeled alt and else paths. Explain
+each view in a separate section, so that reviewers can compare the
+written contract with the diagrams.
 
 This LR overview has 12 drawn edges and 14 invisible links.
 
 ````markdown overview-before.md
 # Release path
+
+### Release system
 
 ```mermaid
 ---
@@ -386,6 +393,48 @@ flowchart LR
   s12 ~~~ s2
   s13 ~~~ s3
 ```
+
+The release moves from intake through review to installation.
+
+### Release state
+
+A failed review returns the draft for repair before another check.
+
+```mermaid
+---
+config:
+  layout: elk
+---
+stateDiagram-v2
+  accTitle: Release state
+  accDescr: Review accepts the draft or requests repairs.
+  Draft --> Reviewed: Pass
+  Draft --> Repair: Fail
+  Repair --> Draft: Revise
+```
+
+### Review exchange
+
+The reviewer tells the driver whether to proceed or repair the draft.
+
+```mermaid
+---
+config:
+  sequence:
+    actorMargin: 50
+    messageMargin: 42
+---
+sequenceDiagram
+  accTitle: Review exchange
+  accDescr: The driver submits the draft and receives a decision.
+  Driver->>Reviewer: Check draft
+  alt Checks pass
+    Reviewer-->>Driver: Proceed
+  else Checks fail
+    Reviewer-->>Driver: Repair draft
+  end
+```
+
 ````
 
 ```sh exit=1 before=0 check=overview-shape
@@ -541,6 +590,8 @@ the invisible links that only spaced the old layout.
 ````markdown overview.md
 # Release path
 
+### Release system
+
 ```mermaid
 ---
 config:
@@ -551,39 +602,58 @@ config:
 ---
 flowchart TB
   accTitle: Release path
-  accDescr: Each release step hands off to the next.
-  subgraph Build
-    s0["Intake"]
-    s1["Plan"]
-    s2["Draft"]
-    s3["Review"]
-    s4["Repair"]
+  accDescr: The driver requests review before publishing.
+  subgraph Release
+    driver["Driver (agent)"]
+    reviewer["Reviewer (agent)"]
+    registry["Registry (store)"]
   end
-  subgraph Ship
-    s5["Recheck"]
-    s6["Merge"]
-    s7["Tag"]
-    s8["Publish"]
-  end
-  subgraph Land
-    s9["Install"]
-    s10["Verify"]
-    s11["Report"]
-    s12["Close"]
-  end
-  s0 --> s1
-  s1 --> s2
-  s2 --> s3
-  s3 --> s4
-  s4 --> s5
-  s5 --> s6
-  s6 --> s7
-  s7 --> s8
-  s8 --> s9
-  s9 --> s10
-  s10 --> s11
-  s11 --> s12
+  driver -->|sends draft| reviewer
+  reviewer -->|returns decision| driver
+  driver -->|publishes release| registry
 ```
+
+The driver waits for review before publishing to the registry.
+
+### Release state
+
+A failed review returns the draft for repair before another check.
+
+```mermaid
+---
+config:
+  layout: elk
+---
+stateDiagram-v2
+  accTitle: Release state
+  accDescr: Review accepts the draft or requests repairs.
+  Draft --> Reviewed: Pass
+  Draft --> Repair: Fail
+  Repair --> Draft: Revise
+```
+
+### Review exchange
+
+The reviewer tells the driver whether to proceed or repair the draft.
+
+```mermaid
+---
+config:
+  sequence:
+    actorMargin: 50
+    messageMargin: 42
+---
+sequenceDiagram
+  accTitle: Review exchange
+  accDescr: The driver submits the draft and receives a decision.
+  Driver->>Reviewer: Check draft
+  alt Checks pass
+    Reviewer-->>Driver: Proceed
+  else Checks fail
+    Reviewer-->>Driver: Repair draft
+  end
+```
+
 ````
 
 ```sh exit=0
