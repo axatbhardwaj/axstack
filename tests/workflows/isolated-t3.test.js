@@ -19,8 +19,12 @@ async function withLauncher(mode, run) {
   const server = `${dir}/serve`;
   const launcher = `${dir}/t3`;
   const lastRun = `${dir}/last-run.json`;
+  const readRun = () => JSON.parse(readFileSync(lastRun, 'utf8'));
   const foreign = mode === 'unrelated' ? Bun.spawn(['sleep', '30']) : null;
   const direct = ['direct', 'wrong-origin', 'foreign-record'].includes(mode);
+  const outsideSession = mode === 'outside-session';
+  const regularLifetime = ['wrong-listener', 'wrong-origin', 'foreign-record'].includes(mode) ? 2500 : 30_000;
+  const lifetime = outsideSession ? 4000 : regularLifetime;
   try {
     writeFileSync(server, `#!${process.execPath}
 import { symlinkSync, writeFileSync } from 'node:fs';
@@ -40,22 +44,29 @@ ${mode === 'foreign-record' ? `const outside = ${JSON.stringify(dir + '/outside.
 writeFileSync(outside, record);
 symlinkSync(outside, file);` : 'writeFileSync(file, record);'}
 ${mode === 'unrelated' ? "process.on('SIGTERM', () => {});" : ''}
-setTimeout(() => process.exit(), ${['wrong-listener', 'wrong-origin', 'foreign-record'].includes(mode) ? 2500 : 30_000}).unref();
+setTimeout(() => process.exit(), ${lifetime}).unref();
 `, { mode: 0o700 });
     writeFileSync(launcher, direct ? `#!/bin/sh
 exec "$(dirname "$0")/serve" "$@"
 ` : `#!/bin/sh
-"$(dirname "$0")/serve" "$@" &
+${outsideSession ? 'setsid --wait ' : ''}"$(dirname "$0")/serve" "$@" &
 ${mode === 'launcher-exits' ? '' : 'wait "$!"'}
 `, { mode: 0o700 });
-    await run(launcher, () => JSON.parse(readFileSync(lastRun, 'utf8')));
+    await run(launcher, readRun);
     if (foreign) expect(isRunning(foreign.pid)).toBe(true);
   } finally {
     if (foreign) {
       foreign.kill();
       await foreign.exited;
     }
+    const outsidePid = outsideSession && existsSync(lastRun) ? readRun().pid : null;
+    if (outsidePid) {
+      // The fixture owns its shutdown even when the harness accepts it by mistake.
+      const deadline = performance.now() + lifetime + 1000;
+      while (isRunning(outsidePid) && performance.now() < deadline) await Bun.sleep(50);
+    }
     rmSync(dir, { recursive: true, force: true });
+    if (outsidePid) expect(isRunning(outsidePid)).toBe(false);
   }
 }
 
@@ -86,7 +97,7 @@ test.each(['direct', 'wrapped', 'launcher-exits'])('isolated T3 starts and resta
   });
 }, 25_000);
 
-test.each(['unrelated', 'wrong-listener', 'wrong-origin', 'foreign-record'])(
+test.each(['unrelated', 'wrong-listener', 'wrong-origin', 'foreign-record', 'outside-session'])(
   'isolated T3 refuses %s readiness and cleans up the failed launch', async (mode) => {
     await withLauncher(mode, async (t3, readRun) => {
       let root;
