@@ -74,7 +74,6 @@ function historyItems(history, driver, now) {
       if (item.position <= position) items.push(item);
       else tail.push(item);
     }
-    if (read.hasMore && next === itemCount) return incomplete();
     if (next > position) {
       const pinned = (items.at(-1)?.itemId ?? null) === boundary.itemId;
       const complete = pinned && index === pages.length - 1;
