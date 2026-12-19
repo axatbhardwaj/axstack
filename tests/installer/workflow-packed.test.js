@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from '../../src/posixpath.js';
+import { usingIsolatedT3 } from '../workflows/isolated-t3.js';
 import { BUN_BIN, makeTempRoot } from './helpers.js';
 
 const root = join(import.meta.dir, '../..');
@@ -19,9 +20,7 @@ test.skipIf(!t3)('packed axstack stays dormant until opt-in and the real T3 load
   const tar = readdirSync(scratch).find((file) => file.endsWith('.tgz'));
   check(['tar', '-xzf', join(scratch, tar)], { cwd: scratch });
   const packageRoot = join(scratch, 'package');
-  const runtime = join(packageRoot, 'skills/axstack/workflows/conformance/isolated.mjs');
-  expect(existsSync(runtime)).toBe(true);
-  const { usingIsolatedT3 } = await import(runtime);
+  expect(existsSync(join(packageRoot, 'tests/workflows/isolated-t3.js'))).toBe(false);
   await usingIsolatedT3({ t3, defaultLocation: true }, async (server) => {
     const cli = (...args) => check([BUN_BIN, join(packageRoot, 'bin/axstack.js'), ...args], {
       env: server.env, cwd: scratch,
