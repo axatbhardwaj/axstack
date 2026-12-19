@@ -2,8 +2,8 @@ import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, realpathSync,
 import { writeAtomic } from './installer.js';
 import { writeFileExclusive } from './manifest.js';
 import { dirname, join, resolve } from './posixpath.js';
-import { matchesWorkflowConformance, validateWorkflowManifest } from '../skills/axstack/workflows/workflow-contract.mjs';
-import { requireDrained, requireProbe, requireRegistration, requireRunningT3Version, t3Environment, workflowT3Version } from './workflow-t3.js';
+import { validateWorkflowManifest } from '../skills/axstack/workflows/workflow-contract.mjs';
+import { requireDrained, requireProbe, requireRegistration, requireRunningT3Version, workflowT3Version } from './workflow-t3.js';
 
 const MANIFEST = '.axstack-workflows.json';
 const NAME = /^[A-Za-z0-9_][\w.-]*$/;
@@ -88,10 +88,6 @@ async function optIn({ base, directory, manifestPath, manifest, name, flags, pac
     throw new Error('workflow is outside the shipped catalog');
   }
   const t3Version = workflowT3Version(t3);
-  const conformance = privateJson(flags.conformance, 'conformance receipt').json;
-  if (!matchesWorkflowConformance(conformance, t3Version, t3Environment(base))) {
-    throw new Error('conformance has no passing receipt for this T3 environment, version, and suite');
-  }
   requireRunningT3Version(base, t3Version);
   const binding = flags.binding;
   const { json: bindingConfig, digest: bindingDigest } = requirePrivateBinding(binding, packageRoot, base);
@@ -174,9 +170,7 @@ export async function manageWorkflow({ action, flags, home, packageRoot }) {
   const name = flags.name;
   const version = Number(flags.version);
   if (!flags.yes || !name || !NAME.test(name)) throw new Error('workflow operation requires --yes and a valid --name');
-  if (action === 'opt-in' && (!flags.binding || !flags.conformance)) {
-    throw new Error('opt-in requires --binding and --conformance');
-  }
+  if (action === 'opt-in' && !flags.binding) throw new Error('opt-in requires --binding');
   if (action === 'remove' && (!/^[1-9]\d*$/.test(flags.version) || !Number.isSafeInteger(version))) {
     throw new Error('remove requires --version <positive integer>');
   }
