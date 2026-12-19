@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 
 const scratch = mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/spec-diagrams-`);
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
@@ -99,4 +99,37 @@ test('require explicit TB and visible prose and boundary names', () => {
   reject(valid.replace('flowchart TB', 'flowchart TD'), 'C4');
   reject(valid.replace('subgraph Hotel', 'subgraph Hotel[ ]'), 'C4');
   reject(valid.replace('State explains the reservation.', '<!--\ninternal note\n-->'), 'state');
+});
+
+for (const indent of ['    ', '\t']) {
+  test(`ignore literal Mermaid samples indented by ${JSON.stringify(indent)}`, () => {
+    const sample = state.replace(/^~~~mermaid[\s\S]*?~~~$/m,
+      fence => fence.replace(/^/gm, indent));
+    reject(c4 + sample + sequence, 'Missing state diagram');
+  });
+}
+
+for (const sample of ['<br>', '<span title="note"></span>', '&nbsp;',
+  '`example`', '<code>example</code>', '![caption](image.png)', '    example']) {
+  test(`reject explanation containing only ${sample}`, () => {
+    reject(valid.replace('Sequence explains the reservation.', sample),
+      'sequence diagram needs');
+  });
+}
+
+test('ticket preflight names missing views before loading Pele', () => {
+  const dir = mkdtempSync(`${scratch}/offline-`);
+  cpSync(`${import.meta.dir}/../../skills/axstack/scripts`, dir, { recursive: true });
+  const file = `${dir}/spec.md`;
+  function offline(source) {
+    writeFileSync(file, source);
+    return Bun.spawnSync([process.execPath, `${dir}/ticket-check.js`, '--spec', file]);
+  }
+  const missing = offline(c4 + state);
+  expect(missing.stderr.toString()).toContain('Missing sequence diagram');
+  expect(missing.exitCode).toBe(1);
+  const complete = offline(valid);
+  expect(complete.stderr.toString()).toContain('renderer: missing:');
+  expect(complete.stderr.toString()).toContain('hold: renderer unavailable');
+  expect(complete.exitCode).toBe(2);
 });
