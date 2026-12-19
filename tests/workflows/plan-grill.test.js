@@ -38,5 +38,6 @@ test('one truncated delivery leaves verified seats intact and a bounded retry', 
   checkRule(council, t => requires(t, /retry only/i, /missing/i, /once/i, /identical/i, /correct/i),
     'Retry only missing seats once on identical inputs after correcting delivery.', [[/only/i, 'all'], [/once/i, 'forever']]);
   expect(requires(council, /stop/i, /progress/i, /report/i, /resume/i)).toBe(true);
+  expect(requires(council, /packet/i, /invalidate/i, /judgments/i)).toBe(true);
   expect(requires(council, /verify/i, /T3/i, /outputs/i, /judge/i)).toBe(true);
 });
