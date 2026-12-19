@@ -4,13 +4,12 @@ Axstack ships native T3 workflow sources and bundles in the npm package (`skills
 
 ## Activate on one host
 
-1. Run T3 Code `>=0.1.12` (CLI and server versions matching) with workflows enabled in T3 settings.
+1. Run the latest stable T3 Code with matching CLI and server versions and workflows enabled in T3 settings.
 2. Create a private JSON binding file outside the repository with mode `0600` (`{}` for `axstack-load-probe`). Store credentials in separate private files.
-3. Run conformance on that host and opt in using its private receipt (a T3 version change, different environment, or failed receipt holds opt-in until conformance passes again):
+3. Opt in on that host with the private binding.
 
 ```sh
-axstack workflow refresh-conformance --binding /absolute/private/conformance.json --out /absolute/private/receipt.json
-axstack workflow opt-in --name axstack-load-probe --binding /absolute/private/probe.json --conformance /absolute/private/receipt.json --yes
+axstack workflow opt-in --name axstack-load-probe --binding /absolute/private/probe.json --yes
 ```
 
 Opt-in copies the versioned bundle to `~/.t3/workflows/<name>-v<version>.mjs`, records digests in `~/.t3/.axstack-workflows.json` (mode `0600`), and verifies registration (`axstack-load-probe@1 registered` or `unchanged`). Keep the binding path and bytes stable for the lifetime of that version.
@@ -35,8 +34,8 @@ Prepare a mode-`0600` private binding outside the repository and T3 base:
 - Partial nights pause before dispatch. Inspect the `collect-facts` step for repository coverage and observed PRs. Verify any uncertain ranking or effective binding mismatch before trusting the report, because an incomplete list can hide work.
 
 ```sh
-axstack workflow opt-in --name axstack-pr-triage --binding /absolute/private/pr-triage.json --conformance /absolute/private/receipt.json --yes
-axstack workflow observe --base-dir "$HOME/.t3" --conformance /absolute/private/receipt.json --registry-token-file /absolute/private/workflow-read.token
+axstack workflow opt-in --name axstack-pr-triage --binding /absolute/private/pr-triage.json --yes
+axstack workflow observe --base-dir "$HOME/.t3" --registry-token-file /absolute/private/workflow-read.token
 ```
 
 Expect `axstack-pr-triage@2 registered` and the `axstack-pr-triage/daily:02:00:all` trigger in the observation. Bind it in [Workflow health](workflow-health.md#trigger-bindings). Keep the first three eligible nights as a report-only trial. To deactivate, drain or cancel active runs (`t3 workflow list --json`) and run `axstack workflow remove --name axstack-pr-triage --version 2 --yes`.
@@ -59,7 +58,7 @@ Prepare a mode-`0600` binding:
 Use a canonical T3 project path, a mode-`0700` worktree root, and an `orchestration:read` token file (mode `0600`). `axstack-dependabot-merge@10` binds the installed `axstack-owner` role; the first three distinct eligible heads are report-only.
 
 ```sh
-axstack workflow opt-in --name axstack-dependabot-merge --binding /absolute/private/dependabot-v8.json --conformance /absolute/private/receipt.json --yes
+axstack workflow opt-in --name axstack-dependabot-merge --binding /absolute/private/dependabot-v8.json --yes
 ```
 
 An unresolved guard or pending CI pauses the run. Before a head is claimed, cancel the run to let the next slot collect fresh facts; after a claim, reconcile via `t3 workflow show <run-id>` and verify any remaining checkout in `worktreeRoot` is clean and unused before running `git worktree remove` without force.
@@ -80,7 +79,7 @@ The mode-`0600` binding supplies `mode` (`shadow` or `active`), local `project` 
 `ownersDirectory`, `skillsDirectory` (installed `skills/axstack`) and
 `stateDir` (the local Axstack state directory).
 
-- Opt in to v2 with a fresh conformance receipt after v1 ends, because
+- Opt in to v2 after v1 ends, because
   the two versions share an exclusive owner lease.
 - Name the owner receipt `<ownersDirectory>/<sha256(ownerId)>.json`.
   The receipt may list delegated `children` and `prs` with `repo`,
@@ -105,14 +104,13 @@ On `axat-vps`, prepare a mode-`0600` binding outside the repository and T3 base:
 | `reinstallScript`, `reinstallDigest` | Canonical path and exact SHA-256 of the owner-controlled reinstall script run over SSH on the four remote hosts. |
 | `globalBun` | Absolute VPS Bun binary used for the global package install. |
 | `project`, `bun`, `t3`, `roles`, `registryTokenFile` | Absolute paths for local failure-agent seat resolution and readback. |
-| `conformance` | Optional per-host map. Supply `{ "binding": "/absolute/private/config.json", "out": "/absolute/private/receipt.json" }` only for hosts with authorized disposable fixtures. Omitted hosts skip the refresh. |
 | `pollSeconds` | Seconds between tarball availability polls (use `10` on VPS). |
 
 ```sh
-axstack workflow opt-in --name axstack-release-reinstall --binding /absolute/private/release-reinstall.json --conformance /absolute/private/receipt.json --yes
+axstack workflow opt-in --name axstack-release-reinstall --binding /absolute/private/release-reinstall.json --yes
 ```
 
-Verify `axstack-release-reinstall@11` in the native registry, then run authorized releases per [Release reinstall](host-operations.md#release-reinstall).
+Verify `axstack-release-reinstall@12` in the native registry, then run authorized releases per [Release reinstall](host-operations.md#release-reinstall).
 
 ## Roll forward or back
 
@@ -130,48 +128,3 @@ axstack workflow remove --name axstack-load-probe --version 1 --yes
 ```
 
 Remove a newer version to roll back while its predecessor remains installed. If an interrupted operation leaves an empty `~/.t3/.axstack-workflows.json.lock` directory after the process has exited, remove it before retrying.
-
-## Prepare the conformance binding
-
-`axstack workflow conformance` spins up an isolated loopback T3 base and deletes its scratch state on exit. Replace placeholders in a private mode-`0600` binding using approved disposable fixtures:
-
-```json
-{
-  "providers": {
-    "settings": "/absolute/private/testing-provider-settings.json",
-    "secrets": [{"source": "/absolute/private/provider-slot.bin", "name": "{{PROVIDER_SLOT_FILENAME}}.bin"}]
-  },
-  "seats": {
-    "claude": {"instanceId": "{{CLAUDE_INSTANCE}}", "model": "{{CLAUDE_MODEL}}"},
-    "codex": {"instanceId": "{{CODEX_INSTANCE}}", "model": "{{CODEX_MODEL}}",
-      "options": [{"id": "reasoningEffort", "value": "high"}]}
-  },
-  "forge": {
-    "repo": "{{DISPOSABLE_SCRATCH_REPO}}",
-    "absentRepo": "{{ABSENT_REPO}}",
-    "config": "/absolute/private/testing-gh-hosts.yml",
-    "opened": {"existing": 1, "fresh": 2},
-    "cases": {
-      "missingChecks": {"number": 3},
-      "failedJob": {"number": 4, "name": "{{NON_REQUIRED_CHECK_NAME}}"},
-      "failingStatus": {"number": 5},
-      "retarget": {"number": 6, "base": "{{CURRENT_BASE}}", "previousBase": "{{OLD_BASE}}"},
-      "lateReview": {"number": 7, "greenAt": "{{UTC_TIME_CI_WENT_GREEN}}"}
-    }
-  },
-  "ssh": {
-    "host": "{{SSH_READ_TARGET}}",
-    "identity": "/absolute/private/testing-ssh-key",
-    "knownHosts": "/absolute/private/testing-known-hosts"
-  },
-  "linear": {
-    "clientFile": "/absolute/private/executor-client.json",
-    "endpoint": "{{EXECUTOR_HTTPS_ENDPOINT}}",
-    "tool": "linear_app.{{ACCOUNT_PATH}}.list_issues"
-  },
-  "update": {"version": "{{DISPOSABLE_T3_RELEASE}}", "channel": "nightly"}
-}
-```
-
-- For root-run Claude fixtures that require the sandbox flag, add top-level `"isolatedEnv": {"IS_SANDBOX": "1"}` (only that key/value is accepted).
-- For an authenticated IPv4 loopback Executor listener, set `linear.endpoint` to `http://127.0.0.1:<port>/mcp` and `"loopback": true`; omit `loopback` for HTTPS.
