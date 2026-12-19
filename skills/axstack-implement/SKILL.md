@@ -82,12 +82,13 @@ so that limits still apply.
 
 ## 4. Watch and repair
 
-On each wake read the actual head, base, check runs, conversations, reviews,
-labels, merge state and queue entry. Follow [PR facts](references/pr.md).
-For pending checks or reviews the owning parent calls `watch_pull_request`
-and ends the turn. A delegated child returns the URL, head, pending checks and
-reviews for the parent to watch. Never leave an awaited build, push or PR
-command running. Use `unwatch_pull_request` at handback.
+On each wake read every term `pr-digest.js wake` lists, per
+[PR facts](references/pr.md). For pending checks or reviews the owning
+parent calls `watch_pull_request` and ends the turn. A delegated child
+returns its URL, head and pending checks and reviews.
+Let the v2 backstop relay child status and holds, because it posts only
+changes. Never leave an awaited build, push or PR command running. Use
+`unwatch_pull_request` at handback.
 
 - Read failed job logs before editing. Rerun a confirmed infrastructure flake
   once. For `interfaces.lock` drift verify the intended upstream revision,
