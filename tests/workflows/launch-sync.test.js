@@ -137,7 +137,9 @@ test('the sync adds no net prose to t3-runtime.md', () => {
 
 test('runtime guidance keeps colocation and the current driver checks', () => {
   const runtime = readFileSync(runtimePath, 'utf8');
-  expect(runtime).toContain("Keep workers on their driver's host pending rollout.");
+  expect(runtime).toContain(
+    "Keep workers on their driver's host pending rollout, because routes need proof.",
+  );
   expect(runtime).toContain('`axstack load --json`');
   expect(runtime).toContain('project availability');
   expect(runtime).toContain('Follow delegate `next` without polling.');
