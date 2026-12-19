@@ -423,7 +423,18 @@ test('unknown owner history at child recheck delays a confirmed bounce', () => {
     hideDuringStep: { prefix: 'recheck-child-', nth: 2, messagesOnly: true },
   });
   expect(replayed.childMessages[0]).toHaveLength(1);
-  expect(replayed.agents.at(-1).at).toBe('2026-11-27T00:10:05.000Z');
+  const childWake = replayed.agents.find(({ options }) =>
+    options.thread.threadId === replayed.childIds[0]);
+  expect(childWake.at).toBe('2026-11-27T00:10:05.000Z');
+  expect(keys(replayed, 'Screen')).toHaveLength(1);
+});
+
+test('a trimmed screen cannot authorize a later child wake', () => {
+  const replayed = replay({
+    rounds: 2, trimHistory: true, dropChildDuringDelivery: true,
+    children: [{ hold: 'read' }],
+  });
+  expect(replayed.childMessages[0]).toEqual([]);
   expect(keys(replayed, 'Screen')).toHaveLength(1);
 });
 
