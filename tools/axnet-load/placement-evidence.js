@@ -352,6 +352,10 @@ function checkHost(reasons, route, evidence, isLocal) {
   const { work, local } = evidence;
   const { policy, access, unattended } = fleet ?? {};
   const classes = requiredClasses(work);
+  if (work.runtime === 'video' && !work.additionalClasses.includes('browser-test')
+    && !work.additionalClasses.includes('android-emulator')) {
+    reasons.push('video capture requires an explicit browser-test or android-emulator class');
+  }
   if (policy?.state !== 'observed' || !policy.accepts || !policy.denies) {
     reasons.push('observed host policy missing or unknown');
   }
