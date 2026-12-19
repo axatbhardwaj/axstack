@@ -11,6 +11,7 @@ import {
 const MiB = 1024 * 1024;
 const frameHeaderLimit = 8192;
 const leaseSuffix = '.placement-return';
+const quarantineFiles = ['placement-quarantine.js', 'lib/strict-input.js'];
 const usage = `Usage:
   bun --no-env-file placement-verify-return.js check-start --request FILE --projection FILE --frame FILE
   bun --no-env-file placement-verify-return.js verify --request FILE --projection FILE --frame FILE --start FILE --git-dir DIR
@@ -25,7 +26,13 @@ Request and projection are limited to 1 MiB and 8 MiB respectively.
   Supply proof {originEnvironmentId, environmentId, projectId,
   repository (host/owner/name), defaultTip, exporter, quarantine, host,
   observedAt, expiresAt, isolatedAccess:true, commitCount:1}. Route
-  proof is the SHA-256 of JSON.stringify(proof). Use current UTC ISO
+  proof is the SHA-256 of JSON.stringify(proof). Exporter version is
+  the SHA-256 of placement-transfer.js. Quarantine version is the
+  SHA-256 of the UTF-8 bytes of JSON.stringify of the ordered pairs
+  [["placement-quarantine.js", "<digest>"], ["lib/strict-input.js", "<digest>"]].
+  Each digest is the lowercase SHA-256 hex of the file's raw bytes.
+  JSON.stringify uses no indentation or trailing newline. Pin the same
+  quarantine version in the route and proof. Use current UTC ISO
   timestamps, with a window of at most 60 seconds. At return renew
   expired evidence for the same binding.
 --projection: independently collected initial or final launch-check.js
@@ -39,7 +46,9 @@ Request and projection are limited to 1 MiB and 8 MiB respectively.
   A repeat uses a new driver decision and fresh checks.
 
 Exit 0 prints a verified start or accepted return. Exit 2 prints a hold
-or rejected return. Invalid usage exits 1. Output grants no authority.
+or rejected return. Invalid usage exits 1. A missing or unloadable
+trusted import exits 1 with a runtime diagnostic and no JSON stdout.
+Output grants no authority.
 The command reads named files, uses fixed bounded Git in quarantine,
 and keeps verified objects even if the final comparison rejects them.
 No network, T3 calls, integration or service changes. Settled verifier
@@ -51,6 +60,10 @@ peer export, reconcile peer activity before removing peer scratch.
 const record = (value) => value !== null && typeof value === 'object'
   && !Array.isArray(value);
 const sha = (data) => Bun.CryptoHasher.hash('sha256', data, 'hex');
+async function installedDigest(file) {
+  const bytes = await Bun.file(new URL(file, import.meta.url)).bytes();
+  return sha(bytes);
+}
 function exact(pattern, value) {
   return typeof value === 'string' && pattern.exec(value)?.[0] === value;
 }
@@ -162,12 +175,13 @@ async function pinRequest(input, now) {
     && route.proof === sha(JSON.stringify(proof)),
   'route-version-or-published-base-unverified');
 
-  const [runner, verifier] = await Promise.all([
-    Bun.file(new URL('./placement-transfer.js', import.meta.url)).bytes(),
-    Bun.file(new URL('./placement-quarantine.js', import.meta.url)).bytes(),
+  const [exporter, ...quarantine] = await Promise.all([
+    installedDigest('placement-transfer.js'),
+    ...quarantineFiles.map(async (file) => [file, await installedDigest(file)]),
   ]);
-  requireFact(sha(runner) === proof.exporter
-    && sha(verifier) === proof.quarantine, 'installed-version-mismatch');
+  requireFact(exporter === proof.exporter
+    && sha(JSON.stringify(quarantine)) === proof.quarantine,
+  'installed-version-mismatch');
   const { proof: _renewed, ...routeBinding } = route;
   const binding = sha(JSON.stringify({
     attempt, proof: proofBinding, transfer: { ...transfer, route: routeBinding },
