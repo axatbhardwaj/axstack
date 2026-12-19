@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createLauncher } from '../../skills/axstack/sandbox/launcher.js';
 import { inspectEvidence } from '../../skills/axstack/scripts/evidence-inspector.js';
 import { fixture, planners } from './sandbox-launcher-fixture.js';
@@ -138,7 +138,7 @@ for (const [name, path, prohibition, concepts, rewording, inversions] of [
   }, rewording, inversions, concepts);
 });
 
-const temporary = mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/sandbox-adoption-`);
+const temporary = realpathSync(mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/sandbox-adoption-`));
 afterAll(() => rmSync(temporary, { recursive: true }));
 
 const maintenanceLock = '.git/objects/maintenance.lock';
