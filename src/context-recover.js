@@ -22,8 +22,10 @@ function plan(home, writer) {
 
 // Preview by default. Result fields are safe for CLI JSON or text output.
 export function recoverContext(home, apply = false) {
+  let fallbackPath = 'HOME';
   try {
     const files = contextFiles(home);
+    fallbackPath = LOCK;
     const writer = readWriter(files);
     if (!writer) return { action: 'unchanged', gaps: [] };
     if (!recoverable(writer)) {
@@ -51,7 +53,7 @@ export function recoverContext(home, apply = false) {
     }
   } catch (error) {
     const message = error instanceof ContextRecoveryError ? error.message :
-      `Cannot safely recover ${LOCK}`;
+      `Cannot safely recover ${fallbackPath}`;
     return { action: 'held', gaps: [message] };
   }
 }
