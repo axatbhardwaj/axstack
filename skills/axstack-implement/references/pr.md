@@ -16,10 +16,9 @@ non-lockfile lines, split into PRs stacked on parent branches, one deliverable
 behavior each, because reviewers miss defects in big diffs. `--allow-large`
 waives only size limits, for justified exceptions.
 
-Check both rename paths for migrations, auth, secrets, money or production
-config, because built-ins signal enhanced review only. Honor base
-`.axstack/stops.json` stops and protect the file itself, because
-`excludeStops` only narrows built-ins.
+Check both rename paths for sensitive changes, because they trigger enhanced
+review. Honor explicit stops. Policy edits need enhanced review and
+`"allowPolicyMerge": true` in base `.axstack/stops.json`, because head is untrusted.
 
 Keep the PR body within 80 lines. Replace stale text and preserve user content.
 Start with problem and fix, then proof, limits and a feasible revert. Include
