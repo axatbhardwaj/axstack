@@ -129,7 +129,9 @@ for (const corrupt of ['backup', 'manifest.json']) {
     run('install', true);
     expect(mode(state)).toBe(0o700);
     expect(mode(state + '/backups')).toBe(0o700);
-    const name = corrupt === 'backup' ? 'backups/' + readdirSync(file(state + '/backups'))[0] : corrupt;
+    const manifest = JSON.parse(read(state + '/manifest.json'));
+    const name = corrupt === 'backup' ?
+      'backups/' + manifest.entries[0].before.hash : corrupt;
     expect(mode(state + '/' + name)).toBe(0o600);
     put(state + '/' + name, '{}');
     const before = snapshot();
@@ -214,6 +216,29 @@ test('late rollback preserves a concurrent edit and undoes other replacements', 
   expect(existsSync(file(state + '/writer/pending.json'))).toBeTrue();
   run('install', true, 2);
 });
+
+for (const drift of [false, true]) {
+  test(`rollback ${drift ? 'preserves drift in' : 'prunes'} a new directory`, () => {
+    const result = context.runContext(home, 'install', true, path => {
+      if (path !== open) return;
+      if (drift) chmodSync(file('.config/opencode'), 0o755);
+      throw new Error('injected after writing a new destination');
+    });
+    expect(result.action).toBe('held');
+    expect(read(claude)).toBe('old' + suffix);
+    expect(existsSync(file(state + '/writer/pending.json'))).toBe(drift);
+    expect(existsSync(file('.config/opencode'))).toBe(drift);
+    if (drift) {
+      expect(mode('.config/opencode')).toBe(0o755);
+      expect(result.gaps.join()).toContain('.config/opencode');
+      const journal = JSON.parse(read(state + '/writer/pending.json'));
+      expect(journal.dirs).toContainEqual({
+        path: '.config/opencode', before: null,
+        after: { mode: 0o700, gid: process.getegid() },
+      });
+    }
+  });
+}
 
 test('reject redirected state and a rehashed manifest with a foreign path', () => {
   symlinkSync('.codex-alt', file('.local'));
