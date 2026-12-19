@@ -3,6 +3,10 @@ export function inspectFrame(receipt, width, dark, readGlass, observePaint) {
   document.currentScript.remove();
   const send = parent.postMessage.bind(parent);
   const scheme = matchMedia('(prefers-color-scheme: dark)');
+  if (innerWidth !== width || scheme.matches !== dark) {
+    send({ receipt, error: `initial layout: ${innerWidth}px dark=${scheme.matches}` }, '*');
+    return;
+  }
   const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
   addEventListener('load', async () => {
     try {
@@ -62,10 +66,12 @@ export function inspectPage({ html, sha256, frames, base, tokens, palettes }, in
     const theme = tokens.map((token, index) => `--${token}:${colors[index % colors.length]}`).join(';');
     iframe.setAttribute('sandbox', 'allow-scripts');
     iframe.style.cssText = `width:${width}px;height:768px;color-scheme:${scheme};position:absolute;inset:0`;
+    document.body.append(iframe);
+    // Flush layout before navigation so parser scripts see the final width and scheme.
+    iframe.getBoundingClientRect();
     iframe.srcdoc = '<!doctype html><meta charset="utf-8">'
       + `<style>${base}:root{color-scheme:${scheme};--font-sans:system-ui;--font-mono:ui-monospace,monospace;--radius:0.5rem;${theme}}</style>`
       + `<script>(${inspectFrame})("${receipt}",${width},${scheme === 'dark'},${readGlass},${observePaint})</` + 'script>' + html;
-    document.body.append(iframe);
     pending.set(iframe.contentWindow, { iframe, receipt, width, scheme, palette });
   }
 }
