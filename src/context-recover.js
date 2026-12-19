@@ -1,5 +1,8 @@
 import { contextFiles, requireSafe } from './context-files.js';
-import { claimWriter, readWriter, recoverable } from './context-lock.js';
+import {
+  ContextRecoveryError, PENDING, claimWriter, readWriter, recoverable,
+} from './context-lock.js';
+import { LOCK } from './context-state.js';
 import {
   clearJournal, inspectInternalStages, inspectTransaction, readJournal,
   requireImage, rollbackJournal,
@@ -9,7 +12,9 @@ function plan(home, writer) {
   inspectInternalStages(home, writer);
   if (writer.raw === null) return { journal: null, recovery: 'clear-lock' };
   const journal = readJournal(home, writer.raw);
-  requireSafe(journal.txId === writer.owner.txId);
+  if (journal.txId !== writer.owner.txId) {
+    throw ContextRecoveryError.at(PENDING);
+  }
   const observed = inspectTransaction(home, journal);
   if (observed.state === 'foreign') requireImage(observed, 'before');
   return { journal, recovery: observed.state === 'after' ? 'commit' : 'rollback' };
@@ -45,9 +50,8 @@ export function recoverContext(home, apply = false) {
       claim.release();
     }
   } catch (error) {
-    const message = error.message.includes('reconciliation') ||
-      error.message.startsWith('Cannot safely observe ') ?
-      error.message : 'Cannot safely recover context writer';
+    const message = error instanceof ContextRecoveryError ? error.message :
+      `Cannot safely recover ${LOCK}`;
     return { action: 'held', gaps: [message] };
   }
 }
