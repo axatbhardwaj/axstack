@@ -1,37 +1,30 @@
 const HELP = `Usage:
-  axstack workflow opt-in --name <workflow> --binding <private.json> --conformance <receipt.json> --yes
+  axstack workflow opt-in --name <workflow> --binding <private.json> --yes
   axstack workflow remove --name <workflow> --version <version> --yes
-  axstack workflow conformance --binding <private.json> --out <receipt.json>
-  axstack workflow refresh-conformance --binding <private.json> --out <receipt.json>
   axstack workflow health --input <observations.json|->
-  axstack workflow observe --base-dir <base> --conformance <receipt.json> [--registry-token-file <file>]
+  axstack workflow observe --base-dir <base> [--registry-token-file <file>]
 
 Opt-in copies the one bundled definition to ~/.t3/workflows and records its
-binding and bundle digests in ~/.t3/.axstack-workflows.json. It starts a load
-probe on the running T3 server. Remove checks for active runs and deletes only
-the selected unchanged definition and its ownership record. Drain or cancel
-active runs in T3 first. These commands leave T3 settings untouched.
-
-Conformance starts, restarts and stops a loopback T3 in a private scratch
-directory. Its binding supplies separately approved disposable test resources.
-It writes the verdict to --out, and removes its own scratch directory.
+binding and bundle digests in ~/.t3/.axstack-workflows.json. It confirms
+registration through a load probe or registry readback. Remove checks for
+active runs and deletes only the selected unchanged definition and its
+ownership record. Drain or cancel active runs in T3 first. These commands
+leave T3 settings untouched.
 
 Health reads explicitly supplied fleet observations (use - for stdin).
 It reports evidence to stdout without writing state or contacting T3.
-Exit 0 for complete facts, 1 for input error, 2 for a hold or incomplete facts.
+Exit 0 for complete facts, 1 for input error, 2 for incomplete facts.
 
-Observe reads the specified T3 base and conformance receipt, runs T3 list/show,
-and exports selected SQLite rows in read-only mode. An optional existing
-read-scoped token file enables loopback loader diagnostics. It returns a JSON
-observation on stdout and represents unavailable evidence with missing fields.`;
+Observe runs T3 list/show for the specified base and exports selected SQLite
+rows in read-only mode. An optional existing read-scoped token file enables
+loopback loader diagnostics. It returns a JSON observation on stdout and
+represents unavailable evidence with missing fields.`;
 
 const options = {
-  'opt-in': ['name', 'binding', 'conformance', 'yes'],
+  'opt-in': ['name', 'binding', 'yes'],
   remove: ['name', 'version', 'yes'],
-  conformance: ['binding', 'out'],
-  'refresh-conformance': ['binding', 'out'],
   health: ['input'],
-  observe: ['base-dir', 'conformance', 'registry-token-file'],
+  observe: ['base-dir', 'registry-token-file'],
 };
 
 export async function workflowCli(args, packageRoot) {
@@ -65,12 +58,7 @@ export async function workflowCli(args, packageRoot) {
   const home = Bun.env.HOME;
   if (!home?.startsWith('/')) throw new Error('workflow command requires an absolute HOME');
   if (!packageRoot) throw new Error('cannot locate Axstack package root from compiled binary');
-  if (action === 'conformance' || action === 'refresh-conformance') {
-    const { runConformance } = await import('./workflow-conformance.js');
-    await runConformance({ home, packageRoot, flags });
-  } else {
-    const { manageWorkflow } = await import('./workflow-opt-in.js');
-    const result = await manageWorkflow({ action, flags, home, packageRoot });
-    console.log(`${result.identity} ${result.action}`);
-  }
+  const { manageWorkflow } = await import('./workflow-opt-in.js');
+  const result = await manageWorkflow({ action, flags, home, packageRoot });
+  console.log(`${result.identity} ${result.action}`);
 }
