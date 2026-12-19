@@ -524,7 +524,10 @@ async function checkChanged(draft, id, file) {
 }
 
 async function checkSpec(file) {
-  if (!/\.(?:md|markdown)$/i.test(file)) return 2;
+  if (!/\.(?:md|markdown)$/i.test(file)) {
+    console.error('--spec requires a .md or .markdown file');
+    return 2;
+  }
   const checker = await import('./mermaid-check.js').catch(() => null);
   if (!checker) {
     console.error('hold: renderer unavailable');
