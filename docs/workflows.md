@@ -171,7 +171,7 @@ Repository restrictions apply even below staging. An exception cannot override a
 
 ## Optional native automations
 
-Native T3 workflows (`axstack-load-probe`, `axstack-pr-triage`, `axstack-dependabot-merge`, `axstack-fleet-cleanup`, `axstack-release-reinstall`, `axstack-review-manager`, `axstack-watch-backstops`) remain inactive until explicitly checked with `axstack workflow conformance` and registered with `axstack workflow opt-in`. See [Workflow activation](workflow-activation.md) and [Workflow health](workflow-health.md).
+Native T3 workflows (`axstack-load-probe`, `axstack-pr-triage`, `axstack-dependabot-merge`, `axstack-fleet-cleanup`, `axstack-release-reinstall`, `axstack-review-manager`, `axstack-watch-backstops`) remain inactive until explicitly registered with `axstack workflow opt-in` using a private binding. See [Workflow activation](workflow-activation.md) and [Workflow health](workflow-health.md).
 
 ## Release and host rollout
 
@@ -179,7 +179,7 @@ When a change edits shipped skills or `src/`, cut a release under recorded relea
 
 1. Bump the version with `chore(release): vX.Y.Z` and apply the same merge checks to the release PR. Confirm existing human authority covers publication, because releases have live effects.
 2. Push the signed `vX.Y.Z` tag to trigger `.github/workflows/publish.yml`. Never run `npm publish` locally.
-3. Reinstall and verify on all five fleet hosts (`xzat@io`, `xzat@iobook`, `xzat@iobox`, `xzat@iosatellite`, `root@axat-vps`): verify PATH shims, `axstack check`, `axstack quota status`, `sync-default --dry-run`, both systemd timers + pool drop-in, native workflow conformance, and separate `iosatellite` provisioning and closed-lid status. See [Release reinstall](host-operations.md#release-reinstall).
+3. Reinstall and verify on all five fleet hosts (`xzat@io`, `xzat@iobook`, `xzat@iobox`, `xzat@iosatellite`, `root@axat-vps`): verify PATH shims, `axstack check`, `axstack quota status`, `sync-default --dry-run`, both systemd timers + pool drop-in, and separate `iosatellite` provisioning and closed-lid status. See [Release reinstall](host-operations.md#release-reinstall).
 
 ## Runtime
 
