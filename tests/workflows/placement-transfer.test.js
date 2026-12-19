@@ -366,14 +366,59 @@ function childResult({ data = '', exitCode = 0, signalCode = null }) {
   };
 }
 
+test('Ubuntu uses the fixed GNU supervisor when timeout is uutils',
+  async () => {
+    const { input, gitDir } = await bareFixture();
+    const runner = await import(`${script}?ubuntu-supervisor`);
+    const probe = spyOn(Bun, 'spawnSync');
+    const spawn = spyOn(Bun, 'spawn').mockReturnValue(
+      childResult({ data: 'commit\n' }),
+    );
+    const uutils = {
+      exitCode: 0,
+      stdout: encoder.encode('timeout (uutils coreutils)\n'),
+    };
+    try {
+      probe.mockReturnValueOnce(uutils).mockReturnValueOnce({
+        exitCode: 0,
+        stdout: encoder.encode('timeout (GNU coreutils) 9.7\n'),
+      });
+      const request = { gitDir, args: ['cat-file', '-t', input.tip],
+        maxBytes: 8192, limits };
+      expect(await runner.runTrustedGit(request)).toMatchObject({
+        exitCode: 0, limitsApplied: true,
+      });
+      expect(probe.mock.calls.map(([argv]) => argv)).toEqual([
+        ['/usr/bin/timeout', '--version'],
+        ['/usr/bin/gnutimeout', '--version'],
+      ]);
+      const [argv, options] = spawn.mock.calls[0];
+      expect(argv.slice(0, 4)).toEqual([
+        '/usr/bin/gnutimeout', '--signal=KILL', '30s',
+        '/usr/bin/prlimit',
+      ]);
+      expect(options.detached).toBe(true);
+
+      const unsupported = await import(`${script}?no-gnu-supervisor`);
+      probe.mockReturnValue(uutils);
+      await expect(unsupported.runTrustedGit(request)).rejects
+        .toThrow(/supervisor unavailable/);
+      expect(spawn).toHaveBeenCalledTimes(1);
+    } finally {
+      probe.mockRestore();
+      spawn.mockRestore();
+    }
+  });
+
 test('trusted Git spawns with the fixed limits and private session',
   async () => {
     const { input, gitDir } = await bareFixture();
     const spawn = Bun.spawn;
     const spy = spyOn(Bun, 'spawn');
     spy.mockImplementation((argv, options) => {
-      expect(argv.slice(0, 9)).toEqual([
-        '/usr/bin/timeout', '--signal=KILL', '30s', '/usr/bin/prlimit',
+      expect(argv[0]).toMatch(/^\/usr\/bin\/(?:gnu)?timeout$/);
+      expect(argv.slice(1, 9)).toEqual([
+        '--signal=KILL', '30s', '/usr/bin/prlimit',
         '--as=536870912:536870912', '--cpu=15:15', '--fsize=536870912',
         '--nofile=256', '--',
       ]);
@@ -418,7 +463,7 @@ test('runner rejects unconfirmed launcher exits', async () => {
 test('unsettled Git keeps the active attempt reserved', async () => {
   const { input, scratch } = await fixture();
   const spy = spyOn(Bun, 'spawn').mockReturnValue(childResult({
-    exitCode: 137, signalCode: 'SIGKILL',
+    exitCode: 139, signalCode: 'SIGSEGV',
   }));
   try {
     const result = await exportBundle(input);
