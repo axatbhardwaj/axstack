@@ -1,0 +1,102 @@
+import { afterAll, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+
+const scratch = mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/spec-diagrams-`);
+afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+
+function check(markdown, checker = 'ticket-check', ...options) {
+  const script = `${import.meta.dir}/../../skills/axstack/scripts/${checker}.js`;
+  const file = `${scratch}/spec.md`;
+  writeFileSync(file, markdown);
+  const result = Bun.spawnSync([process.execPath, script, '--spec', ...options, file]);
+  return { code: result.exitCode, error: result.stderr.toString() };
+}
+
+function view(name, body) {
+  return `## ${name}
+~~~mermaid
+---
+config:
+${name === 'Sequence' ? '  sequence:\n    actorMargin: 50\n    messageMargin: 42' : '  layout: elk'}
+${name === 'C4' ? '  flowchart:\n    nodeSpacing: 90\n    rankSpacing: 110\n' : ''}---
+${body}
+~~~
+${name} explains the reservation.
+`;
+}
+
+const c4 = view('C4', `flowchart TB
+  accTitle: Booking
+  accDescr: The desk checks rooms.
+  subgraph Hotel
+    D["Desk (service)"]
+    R["Rooms (database)"]
+  end
+  D -->|checks| R`);
+const state = view('State', `stateDiagram-v2
+  accTitle: Availability
+  accDescr: Booking reserves a room.
+  Free --> Reserved`);
+const sequence = view('Sequence', `sequenceDiagram
+  accTitle: Booking request
+  accDescr: The desk confirms or declines.
+  Guest->>Desk: Book
+  alt Room free
+    Desk-->>Guest: Confirmed
+  else Full
+    Desk-->>Guest: Declined
+  end`);
+const valid = c4 + state + sequence;
+
+function reject(markdown, message) {
+  const result = check(markdown);
+  expect(result.error).toContain(message);
+  expect(result.code).toBe(1);
+}
+
+test('spec mode accepts either detail order and prose before a fence', () => {
+  expect(check(valid).code).toBe(0);
+  const before = sequence.replace('Sequence explains the reservation.', '').replace('~~~mermaid', 'A guest books.\n~~~mermaid');
+  expect(check(`~~~~text\n${valid}~~~~\n${c4}${before}${state}`, 'mermaid-check').code).toBe(0);
+});
+
+for (const [kind, block] of [['C4', c4], ['state', state], ['sequence', sequence]]) {
+  test(`require exactly one rendered ${kind} view with its own explanation`, () => {
+    reject(valid.replace(block, ''), `Missing ${kind} diagram`);
+    reject(valid + block, `Duplicate ${kind} diagram`);
+    reject(valid.replace(block, block.replace('accTitle:', '%% accTitle:')), kind);
+    reject(valid.replace(block, block.replace(/^.*explains.*$/m, '~~~js\nexample\n~~~')), kind);
+  });
+}
+
+test('reject extra diagrams, wrong order and shared sections', () => {
+  reject(valid + view('Extra', 'timeline'), 'Extra');
+  reject(state + c4 + sequence, 'first');
+  reject(valid.replace('## Sequence', ''), 'section');
+});
+
+test('require an ELK container boundary, typed nodes and labeled relationships', () => {
+  reject(valid.replace('  layout: elk\n', '').replace('flowchart TB', 'flowchart TB\n  %% layout-fallback: legacy'), 'ELK');
+  reject(valid.replace('  subgraph Hotel\n', '').replace('  end\n', ''), 'C4');
+  reject(valid.replace(' (database)', ''), 'C4');
+  reject(valid.replace('|checks|', ''), 'C4');
+  reject(valid.replace('  D -->|checks| R', ''), 'C4');
+});
+
+test('require transitions and messages on both labeled paths', () => {
+  reject(valid.replace('Free --> Reserved', 'state Free'), 'state');
+  reject(valid.replace('  else Full\n', ''), 'sequence');
+  reject(valid.replace('alt Room free', 'alt'), 'sequence');
+  reject(valid.replace('Desk-->>Guest: Declined', 'Note over Guest: Declined'), 'sequence');
+  reject(valid.replace('Desk-->>Guest: Confirmed', '%% Desk-->>Guest: Confirmed'), 'sequence');
+});
+
+test('unavailable Pele is distinct from bad content', () => {
+  expect(check(valid, 'mermaid-check', '--pele', `${scratch}/absent`).code).toBe(3);
+});
+
+test('require explicit TB and visible prose and boundary names', () => {
+  reject(valid.replace('flowchart TB', 'flowchart TD'), 'C4');
+  reject(valid.replace('subgraph Hotel', 'subgraph Hotel[ ]'), 'C4');
+  reject(valid.replace('State explains the reservation.', '<!--\ninternal note\n-->'), 'state');
+});
