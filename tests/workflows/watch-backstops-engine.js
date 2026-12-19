@@ -489,7 +489,7 @@ Object.assign(globalThis, {
           if (!tx) throw new Error('claim was written outside store.transaction');
           const failAck = settings.failAck === 'child' ? Object.keys(value.bounced ?? {}).length
             : settings.failAck && agents.length;
-          if (failAck && !injected && key.endsWith(':acked')) {
+          if (failAck && !injected && key.startsWith('axstack-watch-backstops:acked:')) {
             injected = true;
             throw new Error('injected failure after send');
           }
