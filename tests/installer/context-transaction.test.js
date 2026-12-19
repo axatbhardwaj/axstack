@@ -8,7 +8,8 @@ import { FILES, PROFILE, STATE, contextFiles } from '../../src/context-files.js'
 import { SOURCE_STATE } from '../../src/context-journal.js';
 import { PENDING } from '../../src/context-lock.js';
 import { recoverContext } from '../../src/context-recover.js';
-import { LOCK, MANIFEST } from '../../src/context-state.js';
+import { BACKUPS, LOCK, MANIFEST } from '../../src/context-state.js';
+import { runContext } from '../../src/context.js';
 import { hashContent } from '../../src/manifest.js';
 import { makeTempRoot } from './helpers.js';
 
@@ -53,6 +54,16 @@ function reload(apply = false) {
     const apply = process.argv.at(-1) === 'true';
     console.log(JSON.stringify(recoverContext(Bun.env.HOME, apply)));
   `, String(apply));
+}
+
+function expectHeldAt(path) {
+  const before = snapshot();
+  for (const apply of [false, true]) {
+    expect(reload(apply)).toEqual({
+      action: 'held', gaps: [`Cannot safely recover ${path}`],
+    });
+    expect(snapshot()).toEqual(before);
+  }
 }
 
 function syncPlan() {
@@ -182,7 +193,7 @@ test('sync holds unexpected sources before creating writer scaffolding', () => {
   expect(existsSync(file(STATE))).toBeFalse();
 });
 
-test('recover holds changed HOME, an exact stage with foreign bytes and damaged backups', () => {
+test('recover holds changed HOME and an exact stage with foreign bytes', () => {
   expect(leaveJournal(SOURCE_STATE, syncPlan())).toContain(extra);
   rmSync(file(extra));
   chmodSync(home, 0o755);
@@ -196,11 +207,67 @@ test('recover holds changed HOME, an exact stage with foreign bytes and damaged 
   before = snapshot();
   expect(reload(true).gaps.join()).toContain(stage);
   expect(snapshot()).toEqual(before);
-  rmSync(file(stage));
-  put(`${STATE}/backups/${hashContent('new rules')}`, 'damaged');
-  before = snapshot();
-  expect(reload(true).action).toBe('held');
-  expect(snapshot()).toEqual(before);
+});
+
+for (const damage of ['changed', 'missing']) {
+  test(`cold recovery identifies a ${damage} referenced backup`, () => {
+    expect(leaveJournal(SOURCE_STATE, syncPlan())).toContain(extra);
+    rmSync(file(extra));
+    const backup = `${BACKUPS}/${hashContent('new rules')}`;
+    if (damage === 'missing') rmSync(file(backup));
+    else put(backup, `${home}/private backup contents`);
+    expectHeldAt(backup);
+  });
+}
+
+test('cold recovery identifies a malformed pending journal', () => {
+  expect(leaveJournal(SOURCE_STATE, syncPlan())).toContain(extra);
+  const pending = JSON.parse(readFileSync(file(PENDING), 'utf8'));
+  put(PENDING, `invalid journal reconciliation text: ${home}`);
+  expectHeldAt(PENDING);
+  pending.entries[0].before.hash = '../unvalidated-backup';
+  delete pending.checksum;
+  pending.checksum = hashContent(pending);
+  put(PENDING, JSON.stringify(pending));
+  expectHeldAt(PENDING);
+});
+
+test('cold recovery identifies an unsafe writer lock', () => {
+  mkdirSync(file(LOCK), { recursive: true, mode: 0o700 });
+  chmodSync(file(LOCK), 0o755);
+  expectHeldAt(LOCK);
+});
+
+test('cold recovery resumes an install after directory reconciliation', () => {
+  rmSync(file(hosts), { recursive: true });
+  const directory = '.config/opencode';
+  const result = run(`
+    import { chmodSync } from 'node:fs';
+    import { runContext } from './src/context.js';
+    const home = Bun.env.HOME;
+    const directory = process.argv.at(-1);
+    const result = runContext(home, 'install', true, path => {
+      if (path !== directory + '/AGENTS.md') return;
+      chmodSync(home + '/' + directory, 0o755);
+      throw new Error('injected');
+    });
+    console.log(JSON.stringify(result));
+  `, directory);
+  expect(result.action).toBe('held');
+  expect(JSON.parse(readFileSync(file(PENDING), 'utf8')).kind).toBe('install');
+  expect(lstatSync(file(directory)).mode & 0o777).toBe(0o755);
+  const before = snapshot();
+  for (const apply of [false, true]) {
+    expect(reload(apply)).toEqual({
+      action: 'held', gaps: [`${directory} needs reconciliation`],
+    });
+    expect(snapshot()).toEqual(before);
+  }
+  chmodSync(file(directory), 0o700);
+  expect(reload(true).action).toBe('rolled-back');
+  expect(existsSync(file(directory))).toBeFalse();
+  expect(existsSync(file(LOCK))).toBeFalse();
+  expect(runContext(home, 'install', true).action).toBe('applied');
 });
 
 test('a live writer and fresh ownerless lock hold, an old empty lock clears', () => {
@@ -225,15 +292,11 @@ test('old ownerless lock holds if it contains a journal or an unexpected link', 
   const age = new Date(Date.now() - 61_000);
   put(PENDING, '{}');
   utimesSync(file(LOCK), age, age);
-  let before = snapshot();
-  expect(reload(true).action).toBe('held');
-  expect(snapshot()).toEqual(before);
+  expectHeldAt(PENDING);
   rmSync(file(PENDING));
   symlinkSync(home, file(`${LOCK}/unexpected`));
   utimesSync(file(LOCK), age, age);
-  before = snapshot();
-  expect(reload(true).action).toBe('held');
-  expect(snapshot()).toEqual(before);
+  expectHeldAt(LOCK);
 });
 
 test('a dead writer without a journal clears its exact internal stage', () => {
