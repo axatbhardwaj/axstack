@@ -6,9 +6,9 @@ This thread owns the request. Find and reuse matching drivers across projects
 and linked hosts via `t3_thread_list` and `t3_thread_read`. Coordinate shared
 contracts and infrastructure with owners first, because streams can compete.
 
-Check `axstack load --json`, `t3_environment_links`, project, tools, host policy,
-thermal limits and sustained CPU, RAM and I/O pressure before placing.
-Colocate workers pending rollout. Flag unavailable targets before host work.
+Check `axstack load --json`, `t3_environment_links`, project availability,
+tools, host policy, thermal limits and sustained CPU, RAM and I/O pressure before placing.
+Keep workers on their driver's host pending rollout. Flag unavailable targets before host work.
 
 Use `delegate_task` for **every child**, including stream drivers. Reserve
 `t3_thread_launch` with destination and `modelSelection` for explicitly
@@ -92,7 +92,7 @@ quota and load for `axstack fleet facts --snapshot FILE`, because state drifts.
 Only the root watches PRs and relays events down each hop once per ID, so that
 wakes stay unique.
 
-Follow delegate `next`. Cancel unwanted tasks with
+Follow delegate `next` without polling. Cancel unwanted tasks with
 `task_cancel`. Reconcile runs, effects and ownership before retrying after
 restart, because Antigravity stop notices can leave T3 children running.
 Refresh backstop `streams.json` from live T3 ownership, because lists age.
