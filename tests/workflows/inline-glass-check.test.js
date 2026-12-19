@@ -72,6 +72,42 @@ for (const { name, html, rule, target, observed = [], noComputedPaletteFinding }
   }), timeout);
 }
 
+const sourceLink = '<style>html{background:transparent}</style>'
+  + '<main><a href="#source">Source</a></main>';
+
+test.skipIf(!browser)('plain source link inherits stable ink', () =>
+  withDocument(sourceLink, file => inspect(file, 0)), timeout);
+
+for (const [name, override] of [
+  ['selector', '<style>a{color:light-dark(red,blue)}</style>'],
+  ['layer', '<style>@layer page{a{color:light-dark(red,blue)}}</style>'],
+  ['media', '<style>@media(prefers-color-scheme:dark){a{color:red}}</style>'],
+  ['script', `<script>
+    if (matchMedia('(prefers-color-scheme: dark)').matches) {
+      document.links[0].style.color = 'red';
+    }
+  </script>`],
+]) {
+  test.skipIf(!browser)(`source link palette switch via ${name}`, () =>
+    withDocument(sourceLink + override, file => {
+      const { findings } = inspect(file, 2, 'no-palette-switch');
+      expect(findings).toContainEqual({
+        rule: 'no-palette-switch', target: 'a', detail: expect.any(String),
+      });
+    }), timeout);
+}
+
+test.skipIf(!browser)('solid browser controls still fail glass', () =>
+  withDocument(`<style>html{background:transparent}</style>
+    <main><button>OK</button><dialog open>Open</dialog></main>`, file => {
+    const { findings } = inspect(file, 2, 'glass-cards');
+    for (const target of ['button', 'dialog']) {
+      expect(findings).toContainEqual({
+        rule: 'glass-cards', target, detail: expect.any(String),
+      });
+    }
+  }), timeout);
+
 for (const period of [1, 2, 4]) {
   test.skipIf(!browser)(`flashing body and card every ${period} frames`, () => withDocument(
     `<style>html{background:transparent}</style><main><div></div></main><script>
