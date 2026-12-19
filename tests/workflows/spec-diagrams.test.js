@@ -133,3 +133,41 @@ test('ticket preflight names missing views before loading Pele', () => {
   expect(complete.stderr.toString()).toContain('hold: renderer unavailable');
   expect(complete.exitCode).toBe(2);
 });
+
+for (const body of ['[*] --> Free\n    Free --> Reserved: book', 'Free --> Reserved\n    --\n    Idle --> Busy']) {
+  test(`accept transitions inside a composite state with ${body}`, () => {
+    expect(check(valid.replace('Free --> Reserved', `state Active {\n    ${body}\n  }`)).code).toBe(0);
+  });
+}
+
+test('reject composite states without transitions', () => {
+  reject(valid.replace('Free --> Reserved', 'state Active {\n    state Free\n  }'), 'include a transition');
+});
+
+test('a nested system boundary needs a real node inside', () => {
+  const nested = valid.replace('subgraph Hotel', 'subgraph Hotel\n    subgraph DeskService');
+  expect(check(nested.replace('  end', '    end\n  end')).code).toBe(0);
+  reject(nested.replace('    D[', '    end\n  end\n    D[').replace('  end\n  D -->', '  D -->'),
+    'named system boundary');
+});
+
+for (const prefix of ['<!-- note --> ', '<!-- note\n--> ', '<!-- a --> <!-- b\n    --> ']) {
+  test(`keep prose after ${JSON.stringify(prefix)}`, () => {
+    expect(check(valid.replace('State explains', prefix + 'State explains')).code).toBe(0);
+  });
+}
+
+test('ignore Mermaid inside a second comment on the same line', () => {
+  reject(c4 + '<!-- a --> <!--\n' + state + '-->\n' + sequence, 'Missing state diagram');
+});
+
+test('ignore prose hidden after an inline code span and two comments', () => {
+  reject(valid.replace('State explains the reservation.', '`example` <!-- a --> <!--\nHidden prose\n-->'),
+    'state diagram needs');
+});
+
+test('literal comment markers in code do not hide later views', () => {
+  for (const sample of ['`<!--`', '``a ` <!--``', '```html\n<!--\n```', '~~~html\n<!--\n~~~']) {
+    expect(check(c4 + sample + '\n' + state + sequence).code).toBe(0);
+  }
+});
