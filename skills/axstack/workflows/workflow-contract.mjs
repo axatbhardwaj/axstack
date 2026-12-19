@@ -1,5 +1,4 @@
 export const WORKFLOW_T3_FLOOR = '0.1.12';
-export const CONFORMANCE_SUITE = 1;
 
 export function workflowVersions(catalog) {
   return Object.fromEntries(Object.entries(catalog).map(([name, { version }]) => [name, version]));
@@ -17,11 +16,6 @@ export function supportsWorkflowT3(version) {
     if (observed !== floor[index]) return observed > floor[index];
   }
   return true;
-}
-
-export function matchesWorkflowConformance(receipt, version, environment) {
-  return receipt?.version === version && receipt.suite === CONFORMANCE_SUITE &&
-    receipt.status === 'pass' && receipt.environment === environment;
 }
 
 export function validateWorkflowManifest(json) {
