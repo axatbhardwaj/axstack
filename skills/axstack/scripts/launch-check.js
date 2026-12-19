@@ -1,6 +1,9 @@
 #!/usr/bin/env bun
 import { readFileSync } from 'node:fs';
 import { modelFamily } from './model-binding.js';
+import {
+  compareFinal, compareInitial, isSavedAttempt, verifyRemoteCancel,
+} from './remote-reconcile.js';
 
 const LAB_FAMILY = { claude: 'claude', openai: 'codex', codex: 'codex', google: 'google', grok: 'grok' };
 const EFFORT_IDS = ['effort', 'reasoningEffort', 'thought_level'];
@@ -12,6 +15,11 @@ const WORK_STATES = ['working', 'waiting_for_children', 'result_available'];
 const ROLES = ['implementation', 'review', 'research', 'test', 'general', 'design'];
 const RUNTIME_MODES = ['approval-required', 'auto-accept-edits', 'auto', 'full-access'];
 const ECHO_KEYS = ['delegateArgs', 'target'];
+const REMOTE_MODES = new Map([
+  ['compare-initial', compareInitial],
+  ['compare-final', compareFinal],
+  ['verify-remote-cancel', verifyRemoteCancel],
+]);
 
 const help = `Usage:
   bun launch-check.js compare --request FILE --projection FILE [--writer-lab LAB ...] [--json]
@@ -96,6 +104,48 @@ Output: {schemaVersion:1, tool, mode, terms:[{term, state, evidence}], cancel, g
 compare sets cancel to {taskId, threadId} when any term fails; the caller cancels that task
 with task_cancel and then runs verify-cancel. Output never grants authority.
 Exit: 0 every applicable term passes, 1 invalid input or usage, 2 any fail or unknown.
+
+Remote usage:
+  bun launch-check.js MODE --request FILE --projection FILE [--json]
+  MODE is compare-initial, compare-final or verify-remote-cancel.
+
+Use trusted driver storage and UTF-8 JSON files up to 8 MiB each.
+Remote request: {schemaVersion:1, attemptId, clientRequestId, marker,
+  savedAt,
+  parent:{environmentId,threadId,runId}, writerLabs:[],
+  target:{environmentId,projectId,label,projectPath,role,isolation,
+    providerInstanceId,model,options,runtimeMode},
+  inputs:{grantId,briefSha256,repository,base,head,paths}}.
+Use UTC ISO timestamps with milliseconds. "head" pins the input head.
+Remote projection: {now, receipt, task, peer, witnesses}.
+  receipt: {attemptId,parent,clientRequestId,marker,result} from the
+    original call. result is delegate_task and task is task_status.
+  peer: {environmentId,label,observedAt,pages:[{afterPosition,read}]}.
+    Collect complete forward activity pages from position -1. Include
+    the original run in recentRuns and an exact standalone
+    "Placement-Original: <marker>" line in its first local prompt.
+  witnesses: independent driver observations bound by attemptId,
+    environmentId, threadId, runId and observedAt. Preserve verified
+    provenance. Request echoes and child claims cannot supply witnesses.
+    inputs: {source:"verified-inputs",
+      assignment:{...inputs,parent,role},options?,
+      workspace:{projectId,projectPath,worktreePath,isolation}}.
+    execution: {source:"provider-turn",providerInstanceId,model,effort}.
+      Compare-final needs observed effort if the executed model does not
+      encode it. Compare-initial may report executionPending.
+    output: {source:"verified-output",itemId,textSha256,head,paths}.
+      Compare-final needs the verified original result and output scope.
+    effects: {source:"verified-effects",settled}. Verify-remote-cancel
+      needs evidence observed after the stop. Include taskObservedAt
+      and cancellation:{completedAt,result} from task_cancel.
+Peer and witness reads must be within 60 seconds of now.
+Remote exit 0 means verified evidence (including initial pending
+execution). Exit 1 means invalid input or usage. Exit 2 means drift or
+unresolved evidence. An initial drift may identify the original task.
+The report grants no authority to retry, release or submit.
+Import remote-reconcile.js to reconcile a lost receipt.
+Remote effects: reads named files only. No writes, network, T3 calls,
+subprocesses or scratch files.
 `;
 
 
@@ -382,8 +432,13 @@ function cancelTerms(taskId, { task, thread }) {
 // ---- CLI
 function parse(argv) {
   const [mode, ...rest] = argv;
-  if (!['compare', 'verify-cancel'].includes(mode)) throw Error('expected mode compare or verify-cancel');
-  const flags = mode === 'compare' ? ['--request', '--projection', '--writer-lab'] : ['--projection', '--task'];
+  const remote = REMOTE_MODES.has(mode);
+  if (!remote && !['compare', 'verify-cancel'].includes(mode)) {
+    throw Error('expected compare or cancel mode, see --help');
+  }
+  const flags = mode === 'verify-cancel' ? ['--projection', '--task']
+    : ['--request', '--projection'];
+  if (mode === 'compare') flags.push('--writer-lab');
   const args = { '--writer-lab': [] };
   for (let i = 0; i < rest.length; i++) {
     const key = rest[i];
@@ -394,10 +449,21 @@ function parse(argv) {
     else if (args[key]) throw Error(`duplicate argument: ${key}`);
     else args[key] = value;
   }
-  const required = mode === 'compare' ? ['--request', '--projection'] : ['--projection', '--task'];
+  const required = mode === 'verify-cancel' ? ['--projection', '--task']
+    : ['--request', '--projection'];
   for (const key of required) if (!args[key]) throw Error(`missing ${key}`);
   for (const lab of args['--writer-lab']) if (!writerFamily(lab)) throw Error(`unknown writer lab: ${lab}`);
   return { mode, args };
+}
+
+function remoteJson(path) {
+  const limit = 8 * 1024 * 1024;
+  const error = 'remote evidence exceeds 8 MiB';
+  if (Bun.file(path).size > limit) throw Error(error);
+  const bytes = readFileSync(path);
+  if (bytes.length > limit) throw Error(error);
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  return JSON.parse(decoder.decode(bytes));
 }
 
 export function main(argv) {
@@ -405,6 +471,15 @@ export function main(argv) {
   let mode, args, req;
   try {
     ({ mode, args } = parse(argv));
+    if (REMOTE_MODES.has(mode)) {
+      req = remoteJson(args['--request']);
+      if (!isSavedAttempt(req)) throw Error('invalid saved attempt');
+      const projection = remoteJson(args['--projection']);
+      if (!record(projection)) throw Error('invalid remote projection');
+      const report = REMOTE_MODES.get(mode)(req, projection);
+      console.log(JSON.stringify(report, null, 2));
+      return report.ok ? 0 : 2;
+    }
     if (mode === 'compare') req = decodeRequest(JSON.parse(readFileSync(args['--request'], 'utf8')));
   } catch (error) {
     console.error(`launch-check: ${error.message}`);
