@@ -15,11 +15,9 @@ function setup() {
   const workflows = join(base, 'workflows');
   const manifest = join(base, '.axstack-workflows.json');
   const binding = join(scratch, 'private.json');
-  const receipt = join(scratch, 'conformance.json');
   const control = join(scratch, 'control.json');
   const bin = join(scratch, 'bin');
   mkdirSync(join(base, 'userdata'), { recursive: true });
-  writeFileSync(join(base, 'userdata/environment-id'), 'fixture-environment');
   writeFileSync(join(base, 'userdata/server-runtime.json'), '{"serverVersion":"0.1.12"}');
   mkdirSync(bin);
   writeFileSync(binding, '{}', { mode: 0o600 });
@@ -45,15 +43,14 @@ else if (args[0] === 'workflow' && args.includes('--base-dir') &&
   } else process.exit(2);
 } else process.exit(2);
 `, { mode: 0o700 });
-  writeFileSync(receipt, JSON.stringify({ version: '0.1.12', suite: 1, environment: 'fixture-environment', status: 'pass' }), { mode: 0o600 });
   const call = (args, expectFail = false, entry = cli) => runCli(entry, args, {
     cwd: scratch, expectFail, env: { HOME: home, PATH: bin }, unset: ['T3CODE_HOME', 'T3CODE_WORKFLOWS'],
   }).out;
   const optIn = (expectFail = false, { bindingPath = binding, entry } = {}) => call([
-    'workflow', 'opt-in', '--name', workflow, '--binding', bindingPath, '--conformance', receipt, '--yes',
+    'workflow', 'opt-in', '--name', workflow, '--binding', bindingPath, '--yes',
   ], expectFail, entry);
   const remove = (expectFail = false) => call(['workflow', 'remove', '--name', workflow, '--version', '1', '--yes'], expectFail);
-  return { scratch, home, base, workflows, manifest, binding, receipt, call, optIn, remove, update };
+  return { scratch, home, base, workflows, manifest, binding, call, optIn, remove, update };
 }
 
 function fixtureEntry(scratch, { packageRoot = root, prelude = '' } = {}) {
@@ -78,6 +75,13 @@ test('ordinary install is idempotent and leaves the temp T3 home untouched', () 
   expect(readFileSync(settings, 'utf8')).toBe('{"workflowsEnabled":false}');
 }, 60_000);
 
+test('opt-in registers a workflow with only a name and a private binding', () => {
+  const { binding, call, workflows } = setup();
+  expect(call(['workflow', 'opt-in', '--name', workflow, '--binding', binding, '--yes']))
+    .toContain('axstack-load-probe@1 registered');
+  expect(readdirSync(workflows)).toEqual([name]);
+});
+
 test('opt-in deploys only the selected immutable bundle and records its private binding digest', () => {
   const { optIn, workflows, manifest } = setup();
   expect(optIn()).toContain('axstack-load-probe@1');
@@ -91,16 +95,10 @@ test('opt-in deploys only the selected immutable bundle and records its private 
   expect(readFileSync(manifest, 'utf8')).toBe(record);
 });
 
-test('opt-in holds below the T3 floor, across T3 upgrades, and on failed registration', () => {
-  const { optIn, update, receipt, workflows, manifest } = setup();
+test('opt-in holds below the T3 floor and rolls back a failed registration', () => {
+  const { optIn, update, workflows, manifest } = setup();
   update({ version: '0.1.11' });
   expect(optIn(true)).toContain('0.1.12');
-  update({ version: '0.1.13' });
-  expect(optIn(true)).toContain('conformance');
-  update({ version: '0.1.12' });
-  writeFileSync(receipt, JSON.stringify({ version: '0.1.12', suite: 1, environment: 'fixture-environment', status: 'fail' }));
-  expect(optIn(true)).toContain('conformance');
-  writeFileSync(receipt, JSON.stringify({ version: '0.1.12', suite: 1, environment: 'fixture-environment', status: 'pass' }));
   update({ registered: 2 });
   expect(optIn(true)).toContain('registration');
   expect(existsSync(manifest)).toBe(false);
@@ -135,36 +133,6 @@ test('edited, unowned, symlinked and changed-binding inputs are preserved', () =
   expect(next.remove(true)).toContain('modified');
   expect(next.optIn(true)).toContain('modified');
   expect(readFileSync(join(next.workflows, name), 'utf8')).toBe('// edited');
-});
-
-test('missing conformance resources produce a private hold receipt for this T3 environment', () => {
-  const { call, binding, receipt, optIn } = setup();
-  expect(call(['workflow', 'conformance', '--binding', binding, '--out', receipt], true)).toContain('conformance');
-  expect(JSON.parse(readFileSync(receipt, 'utf8'))).toMatchObject({
-    status: 'unknown', environment: 'fixture-environment', version: '0.1.12',
-  });
-  expect(optIn(true)).toContain('conformance');
-});
-
-test('workflow refresh-conformance aliases workflow conformance with the same flags and validation', () => {
-  const { call, binding, receipt, optIn } = setup();
-  expect(call(['workflow', '--help'])).toContain('refresh-conformance');
-  expect(call(['workflow', 'refresh-conformance', '--bogus', '1'], true)).toContain('invalid workflow option');
-  expect(call(['workflow', 'refresh-conformance', '--binding', binding, '--out', binding], true))
-    .toContain('distinct absolute --binding and --out');
-  expect(call(['workflow', 'refresh-conformance', '--binding', binding, '--out', receipt], true))
-    .toContain('conformance');
-  expect(JSON.parse(readFileSync(receipt, 'utf8'))).toMatchObject({
-    status: 'unknown', environment: 'fixture-environment', version: '0.1.12',
-  });
-  expect(optIn(true)).toContain('conformance');
-});
-
-test('a missing forge binding names merge-capable credentials scoped to the disposable repository', () => {
-  const { call, binding, receipt } = setup();
-  call(['workflow', 'conformance', '--binding', binding, '--out', receipt], true);
-  const { details } = JSON.parse(readFileSync(receipt, 'utf8'));
-  expect(details.missing.find((resource) => resource.includes('forge'))).toMatch(/merge-capable credentials.*disposable repository/i);
 });
 
 test('a mismatched running T3 server version holds opt-in', () => {
@@ -238,14 +206,14 @@ test.each([false, true])('opt-in rejects a binding in its package, including an 
   expect(existsSync(manifest)).toBe(false);
 });
 
-test.each(['binding', 'receipt', 'manifest'])('opt-in refuses a non-private %s', (kind) => {
+test.each(['binding', 'manifest'])('opt-in refuses a non-private %s', (kind) => {
   const fixture = setup();
   if (kind === 'manifest') fixture.optIn();
   chmodSync(fixture[kind], 0o644);
   expect(fixture.optIn(true)).toContain('must be a private regular file owned by the current user');
 });
 
-test.each(['binding', 'receipt', 'manifest'])('opt-in refuses a private %s owned by a different user', (kind) => {
+test.each(['binding', 'manifest'])('opt-in refuses a private %s owned by a different user', (kind) => {
   const fixture = setup();
   if (kind === 'manifest') fixture.optIn();
   // Project a foreign owner on just this file so the test also runs without chown authority.
