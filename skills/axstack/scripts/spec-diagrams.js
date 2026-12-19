@@ -31,10 +31,19 @@ export function specErrors(blocks) {
   return errors;
 }
 
+function containsNode(model, group, seen = new Set()) {
+  if (seen.has(group.id)) return false;
+  seen.add(group.id);
+  return group.nodes.some(id => {
+    const nested = model.subgraphLookup.get(id);
+    return nested ? containsNode(model, nested, seen) : model.nodes.has(id);
+  });
+}
+
 function checkContainers(model, elk, header) {
   // Pele normalizes TD to TB, so check the requested spelling too.
   if (!elk || model.direction !== 'TB' || !/^\s*flowchart\s+TB(?:[\s;]|$)/.test(header)) throw new Error('use an ELK flowchart TB');
-  if (!model.subgraphs.some(group => group.title.trim() && group.nodes.length)) {
+  if (!model.subgraphs.some(group => group.title.trim() && containsNode(model, group))) {
     throw new Error('include a named system boundary containing nodes');
   }
   for (const node of model.nodes.values()) {
@@ -79,8 +88,15 @@ function checkBranches(messages) {
   if (!complete || stack.length) throw new Error('include alt and else paths with messages');
 }
 
+// Pele keeps composite states and concurrent regions in nested documents.
+function hasTransition(state) {
+  return state.doc?.some(item => item.stmt === 'relation' || hasTransition(item));
+}
+
 export function checkSpecModel(type, model, elk, header) {
   if (type === 'flowchart') checkContainers(model, elk, header);
   if (type === 'sequenceDiagram') checkBranches(model.messages);
-  if (type === 'stateDiagram-v2' && !model.relations.length) throw new Error('include a transition');
+  if (type === 'stateDiagram-v2' && !model.relations.length && ![...model.states.values()].some(hasTransition)) {
+    throw new Error('include a transition');
+  }
 }
