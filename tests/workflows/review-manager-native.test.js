@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { copyFileSync, writeFileSync } from 'node:fs';
-import { usingIsolatedT3 } from '../../skills/axstack/workflows/conformance/isolated.mjs';
+import { usingIsolatedT3 } from './isolated-t3.js';
 import { hash, managerIdentity as identity, workflowName as name } from '../../skills/axstack/workflows/review-manager.mjs';
 
 const t3 = Bun.which('t3');

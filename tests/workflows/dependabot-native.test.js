@@ -1,7 +1,7 @@
 import catalog from '../../skills/axstack/workflows/catalog.json';
 import { expect, test } from 'bun:test';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { usingIsolatedT3 } from '../../skills/axstack/workflows/conformance/isolated.mjs';
+import { usingIsolatedT3 } from './isolated-t3.js';
 import { makeTempRoot } from '../installer/helpers.js';
 
 const t3 = Bun.which('t3');
