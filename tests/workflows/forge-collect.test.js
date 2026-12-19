@@ -701,25 +701,51 @@ test('transport: an opted-in Actions listing that fails stays unknown', () => {
   expect(data.prFile).toMatchObject({ ciRuns: null, ciRunsTruncated: true });
 });
 
-test('transport: --ci-runs fetches one job log for the highest id per workflow using only validated GET paths', () => {
+test('transport: --ci-runs fetches logs for the highest id per workflow using only validated GET paths', () => {
   const older = ciRun({ id: 111, run_attempt: 99 });
   const latest = ciRun({ id: 222, run_attempt: 1 });
   const other = ciRun({ name: 'lint', id: 333, run_attempt: 2 });
+  const lintJob = { ...job, id: 77 };
   const read = jsonReply(liveRead({ baseRef: { target: { oid: BASE_TIP } } }));
   const { code, data, calls } = live({ pr: read, recheck: read, runs: jsonReply(runs(latest, older, other)),
     'jobs-222': jsonReply({ jobs: [{ id: 44, status: 'queued' }, { id: 'invalid?attempt=99', status: 'completed' },
       { id: 55, status: 'completed', run_attempt: 8 }, { id: 66, status: 'in_progress' }, job] }),
-    'jobs-333': jsonReply({ jobs: [job] }),
-    'log-66': { out: `\uFEFF2026-12-18T20:56:53.1912922Z ${mergeLine()}\r\n` },
-    [`log-${job.id}`]: { out: mergeLine(HEAD, STALE_BASE) },
+    'jobs-333': jsonReply({ jobs: [lintJob] }),
+    'log-66': failed(404),
+    [`log-${job.id}`]: { out: `\uFEFF2026-12-18T20:56:53.1912922Z ${mergeLine()}\r\n` },
+    'log-77': { out: mergeLine(HEAD, STALE_BASE) },
   }, ciRequest);
-  expect([code, calls]).toEqual([0, ['api graphql', runsCall, jobsCall(222, 1), logCall(66), jobsCall(333, 2),
-    logCall(job.id), 'api graphql']]);
   expect(data.prFile).toMatchObject({ baseTipOid: BASE_TIP, ciRunsTruncated: false, ciRuns: [
     { workflow: 'ci', id: 222, attempt: 1, testedBaseSha: BASE_TIP },
     { workflow: 'ci', id: 111, attempt: 99, testedBaseSha: null },
     { workflow: 'lint', id: 333, attempt: 2, testedBaseSha: STALE_BASE },
   ] });
+  expect([code, calls]).toEqual([0, ['api graphql', runsCall, jobsCall(222, 1), logCall(job.id), jobsCall(333, 2),
+    logCall(lintJob.id), 'api graphql']]);
+});
+
+const completedJob = id => ({ id, status: 'completed', conclusion: 'success' });
+const checkoutLog = { out: mergeLine() };
+const oldCheckoutLog = { out: mergeLine(HEAD, STALE_BASE) };
+const noCheckoutLog = { out: 'no checkout' };
+
+test.each([
+  ['skipped job before checkout', [{ ...completedJob(1), conclusion: 'skipped' }, completedJob(2)],
+    [failed(404), checkoutLog], [2], BASE_TIP],
+  ['missing checkout before valid checkout', [1, 2, 3].map(completedJob),
+    [failed(404), noCheckoutLog, checkoutLog], [1, 2, 3], BASE_TIP],
+  ['different checkout bases', [1, 2].map(completedJob), [checkoutLog, oldCheckoutLog], [1, 2], null],
+  ['conflicting lines in one log', [1, 2].map(completedJob),
+    [checkoutLog, { out: `${mergeLine()}\n${mergeLine(HEAD, STALE_BASE)}` }], [1, 2], null],
+  ['no checkout lines', [1, 2].map(completedJob), [noCheckoutLog, failed(404)], [1, 2], null],
+  ['checkout beyond the log limit', [1, 2, 3, 4].map(completedJob),
+    [noCheckoutLog, noCheckoutLog, noCheckoutLog, checkoutLog], [1, 2, 3], null],
+])('transport: CI checkout evidence with %s', (_label, jobs, logs, logIds, testedBaseSha) => {
+  const run = ciRun();
+  const logReplies = Object.fromEntries(jobs.map(({ id }, index) => [`log-${id}`, logs[index]]));
+  const { data, calls } = live({ runs: jsonReply(runs(run)), [`jobs-${run.id}`]: jsonReply({ jobs }), ...logReplies }, ciRequest);
+  expect(data.prFile.ciRuns[0].testedBaseSha).toBe(testedBaseSha);
+  expect(calls).toEqual(['api graphql', runsCall, jobsCall(run.id, run.run_attempt), ...logIds.map(logCall), 'api graphql']);
 });
 
 test('transport: invalid UTF-8 anywhere in the job log leaves checkout evidence unknown', () => {
