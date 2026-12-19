@@ -1,110 +1,180 @@
 ---
 name: axstack-plan
-description: Use for intake, brainstorming, scope decisions, specifications, prototypes and ticket breakdown before building.
+description: Use for intake, brainstorming, scope, specs, prototypes and ticket breakdown.
 ---
 
 # Plan
 
-Apply [standing contracts](../axstack/references/contracts.md). Lead with
-the decision and stop at the requested outcome.
+Apply [contracts](../axstack/references/contracts.md). Lead with the decision
+and stop at the requested outcome.
 
 ## Intake
 
-1. **Align** on the observed problem, users, scope, exclusions, decisions and
-   design rung, then stop before building, because plans grant no authority.
-   Check the request, plan and open work, pin revisions and trace a caller
-   to its result. For rung 0 (inside one
-   module's existing interface) use one ticket with no fan-out, because one
-   author suffices. For rungs 1–2 use the spec views for the sketch and
-   concept map, so that dependencies show.
-2. Track **defi-com** work only in Linear via Executor. Access Notion only
-   via Executor with the intended account. Before launch check
-   lead, cycle, start date, status, assignee, scope and dependencies. Leave
-   future or other-lead work pending explicit assignment, because visibility
-   grants no rights.
-3. Use GitHub for other repos' specs and issues. Draft in chat until the
-   owner confirms any unclear issue, PR or file, so that drafts reach the right place.
-4. Coordinate shared infrastructure and interfaces with owners before
-   launch, so that changes land in order.
+1. **Align** on the observed problem, users, scope, exclusions, decisions
+   and design rung, then stop before building, because plans grant no authority.
+   Check request, plan and open work, pin revisions, trace a caller to its
+   result, read the glossary and test ambiguities by example before edits, so that
+   meanings match. After Align for rung 0 (one module's existing interface)
+   use one ticket with no fan-out, because one author suffices. For
+   rungs 1–2 use spec views for sketch and concept map, so that dependencies show.
+2. Track **defi-com** only in Linear via Executor. Access Notion only via
+   Executor with the intended account. Before launch check lead, cycle, start date, status, assignee,
+   scope and dependencies. Await explicit assignment for future or other-lead
+   work, because visibility grants no rights.
+3. For other repos use GitHub specs and issues. Keep drafts in chat until
+   owners confirm unclear issues, PRs or files, so that drafts reach them.
+4. Coordinate shared infrastructure and interfaces with owners before launch,
+   so that changes land in order.
+
+### Align interview (Plan only)
+
+For each new or materially changed goal (even rung 0), require an accepted
+gap before any spec draft, ticket or implementation handoff,
+because existing coverage can suffice. Investigation and discussion can proceed.
+Resume verified acceptance for unchanged goals, so that settled choices stand.
+Use [grill-me](references/grill-me/GRILLING.md) one question at a time,
+because batching hides dependencies. Its Skill call and manifests stay inert.
+
+**Trace.** Drivers supply evidence only, pausing just that goal while
+independent work continues. Queue goal, trace, coverage, choice and links
+both ways via `t3_thread_send` in `mode: "queue"`, because steering interrupts.
+If restricted, return on completion. Parent checks authorized sources first
+for request, user, actual failure or unmet outcome, current path, options
+including inaction, exclusions, unknowns and evidence that would change course.
+
+**Panel.** Parent alone runs [Council](../axstack-council/SKILL.md) alignment
+with live capabilities and quota, because solo interviews miss alternatives.
+Require three labs' blind trees covering need, coverage, simplest option,
+constraints and observable success. Give each question's prerequisites,
+recommendation, disproof, downside, evidence and answers opening or closing branches.
+Have three fresh judges also identify unsupported assumptions, missing decisions
+and closure conditions, so that challenges guide stopping. Hold leaks and gaps
+until both digests, six runs, bindings and sources verify.
+
+Count every launch attempt against 12 per session and reserve all remaining
+seats including judges before each launch, because retries cost calls.
+Retry only missing seats on identical verified inputs. Reuse seats only on
+verified matching digests and bindings. On changed packet invalidate all
+judgments, because ranks depend on inputs. Before asking require six fresh
+calls per changed brief or uncovered evidenced decision, because judges alone
+cannot add branches. Refreeze with answers for uncovered changes to user,
+goal, failure, coverage or constraints that could reverse a choice.
+Reuse judged branches free. If short, retain record, report gaps and pause
+until Axat explicitly renews budget, because spend survives silence and restarts
+even under new names.
+
+**Order.** Start with most outside-lab points. Merge by decision keeping all
+supported branches and evidenced objections across six runs, because rank
+cannot refute evidence. Resolve facts at source and preferences with Axat.
+Ask only judged questions with settled prerequisites, prioritizing avoiding
+a build, then most dependents unlocked, goal order and frozen packet order.
+
+**Queue.** Parent alone asks in ready arrival order. Before posting recover
+goal, revision and message from parent history. Keep one question or acceptance
+prompt across turns, restarts and driver wakes indefinitely, because silence
+decides nothing. Only matched answers, explicit defer or hold (park), or
+cancellation (close immediately) free the slot. Append newly ready prompts
+last. For late replies matching deferred decisions update that revision and
+preserve the active prompt, so that others keep their turns. Ignore stale
+approvals. Clarify ambiguity in place before applying replies, because yes
+selects only the current recommendation for that goal and revision.
+
+Number each question with recommendation first, downside and alternative.
+For structure, flow, state or UI include inline ELK, compact table or previewed
+T3 mock per [inline checks](../axstack-explain/references/inline-pages.md)
+(max 34% theme tint, text table fallback), so that phones suffice.
+After each answer (including corrections, free replies or uncertainty)
+record exact words and source, investigate unknowns, prune with reasons and
+recompute readiness, because answers change dependencies.
+
+**Readback.** Wait until every branch is answered, disproved or irrelevant
+and evidence or Axat resolves all objections and judges' closure conditions,
+because an empty queue can hide blocked branches. Hold missing facts or cycles.
+Even for reuse send one versioned private parent message with goal, user,
+links, exact answers on need, existing coverage and simplest option including
+no change, labeled parent facts, gap or none, exclusions, success check,
+resolved objections, decision and Council evidence reference.
+
+Require explicit acceptance of the exact readback in Axat's parent reply,
+because earlier answers cannot approve it. Edits invalidate affected answers
+and acceptance. Hold refusals or ambiguity. Accepted reuse closes. Accepted
+gaps open planning only. Spec approval, scope votes and execution stay separate.
+
+Log every disposition in parent history. Queue holds, cancellations and
+closures only to active drivers, retaining others until their next authorized
+turn, because sends restart finished drivers. Queue exact record, disposition,
+revision and source message references to the original driver on authorized
+gap resumption. Driver must match goal, latest revision and Axat's actual reply
+via `t3_thread_read` before resuming, because delivery proves nothing. Ignore
+duplicates and hold only that goal on delivery failure or missing, stale or
+mismatched proof.
 
 ## Decide
 
-Read the glossary during alignment and test ambiguous terms with examples before
-edits, so that edits clarify meaning. Use an ADR for decisions
-that outlive the ticket.
-
-Proceed autonomously on reversible choices in scope, because grants cover them.
-Compare viable options including the simplest against checks, exclusions,
-trade-offs and evidence. [Research](../axstack-research/SKILL.md) missing
-facts. Default substantive scope, design, spec and ticket work to
-[Council](../axstack-council/SKILL.md), so that independent peers weigh options.
-Never plan it alone. Group human decisions by owner with a recommendation
-and downside, so that consent stays specific.
+After acceptance group human decisions by owner with recommendation and
+downside, so that consent stays specific. Proceed autonomously on reversible
+choices in scope, because grants cover them. Compare viable options including
+the simplest against checks, exclusions, trade-offs and evidence.
+[Research](../axstack-research/SKILL.md) missing facts. Use ADRs for decisions
+outliving a ticket. Default substantive scope, design, spec and ticket work to Council,
+so that independent peers weigh options. Never plan alone.
 
 ## Prototype
 
-Test one question in isolated scratch with disposable data and stubbed writes.
-Label prototypes, note fidelity limits and prefer runnable fixtures.
-Compare UI variants with a switcher. Expose inputs, transitions and outputs.
-Follow [inline checks](../axstack-explain/references/inline-pages.md#prototype-pages)
-for mocks and [verification](../axstack-implement/references/verification.md)
-for real interaction. Set time and revision caps first. Leave unknowns
-open. Keep prototypes in scratch. They authorize no push or release.
+Cap time and revisions first. Test one question in isolated scratch only
+with disposable data and stub writes. Label prototypes and fidelity limits.
+Prefer runnable fixtures. Show inputs, transitions and outputs. Compare UI
+variants with a switcher. Follow [inline checks](../axstack-explain/references/inline-pages.md#prototype-pages) for mocks and
+[verification](../axstack-implement/references/verification.md) for real
+interaction. Leave unknowns open. Prototypes authorize no push or release.
 
 ## Spec and tickets
 
-Use glossary terms, so that meanings match. Lead with the outcome, example
-and open decisions. Include approach, rationale, alternatives, constraints,
-exclusions, risks and rollback. Detail capability inputs, outputs,
-dependencies, failures and observable acceptance. Address applicable data
-ownership, compatibility, security and rollout.
-Distinguish facts, proposals and estimates. Link sources. Edit drafts
-in place.
+Use glossary terms, so that meanings match. Lead with outcome, example
+and open decisions. Cover approach, rationale, alternatives, constraints,
+exclusions, risks, rollback and applicable data ownership, compatibility,
+security and rollout. Detail capability inputs, outputs, dependencies,
+failures and observable acceptance. Separate facts, proposals and estimates.
+Link sources. Edit drafts in place.
 
-Require exactly three Mermaid diagrams in each new or amended spec, so
-that acceptance covers structure and behavior. Give each view its own
-Markdown section with explanatory prose before or after its fence, so
-that readers can interpret the view.
+Require exactly three Mermaid diagrams per new or amended spec, so that
+acceptance covers structure and behavior. Give each view its own Markdown
+section with explanatory prose around the fence, so that readers can interpret it.
 
-- Put the C4 container view first as an ELK `flowchart TB` with
-  `layout: elk`, a named system boundary, node types in parentheses and
-  labeled relationships, so that responsibilities are visible. Show
+- Put the C4 container first in ELK `flowchart TB` with `layout: elk`, named
+  system boundary, node types in parentheses, labeled relationships and
   relevant processes, stores and external systems, so that dependencies
-  are visible.
-- Use `stateDiagram-v2` with actual transitions, so that readers can see
-  when states change.
-- Use `sequenceDiagram` with domain-labeled `alt` and `else` for the
-  main and failure paths and a message in each branch, so that readers
-  can see what callers receive.
+  and responsibilities show.
+- Use `stateDiagram-v2` with actual transitions, so that changes show.
+- Use `sequenceDiagram` with domain-labeled `alt` and `else` for main and
+  failure paths and a message in each branch, so that callers see results.
 
-Run [`ticket-check`](../axstack/scripts/ticket-check.js) with `--spec`
-before seeking acceptance, because invalid specs block handoff. Review
-actual failure behavior and reconcile diagrams and prose against the
-glossary, because syntax cannot establish meaning. Show all three spec
-views and each map diagram inline to the owner, so that they can check
-them.
-On any diagram or text edit to an accepted spec return to draft, pin
-amendments separately and renew acceptance and scope votes before
-dependent work, because approval applies to the exact revision.
+Run [ticket-check](../axstack/scripts/ticket-check.js) with `--spec` before
+seeking acceptance, because invalid specs block handoff. Check actual failure
+behavior and reconcile diagrams and prose with the glossary, because syntax
+cannot prove meaning. Show all three views and each map diagram inline to
+the owner, so that they can check them.
+On any diagram or text edit to an accepted spec return to draft, pin amendments
+separately and renew acceptance and scope votes before dependent work,
+because approval binds one revision.
 
-Read back the approved revision and split multi-ticket maps into concepts
-and syncs, so that each slice is demonstrable. Name consumed and produced
-interfaces, parallel slices and the integration check, so that authors agree
-on boundaries. Cite owned diagram elements in ticket acceptance checks
-using glossary names, so that proof traces to the spec. Set one
-`designDiagram` per map from `--mermaid`, so that it reflects scope.
-Run `ticket-check` until it passes, because errors block handoff.
-Verify proof rules out false success.
+Read back the approved revision and split multi-ticket maps into concepts and syncs,
+so that slices are demonstrable. Name consumed and produced interfaces,
+parallel slices and integration check, so that boundaries match. Cite owned
+diagram elements by glossary names in ticket acceptance checks, so that
+proof traces to the spec. Set one `designDiagram` per map from `--mermaid`,
+so that it reflects scope. Run `ticket-check` until it passes, because errors
+block handoff. Check proof excludes false success.
 
-One authorized publisher files tickets and checks links, scope, owners and
-dependency direction against the draft.
-Return full URLs. Give [Implement](../axstack-implement/SKILL.md)
-the accepted revision, glossary terms, checked map and open decisions.
+One authorized publisher files tickets and verifies links, scope, owners
+and dependency direction against draft. Return full URLs. Give
+[Implement](../axstack-implement/SKILL.md) the accepted revision, glossary
+terms, checked map and open decisions.
 
 ## Before writing
 
 Audit every new or changed ticket including review additions and legacy maps
-before assigning authors, because drivers cannot exempt their own work.
+before assigning authors, because drivers cannot self-exempt.
 Pin approved text and approval record in private `scopeAudit` and check each
 `source` against history, because only planned `spec` work can cite approval
 as need. Require independent evidence for a `finding`, `idea` or outside request
@@ -118,9 +188,9 @@ ticket following `--help` with its binding, exact line, need and costs.
 Drop without need, ask-axat for an open scope decision and proceed for
 covered need, so that unsupported work stops. Verify three distinct
 completed runs, identical inputs and cited sources before recording votes,
-because offline checks cannot establish truth or relevance.
+because offline checks cannot prove relevance or truth.
 
-Follow [scope escalation](../axstack-council/references/scope-escalation.md) on any `escalate` result, because Council checks delivery against the approved goal.
+Follow [scope escalation](../axstack-council/references/scope-escalation.md) on any `escalate` result, because Council checks scope.
 Log drops and refusals outside the map in one line, because they block handoff.
 Reuse votes only for identical ticket and spec digests and revision, because
-even one new acceptance condition can expand scope.
+new conditions can expand scope.

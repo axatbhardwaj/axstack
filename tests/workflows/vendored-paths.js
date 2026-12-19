@@ -18,6 +18,11 @@ export const VENDORED_PATHS = [
   'skills/axstack-explain/references/frontend-design/LICENSE.txt',
   'skills/axstack-teach/SOCRATIC-TUTOR.md',
   'skills/axstack-teach/LICENSE.md',
+  'skills/axstack-plan/references/grill-me/GRILL-ME.md',
+  'skills/axstack-plan/references/grill-me/GRILL-ME.yaml',
+  'skills/axstack-plan/references/grill-me/GRILLING.md',
+  'skills/axstack-plan/references/grill-me/GRILLING.yaml',
+  'skills/axstack-plan/references/grill-me/LICENSE',
 ];
 
 export const isVendored = (path) => VENDORED_PATHS.some((pattern) =>
