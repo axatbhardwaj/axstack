@@ -35,21 +35,16 @@ test.skipIf(!t3)('packed axstack stays dormant until opt-in and the real T3 load
     expect(readdirSync(server.workflows)).toEqual([]);
     expect(readFileSync(settings, 'utf8')).toBe(originalSettings);
     const binding = join(server.root, 'private.json');
-    const receipt = join(server.root, 'receipt.json');
     writeFileSync(binding, '{}', { mode: 0o600 });
-    writeFileSync(receipt, JSON.stringify({
-      version: server.version, suite: 1, status: 'pass',
-      environment: readFileSync(join(server.base, 'userdata/environment-id'), 'utf8').trim(),
-    }), { mode: 0o600 });
     const workflow = 'axstack-load-probe';
-    expect(cli('workflow', 'opt-in', '--name', workflow, '--binding', binding, '--conformance', receipt, '--yes'))
+    expect(cli('workflow', 'opt-in', '--name', workflow, '--binding', binding, '--yes'))
       .toContain('axstack-load-probe@1');
     expect(readdirSync(server.workflows)).toEqual(['axstack-load-probe-v1.mjs']);
     const run = server.start(workflow, 'axstack-watchdog-packed-load');
     expect((await server.waitFor(run.runId, 'completed')).result).toEqual({
       workflow: 'axstack-load-probe@1', binding: 'pass',
     });
-    const observe = (...args) => JSON.parse(cli('workflow', 'observe', '--base-dir', server.base, '--conformance', receipt, ...args));
+    const observe = (...args) => JSON.parse(cli('workflow', 'observe', '--base-dir', server.base, ...args));
     const health = (observation) => Bun.spawnSync([BUN_BIN, join(packageRoot, 'bin/axstack.js'), 'workflow', 'health', '--input', '-'], {
       env: server.env, cwd: scratch, stdin: Buffer.from(JSON.stringify(observation)),
     });
@@ -74,11 +69,9 @@ test.skipIf(!t3)('packed axstack stays dormant until opt-in and the real T3 load
     const watchBackstops = 'axstack-watch-backstops';
     const backstopBinding = join(server.root, 'backstop.json');
     writeFileSync(backstopBinding, JSON.stringify({ registryTokenFile: registryToken }), { mode: 0o600 });
-    expect(() => cli('workflow', 'opt-in', '--name', watchBackstops, '--binding', backstopBinding, '--yes'))
-      .toThrow(/requires --binding and --conformance/);
     expect(readdirSync(server.workflows)).toEqual(['axstack-load-probe-v1.mjs']);
     expect(observe('--registry-token-file', registryToken).registry.workflows.map(({ name }) => name)).not.toContain(watchBackstops);
-    expect(cli('workflow', 'opt-in', '--name', watchBackstops, '--binding', backstopBinding, '--conformance', receipt, '--yes'))
+    expect(cli('workflow', 'opt-in', '--name', watchBackstops, '--binding', backstopBinding, '--yes'))
       .toContain(watchBackstops + '@2 registered');
     expect(readdirSync(server.workflows).sort()).toEqual(['axstack-load-probe-v1.mjs', 'axstack-watch-backstops-v2.mjs']);
     const backstopRegistration = observe('--registry-token-file', registryToken);
@@ -95,8 +88,7 @@ test.skipIf(!t3)('packed axstack stays dormant until opt-in and the real T3 load
     const triage = 'axstack-pr-triage';
     const triageBinding = join(server.root, 'triage.json');
     writeFileSync(triageBinding, JSON.stringify({ registryTokenFile: registryToken }), { mode: 0o600 });
-    const activate = (name) => cli('workflow', 'opt-in', '--name', name, '--binding', triageBinding,
-      '--conformance', receipt, '--yes');
+    const activate = (name) => cli('workflow', 'opt-in', '--name', name, '--binding', triageBinding, '--yes');
     expect(() => activate('not-in-the-catalog')).toThrow(/outside the shipped catalog/);
     expect(activate(triage)).toContain('axstack-pr-triage@2 registered');
     expect(activate(triage)).toContain('unchanged');
@@ -149,6 +141,12 @@ test.skipIf(!t3)('packed axstack stays dormant until opt-in and the real T3 load
     const unloaded = observe('--registry-token-file', registryToken);
     expect(unloaded.registry.workflows.some(({ name }) => name === triage)).toBe(false);
     expect(unloaded.activeRuns).toEqual({ running: [], waiting: [], paused: [] });
+    const catalog = await Bun.file(join(packageRoot, 'skills/axstack/workflows/catalog.json')).json();
+    for (const [name, { version }] of Object.entries(catalog)) {
+      if ([workflow, watchBackstops, triage].includes(name)) continue;
+      expect(activate(name)).toContain(`${name}@${version} registered`);
+      expect(cli('workflow', 'remove', '--name', name, '--version', String(version), '--yes')).toContain('removed');
+    }
     writeFileSync(binding, '{"drifted":true}');
     const drift = server.start(workflow, 'packed-drift');
     const paused = await server.waitFor(drift.runId, 'paused');
@@ -164,7 +162,7 @@ test.skipIf(!t3)('packed axstack stays dormant until opt-in and the real T3 load
     const probeHealth = health(observation);
     expect(probeHealth.exitCode).toBe(2); // Native workflow list omits loader diagnostics.
     expect(JSON.parse(probeHealth.stdout.toString()).hosts[0]).toMatchObject({
-      checks: { conformance: { status: 'pass' }, inventory: { status: 'pass' }, loader: { status: 'unknown' } },
+      checks: { inventory: { status: 'pass' }, loader: { status: 'unknown' } },
       workflows: [{
         name: workflow, version: 1, checks: {
           definitionLoaded: { status: 'pass', evidence: { runId: drift.runId } },
