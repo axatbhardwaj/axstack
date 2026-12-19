@@ -192,9 +192,13 @@ function produceChild(index, next = 'keep working') {
 function writeView(index) {
   const spec = settings.children[index];
   const id = childIds[index];
+  if (spec.cli === 'missing') return;
   if (spec.statusUnknown) return;
   write(root + '/view-' + encodeURIComponent(id) + '.json', goldenView({ threadId: id, projectId,
-    status: spec.working ? 'running' : 'completed', latestRunId: childRun(id), activeRunId: null, parentThreadId: ownerId,
+    status: spec.working ? 'running' : 'completed',
+    ...(spec.cli === 'foreign' && { threadId: prior }),
+    latestRunId: spec.cli === 'null' ? null : childRun(id),
+    activeRunId: null, parentThreadId: ownerId,
     relationshipToParent: 'subagent', worktreePath: spec.workspace ? root + '/' + spec.workspace : null }));
 }
 function childProjection(id) {
@@ -222,6 +226,11 @@ for (let index = 0; index < childIds.length; index++) writeFacts(index);
 
 // A hidden thread has no readable projection, as when T3 cannot serve it.
 const hidden = new Set(childIds.filter((_, index) => settings.children[index].hidden));
+const projectionWindow = (messages) => {
+  const turns = messages.filter((message) => message.role === 'user');
+  const first = turns.length > 10 ? messages.indexOf(turns.at(-10)) : 0;
+  return messages.slice(first).slice(-75);
+};
 const syncProjection = () => {
   for (const [id, value] of projections) {
     if (hidden.has(id)) {
@@ -229,6 +238,9 @@ const syncProjection = () => {
       continue;
     }
     const projectionOnWire = { ...value };
+    if (settings.trimHistory) {
+      projectionOnWire.messages = projectionWindow(value.messages);
+    }
     if (id === ownerId && settings.activityGap && agents.length === 0) delete projectionOnWire.messages;
     write(root + '/projection-' + encodeURIComponent(id) + '.json', projectionOnWire);
   }
@@ -345,6 +357,22 @@ const leaseKey = 'axstack-watch-backstops:' + (settings.shadow ? 'shadow:' : 'li
 if (settings.prior || ['claim-conflict', 'prior-run-gap'].includes(guard)) store.set(leaseKey, { runId: prior, round: 1 });
 let tx = false;
 function settled() {
+  if (settings.trimHistory) {
+    for (let turn = 0; turn < 10; turn++) {
+      projection.messages.push({
+        ...golden.projection.messages[0], role: 'user', threadId: ownerId,
+        id: 'later-turn-' + slots.length + '-' + turn, createdAt: iso(now - start),
+      });
+    }
+    for (const id of childIds) {
+      const { messages } = projections.get(id);
+      const status = messages.findLast(({ role }) => role === 'assistant');
+      for (let item = 0; item < 75; item++) {
+        messages.push({ ...status, role: 'system', id: 'later-item-' + item });
+      }
+      messages.push(status);
+    }
+  }
   // A child dropped during delivery is readable again on the next tick.
   if (settings.dropChildDuringDelivery) hidden.delete(childIds[0]);
   if (settings.cadence && slots.length === 2) {
@@ -359,6 +387,8 @@ function settled() {
   if (sibling) {
     settings.children[1].working = sibling.working;
     writeFacts(1, sibling.next);
+    if (sibling.hideHolder) hidden.add(childIds[0]);
+    else hidden.delete(childIds[0]);
   }
   syncProjection();
   if (slots.length === rounds) receipt.state = 'complete';
@@ -366,6 +396,7 @@ function settled() {
 }
 let injected = false;
 let stepRuns = 0;
+let settledSlots = 0;
 const jsonValue = (value) => value === null || typeof value === 'string' || typeof value === 'boolean' ||
   (typeof value === 'number' && Number.isFinite(value)) || (Array.isArray(value) ? value.every(jsonValue)
     : typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype && Object.values(value).every(jsonValue));
@@ -406,10 +437,10 @@ Object.assign(globalThis, {
     workflow: (_name, config, body) => ({ config, body }),
     step: (name, _schema, work) => unit(async () => {
       try {
-        // Inject a failure after delivery and readback, before the relay acknowledgement.
-        if (settings.failAck && !injected && name.startsWith('relay-ack-')) {
-          injected = true;
-          throw new Error('injected failure before acknowledgement');
+        if (name.startsWith('timer-plan-') && settledSlots < slots.length &&
+            receipt.state === 'active') {
+          settledSlots = slots.length;
+          settled();
         }
         // hideDuringStep hides the owner's or first child's projection only while the nth matching step runs.
         const hide = settings.hideDuringStep;
@@ -428,14 +459,8 @@ Object.assign(globalThis, {
         if (!jsonValue(result)) throw new Error(`Expected JSON value: the result is ${result === undefined ? 'undefined' : typeof result}`);
         if (name.startsWith('wake-slot-') && result.due) {
           slots.push(result);
-          if (settings.shadow || !result.deliver) settled();
         }
-        // A tick settles after its last step: the relay acknowledgement when it posted a relay, else the readback.
-        if (name.startsWith('wake-readback-')) {
-          readbacks.push(result);
-          if (settings.delivery !== 'parks' && !slots.at(-1)?.delivery) settled();
-        }
-        if (name.startsWith('relay-ack-') && settings.delivery !== 'parks') settled();
+        if (name.startsWith('wake-readback-')) readbacks.push(result);
         return result;
       } catch (error) {
         throw Object.assign(error, { step: name });
@@ -462,6 +487,10 @@ Object.assign(globalThis, {
         get: unit(() => ({ value: store.get(key) })),
         set: (value) => unit(() => {
           if (!tx) throw new Error('claim was written outside store.transaction');
+          if (settings.failAck && !injected && agents.length && key.endsWith(':acked')) {
+            injected = true;
+            throw new Error('injected failure after send');
+          }
           store.set(key, value);
         }),
       }),
