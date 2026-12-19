@@ -129,7 +129,8 @@ for (const corrupt of ['backup', 'manifest.json']) {
     run('install', true);
     expect(mode(state)).toBe(0o700);
     expect(mode(state + '/backups')).toBe(0o700);
-    const name = corrupt === 'backup' ? 'backups/' + readdirSync(file(state + '/backups'))[0] : corrupt;
+    const manifest = JSON.parse(read(`${state}/manifest.json`));
+    const name = corrupt === 'backup' ? `backups/${manifest.entries[0].after.hash}` : corrupt;
     expect(mode(state + '/' + name)).toBe(0o600);
     put(state + '/' + name, '{}');
     const before = snapshot();

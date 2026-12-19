@@ -14,6 +14,17 @@ export const FILES = [
   [GEMINI],
 ];
 
+export const TX_ID_SOURCE = '[0-9a-f]{32}';
+const TX_ID = new RegExp(`^${TX_ID_SOURCE}$`);
+
+export const newTxId = () => Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString('hex');
+export const validTxId = value => typeof value === 'string' && TX_ID.test(value);
+
+export function stagePath(path, txId) {
+  const slash = path.lastIndexOf('/');
+  return `${path.slice(0, slash + 1)}.${path.slice(slash + 1)}.axstack-tmp-${txId}`;
+}
+
 export function requireSafe(condition) {
   if (!condition) throw new Error('unsafe context input');
 }
@@ -86,7 +97,7 @@ export function contextFiles(home) {
     } else requireSafe(!exclusive && stat.isDirectory());
   }
 
-  function replace(path, output, verify) {
+  function replace(path, output, verify, txId = newTxId()) {
     const parent = path.slice(0, path.lastIndexOf('/'));
     const stat = inspect(parent);
     requireSafe(stat?.isDirectory());
@@ -94,13 +105,14 @@ export function contextFiles(home) {
     try {
       requireSafe(identity(fstatSync(fd)) === identity(stat));
       const dir = process.platform === 'linux' ? `/proc/self/fd/${fd}` : `${home}/${parent}`;
-      const dest = `${dir}/${path.slice(parent.length + 1)}`;
+      const base = path.slice(parent.length + 1);
+      const dest = `${dir}/${base}`;
       if (!output) {
         verify();
         unlinkSync(dest);
         return;
       }
-      const tmp = `${dir}/.axstack-${crypto.randomUUID()}`;
+      const tmp = `${dir}/.${base}.axstack-tmp-${txId}`;
       const handle = openSync(tmp, 'wx', 0o600);
       try {
         writeFileSync(handle, output.text);

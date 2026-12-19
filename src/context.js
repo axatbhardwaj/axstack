@@ -1,5 +1,5 @@
 import { indexedCore, readModules } from './context-modules.js';
-import { applyContext } from './context-apply.js';
+import { applyContext, recoverContext } from './context-apply.js';
 import {
   hostCardState, localHostname, plannedHostCard, validHostname, readHosts, withHosts,
 } from './context-hosts.js';
@@ -7,6 +7,7 @@ import { profileText, projectFile } from './context-block.js';
 import { FILES, GEMINI, contextFiles, requireSafe } from './context-files.js';
 import { LOCK, loadState, sameFile } from './context-state.js';
 export { projectContext } from './context-block.js';
+export { recoverContext } from './context-apply.js';
 
 // Every doctor result leaves through withHostCard, because a dropped field would hide the card status.
 // Doctor calls afterWrite with hostCard and plan after each step, so that tests can inject a race.
@@ -139,11 +140,13 @@ function planContext(home, verb, apply, afterWrite, hostname, seen = {}) {
   return { action, destinations, gaps };
 }
 
-const HELP = `Usage: axstack context install|uninstall|restore [--apply] [--json]
+const HELP = `Usage: axstack context install|uninstall|restore|recover [--apply] [--json]
        axstack context doctor [--json]
 Install reads ~/.config/axstack/context/core.md and optional legacy.md, modules/*.md
 and hosts/*.md (This host from the kernel hostname). Doctor checks sources,
 ownership and the local host card without writes. Mutators preview by default.
+Recover classifies writer/ state and rolls back to before images when the lock owner is
+dead (or removes an ownerless journal-free lock older than 60s), holding on any mismatch.
 --apply updates Claude, Codex, OpenCode and Antigravity instructions and
 backups under ~/.local/state/axstack/context. It creates missing directories
 and uses an exclusive writer/ lock there. Alternate links must
@@ -161,7 +164,7 @@ Exit 0 for success, 2 for held, 1 for invalid arguments.`;
 
 export function contextCli(argv) {
   const [verb, ...args] = argv;
-  const valid = ['install', 'doctor', 'uninstall', 'restore'].includes(verb);
+  const valid = ['install', 'doctor', 'uninstall', 'restore', 'recover'].includes(verb);
   if ((verb === '--help' && !args.length) || (valid && args.length === 1 && args[0] === '--help')) {
     console.log(HELP);
     return 0;
@@ -170,13 +173,17 @@ export function contextCli(argv) {
     args.some(arg => arg !== '--json' && (arg !== '--apply' || verb === 'doctor'))) {
     throw new Error(HELP);
   }
-  const plan = runContext(Bun.env.HOME, verb, args.includes('--apply'));
+  const plan = verb === 'recover'
+    ? recoverContext(Bun.env.HOME, { apply: args.includes('--apply') })
+    : runContext(Bun.env.HOME, verb, args.includes('--apply'));
   if (args.includes('--json')) console.log(JSON.stringify(plan));
   else {
     console.log(`Context ${verb}: ${plan.action}`);
-    for (const item of plan.destinations) {
+    if (plan.state) console.log(`state: ${plan.state}`);
+    for (const item of plan.destinations ?? []) {
       console.log(`${item.path}: ${item.status ?? `${item.bytes} bytes`} (${item.targets.join(', ')})`);
     }
+    for (const path of plan.paths ?? []) console.log(path);
     for (const gap of plan.gaps) console.log(gap);
   }
   return plan.gaps.length ? 2 : 0;
