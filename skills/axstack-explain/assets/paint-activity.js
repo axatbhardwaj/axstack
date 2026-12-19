@@ -6,24 +6,58 @@ export async function observePaint(readGlass, scope = window) {
   const maxWindows = 10;
   let endless = false;
 
+  // Chromium omits custom properties from computed CSS animation keyframes.
+  function customProperty(name, sheets = [...document.styleSheets, ...document.adoptedStyleSheets]) {
+    for (const sheet of sheets) {
+      let rules;
+      try {
+        rules = (sheet.styleSheet ?? sheet).cssRules;
+      } catch {
+        return 'an inaccessible stylesheet';
+      }
+      if (!rules) continue;
+      if (sheet instanceof scope.CSSKeyframesRule) {
+        if (sheet.name !== name) continue;
+        for (const frame of rules) {
+          const key = [...frame.style].find((property) => property.startsWith('--'));
+          if (key) return key;
+        }
+      } else {
+        const key = customProperty(name, rules);
+        if (key) return key;
+      }
+    }
+  }
+
   function finishAnimations() {
+    let activity;
     for (const animation of document.getAnimations()) {
       const { effect } = animation;
       const { endTime } = effect.getComputedTiming();
+      if (endTime !== Infinity) {
+        if (!Number.isFinite(endTime) || animation.playState === 'finished') continue;
+        if (animation.playbackRate === 0 && animation.currentTime === endTime) continue;
+      }
+      const keys = effect.getKeyframes().flatMap(Object.keys);
+      const direct = keys.some((key) => key === 'color' || key.startsWith('background'));
+      const indirect = !direct && (keys.find((key) => key.startsWith('--'))
+        ?? (animation.animationName && customProperty(animation.animationName)));
+      const target = (effect.target?.localName ?? 'document') + (effect.pseudoElement ?? '');
       if (endTime === Infinity) {
-        const changesPaint = effect.getKeyframes().some((frame) =>
-          Object.keys(frame).some((key) => key === 'color' || key.startsWith('background')));
-        if (!changesPaint) continue;
+        if (!direct && !indirect) continue;
         endless = true;
-        const target = (effect.target?.localName ?? 'document') + (effect.pseudoElement ?? '');
-        findings.set(target, {
-          rule: 'rest-state-unstable', target, detail: 'endless animation changes audited paint',
-        });
-      } else if (Number.isFinite(endTime) && animation.playState !== 'finished') {
+        const detail = indirect
+          ? `endless animation may affect audited paint via ${indirect}`
+          : 'endless animation changes audited paint';
+        findings.set(target, { rule: 'rest-state-unstable', target, detail });
+      } else {
+        // Finishing a flash can restore the previous snapshot before the next read.
+        if (direct || indirect) activity ??= target;
         if (animation.playbackRate === 0) animation.currentTime = endTime;
         else animation.finish();
       }
     }
+    return activity;
   }
 
   let previous;
@@ -37,7 +71,7 @@ export async function observePaint(readGlass, scope = window) {
   let windows = 0;
 
   function sample(frame) {
-    finishAnimations();
+    const activity = finishAnimations();
     const current = readGlass();
     if (!(current?.width > 0) || typeof current.dark !== 'boolean'
       || !Array.isArray(current.elements) || !current.elements.length || !Array.isArray(current.findings)) {
@@ -46,9 +80,9 @@ export async function observePaint(readGlass, scope = window) {
     const next = JSON.stringify(current);
     const now = performance.now();
     windowStart ??= now;
+    if (previous && activity) changedTarget ??= activity;
     if (next !== canonical) {
       if (previous) {
-        changed = true;
         const index = previous.elements.findIndex((entry, i) =>
           JSON.stringify(entry) !== JSON.stringify(current.elements[i]));
         changedTarget ??= current.elements[index]?.target ?? previous.elements[index]?.target
@@ -63,6 +97,9 @@ export async function observePaint(readGlass, scope = window) {
         }
       }
       previous = current;
+    }
+    if (activity || next !== canonical) {
+      if (canonical !== undefined) changed = true;
       canonical = next;
       quietSince = now;
       quietFrames = 0;
