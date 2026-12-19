@@ -236,3 +236,166 @@ test('parking during native arbitration cancels the pending delivery', () => {
   expect(replayed.result.decision).toBe('parked');
   expect(replayed.agents).toEqual([]);
 });
+
+const keys = (replayed, kind) => replayed.ownerMessages.flatMap((message) =>
+  message.split('\n').filter((line) => line.startsWith(kind + ' ')));
+
+test('trimmed native history retains each unchanged screen and card', () => {
+  const replayed = replay({
+    rounds: 3, trimHistory: true, children: [{ hold: 'push' }],
+  });
+  expect(replayed.result.decision).toBe('complete');
+  expect(keys(replayed, 'Screen')).toHaveLength(1);
+  expect(keys(replayed, 'Card')).toHaveLength(1);
+});
+
+test('trimmed native history preserves A to B to A screen transitions', () => {
+  const replayed = replay({
+    rounds: 3, trimHistory: true, children: [{}],
+    statusSequence: ['second step', 'keep working'],
+  });
+  const screens = keys(replayed, 'Screen');
+  expect(screens).toHaveLength(3);
+  expect(screens[2]).toBe(screens[0]);
+  expect(screens[1]).not.toBe(screens[0]);
+});
+
+test('native resend repeats a pointer to one screen or card payload', () => {
+  const replayed = replay({
+    rounds: 2, trimHistory: true, delivery: 'resend',
+    children: [{ hold: 'push' }],
+  });
+  const references = replayed.ownerMessages.filter((message) =>
+    message.split('\n').some((line) => line.startsWith('Screen ')));
+  expect(references).toHaveLength(2);
+  expect(new Set(references).size).toBe(1);
+  expect(references[0]).toContain('wake-slot-1');
+  expect(replayed.slots.flatMap(({ payload }) =>
+    payload?.screens ?? [])).toHaveLength(1);
+  expect(replayed.slots.flatMap(({ payload }) =>
+    payload?.cards ?? [])).toHaveLength(1);
+});
+
+test('shadow observes the relay and posts nothing on iobook', () => {
+  const replayed = replay({
+    shadow: true, host: 'iobook', children: [{ hold: 'read' }],
+  });
+  expect(replayed.result.decision).toBe('complete');
+  expect(replayed.slots[0].payload.bounced).toHaveLength(1);
+  expect(replayed.agents).toEqual([]);
+});
+
+test('real child producers and native ids keep bounced holds visible', () => {
+  const replayed = replay({
+    trimHistory: true, rounds: 2, nativeIds: true,
+    children: [{ hold: 'read', native: true }],
+  });
+  const { childIds: [id], childMessages: [messages] } = replayed;
+  expect(replayed.result.decision).toBe('complete');
+  expect(replayed.slots[0].payload.screens[0].child).toBe(id);
+  expect(replayed.slots[0].payload.bounced[0].child).toBe(id);
+  expect(replayed.stateFiles).toContain('runs/child-1/decisions.handoff.json');
+  expect(messages).toHaveLength(1);
+  expect(messages[0]).toContain('Child ' + id + ' run ');
+});
+
+for (const workspace of ['workspace+build', 'workspace@build']) {
+  test('discovers a real Git worktree with ' + workspace, () => {
+    const replayed = replay({ children: [{ workspace, hold: 'read' }] });
+    expect(replayed.slots[0].gap).toBeUndefined();
+    expect(replayed.childMessages[0]).toHaveLength(1);
+  });
+}
+
+for (const child of [
+  { statusHold: true }, { hold: 'read', noRecord: true },
+  { hold: 'read', cli: 'missing' }, { hold: 'read', cli: 'null' },
+  { hold: 'read', cli: 'foreign' }, { hold: 'read', verified: false },
+]) {
+  test('unverified hold appears as an owner gap ' + JSON.stringify(child), () => {
+    const replayed = replay({ children: [child] });
+    expect(replayed.slots[0].gap).toBeString();
+    expect(replayed.agents).toHaveLength(1);
+    expect(replayed.childMessages[0]).toEqual([]);
+  });
+}
+
+for (const change of ['run', 'lineage', 'receipt', 'status', 'snapshot',
+  'record', 'route']) {
+  test('rechecks ' + change + ' just before waking a child', () => {
+    const replayed = replay({
+      changeDuringDelivery: change, children: [{ hold: 'read' }],
+    });
+    expect(replayed.slots[0].payload.bounced).toHaveLength(1);
+    expect(replayed.childMessages[0]).toEqual([]);
+  });
+}
+
+test('child projection loss retries the bounce on the next tick', () => {
+  const replayed = replay({
+    rounds: 2, writer: true, dropChildDuringDelivery: true, children: [{ hold: 'read' }],
+  });
+  expect(replayed.childMessages[0]).toHaveLength(1);
+  expect(replayed.agents.at(-1).at).toBe('2026-11-27T00:05:05.000Z');
+});
+
+test('owner parking during delivery prevents the child wake', () => {
+  const replayed = replay({
+    delivery: 'parks', children: [{ hold: 'read' }],
+  });
+  expect(replayed.result.decision).toBe('parked');
+  expect(replayed.slots[0].payload.bounced).toHaveLength(1);
+  expect(replayed.childMessages[0]).toEqual([]);
+});
+
+for (const sibling of [{ hidden: true }, { working: true }]) {
+  test('defers cards when a sibling is ' + Object.keys(sibling)[0], () => {
+    const replayed = replay({ children: [{ hold: 'push' }, sibling] });
+    expect(keys(replayed, 'Card')).toEqual([]);
+    expect(keys(replayed, 'Screen')).toContainEqual(
+      expect.stringContaining(replayed.childIds[0]));
+  });
+}
+
+for (const hideHolder of [true, false]) {
+  test('temporary deferral preserves the last card, hidden=' + hideHolder,
+    () => {
+      const replayed = replay({
+        rounds: 3, trimHistory: true, children: [{ hold: 'push' }, {}],
+        siblingSequence: [
+          { working: true, hideHolder, next: 'second step' },
+          { working: false, next: 'keep working' },
+        ],
+      });
+      expect(keys(replayed, 'Card')).toHaveLength(1);
+    });
+}
+
+for (const betweenRuns of ['sibling', 'hideSibling']) {
+  test('recovers sent keys before retrying with ' + betweenRuns, () => {
+    const replayed = replay({
+      failAck: true, betweenRuns, rerun: 1, children: [{ hold: 'push' }, {}],
+    });
+    expect(replayed.results[0].reason).toContain('failure after send');
+    expect(replayed.result.decision).toBe('complete');
+    expect(keys(replayed, 'Card')).toHaveLength(1);
+    expect(keys(replayed, 'Screen').filter((key) =>
+      key.includes(replayed.childIds[0]))).toHaveLength(1);
+  });
+}
+
+test('verified terminal v1 lease permits the v2 workflow to take over', () => {
+  const replayed = replay({ prior: 'completed', priorVersion: 1 });
+  expect(replayed.result.decision).toBe('complete');
+  expect(replayed.ownerMessages[0]).toContain('axstack-watch-backstops@2');
+  expect(replay({ prior: 'running', priorVersion: 1 }).agents).toEqual([]);
+});
+
+for (const [prs, wake] of [['same', false], ['queue-moved', true],
+  ['no-watermark', true]]) {
+  test('PR backstop follows the current facts for ' + prs, () => {
+    const replayed = replay({ prs });
+    expect(replayed.slots[0].prFilter).toBe(wake ? 'wake' : 'skip');
+    expect(replayed.agents).toHaveLength(wake ? 1 : 0);
+  });
+}
