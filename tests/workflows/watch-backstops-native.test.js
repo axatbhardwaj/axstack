@@ -429,11 +429,26 @@ test('unknown owner history at child recheck delays a confirmed bounce', () => {
   expect(keys(replayed, 'Screen')).toHaveLength(1);
 });
 
-test('a trimmed screen cannot authorize a later child wake', () => {
+test('a confirmed screen trimmed from history permits one child wake', () => {
   const replayed = replay({
-    rounds: 2, trimHistory: true, dropChildDuringDelivery: true,
+    rounds: 3, writer: true, trimHistory: true, dropChildDuringDelivery: true,
     children: [{ hold: 'read' }],
   });
+  expect(replayed.childMessages[0]).toHaveLength(1);
+  const childWake = replayed.agents.find(({ options }) =>
+    options.thread.threadId === replayed.childIds[0]);
+  expect(childWake.at).toBe(secondTick);
+  expect(keys(replayed, 'Screen')).toHaveLength(1);
+});
+
+test('a trimmed screen with a different stored fingerprint blocks the child wake', () => {
+  const replayed = replay({
+    rounds: 2, writer: true, trimHistory: true, children: [{ hold: 'read' }],
+    hideDuringStep: { prefix: 'recheck-child-', nth: 1, target: 'child' },
+    changeDuringDelivery: 'screen', changeOnSlot: 2,
+  });
+  expect(replayed.slots[1].payload.bounced).toHaveLength(1);
+  expect(replayed.slots[1].payload.screens).toEqual([]);
   expect(replayed.childMessages[0]).toEqual([]);
   expect(keys(replayed, 'Screen')).toHaveLength(1);
 });
