@@ -9,7 +9,7 @@ streams can compete.
 
 Check `axstack load --json`, `t3_environment_links`, project, tools, host policy,
 thermal limits and sustained CPU, RAM and I/O pressure before placing.
-Keep workers with their driver. Flag unavailable targets before host-bound work.
+Colocate workers pending rollout. Flag unavailable targets before host work.
 
 Use `delegate_task` for **every child**, including stream drivers. Reserve
 `t3_thread_launch` with destination and `modelSelection` for explicitly
