@@ -582,8 +582,8 @@ test('failed recheck closes with verified zero-call coverage', () => {
     charged: true, closed: false,
   }]);
   store.closures.push(proof);
-  const partial = activity(store, NOW + 100);
-  partial.pages[0].read.hasMore = true;
+  const partial = activity(store, NOW + 100, 1);
+  partial.pages.pop();
   const incomplete = derive(store, evidence, { history: partial });
   expect(incomplete.hold).toBeTruthy();
   expect(incomplete.reservations[0].charged).toBe(true);
@@ -972,6 +972,9 @@ test('self-read growth preserves the complete pinned prefix', () => {
   }]);
   expect(rank(facts.evidence, NOW + 100)?.host).toBe(HOST);
   expect(history.pages.at(-1).read.nextPosition).toBe(3);
+  const sameCount = structuredClone(history);
+  sameCount.pages[1].read.thread.itemCount = 4;
+  expect(derive(store, sibling, { history: sameCount }).hold).toBeNull();
   expect(wire.calls).toEqual([]);
 
   for (const change of ['gap', 'duplicate', 'truncated page',
