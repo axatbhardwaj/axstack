@@ -129,13 +129,13 @@ const fullSha = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(valu
 const positiveInt = value => Number.isSafeInteger(value) && value > 0;
 
 function validCiRun(run) {
-  return run && typeof run.workflow === 'string' && run.workflow.length > 0
+  return run && typeof run.workflow === 'string' && run.workflow.trim() !== ''
     && typeof run.event === 'string' && positiveInt(run.id) && positiveInt(run.attempt)
     && fullSha(run.headSha) && (run.testedBaseSha == null || fullSha(run.testedBaseSha));
 }
 
-function ciFresh({ baseTipOid, ciRuns, ciRunsTruncated }, base, head) {
-  if (ciRunsTruncated === true || !Array.isArray(ciRuns)) {
+function ciFresh({ baseTipOid, ciRuns, ciRunsTruncated, truncated }, base, head) {
+  if (truncated === true || ciRunsTruncated !== false || !Array.isArray(ciRuns)) {
     return fact('unknown', { reason: 'incomplete CI run list. Collect with forge-collect collect --ci-runs' });
   }
   if (!ciRuns.every(validCiRun)) return fact('unknown', { reason: 'malformed CI run' });
@@ -330,9 +330,12 @@ Collect complete, current, paginated evidence. Include these fields in a JSON ob
   PR baseRefOid and REST run pull_requests[].base.sha reflect the PR's last
   event. A run's pull_requests[] reflects current PR state and can change.
 - ciRuns lists required CI workflow runs as {workflow, event, id, attempt,
-  headSha, testedBaseSha}. Read the run's own head and the first parent of
+  headSha, testedBaseSha}. Each workflow name must contain non-whitespace.
+  Read the run's own head and the first parent of
   the checked-out merge commit (the base in the checkout log's "Merge <head>
-  into <base>"). Set ciRunsTruncated to true if the list is incomplete.
+  into <base>"). Set ciRunsTruncated to false only for a complete list,
+  because ci-fresh is unknown if that flag is missing or any other value
+  or if top-level truncated is true.
   ci-fresh requires the latest pull_request run per workflow at this exact
   head to have tested baseTipOid. Run id orders events. Re-runs keep the id.
 - authorLabs from all actual writers, integrators who edited and repairers.
