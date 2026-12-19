@@ -310,8 +310,9 @@ function executionTerms(req, p, out, run, task) {
   // A provider's selected options only describe its request.
   const effortSeen = effort === null || instanceMatches ||
     run.executedModel === suffix;
-  const executionState = !modelsMatch || (supplied && !instanceMatches)
-    ? false : pending || !effortSeen ? 'pending' : true;
+  const executionState = !modelsMatch || (trusted && !instanceMatches)
+    ? false : supplied && !trusted ? null
+      : pending || !effortSeen ? 'pending' : true;
   out.executionPending = executionState === 'pending';
   term(out, 'execution', executionState,
     'original provider-reported model and observed effort');
@@ -332,7 +333,8 @@ function singleRun(thread, run, runs) {
 
 function terminalEffects(req, p, out, thread, run) {
   const w = p.witnesses?.effects;
-  return thread.settled === true && thread.pendingRequestCount === 0 &&
+  return TERMINAL.includes(run.status) && thread.activeRunId === null &&
+    thread.pendingRequestCount === 0 &&
     !thread.blockedOnThreadWait &&
     (thread.pendingQuestionRequestIds === undefined ||
       (Array.isArray(thread.pendingQuestionRequestIds) &&
@@ -399,7 +401,7 @@ function inspect(req, p, out, allowOrphan = false) {
       remote?.label === req.target.label));
   term(out, 'route', onRoute && labelMatches, 'environment and label');
   if (pin && onRoute && freshRead &&
-    ((!ok && counterpart && view && match?.state === 'unrelated') ||
+    ((!ok && samePeer && match?.state === 'unrelated') ||
       (ok && !labelMatches))) {
     out.cancel = cancellation(pin);
   }
@@ -480,12 +482,14 @@ function compare(mode, req, p) {
   return out;
 }
 
-export const compareInitial = (req, projection) =>
-  compare('compare-initial', req, projection);
-export const compareFinal = (req, projection) =>
-  compare('compare-final', req, projection);
+// The driver supplies the clock separately from captured evidence.
+export const compareInitial = (req, projection, now) =>
+  compare('compare-initial', req, { ...projection, now });
+export const compareFinal = (req, projection, now) =>
+  compare('compare-final', req, { ...projection, now });
 
-export function verifyRemoteCancel(req, p) {
+export function verifyRemoteCancel(req, projection, now) {
+  const p = { ...projection, now };
   const out = report('verify-remote-cancel', req);
   const info = inspect(req, p, out);
   if (!info) return out;
@@ -608,7 +612,10 @@ function authoritativeAbsence(req, p, verifier) {
  * Supply authenticated catalogs and independently verified witnesses.
  * The optional verifier is trusted code, never JSON.
  */
-export function reconcileLaunch(req, p, verifyNonlaunch = undefined) {
+export function reconcileLaunch(
+  req, evidence, now, verifyNonlaunch = undefined,
+) {
+  const p = { ...evidence, now };
   const out = report('reconcile-launch', req);
   if (!term(out, 'saved-attempt', !!out.attempt, 'versioned input')) {
     return out;
