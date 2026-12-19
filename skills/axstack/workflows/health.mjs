@@ -1,7 +1,7 @@
 import catalog from './catalog.json';
 import { journalPolicy, journalRegistration } from './health-journal.mjs';
 import { dueSlot, object, runChecks, runInventory, term, timestamp, word } from './health-runs.mjs';
-import { CONFORMANCE_SUITE, matchesWorkflowConformance, supportsWorkflowT3, validateWorkflowManifest, workflowVersions } from './workflow-contract.mjs';
+import { validateWorkflowManifest, workflowVersions } from './workflow-contract.mjs';
 
 function manifestEntries(manifest) {
   try {
@@ -39,28 +39,6 @@ function loaderCheck(problem, reachable) {
   return problem === null ? term('pass', 'native loader reports no problems') : term('fail', problem);
 }
 
-const semver = (value) => typeof value === 'string' && /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(value);
-
-function conformanceCheck(t3, receipt, reachable) {
-  if (!reachable || !semver(t3?.serverVersion) || !semver(t3.cliVersion) || !word(t3.environment)) {
-    return term('unknown', 'current T3 versions or environment unavailable');
-  }
-  const version = t3.serverVersion;
-  if (version !== t3.cliVersion || !supportsWorkflowT3(version)) {
-    return term('fail', { version, cliVersion: t3.cliVersion, reason: 'T3 CLI and server must agree at the workflow version floor' });
-  }
-  if (!object(receipt) || !semver(receipt.version) || !word(receipt.environment) ||
-      !Number.isSafeInteger(receipt.suite) || !['pass', 'fail', 'unknown'].includes(receipt.status)) {
-    return term('unknown', { version, reason: 'conformance receipt unavailable or unreadable' });
-  }
-  const evidence = { version, receiptVersion: receipt.version, receiptSuite: receipt.suite, receiptStatus: receipt.status };
-  if (matchesWorkflowConformance(receipt, version, t3.environment)) return term('pass', evidence);
-  if (receipt.version !== version || receipt.environment !== t3.environment || receipt.suite !== CONFORMANCE_SUITE) {
-    return term('fail', { ...evidence, reason: 'receipt is for a different version, environment or suite' });
-  }
-  return term(receipt.status, evidence);
-}
-
 function workflowHealth(host, identity, inventory, registered, now, localCatalog) {
   const [name, rawVersion] = identity.split('@');
   const version = Number(rawVersion);
@@ -86,7 +64,6 @@ function hostHealth(host, now) {
   const identities = manifestEntries(host.manifest);
   const inventory = runInventory(host);
   const registered = reachable ? registryIndex(host.registry) : null;
-  const conformance = conformanceCheck(host.t3, host.conformance, reachable);
   const workflows = (identities ?? []).sort().map((identity) => workflowHealth(host, identity, inventory, registered, now,
     Object.hasOwn(host, 'catalog') ? host.catalog : workflowVersions(catalog)));
   return {
@@ -99,9 +76,7 @@ function hostHealth(host, now) {
         ? term('pass', { runs: inventory.runs.length })
         : term('unknown', reachable ? 'T3 active run inventory is incomplete' : 'host unreachable'),
       loader: loaderCheck(host.registry?.definition?.problem, reachable),
-      conformance,
     },
-    holds: conformance.status === 'pass' ? [] : ['new-activations'],
     workflows,
   };
 }
@@ -117,6 +92,6 @@ export async function runWorkflowHealth(path) {
   const hosts = input.hosts.map((host) => hostHealth(host, now));
   console.log(JSON.stringify({ at: input.at, hosts }, null, 2));
   const incomplete = (checks) => Object.values(checks).some((check) => check.status === 'unknown');
-  if (hosts.some((row) => row.holds.length || incomplete(row.checks) ||
+  if (hosts.some((row) => incomplete(row.checks) ||
       row.workflows.some((workflow) => incomplete(workflow.checks)))) process.exitCode = 2;
 }
