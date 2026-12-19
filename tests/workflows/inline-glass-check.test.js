@@ -83,9 +83,12 @@ for (const [name, override] of [
   ['layer', '<style>@layer page{a{color:light-dark(red,blue)}}</style>'],
   ['media', '<style>@media(prefers-color-scheme:dark){a{color:red}}</style>'],
   ['script', `<script>
-    if (matchMedia('(prefers-color-scheme: dark)').matches) {
-      document.links[0].style.color = 'red';
+    const scheme = matchMedia('(prefers-color-scheme: dark)');
+    function update() {
+      document.links[0].style.color = scheme.matches ? 'red' : 'blue';
     }
+    scheme.addEventListener('change', update);
+    update();
   </script>`],
 ]) {
   test.skipIf(!browser)(`source link palette switch via ${name}`, () =>
