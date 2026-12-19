@@ -590,3 +590,12 @@ for (const [mode, args, base, domain] of [
     }, 60000);
   }
 }
+
+test('packaged help documents read-only remote receipt modes', () => {
+  const { code, output } = cli(['--help']);
+  expect(code).toBe(0);
+  for (const mode of ['compare-initial', 'compare-final',
+    'verify-remote-cancel']) expect(output).toContain(mode);
+  expect(output).toContain('No writes, network, T3 calls,');
+  expect(output).toContain('subprocesses or scratch files.');
+});
