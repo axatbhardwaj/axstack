@@ -130,8 +130,10 @@ async function gitText(run, context, args, reason, stdin) {
       limits: GIT_LIMITS,
       ...(stdin === undefined ? {} : { stdin }),
     });
-  } catch {
-    throw new Rejection(reason);
+  } catch (error) {
+    throw new Rejection(
+      error?.code === 'GIT_UNSETTLED' ? 'git-unsettled' : reason,
+    );
   }
   requireFact(result?.limitsApplied === true, 'git-limits-unconfirmed');
   const output = decodeUtf8(result?.stdout);
@@ -269,8 +271,8 @@ async function removeAddedFiles(packDir, before) {
  * enforce the fixed address-space, CPU and wall limits for each call.
  * Seven calls take at most 210 seconds of bounded Git execution.
  * The caller retains accepted objects and discards the quarantine
- * after cleanup failures. After interruption, wait for Git to stop
- * before discarding it.
+ * after cleanup failures. On git-unsettled, leave it in place until
+ * Git has stopped.
  */
 export async function verifyQuarantine(input, runTrustedGit) {
   let packDir;
@@ -327,13 +329,13 @@ export async function verifyQuarantine(input, runTrustedGit) {
       retainedObjects: [...objects.supplied].sort(),
     };
   } catch (error) {
+    const reason = error instanceof Rejection
+      ? error.message
+      : 'quarantine-unavailable';
+    if (reason === 'git-unsettled') return rejected(reason);
     if (before && !await removeAddedFiles(packDir, before)) {
       return rejected('quarantine-cleanup-failed');
     }
-    return rejected(
-      error instanceof Rejection
-        ? error.message
-        : 'quarantine-unavailable',
-    );
+    return rejected(reason);
   }
 }
