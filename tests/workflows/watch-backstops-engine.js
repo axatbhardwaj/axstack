@@ -410,6 +410,7 @@ const jsonValue = (value) => value === null || typeof value === 'string' || type
 let deliveryChanged = false;
 function changeDuringDelivery() {
   if (deliveryChanged || (!settings.changeDuringDelivery && !settings.dropChildDuringDelivery)) return;
+  if (settings.changeOnSlot && slots.length !== settings.changeOnSlot) return;
   deliveryChanged = true;
   const child = projections.get(childIds[0]);
   if (settings.dropChildDuringDelivery) hidden.add(childIds[0]);
@@ -418,6 +419,7 @@ function changeDuringDelivery() {
   // Evidence changes: the snapshot goes, the status hold is withdrawn, the record is edited or the route changes.
   const { dir, record, section } = produced.get(childIds[0]) ?? {};
   if (settings.changeDuringDelivery === 'snapshot') unlinkSync(dir + '/decisions.handoff.json');
+  if (settings.changeDuringDelivery === 'screen') writeFacts(0, 'second step');
   if (settings.changeDuringDelivery === 'status') {
     settings.children[0].statusHold = false;
     writeFacts(0);
