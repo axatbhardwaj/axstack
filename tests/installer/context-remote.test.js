@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { contextFiles, PROFILE } from '../../src/context-files.js';
+import { readHosts, withHosts } from '../../src/context-hosts.js';
 import { readModules } from '../../src/context-modules.js';
 import { parseContextProfile } from '../../src/context-profile.js';
 import { fetchContextProfile, resolveContextRevision } from '../../src/context-remote.js';
@@ -27,6 +28,23 @@ test('sync accepts only the closed source name grammar', () => {
   mkdirSync(local, { recursive: true });
   writeFileSync(`${local}/legacy_name.md`, moduleText);
   expect(readModules(contextFiles(home)).map(entry => entry.name)).toEqual(['legacy_name.md']);
+});
+
+test('sync and local reads order host cards by stem for rendering', () => {
+  const sources = new Map([
+    ['core.md', coreText],
+    ['hosts/io-lab.md', hostText.replace('host: io', 'host: io-lab')],
+    ['hosts/io.md', hostText],
+  ]);
+  mkdirSync(`${home}/${PROFILE}/hosts`, { recursive: true });
+  for (const [path, text] of sources) writeFileSync(`${home}/${PROFILE}/${path}`, text);
+
+  const localHosts = readHosts(contextFiles(home));
+  const profile = parseContextProfile(sources);
+  const localRender = withHosts(coreText, { hosts: localHosts, hostname: 'io' });
+  const sourceRender = withHosts(profile.core, { hosts: profile.hosts, hostname: 'io' });
+  expect(localHosts.map(card => card.host)).toEqual(['io', 'io-lab']);
+  expect({ hosts: profile.hosts, render: sourceRender }).toEqual({ hosts: localHosts, render: localRender });
 });
 
 test('doctor can resolve main or a full historical SHA without reading the tree', () => {
