@@ -117,7 +117,7 @@ Remote request: {schemaVersion:1, attemptId, clientRequestId, marker,
     providerInstanceId,model,options,runtimeMode},
   inputs:{grantId,briefSha256,repository,base,head,paths}}.
 Use UTC ISO timestamps with milliseconds. "head" pins the input head.
-Remote projection: {now, receipt, task, peer, witnesses}.
+Remote projection: {receipt, task, peer, witnesses}.
   receipt: {attemptId,parent,clientRequestId,marker,result} from the
     original call. result is delegate_task and task is task_status.
   peer: {environmentId,label,observedAt,pages:[{afterPosition,read}]}.
@@ -138,7 +138,8 @@ Remote projection: {now, receipt, task, peer, witnesses}.
     effects: {source:"verified-effects",settled}. Verify-remote-cancel
       needs evidence observed after the stop. Include taskObservedAt
       and cancellation:{completedAt,result} from task_cancel.
-Peer and witness reads must be within 60 seconds of now.
+Peer and witness reads must be within 60 seconds of the driver's clock.
+The CLI samples the local wall clock. It ignores a projection's now.
 Remote exit 0 means verified evidence (including initial pending
 execution). Exit 1 means invalid input or usage. Exit 2 means drift or
 unresolved evidence. An initial drift may identify the original task.
@@ -476,7 +477,8 @@ export function main(argv) {
       if (!isSavedAttempt(req)) throw Error('invalid saved attempt');
       const projection = remoteJson(args['--projection']);
       if (!record(projection)) throw Error('invalid remote projection');
-      const report = REMOTE_MODES.get(mode)(req, projection);
+      const now = new Date().toISOString();
+      const report = REMOTE_MODES.get(mode)(req, projection, now);
       console.log(JSON.stringify(report, null, 2));
       return report.ok ? 0 : 2;
     }
