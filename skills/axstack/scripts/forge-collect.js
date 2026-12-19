@@ -5,7 +5,7 @@ import { branchName, decodeUtf8, githubPrUrl, repoSlug } from './lib/strict-inpu
 export const TERMS = ['pagination', 'head-base', 'checks', 'reviews', 'threads', 'merge-queue', 'merge-state'];
 
 const help = `Usage:
-  bun skills/axstack/scripts/forge-collect.js collect --repo OWNER/NAME --pr N [--json]
+  bun skills/axstack/scripts/forge-collect.js collect --repo OWNER/NAME --pr N [--ci-runs] [--json]
   bun skills/axstack/scripts/forge-collect.js collect --input FILE [--json]
 
 Read one pull request snapshot twice, read-only, and name its first real merge blocker.
@@ -18,18 +18,19 @@ null, so axstack pr facts also reports unknown. Status contexts are unchanged.
 Live and offline reads use the same CheckRun fields.
 --repo, --pr  Live mode. Runs the same read-only gh api graphql query twice:
               repository nameWithOwner and repository.pullRequest(number) with
-              number, url, head, base and base
-              branch, body, state, isDraft, mergeable, mergeStateStatus,
+              number, url, head, base and base branch, current baseRef target
+              oid, body, state, isDraft, mergeable, mergeStateStatus,
               reviewDecision, isMergeQueueEnabled, autoMergeRequest,
               mergeQueueEntry, reviewRequests, reviews, comments, reviewThreads
               and the last commit's statusCheckRollup contexts (first 100 of
               each), including check run startedAt, databaseId, app slug and
-              workflow id. The second read is the re-read. No REST call is made.
+              workflow id. The second read is the re-read. No REST call is made
+              unless --ci-runs is set.
               --repo must pass the shared strict-input repoSlug grammar and
               --pr must be a decimal safe positive integer whose canonical URL
               passes githubPrUrl (1-15 digits); otherwise exit 1 before any gh
-              call. gh stdout must be strict UTF-8 without a byte order mark,
-              or that read fails as unavailable with a fixed reason.
+              call. gh stdout must be strict UTF-8. Only job logs may start with
+              a byte order mark.
               Each read must return a number that is a safe positive integer of
               at most 15 digits, a nameWithOwner passing repoSlug and a url
               passing githubPrUrl: exactly
@@ -41,8 +42,18 @@ Live and offline reads use the same CheckRun fields.
               mismatch fails that read as "returned pull request mismatch:
               <fields>", naming number, repository, url, url repository or url
               number and never the requested or returned values.
+--ci-runs     Live mode only. Include CI evidence required by pr facts.
+              Between GraphQL reads, gh api --method GET reads
+              repos/<owner>/<name>/actions/runs?event=pull_request&head_sha=<head>&per_page=100
+              for a valid head. For the highest run id per workflow name it also
+              reads actions/runs/<id>/attempts/<attempt>/jobs?per_page=100 and
+              actions/jobs/<jobId>/logs for completed non-skipped jobs.
+              It reads at most three logs per workflow, because each log
+              costs a separate API request.
 --input FILE  Offline mode. Reads strict UTF-8 JSON without BOM (- for stdin):
-              {pullRequest: <first read>, recheck: <re-read>}. Other keys are
+              {pullRequest: <first read>, recheck: <re-read>, actions?: {
+                runs: <runs listing>, jobs: {"<runId>": <attempt jobs listing>},
+                logs: {"<jobId>": "<job log text>"}}}. Other keys are
               ignored. A failed call is saved as its error body plus
               {"httpStatus": N} from gh's stderr, and an unreachable one as
               {"unavailable": "<reason>"}. Offline mode has no request, so it
@@ -55,9 +66,15 @@ Output: {schemaVersion: 1, tool: "forge-collect", mode: "collect",
   reads: {pullRequest, recheck}, prFile}
 reads names each failed read (null when it succeeded).
 prFile is the --pr-file JSON for pr-gate.js facts, built from the first read.
+It adds baseTipOid (the current base ref target or null), ciRuns (rows of
+{workflow, event, id, attempt, headSha, testedBaseSha}) and ciRunsTruncated
+(true if a complete valid runs listing was unavailable). Live mode without
+--ci-runs and offline mode without Actions input set ciRuns to null.
+testedBaseSha comes from matching checkout Merge lines in the latest attempt's
+sampled job logs. It is null if no log proves the base or the logs disagree.
 Only stable reads checked against a request supply prFile.url, because offline
-input alone cannot verify the intended PR. Author labs are not forge facts, so prFile omits
-authorLabs. Truncated lists keep their truncation flag, checks from a commit
+input alone cannot verify the intended PR. Author labs are not forge facts, so
+prFile omits authorLabs. Truncated lists keep their truncation flag, checks from a commit
 other than the head become null, and incomplete queue evidence sets
 mergeQueueEnabled null, so pr-gate holds too.
 Terms, in this fixed order (state pass|fail|unknown|n/a):
@@ -108,8 +125,9 @@ blocker, because an unproven term blocks a merge as much as a failed one.
 Branch rules, repository merge settings and approval counts are not read;
 GitHub's CLEAN verdict covers them, and an unexplained block says its cause was
 not read.
-Effects: live mode runs only the two gh api graphql queries above. No writes,
-no files, no state. Offline mode reads FILE only.
+Effects: live mode runs the two gh api graphql queries. --ci-runs adds the
+GET-only Actions REST reads above. No writes, no files, no state.
+Offline mode reads FILE only.
 Output never grants authority: exit 0 means no term failed on these facts.
 Exit 0: every term passes. Exit 1: invalid arguments or an unreadable input FILE.
 Exit 2: one or more fail or unknown terms, including any failed read.`;
@@ -120,7 +138,7 @@ function options([mode, ...argv]) {
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i];
     if (Object.hasOwn(args, key)) throw Error(`duplicate argument: ${key}`);
-    if (key === '--json') args[key] = true;
+    if (key === '--json' || key === '--ci-runs') args[key] = true;
     else if (['--repo', '--pr', '--input'].includes(key)) {
       const value = argv[++i];
       if (!value || (value.startsWith('-') && value !== '-')) throw Error(`missing value for ${key}`);
@@ -129,6 +147,7 @@ function options([mode, ...argv]) {
   }
   const live = '--repo' in args || '--pr' in args;
   if (live === '--input' in args) throw Error('use either --input or --repo with --pr');
+  if (!live && args['--ci-runs']) throw Error('--ci-runs requires live mode');
   if (live && !(/^[1-9][0-9]*$/.test(args['--pr'] ?? '') && parseRequest(requestOf(args)))) {
     throw Error('expected --repo OWNER/NAME and --pr N');
   }
@@ -146,6 +165,7 @@ function readInput(file) {
 }
 
 const hex = /^(?:[a-f\d]{40}|[a-f\d]{64})$/i;
+const githubSha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const term = (name, state, evidence) => ({ term: name, state, evidence });
 const complete = connection => connection?.pageInfo?.hasNextPage === false && Array.isArray(connection.nodes);
@@ -240,6 +260,7 @@ const AFFECTS = [
 const asciiFold = text => text.replace(/[A-Z]/g, letter => String.fromCharCode(letter.charCodeAt(0) + 32));
 const sameSlug = (a, b) => asciiFold(a.owner) === asciiFold(b.owner) && asciiFold(a.name) === asciiFold(b.name);
 const prNumber = value => Number.isSafeInteger(value) && value > 0 && value < 1e15;
+const positiveInteger = value => Number.isSafeInteger(value) && value > 0;
 const INVALID_REQUEST = 'invalid request';
 
 // Validate before any join: repoSlug on the raw repo and a safe positive number, then the canonical URL through
@@ -416,14 +437,75 @@ function mergeState(pr) {
   return term('merge-state', verdict, { state, isDraft, mergeable, mergeStateStatus, ...(cause && { cause }) });
 }
 
-function prFileOf(pr, lists, truncated, checks) {
+const NO_CI_RUNS = { ciRuns: null, ciRunsTruncated: true };
+const MAX_JOB_LOGS = 3;
+
+function testedBaseFromLog(log, headSha) {
+  // Undefined means no evidence. Null means conflicting checkout lines.
+  if (typeof log !== 'string') return undefined;
+  const checkout = /^(?:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z )?HEAD is now at (\S+ Merge\b.*)$/;
+  let mergeLine;
+  for (const line of log.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    const candidate = checkout.exec(line)?.[1];
+    if (!candidate) continue;
+    if (mergeLine && candidate !== mergeLine) return null;
+    mergeLine = candidate;
+  }
+  const merge = /^[a-f0-9]{4,40} Merge ([a-f0-9]{40}) into ([a-f0-9]{40})$/.exec(mergeLine ?? '');
+  return merge?.[1] === headSha ? merge[2] : undefined;
+}
+
+function testedBaseForRun(response, run, logFor) {
+  if (failure(response) || !Array.isArray(response?.jobs)) return null;
+  const jobs = response.jobs.filter(job => record(job) && positiveInteger(job.id)
+    && job.status === 'completed' && job.conclusion !== 'skipped'
+    && (!Object.hasOwn(job, 'run_id') || job.run_id === run.id)
+    && (!Object.hasOwn(job, 'run_attempt') || job.run_attempt === run.attempt));
+  let testedBaseSha = null;
+  for (const { id } of jobs.slice(0, MAX_JOB_LOGS)) {
+    const base = testedBaseFromLog(logFor(id), run.headSha);
+    if (base === undefined) continue;
+    if (base === null || (testedBaseSha !== null && testedBaseSha !== base)) return null;
+    testedBaseSha = base;
+  }
+  return testedBaseSha;
+}
+
+const ACTIONS_PAGE_SIZE = 100;
+
+function ciEvidence(head, listing, jobsFor, logFor) {
+  if (!githubSha(head) || failure(listing) || !Array.isArray(listing?.workflow_runs)) return NO_CI_RUNS;
+  const { workflow_runs: rows, total_count: total } = listing;
+  const ciRuns = [], latest = new Map(), ids = new Set();
+  let ciRunsTruncated = total !== rows.length || rows.length > ACTIONS_PAGE_SIZE;
+  for (const row of rows.slice(0, ACTIONS_PAGE_SIZE)) {
+    if (!record(row) || !positiveInteger(row.id) || !positiveInteger(row.run_attempt) || ids.has(row.id)
+      || !PREDICATES.string(row.name) || row.event !== 'pull_request' || row.head_sha !== head) {
+      ciRunsTruncated = true;
+      continue;
+    }
+    const run = { workflow: row.name, event: row.event, id: row.id, attempt: row.run_attempt,
+      headSha: row.head_sha, testedBaseSha: null };
+    ciRuns.push(run);
+    ids.add(run.id);
+    if ((latest.get(run.workflow)?.id ?? 0) < run.id) latest.set(run.workflow, run);
+  }
+  for (const run of latest.values()) {
+    run.testedBaseSha = testedBaseForRun(jobsFor(run), run, logFor);
+  }
+  return { ciRuns, ciRunsTruncated };
+}
+
+function prFileOf(pr, lists, truncated, checks, ci) {
   const cut = name => truncated.includes(name);
   // A deleted requested reviewer is null and is not counted as a person.
   const requested = nodes(lists.reviewRequests).map(node => node?.requestedReviewer).filter(record);
   const teams = requested.filter(reviewer => reviewer?.__typename === 'Team');
   const people = requested.filter(reviewer => reviewer?.__typename !== 'Team');
+  const tip = pr.baseRef?.target?.oid;
   return {
     headRefOid: pr.headRefOid, baseRefOid: pr.baseRefOid, body: pr.body,
+    baseTipOid: githubSha(tip) ? tip : null, ...ci,
     requestedReviewers: cut('reviewRequests') ? null : people.map(reviewer => reviewer?.login ?? null),
     requestedTeams: cut('reviewRequests') ? null : teams.map(team => team.slug ?? null),
     checks,
@@ -475,8 +557,14 @@ export function collect(reads, request = null) {
     const terms = TERMS.map(name => term(name, 'unknown', { reason: INVALID_REQUEST }));
     return { terms, blockers: blockersOf(terms), reads: { pullRequest: INVALID_REQUEST, recheck: INVALID_REQUEST }, prFile: null };
   }
-  const { pullRequest, recheck } = record(reads) ? reads : {};
+  const { pullRequest, recheck, actions } = record(reads) ? reads : {};
   const first = decode(pullRequest, wanted), second = decode(recheck, wanted);
+  const ci = first.failed ? NO_CI_RUNS : ciEvidence(first.pr.headRefOid, actions?.runs,
+    run => actions?.jobs?.[run.id], jobId => actions?.logs?.[jobId]);
+  return collectDecoded(first, second, ci, wanted);
+}
+
+function collectDecoded(first, second, ci, wanted) {
   const readFailures = { pullRequest: first.failed, recheck: second.failed };
   if (first.failed) {
     const terms = TERMS.map(name => term(name, 'unknown', { reason: `pullRequest: ${first.failed}` }));
@@ -490,7 +578,7 @@ export function collect(reads, request = null) {
   const atHead = nodes(pr.commits).at(-1)?.commit?.oid === pr.headRefOid;
   const unordered = unorderedRuns.length > 0;
   // Only ordered, well-formed checks from this head can prove it is green.
-  const prFile = prFileOf(pr, lists, truncated, atHead && !unordered && !byTerm.checks ? checks : null);
+  const prFile = prFileOf(pr, lists, truncated, atHead && !unordered && !byTerm.checks ? checks : null, ci);
   const checkTerm = unordered
     ? term('checks', 'unknown', { reason: 'missing or invalid check run startedAt', unorderedRuns })
     : checksTerm(pr, checks, truncated.includes('checks'));
@@ -528,6 +616,7 @@ const ACTOR = 'author { login __typename }';
 const QUERY = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
   nameWithOwner pullRequest(number: $number) {
   number url headRefOid baseRefOid baseRefName body state isDraft reviewDecision mergeable mergeStateStatus
+  baseRef { target { oid } }
   isMergeQueueEnabled autoMergeRequest { enabledAt } mergeQueueEntry { state position }
   reviewRequests(first: 100) { ${PAGE} nodes { requestedReviewer { __typename
     ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { slug } } } }
@@ -570,11 +659,32 @@ function read(variables) {
   }
 }
 
-// Only a parsed request reaches gh, so every variable passed the shared grammar.
-function fetchLive({ repo: { owner, name }, pr }) {
+function readActions(path, log = false) {
+  try {
+    const result = Bun.spawnSync(['gh', 'api', '--method', 'GET', path], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+    if (result.signalCode || result.exitCode !== 0) return null;
+    // Logs can start with a BOM, because GitHub serves valid UTF-8 logs with that marker.
+    if (log) return new TextDecoder('utf-8', { fatal: true }).decode(result.stdout);
+    return JSON.parse(decodeUtf8(result.stdout) ?? 'null');
+  } catch {
+    return null;
+  }
+}
+
+function collectLive(wanted, includeCiRuns) {
+  const { repo: { owner, name }, pr } = wanted;
   const variables = ['-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${pr}`];
-  const pullRequest = read(variables);
-  return { pullRequest, recheck: read(variables) };
+  const first = decode(read(variables), wanted);
+  const head = first.pr?.headRefOid;
+  let ci = NO_CI_RUNS;
+  if (includeCiRuns && githubSha(head)) {
+    // Only the parsed repository and validated head, run and job values reach REST paths.
+    const actions = `repos/${owner}/${name}/actions`;
+    ci = ciEvidence(head, readActions(`${actions}/runs?event=pull_request&head_sha=${head}&per_page=${ACTIONS_PAGE_SIZE}`),
+      ({ id, attempt }) => readActions(`${actions}/runs/${id}/attempts/${attempt}/jobs?per_page=${ACTIONS_PAGE_SIZE}`),
+      jobId => readActions(`${actions}/jobs/${jobId}/logs`, true));
+  }
+  return collectDecoded(first, decode(read(variables), wanted), ci, wanted);
 }
 
 export function main(argv) {
@@ -585,8 +695,8 @@ export function main(argv) {
     }
     const args = options(argv);
     const request = args['--input'] ? null : requestOf(args);
-    const responses = request ? fetchLive(parseRequest(request)) : readInput(args['--input']);
-    const { terms, blockers, reads, prFile } = collect(responses, request);
+    const { terms, blockers, reads, prFile } = request
+      ? collectLive(parseRequest(request), args['--ci-runs'] === true) : collect(readInput(args['--input']));
     const output = { schemaVersion: 1, tool: 'forge-collect', mode: 'collect', terms, grantsAuthority: false, blockers, reads, prFile };
     console.log(JSON.stringify(output, null, args['--json'] ? 0 : 2));
     return blockers.length ? 2 : 0;

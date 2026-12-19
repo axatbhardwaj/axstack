@@ -92,6 +92,9 @@ const marker = (sha, lab = 'anthropic', r = 1) => ({ body: `<!-- axstack-review 
 const check = (status = 'COMPLETED', conclusion = 'SUCCESS') => ({ name: 'CI', status, conclusion });
 const metadata = head => ({ headRefOid: head, comments: [marker(head.slice(0, 7))],
   authorLabs: ['openai'], unresolvedThreads: 0, checks: [check()] });
+const ciRun = (headSha, testedBaseSha, changes = {}) => ({
+  workflow: 'ci', event: 'pull_request', id: 50378633557, attempt: 1, headSha, testedBaseSha, ...changes,
+});
 
 function complete(from, head, round = 1, lab = 'anthropic') {
   const run = Bun.spawnSync([process.execPath, '--no-env-file', cli.replace('pr-gate', 'review-packet'),
@@ -114,7 +117,8 @@ function complete(from, head, round = 1, lab = 'anthropic') {
     verdict: 'one', splitPoints: [], reason: 'one fixture change',
   } }));
   const body = `<!-- axstack-review r=${round} sha=${head} lab=${lab} base=${from} scope=full digest=${digest} -->`;
-  return { pr: { url, ...metadata(head), baseRefOid: from, comments: [{ body }] }, flags: ['--evidence', file] };
+  return { pr: { url, ...metadata(head), baseRefOid: from, baseTipOid: from, ciRuns: [ciRun(head, from)], ciRunsTruncated: false,
+    comments: [{ body }] }, flags: ['--evidence', file] };
 }
 
 test.each(['--pr-file', '--evidence'])('%s rejects invalid UTF-8 inside JSON strings', flag => {
@@ -123,13 +127,29 @@ test.each(['--pr-file', '--evidence'])('%s rejects invalid UTF-8 inside JSON str
   expect(facts(safe, undefined, flag, file).code).toBe(1);
 });
 
-test('safe diff reports fifteen evidenced terms and counts without changing the repository', () => {
+test('a stale CI re-run holds otherwise green PR facts', () => {
+  const proof = complete(base, safe);
+  const run = ciRun(safe, 'a'.repeat(40), { attempt: 3 });
+  const result = facts(safe, { ...proof.pr, baseTipOid: base, ciRuns: [run] }, ...proof.flags, ...below);
+  expect({ code: result.code, status: result.data?.terms['ci-fresh']?.status,
+    hint: result.data?.terms['ci-fresh']?.evidence.hint }).toEqual({
+    code: 2, status: 'fail',
+    hint: "wait until the PR's merge_commit_sha has the current base tip as first parent"
+      + " (if it does not within a few minutes, retarget the base away and back), then close and reopen"
+      + " the PR to get a fresh event; a re-run reuses the old event's merge commit",
+  });
+  expect(result.data.terms['ci-fresh'].evidence).toMatchObject({ baseTipOid: base, staleRuns: [{
+    workflow: run.workflow, id: run.id, attempt: run.attempt, testedBaseSha: run.testedBaseSha,
+  }] });
+});
+
+test('safe diff reports sixteen evidenced terms and counts without changing the repository', () => {
   const index = readFileSync(`${repo}/.git/index`);
   const result = facts();
   expect(result.code, result.stderr).toBe(0);
-  expect(result.data.summary).toEqual({ pass: 2, fail: 0, unknown: 0, na: 13 });
+  expect(result.data.summary).toEqual({ pass: 2, fail: 0, unknown: 0, na: 14 });
   expect(Object.keys(result.data.terms).sort()).toEqual([
-    'author-isolation', 'checks', 'commit-hygiene', 'cross-lab-review', 'effect', 'entrypoint-evidence', 'full-review', 'head-match', 'logical-scope', 'merge-queue', 'pr-body', 'reviewers', 'scope-audit', 'scope-lock', 'stop-paths',
+    'author-isolation', 'checks', 'ci-fresh', 'commit-hygiene', 'cross-lab-review', 'effect', 'entrypoint-evidence', 'full-review', 'head-match', 'logical-scope', 'merge-queue', 'pr-body', 'reviewers', 'scope-audit', 'scope-lock', 'stop-paths',
   ]);
   for (const [name, term] of Object.entries(result.data.terms)) {
     expect(term.status).toBe(['stop-paths', 'commit-hygiene'].includes(name) ? 'pass' : 'n/a');
@@ -137,6 +157,78 @@ test('safe diff reports fifteen evidenced terms and counts without changing the 
   }
   expect(readFileSync(`${repo}/.git/index`)).toEqual(index);
   expect(git('status', '--porcelain', '--ignored')).toBe('');
+});
+
+test('fresh CI passes for the latest pull_request run per workflow and exact head', () => {
+  const proof = complete(base, safe);
+  const old = ciRun(safe, advancedBase, { id: 1, attempt: 9 });
+  const fresh = ciRun(safe, base, { id: 2 });
+  const lint = ciRun(safe, base, { workflow: 'lint', id: 3 });
+  const otherHead = ciRun(risk, advancedBase, { id: 4 });
+  const push = ciRun(safe, advancedBase, { event: 'push', id: 5 });
+  const runs = [fresh, lint, otherHead, push, old];
+  const result = facts(safe, { ...proof.pr, ciRuns: runs }, ...proof.flags, ...below);
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.data.terms['ci-fresh'].status).toBe('pass');
+
+  const latest = ciRun(safe, advancedBase, { workflow: 'lint', id: 6 });
+  const stale = facts(safe, { ...proof.pr, ciRuns: [latest, ...runs] }, ...proof.flags, ...below);
+  expect(stale.code).toBe(2);
+  expect(stale.data.terms['ci-fresh']).toMatchObject({ status: 'fail', evidence: {
+    staleRuns: [{ workflow: 'lint', id: latest.id, attempt: 1, testedBaseSha: advancedBase }],
+  } });
+});
+
+test.each([
+  { truncated: true, ciRunsTruncated: false },
+  { ciRunsTruncated: 'true' }, { ciRunsTruncated: 1 }, { ciRunsTruncated: null }, {},
+])('CI freshness requires complete snapshot flags (%j)', flags => {
+  const term = facts(safe, { baseTipOid: base, ciRuns: [ciRun(safe, base)], ...flags }).data.terms['ci-fresh'];
+  expect(term.status).toBe('unknown');
+});
+
+test('CI freshness rejects a whitespace-only workflow name', () => {
+  const ciRuns = [ciRun(safe, base, { workflow: ' ' })];
+  const term = facts(safe, { baseTipOid: base, ciRuns, ciRunsTruncated: false }).data.terms['ci-fresh'];
+  expect(term).toMatchObject({ status: 'unknown', evidence: { reason: 'malformed CI run' } });
+});
+
+test('CI freshness is unknown when evidence is truncated, missing, or for another head or event', () => {
+  const pr = { baseTipOid: base, ciRuns: [ciRun(safe, base)], ciRunsTruncated: false };
+  for (const change of [
+    { ciRunsTruncated: true }, { ciRuns: undefined }, { ciRuns: {} }, { ciRuns: [null] },
+    { ciRuns: [ciRun(safe, base, { id: 1 }), ciRun(safe, undefined, { id: 2 })] },
+    { ciRuns: [ciRun(safe, null)] }, { baseTipOid: undefined }, { baseTipOid: base.slice(0, 7) },
+    { ciRuns: [] }, { ciRuns: [ciRun(risk, base), ciRun(safe, base, { event: 'pull_request_target' })] },
+  ]) {
+    const term = facts(safe, { ...pr, ...change }).data.terms['ci-fresh'];
+    expect(term.status, JSON.stringify(change)).toBe('unknown');
+    expect(term.evidence.hint ?? '').not.toContain('re-run');
+  }
+  const missing = facts(safe, { ...pr, ciRuns: [ciRun(risk, base)] }).data.terms['ci-fresh'];
+  expect(missing.evidence.reason).toBe('no pull_request CI run for this head');
+  const staleLocal = facts(safe, { ...pr, baseTipOid: advancedBase }).data.terms['ci-fresh'];
+  expect(staleLocal.status).toBe('unknown');
+  expect(staleLocal.evidence.reason).toContain('fetch and rerun facts');
+});
+
+test('CI freshness tells callers how to collect a missing run list', () => {
+  const term = facts(safe, { baseTipOid: base, ciRuns: null, ciRunsTruncated: true }).data.terms['ci-fresh'];
+  expect(term.status).toBe('unknown');
+  expect(term.evidence.reason).toContain('forge-collect collect --ci-runs');
+});
+
+test('CI freshness rejects malformed runs before filtering by event or head', () => {
+  for (const change of [
+    { workflow: '' }, { workflow: false }, { event: 3 }, { id: '1' }, { id: 0 },
+    { id: Number.MAX_SAFE_INTEGER + 1 }, { attempt: -1 }, { attempt: 1.5 },
+    { headSha: safe.slice(0, 7) }, { headSha: 'A'.repeat(40) }, { testedBaseSha: base.slice(0, 39) },
+    { testedBaseSha: [base] }, { testedBaseSha: `${base}\n` },
+  ]) {
+    const ciRuns = [ciRun(safe, base), ciRun(risk, base, { event: 'push', ...change })];
+    const term = facts(safe, { baseTipOid: base, ciRuns, ciRunsTruncated: false }).data.terms['ci-fresh'];
+    expect(term.status, JSON.stringify(change)).toBe('unknown');
+  }
 });
 
 test('built-in and explicit repository stops report exact paths and globs, including moved and deleted files', () => {
@@ -311,6 +403,9 @@ test('help documents inputs, effects and exits, and invalid input exits 1', () =
   const help = invoke('--help');
   expect(help.code).toBe(0);
   for (const flag of ['facts', '--repo', '--base', '--head', '--pr-file', '--evidence', '--stops', '--security', '--after-council', '--effect', '--allow-large', '--json', '--help']) expect(help.stdout).toContain(flag);
+  for (const field of ['ci-fresh', 'baseTipOid', 'ciRuns', 'ciRunsTruncated', 'testedBaseSha', 'pull_requests[].base.sha']) {
+    expect(help.stdout).toContain(field);
+  }
   expect(help.stdout).toMatch(/read-only/i);
   expect(help.stdout).toMatch(/writes nothing/i);
   expect(invoke('facts', '--wat').code).toBe(1);
