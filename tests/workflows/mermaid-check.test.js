@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from 'bun:test';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
-import { chromiumWallTimeout, findChromium, mermaidExportVirtualBudget } from '../../skills/axstack/scripts/mermaid-export.js';
+import { chromiumWallTimeout, dumpChromiumPage, findChromium, mermaidExportVirtualBudget } from '../../skills/axstack/scripts/mermaid-export.js';
 
 const checker = `${import.meta.dir}/../../skills/axstack/scripts/mermaid-check.js`;
 const fixtures = `${import.meta.dir}/fixtures/mermaid`;
@@ -607,6 +607,15 @@ console.log('<pre id="result" data-status="ok">' + encodeURIComponent(JSON.strin
 
 const hungViewCount = 2;
 const hungWallTimeoutMs = chromiumWallTimeout(mermaidExportVirtualBudget(hungViewCount));
+
+test('Chromium accepts a wall deadline independent of virtual time', async () => {
+  const fake = `${scratch}/late-chromium`;
+  await Bun.write(fake, '#!/bin/sh\nsleep 2\nprintf "%s\\n" "<html></html>"\n');
+  chmodSync(fake, 0o700);
+  await expect(dumpChromiumPage(fake, `${scratch}/page.html`, {
+    virtualBudgetMs: 60_000, wallTimeoutMs: 1_000,
+  })).rejects.toThrow('Chromium did not finish (startup or render) within 1s.');
+});
 
 test('holds an endless multi-block Chromium render loop at its deadline and cleans up the process group', async () => {
   const fake = `${scratch}/hung-browser`;
