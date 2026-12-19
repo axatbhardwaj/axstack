@@ -7,16 +7,19 @@ const sourceDirectories = [
   PROFILE, `${PROFILE}/modules`, `${PROFILE}/hosts`,
 ];
 
-function observe(path, read) {
+function requireRelativePath(path) {
   requireSafe(
     typeof path === 'string' && !/[^a-zA-Z0-9._/-]/.test(path) &&
     path.split('/').every(part =>
       part && part !== '.' && part !== '..'),
   );
+}
+
+function observe(path, read) {
   try {
     return read();
   } catch {
-    throw new Error(`Cannot safely observe ${path}`);
+    throw new Error(`Cannot safely observe ${path || 'HOME'}`);
   }
 }
 
@@ -62,6 +65,7 @@ function readDirectory(files, path, list) {
 
 /**
  * Observe relative paths and fixed source listings during sync.
+ * An empty directory path represents HOME.
  * @param {ReturnType<
  *   typeof import('./context-files.js').contextFiles
  * >} files
@@ -70,8 +74,10 @@ function readDirectory(files, path, list) {
  * @param {boolean} sync
  */
 export function observeInventory(files, paths, dirs, sync) {
-  const fileImages = new Map(paths.map(path =>
-    [path, observe(path, () => files.read(path))]));
+  const fileImages = new Map(paths.map(path => {
+    requireRelativePath(path);
+    return [path, observe(path, () => files.read(path))];
+  }));
   const requested = new Set(dirs);
   const sources = sync ? sourceDirectories : [];
   /** @type {Map<string, {mode: number, gid: number} | null>} */
@@ -79,6 +85,7 @@ export function observeInventory(files, paths, dirs, sync) {
   /** @type {Map<string, string[]>} */
   const listings = new Map();
   for (const path of new Set([...requested, ...sources])) {
+    if (path !== '') requireRelativePath(path);
     const directory = observe(path, () =>
       readDirectory(files, path, sources.includes(path)));
     if (requested.has(path)) {
