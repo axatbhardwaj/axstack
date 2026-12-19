@@ -16,8 +16,10 @@ light and dark with two sentinel T3 palettes. Paint checks cover computed
 background-color and background-image in the light DOM, including ::before,
 ::after and active ::backdrop. Use html_preview to assess other paint, shadow
 DOM and nested frames. Palette-dependent nested mixes can contain literal colors.
-Shell must be transparent. Other backgrounds outside svg and class .mark (solid
-data marks) must be transparent or at most a 34% tint of T3 theme colors.
+Shell must be transparent. The 34% T3 tint limit for other backgrounds
+excludes svg and .mark subtrees. Palette checks still cover these subtrees.
+Links inherit text color by default. Other browser defaults, including
+control colors and solid backgrounds, can trigger findings.
 Finishes finite animations and checks for quiet over at least 200ms and
 nine animation frames. Persistent observed changes fail. This bounded check
 can miss delayed work, CSSOM changes between frames and indirect animation
@@ -28,7 +30,8 @@ Effects: read-only for the input. Creates and removes a private temporary
 browser profile and renders offline. Authored scripts run in sandboxed frames.
 Exit: 0 pass, 1 usage/read error, 2 findings, 3 Chromium or probe unavailable.`;
 
-const base = 'html{box-sizing:border-box;padding:8px;background:var(--background);color:var(--foreground);font-family:var(--font-sans);font-size:14px;line-height:1.5}body{margin:0}';
+const base = 'html{box-sizing:border-box;padding:8px;background:var(--background);color:var(--foreground);font-family:var(--font-sans);font-size:14px;line-height:1.5}body{margin:0}'
+  + '@layer{:where(a:any-link){color:inherit}}';
 const tokens = ('background foreground ring border input card card-foreground popover popover-foreground primary primary-foreground '
   + 'secondary secondary-foreground muted muted-foreground accent accent-foreground accent-surface accent-surface-foreground '
   + 'destructive destructive-foreground destructive-surface success success-foreground warning warning-foreground warning-surface '
