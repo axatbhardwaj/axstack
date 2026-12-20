@@ -12,6 +12,9 @@ import {
 } from '../../src/instructions.js';
 
 const skillsDir = '/tmp/ax skills';
+const ACTIVE_PLACEMENT =
+  "keep writers on their driver's host, because remote writers lack transfer proof.";
+const COLOCATED = "Keep workers on their driver's host pending rollout, because routes need proof.";
 
 describe('owned instruction block primitives', () => {
   test('renders deterministic v2 direct phase routing prose', () => {
@@ -22,12 +25,27 @@ describe('owned instruction block primitives', () => {
     expect(block).toContain('installed `axstack` skill');
     expect(block).toContain('`references/t3-runtime.md`');
     expect(block).toContain('project availability');
-    expect(block).toContain(
-      "Keep workers on their driver's host pending rollout, because routes need proof.",
-    );
+    expect(block).toContain(ACTIVE_PLACEMENT);
+    expect(block).toContain('`references/worker-placement.md`');
+    expect(block).not.toContain('pending rollout');
     expect(block).not.toMatch(/\]\([^)]*t3-runtime\.md\)/);
     expect(renderInstructionBlock.length).toBe(0);
     expect(block).not.toMatch(/opus|claude|codex/i);
+  });
+
+  test('activation upgrades and rollback restores pristine owned blocks only', () => {
+    const active = renderInstructionBlock();
+    const colocated = active.replace(/Place eligible read-only workers[^\n]+proof\./, COLOCATED);
+    expect(colocated).not.toBe(active);
+    for (const [installed, wanted] of [[colocated, active], [active, colocated]]) {
+      const ownership = { hash: hashContent(installed), separation: '' };
+      const plan = planInstruction({ text: installed, block: wanted, ownership });
+      expect(plan.action).toBe('updated');
+      expect(applyInstructionPlan(installed, plan)).toBe(wanted);
+      const edited = installed.replace('Hold unavailable targets.', 'Edited.');
+      expect(planInstruction({ text: edited, block: wanted, ownership }).action)
+        .toBe('conflict');
+    }
   });
 
   test('creates, appends once, and records exact recoverable separation', () => {

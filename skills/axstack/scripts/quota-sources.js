@@ -1,7 +1,7 @@
 // Quota inputs: settings, catalogs, usage snapshots, live hub and cache. Returns paced pools.
 import * as fs from 'node:fs';
-import { activeHolds, FRESH_TTL, fillFailed, fromCache, readCache, remember, STALE_TTL, updateCache } from './quota-cache.js';
-import { normalizeWindow, pacePools } from './quota-pace.js';
+import { activeHolds, FRESH_TTL, fillFailed, fromCache, readCache, remember, restorableCache, STALE_TTL, updateCache } from './quota-cache.js';
+import { identity, normalizeWindow, pacePools, usable } from './quota-pace.js';
 import { normalizeAntigravity, readAgy } from './agy-usage.js';
 import { readHub } from './hub-usage.js';
 
@@ -60,6 +60,18 @@ function fromSnapshots(snapshots, now) {
   return { accounts: accounts.map((a) => aged(tokenize(a), now)), hubError, hubSeen };
 }
 
+// The oldest reading among the pool's known accounts, so that a filled or cached reading never inherits the command clock.
+// Keep the first row per identity before usability as pacePool does, so that an ignored duplicate never ages the pool.
+// A count mismatch, missing or future clock is unproven, so that placement can exclude it.
+function oldestCheckedAt(accounts, pool, now) {
+  const seen = new Set();
+  const known = accounts.filter((a) => a.driver === pool.driver && !seen.has(identity(a)) && seen.add(identity(a)))
+    .filter((a) => usable(a, now));
+  const times = known.map((a) => Date.parse(a.usageLimits?.checkedAt));
+  if (!times.length || times.length !== pool.knownAccounts || times.some((t) => !Number.isFinite(t) || t > now)) return null;
+  return new Date(Math.min(...times)).toISOString();
+}
+
 function summarySource({ hub, agy }) {
   if (hub === 'usage-file') return 'usage-file';
   if (hub === 'cache' || agy === 'cache') return hub === 'live' || agy === 'live' ? 'mixed' : 'cache';
@@ -67,13 +79,14 @@ function summarySource({ hub, agy }) {
   return agy === 'live' ? 'agy' : 'unavailable';
 }
 
-/** @param {{ settings?: any, settingsPath?: string, agySettingsPath?: string, usage?: any[] | null, cachePath?: string | null, noCache?: boolean, readOnly?: boolean,
- *   now: number }} o */
+/** readingClock adds pools[lab].oldestCheckedAt for quota status only, so that other callers keep their output bytes.
+ * @param {{ settings?: any, settingsPath?: string, agySettingsPath?: string, usage?: any[] | null, cachePath?: string | null, noCache?: boolean, readOnly?: boolean,
+ *   readingClock?: boolean, now: number }} o */
 export async function gather(o) {
   const warnings = [];
   let cache = null;
   if (o.cachePath) {
-    try { cache = readCache(o.cachePath); } catch (error) { warnings.push(error.message); }
+    try { cache = restorableCache(readCache(o.cachePath), o.now); } catch (error) { warnings.push(error.message); }
   }
   let holds = cache ? activeHolds(cache, o.now) : {};
   const sources = { hub: 'usage-file', agy: 'usage-file' };
@@ -132,7 +145,9 @@ export async function gather(o) {
       } catch (error) { warnings.push(error.message); }
     }
   }
-  const pools = pacePools([...accounts, ...cached], { now: o.now, holds });
+  const all = [...accounts, ...cached];
+  const pools = pacePools(all, { now: o.now, holds });
+  if (o.readingClock) for (const pool of Object.values(pools)) pool.oldestCheckedAt = oldestCheckedAt(all, pool, o.now);
   if (hubError) for (const lab of ['claude', 'openai']) pools[lab].degraded = true;
   if (agyError) pools.google.degraded = true;
   return { source: summarySource(sources), sources, pools, holds, ...(hubError ? { hubError } : {}), ...(agyError ? { agyError } : {}),

@@ -73,8 +73,11 @@ Options:
                        evidence and version 2 derived live evidence. Filter supplied
                        work, fleet, dispatch, quota and slot evidence before
                        ranking peers; use exact local fallback when none pass.
-                       Advisory only and inactive for worker launch before
-                       rollout. No evidence collection beyond load probes.
+                       Advisory only: ranking grants no authority and
+                       launches nothing. Drivers act on it only for
+                       eligible read-only workers; remote writers stay
+                       disabled.
+                       No evidence collection beyond load probes.
   --help               Show this help
 
 Exit codes: 0 recommendation made, 1 invalid input or error,

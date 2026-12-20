@@ -1,5 +1,7 @@
 import { expect, test } from 'bun:test';
 import * as fs from 'node:fs';
+import { quotaCapture } from '../../skills/axstack/scripts/placement-capacity.js';
+import { accountKey } from '../../skills/axstack/scripts/quota-cache.js';
 import { account, agy, catalogs, failed, hub, iso, liveIo, NOW, settings, weekly } from './quota-fixtures.js';
 
 const root = `${import.meta.dir}/../..`;
@@ -27,7 +29,7 @@ test('--help lists subcommands, flags, exit codes and side effects', () => withH
     'Exit', '2', 'defaultModelSelection', 'Writes', 'modelSelection', '--purpose',
     'performance|investigation|peer|complex|maintenance', 'Astra medium', 'Haiku medium', '80000', 'writer model ID',
     'planning uses --council', '--phase', 'scout|research|alignment|spec|tickets|recovery', '--budget',
-    'always judged']) expect(out).toContain(word);
+    'always judged', 'oldestCheckedAt']) expect(out).toContain(word);
   for (const gone of ['--kind', 'axstack-escalate', 'xhigh|', 'max|']) expect(out).not.toContain(gone);
 }));
 
@@ -221,8 +223,9 @@ function hubServer(state) {
     if (req.headers.get('authorization') !== 'Bearer hub-key-sentinel') return new Response('', { status: 401 });
     if (new URL(req.url).pathname.endsWith('auth-files')) return Response.json({ files: [
       { id: 'c1', auth_index: 'c1', provider: 'claude', email: 'seat1@example.test' },
-      { id: 'x1', auth_index: 'x1', provider: 'codex' }] });
+      ...(state.files ?? [{ id: 'x1', auth_index: 'x1', provider: 'codex' }])] });
     const body = await req.json();
+    if (state.fail?.includes(body.auth_index)) return Response.json({ status_code: 503, body: '' });
     const reset = new Date(Date.now() + 84 * 3600000).toISOString();
     const usage = body.auth_index === 'c1' ? { five_hour: null, seven_day: { utilization: 42, resets_at: reset },
       limits: [{ kind: 'weekly_all', group: 'weekly', is_active: true, percent: 42, resets_at: reset, scope: null }] }
@@ -259,6 +262,152 @@ test('live hub: 90s cache avoids refetch, --no-cache refetches, hub down degrade
       expect(text).not.toContain('@example.test');
     }
   } finally { server.stop(true); }
+}));
+
+test('a fresh --no-cache status keeps an older filled reading clock for placement', () => withHome(async ({ dir, cli, put }) => {
+  const state = { calls: 0 };
+  const server = hubServer(state);
+  try {
+    const args = ['status', '--settings', hubSettings(put, server.port), '--no-cache', '--json'];
+    expect((await cli(...args)).code).toBe(0);
+    // Age the cached Codex reading by 60 seconds, then fail its live probe so that fillFailed restores it.
+    const file = `${dir}/.cache/axstack/quota.json`;
+    const cache = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const [key, entry] = Object.entries(cache.accounts).find(([, e]) => e.driver === 'codex');
+    const old = iso(Date.parse(entry.checkedAt) - 60_000);
+    cache.accounts[key] = { ...entry, checkedAt: old, usageLimits: { ...entry.usageLimits, checkedAt: old } };
+    fs.writeFileSync(file, JSON.stringify(cache));
+    state.fail = ['x1'];
+    const sentAt = Date.now();
+    const r = await cli(...args);
+    const receivedAt = Date.now();
+    const status = r.json();
+    expect(status.sources.hub).toBe('live');
+    expect(status.pools.openai).toMatchObject({ knownAccounts: 1, stale: false, oldestCheckedAt: old });
+    expect(status.pools.claude.oldestCheckedAt).toBe(status.now);
+    expect(status.pools.google.oldestCheckedAt).toBeNull();
+    expect(r.out).not.toContain('@example.test');
+    const capture = (now) => quotaCapture({ host: 'io', sentAt, receivedAt, status },
+      { local: { host: 'io' }, routes: [{ binding: { lab: 'openai' } }] },
+      new Map([['io', {}]]), now);
+    const fresh = capture(receivedAt);
+    expect(fresh.eligible.get('openai').age).toBe(receivedAt - Date.parse(old));
+    expect(fresh.expiry).toBe(Date.parse(old) + 90_000);
+    const expired = capture(Date.parse(old) + 90_000);
+    expect(expired.eligible.has('openai')).toBe(false);
+    expect(expired.eligible.has('claude')).toBe(true);
+  } finally { server.stop(true); }
+}));
+
+// Two failed probes restore the cached Codex seat. Only a consistent original clock may survive, and never renewed.
+const shift = (accounts, ms) => accounts.map((a) => ({ ...a, usageLimits: { ...a.usageLimits, checkedAt: iso(ms) } }));
+const probe = (ms) => shift([...liveIo().slice(0, 2), failed('x1', 'codex', { workspaceId: 'ws-1' }), liveIo()[3]], ms);
+const X1 = accountKey(liveIo()[2]);
+test.each([
+  ['a consistent original clock', (e) => e, true],
+  ['a missing inner clock', (e) => ({ ...e, usageLimits: { ...e.usageLimits, checkedAt: undefined } }), false],
+  ['a missing outer clock', (e) => ({ ...e, checkedAt: undefined }), false],
+  ['a malformed inner clock', (e) => ({ ...e, usageLimits: { ...e.usageLimits, checkedAt: 'yesterday' } }), false],
+  ['a non-canonical outer clock', (e) => ({ ...e, checkedAt: '2026-12-12T12:00:00Z' }), false],
+  ['a newer inner clock', (e) => ({ ...e, usageLimits: { ...e.usageLimits, checkedAt: iso(NOW + 30_000) } }), false],
+])('repeated failed probes restore %s without inventing time', (_, edit, kept) => withHome(async ({ dir, cli, put }) => {
+  const file = `${dir}/quota.json`;
+  const status = async (accounts, ms) => {
+    const r = await cli('status', '--usage-file', put('u.json', [hub(accounts, ms)]), '--cache-file', file, ...at(ms), '--json');
+    expect(r.code).toBe(0);
+    return r.json();
+  };
+  await status(liveIo(), NOW);
+  const cache = JSON.parse(fs.readFileSync(file, 'utf8'));
+  cache.accounts[X1] = edit(cache.accounts[X1]);
+  fs.writeFileSync(file, JSON.stringify(cache));
+  for (const ms of [NOW + 40_000, NOW + 80_000]) {
+    const s = await status(probe(ms), ms);
+    expect(s.pools.claude).toMatchObject({ degradedAccounts: 0, oldestCheckedAt: iso(ms) });
+    expect(s.pools.openai).toMatchObject(kept ? { degradedAccounts: 0, knownAccounts: 2, oldestCheckedAt: iso(NOW) }
+      : { degradedAccounts: 1, knownAccounts: 1, oldestCheckedAt: iso(ms) });
+    const entry = JSON.parse(fs.readFileSync(file, 'utf8')).accounts[X1];
+    expect(entry).toEqual(kept ? { ...cache.accounts[X1] } : undefined);
+  }
+  // The original reading still ages out at its own clock; usable unrelated pools stay fresh.
+  const late = await status(probe(NOW + 90_001), NOW + 90_001);
+  expect(late.pools.claude).toMatchObject({ stale: false, oldestCheckedAt: iso(NOW + 90_001) });
+  expect(late.pools.openai).toMatchObject(kept ? { stale: true, oldestCheckedAt: iso(NOW) }
+    : { stale: false, degradedAccounts: 1, oldestCheckedAt: iso(NOW + 90_001) });
+}));
+
+test.each([
+  ['a missing inner clock', (e) => ({ ...e, usageLimits: { ...e.usageLimits, checkedAt: undefined } })],
+  ['a newer inner clock', (e) => ({ ...e, usageLimits: { ...e.usageLimits, checkedAt: new Date().toISOString() } })],
+])('a status served from the fresh cache never restores %s', (_, edit) => withHome(async ({ dir, cli, put }) => {
+  const state = { calls: 0 };
+  const server = hubServer(state);
+  try {
+    const args = ['status', '--settings', hubSettings(put, server.port), '--json'];
+    const first = (await cli(...args, '--no-cache')).json();
+    const file = `${dir}/.cache/axstack/quota.json`;
+    const cache = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const [key, entry] = Object.entries(cache.accounts).find(([, e]) => e.driver === 'codex');
+    cache.accounts[key] = edit({ ...entry, checkedAt: iso(Date.parse(entry.checkedAt) - 1) });
+    fs.writeFileSync(file, JSON.stringify(cache));
+    const s = (await cli(...args)).json();
+    expect(s.sources.hub).toBe('cache');
+    expect(s.pools.openai).toMatchObject({ knownAccounts: 0, state: 'unknown', oldestCheckedAt: null });
+    expect(s.pools.claude).toMatchObject({ knownAccounts: 1, oldestCheckedAt: first.now });
+  } finally { server.stop(true); }
+}));
+
+// Same-email Codex files share one identity. The cached seat is 120 s old; pacing keeps the first row per identity.
+const codex = (index, email) => ({ id: index, auth_index: index, provider: 'codex', email });
+test.each([
+  ['fresh first, failed duplicate', [codex('x1', 'd@x.test'), codex('x2', 'd@x.test')], { duplicates: 1, knownAccounts: 1, stale: false }, true],
+  ['failed first, fresh duplicate', [codex('x2', 'd@x.test'), codex('x1', 'd@x.test')], { duplicates: 1, knownAccounts: 1, stale: true }, false],
+  ['distinct failed account', [codex('x1', 'a@x.test'), codex('x2', 'd@x.test')], { duplicates: 0, knownAccounts: 2, stale: true }, false],
+])('status clock follows pacing for %s', (_, files, pool, eligible) => withHome(async ({ dir, cli, put }) => {
+  const state = { calls: 0, files };
+  const server = hubServer(state);
+  try {
+    const args = ['status', '--settings', hubSettings(put, server.port), '--no-cache', '--json'];
+    expect((await cli(...args)).code).toBe(0);
+    const file = `${dir}/.cache/axstack/quota.json`;
+    const cache = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const key = accountKey({ driver: 'codex', email: 'd@x.test' });
+    const old = iso(Date.parse(cache.accounts[key].checkedAt) - 120_000);
+    cache.accounts[key] = { ...cache.accounts[key], checkedAt: old, usageLimits: { ...cache.accounts[key].usageLimits, checkedAt: old } };
+    fs.writeFileSync(file, JSON.stringify(cache));
+    state.fail = ['x2'];
+    const sentAt = Date.now();
+    const status = (await cli(...args)).json();
+    const capture = quotaCapture({ host: 'io', sentAt, receivedAt: Date.now(), status },
+      { local: { host: 'io' }, routes: [{ binding: { lab: 'openai' } }] }, new Map([['io', {}]]), Date.now());
+    expect(status.pools.openai).toMatchObject({ ...pool, oldestCheckedAt: eligible ? status.now : old });
+    expect(capture.eligible.has('openai')).toBe(eligible);
+    expect(capture.eligible.has('claude')).toBe(true);
+    if (eligible) expect(capture.expiry).toBe(Date.parse(status.now) + 90_000);
+  } finally { server.stop(true); }
+}));
+
+const seat = (id, used, email, ms = NOW) => shift([account(id, 'codex', [weekly(used)], { email })], ms)[0];
+test.each([
+  ['an older usable duplicate', [seat('x1', 20, 'd@x.test'), seat('x1b', 30, 'd@x.test', NOW - 60_000)],
+    { knownAccounts: 1, duplicates: 1 }, iso(NOW)],
+  ['an unusable first row before a healthy duplicate', [failed('x1', 'codex', { email: 'd@x.test' }), seat('x1b', 20, 'd@x.test')],
+    { knownAccounts: 0, duplicates: 1 }, null],
+  ['an exhausted known contributor', [seat('x1', 20, 'a@x.test'), seat('x2', 100, 'b@x.test', NOW - 30_000)],
+    { knownAccounts: 2, viableAccounts: 1 }, iso(NOW - 30_000)],
+])('status clock counts the first reading per identity for %s', (_, accounts, pool, clock) => withHome(async ({ cli, put }) => {
+  const s = (await cli('status', '--usage-file', put('u.json', [hub(accounts)]), ...at(NOW), '--json')).json();
+  expect(s.pools.openai).toMatchObject({ ...pool, oldestCheckedAt: clock });
+}));
+
+test('a future reading is never cached as a later fill', () => withHome(async ({ dir, cli, put }) => {
+  const file = `${dir}/quota.json`;
+  const run = (accounts, ms) => cli('status', '--usage-file', put('u.json', [hub(accounts, ms)]), '--cache-file', file, ...at(ms), '--json');
+  const ahead = [...liveIo().slice(0, 2), ...shift(liveIo().slice(2, 3), NOW + 60_000), liveIo()[3]];
+  expect((await run(ahead, NOW)).code).toBe(0);
+  expect(JSON.parse(fs.readFileSync(file, 'utf8')).accounts[X1]).toBeUndefined();
+  const s = (await run(probe(NOW + 70_000), NOW + 70_000)).json();
+  expect(s.pools.openai).toMatchObject({ degradedAccounts: 1, oldestCheckedAt: iso(NOW + 70_000) });
 }));
 
 test('default --apply writes nothing when every pool is unknown', () => withHome(async ({ dir, cli, put }) => {

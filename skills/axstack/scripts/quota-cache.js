@@ -100,11 +100,17 @@ export function updateCache(path, change) {
 
 const age = (entry, now) => now - Date.parse(entry?.checkedAt);
 const within = (entry, now) => age(entry, now) >= 0 && age(entry, now) <= STALE_TTL;
+const canonical = (v) => typeof v === 'string' && Number.isFinite(Date.parse(v)) && iso(Date.parse(v)) === v;
+// Live restore needs one consistent original clock, so that an undated or mixed entry is never restored or relabeled.
+const restorable = (e, now) => canonical(e?.checkedAt) && e.checkedAt === e.usageLimits?.checkedAt && within(e, now);
 
 // Copy only tokenized window metrics, so that no provider payload field can carry a secret into the cache.
+// An undated or future reading is never cached, so that no fill gains an invented clock.
 function sanitize(a, now) {
   const u = a.usageLimits;
-  const checkedAt = Number.isFinite(Date.parse(u.checkedAt)) ? new Date(Date.parse(u.checkedAt)).toISOString() : iso(now);
+  const at = Date.parse(u.checkedAt);
+  if (!Number.isFinite(at) || at > now) return null;
+  const checkedAt = iso(at);
   const verified = u.notApplicable?.session === WEEKLY_ONLY[a.driver] ? { notApplicable: { session: WEEKLY_ONLY[a.driver] } } : {};
   return { driver: a.driver, checkedAt, usageLimits: { checkedAt, windows: u.windows.map(normalizeWindow), ...verified } };
 }
@@ -114,7 +120,7 @@ function sanitize(a, now) {
 export function remember(cache, accounts, now, refreshed = []) {
   const present = new Set(accounts.map(accountKey));
   const kept = Object.entries(cache.accounts ?? {})
-    .filter(([key, e]) => within(e, now) && (!refreshed.includes(e.driver) || present.has(key)));
+    .filter(([key, e]) => restorable(e, now) && (!refreshed.includes(e.driver) || present.has(key)));
   const next = { version: 1, fetchedAt: iso(now), accounts: Object.fromEntries(kept), holds: activeHolds(cache, now),
     ...(cache.rebalance ? { rebalance: cache.rebalance } : {}) };
   const seen = new Set();
@@ -123,7 +129,8 @@ export function remember(cache, accounts, now, refreshed = []) {
     // First reading wins, as in pacePool; stale or unusable readings never replace last-good telemetry.
     if (seen.has(key)) continue;
     seen.add(key);
-    if (!a.stale && usable(a, now)) next.accounts[key] = sanitize(a, now);
+    const entry = !a.stale && usable(a, now) ? sanitize(a, now) : null;
+    if (entry) next.accounts[key] = entry;
   }
   return next;
 }
@@ -137,10 +144,15 @@ export function fromCache(cache, now, drivers = null) {
     .map(([key, e]) => restore({ id: key, driver: e.driver }, e, now));
 }
 
+/** Live callers read only restorable entries; offline fromCache readers keep their pinned behavior. */
+export function restorableCache(cache, now) {
+  return { ...cache, accounts: Object.fromEntries(Object.entries(cache.accounts ?? {}).filter(([, e]) => restorable(e, now))) };
+}
+
 export function fillFailed(cache, accounts, now) {
   return accounts.map((a) => {
     const entry = usable(a, now) ? null : cache.accounts?.[accountKey(a)];
-    return entry && within(entry, now) ? restore(a, entry, now) : a;
+    return entry && restorable(entry, now) ? restore(a, entry, now) : a;
   });
 }
 
