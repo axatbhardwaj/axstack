@@ -25,10 +25,10 @@ mkdir -p "$TMPDIR/gate-repo/skills/axstack/sandbox"
 printf 'fixture\n' > "$TMPDIR/gate-repo/skills/axstack/sandbox/check.js"
 git -C "$TMPDIR/gate-repo" add skills/axstack/sandbox/check.js
 git -C "$TMPDIR/gate-repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'chore: touch sandbox path'
-mkdir -p "$TMPDIR/gate-repo/tests/workflows"
-printf '{}\n' > "$TMPDIR/gate-repo/tests/workflows/prose-budget.json"
-git -C "$TMPDIR/gate-repo" add tests/workflows/prose-budget.json
-git -C "$TMPDIR/gate-repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'chore: touch prose budget path'
+mkdir -p "$TMPDIR/gate-repo/docs"
+printf 'fixture\n' > "$TMPDIR/gate-repo/docs/example.md"
+git -C "$TMPDIR/gate-repo" add docs/example.md
+git -C "$TMPDIR/gate-repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'docs: touch ordinary docs path'
 gate_facts "$SANDBOX_BASE" --stops "$REPO/.axstack/stops.json" > "$EVIDENCE/pr-gate-prose.json"
 (cd /; bun --no-env-file "$REPO/skills/axstack/scripts/pr-shape.js" --repo "$TMPDIR/gate-repo" --base "$SANDBOX_BASE" --head HEAD) > "$EVIDENCE/pr-shape-sandbox.json"
 PROSE_HEAD=$(git -C "$TMPDIR/gate-repo" rev-parse HEAD)
@@ -52,7 +52,7 @@ const policy = await Bun.file(e + "/pr-gate-policy.json").json();
 const sh = await Bun.file(e + "/pr-shape-pass.json").json();
 const sb = await Bun.file(e + "/pr-shape-sandbox.json").json();
 if (ok.terms["stop-paths"].status !== "pass" || ok.terms["commit-hygiene"].status !== "pass") throw Error("clean PR gate failed");
-if (prose.terms["stop-paths"].status !== "pass") throw Error("prose budget path held");
+if (prose.terms["stop-paths"].status !== "pass") throw Error("ordinary docs path held");
 const held = st.terms["stop-paths"].evidence.blockedPaths;
 if (st.terms["stop-paths"].status !== "fail" || held.join() !== ".axstack/stops.json") throw Error("policy file hold missing");
 const approved = policy.terms["stop-paths"];
@@ -104,4 +104,4 @@ printf '%s\n' "$STATUS" > "$EVIDENCE/reports-tests-exit.txt"
 test "$STATUS" -eq 0
 ```
 
-Proof: `axstack pr facts` passes clean single-file Conventional Commits and passes prose-budget edits against the repository stops. It holds a policy edit (`exit 2`) until the trusted base opts in and reports the enhanced review match after opt-in. `pr-shape` measures additions and `sandbox-path`. `evidence-inspector` reports open limitations read-only. `wait-record` and `capture` (`command-capture`) pass offline fixtures.
+Proof: `axstack pr facts` passes clean single-file Conventional Commits and passes ordinary docs edits against the repository stops. It holds a policy edit (`exit 2`) until the trusted base opts in and reports the enhanced review match after opt-in. `pr-shape` measures additions and `sandbox-path`. `evidence-inspector` reports open limitations read-only. `wait-record` and `capture` (`command-capture`) pass offline fixtures.
