@@ -1,6 +1,6 @@
 ---
 name: axstack-cleanup
-description: When retiring owned resources after work settles.
+description: Clean up my finished worktrees, branches or other resources.
 ---
 
 # Cleanup
