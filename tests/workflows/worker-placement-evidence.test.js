@@ -135,6 +135,26 @@ test('remote writer requires versioned transfer and isolated access on this exac
   expect(problems(evidence).join(' ')).toMatch(/transfer/);
 });
 
+test('route facts last 120 seconds while writer transfer keeps 60', () => {
+  const evidence = fixture(NOW, true);
+  for (const fact of [...evidence.routes.flatMap((r) => [r.fleet, r.dispatch, r.transfer]),
+    ...evidence.slots]) {
+    if (fact) fact.expiresAt = fact.observedAt + 120_000;
+  }
+  const ages = evaluate(evidence, NOW + 59_850).get(PEER);
+  expect(ages.reasons).toEqual([]);
+  expect(ages.evidenceAgesMs).toMatchObject({ fleet: 60_050, hostSlots: 59_950 });
+  expect(problems(evidence, PEER, NOW + 60_000))
+    .toEqual(['exact-route versioned writer transfer proof unavailable']);
+  expect(problems(evidence, PEER, NOW + 119_799)).toContain('quota pool unavailable');
+  Object.assign(evidence.quotaPools[0], { observedAt: NOW + 119_000, expiresAt: NOW + 209_000 });
+  expect(problems(evidence, PEER, NOW + 119_799))
+    .toEqual(['exact-route versioned writer transfer proof unavailable']);
+  for (const late of [NOW + 119_800, NOW + 180_000]) {
+    expect(problems(evidence, PEER, late).join(' ')).toMatch(/fleet observation stale/);
+  }
+});
+
 test.each([
   ['different route', (r) => { r.transfer.projectId = 'other'; }, /transfer/],
   ['different origin', (r) => { r.transfer.originHost = FAST; }, /transfer/],
