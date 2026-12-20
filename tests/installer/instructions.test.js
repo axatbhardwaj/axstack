@@ -20,9 +20,26 @@ describe('owned instruction block primitives', () => {
     expect(block).toStartWith('<!-- axstack:begin v2 -->');
     expect(block).toEndWith('<!-- axstack:end -->');
     expect(block).toContain('`references/t3-runtime.md`');
+    expect(block).toContain('`references/worker-placement.md`');
     expect(block).not.toMatch(/\]\([^)]*t3-runtime\.md\)/);
     expect(renderInstructionBlock.length).toBe(0);
     expect(block).not.toMatch(/opus|claude|codex/i);
+  });
+
+  test('upgrades and rolls back pristine owned blocks but keeps edited ones', () => {
+    const current = renderInstructionBlock();
+    const other = current.replace('<!-- axstack:end -->', 'Other release owned line.\n<!-- axstack:end -->');
+    expect(other).not.toBe(current);
+    for (const [installed, wanted] of [[other, current], [current, other]]) {
+      const ownership = { hash: hashContent(installed), separation: '' };
+      const plan = planInstruction({ text: installed, block: wanted, ownership });
+      expect(plan.action).toBe('updated');
+      expect(applyInstructionPlan(installed, plan)).toBe(wanted);
+      const edited = installed.replace('<!-- axstack:end -->', 'Local edit.\n<!-- axstack:end -->');
+      expect(edited).not.toBe(installed);
+      expect(planInstruction({ text: edited, block: wanted, ownership }).action)
+        .toBe('conflict');
+    }
   });
 
   test('creates, appends once, and records exact recoverable separation', () => {

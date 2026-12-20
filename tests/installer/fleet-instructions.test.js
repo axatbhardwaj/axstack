@@ -23,10 +23,10 @@ test('real install owns runnable pinned routing and uninstall preserves account 
   const installed = readFileSync(instructions, 'utf8');
   const block = locateInstructionBlock(installed).block;
   expect(block).toContain('`axstack load --json`');
-  expect(block).not.toContain('worker-placement.md');
-  for (const reference of ['t3-runtime.md', 'routing.md']) {
+  for (const reference of ['t3-runtime.md', 'routing.md', 'worker-placement.md']) {
     expect(block).toContain(`references/${reference}`);
-    expect(readFileSync(join(skills, 'axstack/references', reference), 'utf8').length).toBeGreaterThan(0);
+    expect(readFileSync(join(skills, 'axstack/references', reference), 'utf8'))
+      .toBe(readFileSync(join(repo, 'skills/axstack/references', reference), 'utf8'));
   }
   expect(block).not.toMatch(/fleet-route|fleet-dispatch|AXSTACK-ACCEPT|dispatch-plan/);
   expect(block).toContain('axstack dispatch');

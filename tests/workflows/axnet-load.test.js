@@ -348,7 +348,9 @@ test('the documented bytecode compile yields a standalone executable running the
   expect(help.out).toMatch(/^Usage: axstack load/);
   expect(help.out).toContain('axnet-load [options]');
   expect(help.out).toContain('--placement-evidence <file>');
-  expect(help.out).toMatch(/advisory only and inactive for worker launch/i);
+  expect(help.out).toMatch(/advisory only/i);
+  expect(help.out).toMatch(/eligible read-only workers/i);
+  expect(help.out).not.toMatch(/inactive for worker launch/i);
   const { code, out } = run(dir, ['--json', '--local', 'none'], [`${dir}/axnet-load`]);
   expect(code).toBe(0);
   expect(JSON.parse(out).recommendation.host).toBe('iobox');
