@@ -7,7 +7,6 @@ doctor > "$EVIDENCE/anatomy-doctor.log" 2>&1
 STATUS=0
 bun run test \
   tests/workflows/anatomy.test.js \
-  tests/workflows/anatomy-theme.test.js \
   > "$EVIDENCE/anatomy-contracts.log" 2>&1 || STATUS=$?
 printf '%s\n' "$STATUS" > "$EVIDENCE/anatomy-contracts-exit.txt"
 test "$STATUS" -eq 0

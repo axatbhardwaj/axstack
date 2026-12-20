@@ -167,7 +167,7 @@ Built-in sensitive globs in `pr-gate.js` trigger enhanced review for migrations 
 
 Policy edits are held by default. To lift the hold, the trusted base commit must set `"allowPolicyMerge": true` in `.axstack/stops.json`, because a candidate cannot grant its own merge authority. Only the JSON boolean `true` opts in. Checks using `--stops` retain the policy-file hold.
 
-Axstack opts in with an empty `stops` list, so that prose-budget PRs use the usual merge checks. Require enhanced `--security` independent review for `.axstack/stops.json` even with `excludeStops`, because the policy sets path restrictions.
+Axstack opts in with an empty `stops` list, so that ordinary PRs use the usual merge checks. Require enhanced `--security` independent review for `.axstack/stops.json` even with `excludeStops`, because the policy sets path restrictions.
 
 Agents merge a PR touching the sandbox after an enhanced `--security` independent review, because the sandbox keeps untrusted PR code off the hosts.
 

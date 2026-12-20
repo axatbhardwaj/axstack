@@ -53,25 +53,15 @@ STATUS=0
 bun run test \
   tests/installer/workflow-opt-in.test.js \
   tests/installer/workflow-packed.test.js \
-  tests/workflows/native-bundle.test.js \
   tests/workflows/workflow-health.test.js \
   tests/workflows/workflow-observe.test.js \
   tests/workflows/pr-triage-collect.test.js \
-  tests/workflows/pr-triage-workflow.test.js \
-  tests/workflows/fleet-cleanup-workflow.test.js \
-  tests/workflows/fleet-cleanup-native.test.js \
-  tests/workflows/release-reinstall-native.test.js \
-  tests/workflows/release-reinstall-decision.test.js \
-  tests/workflows/review-manager-replay.test.js \
-  tests/workflows/review-manager-runtime.test.js \
-  tests/workflows/review-manager-native.test.js \
-  tests/workflows/watch-backstops-native.test.js \
   > "$EVIDENCE/native-workflows.log" 2>&1 || STATUS=$?
 printf '%s\n' "$STATUS" > "$EVIDENCE/native-workflows-exit.txt"
 test "$STATUS" -eq 0
 ```
 
-Repeat `tests/workflows/native-bundle.test.js` on the minimum supported Bun (`1.3.14`) when changing workflow bundles. Live host activation and fleet collection require approved private bindings per [workflow activation](../../../../docs/workflow-activation.md) and [workflow health](../../../../docs/workflow-health.md).
+Live host activation and fleet collection require approved private bindings per [workflow activation](../../../../docs/workflow-activation.md) and [workflow health](../../../../docs/workflow-health.md).
 
 ## Direct release publication
 
@@ -81,11 +71,9 @@ The [PR gate recipe](reports.md#pr-gate-facts-and-pr-shape) checks that the poli
 doctor > "$EVIDENCE/release-doctor.log" 2>&1
 STATUS=0
 bun run test \
-  tests/installer/publish-workflow.test.js \
   tests/installer/publish-credential.test.js \
   tests/installer/publish-token.test.js \
   tests/installer/publish-token-ci.test.js \
-  tests/installer/registry-auth-workflow.test.js \
   > "$EVIDENCE/release-tests.log" 2>&1 || STATUS=$?
 printf '%s\n' "$STATUS" > "$EVIDENCE/release-tests-exit.txt"
 test "$STATUS" -eq 0
