@@ -415,18 +415,6 @@ function observe(result, expected, label) {
 
 // ---- Manifest checks ---------------------------------------------------------------------------------------
 
-const sorted = (values) => [...values].sort();
-const taggedBlocks = (tag) => allBlocks.filter(block => block.lang === 'sh' && stated(block)[tag] !== undefined);
-
-// A guide block bound to a manifest entry must run exactly its command with its exits and show its output.
-function bound(block, entry, id) {
-  const { before, exit } = stated(block);
-  expect(entry.probe, id).toBeUndefined();
-  expect(lines(block), id).toEqual([entry.command]);
-  expect([before, exit].map(Number), id).toEqual([entry.before, entry.exit]);
-  const next = allBlocks[allBlocks.indexOf(block) + 1];
-  expect(next?.lang === 'text' ? next.body : '', id).toContain(entry.says);
-}
 
 test('every output-only real case binds its 6.0.0 output', () => {
   for (const entry of REAL.filter(r => !r.probe && r.before === r.exit)) {
