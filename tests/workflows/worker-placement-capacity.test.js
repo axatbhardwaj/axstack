@@ -779,7 +779,10 @@ test.each([
   const result = Bun.spawnSync([process.execPath, ...command, '--help']);
   expect(result.exitCode, result.stderr.toString()).toBe(0);
   expect(result.stdout.toString()).toMatch(/version 1 fixture\s+evidence and version 2 derived live/i);
-  expect(result.stdout.toString()).toMatch(/advisory only and inactive for worker launch/i);
+  // Expected to fail alone until the paired axnet-load help change lands.
+  expect(result.stdout.toString()).toMatch(/advisory only/i);
+  expect(result.stdout.toString()).toMatch(/read-only/i);
+  expect(result.stdout.toString()).not.toMatch(/inactive for worker launch/i);
 });
 
 test('a held peer can be followed by one exact local save checked with the existing local procedure', () => {
