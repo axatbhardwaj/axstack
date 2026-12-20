@@ -3,7 +3,9 @@ import {
   existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
   rmSync, symlinkSync, utimesSync, writeFileSync,
 } from 'node:fs';
+import { runContext, runContextSync } from '../../src/context.js';
 import { FILES, PROFILE } from '../../src/context-files.js';
+import { localHostname } from '../../src/context-hosts.js';
 import { SOURCE_STATE } from '../../src/context-journal.js';
 import { LOCK, MANIFEST } from '../../src/context-state.js';
 import {
@@ -15,11 +17,17 @@ const cli = `${import.meta.dir}/../../bin/axstack.js`;
 const older = '2'.repeat(40);
 const newer = '3'.repeat(40);
 const modulePath = 'modules/run-checks.md';
+const profileSources = new Map([['core.md', coreText], [modulePath, moduleText]]);
 const sources = new Map([
-  ['core.md', coreText], [modulePath, moduleText],
+  ...profileSources,
   ['hosts/io.md', hostText],
   ['hosts/io-lab.md', hostText.replace('host: io', 'host: io-lab')],
 ]);
+const hostname = localHostname();
+const localCard = hostname && `hosts/${hostname}.md`;
+const unknownHostLine = hostname
+  ? `This host: unknown (no hosts/${hostname}.md).`
+  : 'This host: unknown (hostname is not a valid card name).';
 let root, home, bin, log, remote;
 
 const file = path => `${home}/${path}`;
@@ -72,20 +80,26 @@ function installGh() {
   remote.installGh(bin, log);
 }
 
+function seedSources(profile = sources) {
+  remote = contextGhFixture(home, profile);
+  installGh();
+  for (const [path, text] of profile) put(`${PROFILE}/${path}`, text, 0o644);
+}
+
 beforeEach(() => {
   root = makeTempRoot();
   home = `${root}/home`;
   bin = `${root}/bin`;
   log = `${root}/requests`;
   mkdirSync(home, { mode: 0o700 });
-  remote = contextGhFixture(home, sources);
-  installGh();
-  for (const [path, text] of sources) put(`${PROFILE}/${path}`, text, 0o644);
 });
 
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 test('sync previews, adopts at 0600, renders four files and repeats without writes', () => {
+  const profile = new Map(sources);
+  if (localCard) profile.set(localCard, hostText.replace('host: io', `host: ${hostname}`));
+  seedSources(profile);
   expect(expectReadOnly(0, sync)).toMatchObject({
     action: 'preview', revision: contextRevision,
     sources: expect.arrayContaining([{
@@ -95,21 +109,55 @@ test('sync previews, adopts at 0600, renders four files and repeats without writ
   expect(sync('--apply')).toMatchObject({
     code: 0, json: { action: 'applied', revision: contextRevision },
   });
-  for (const path of sources.keys()) expect(mode(`${PROFILE}/${path}`)).toBe(0o600);
+  for (const path of profile.keys()) expect(mode(`${PROFILE}/${path}`)).toBe(0o600);
   for (const [path] of FILES) {
     const rendered = read(path);
     expect(rendered).toContain(coreText);
+    expect(rendered).toContain('- io:');
     expect(rendered.indexOf('- io:')).toBeLessThan(rendered.indexOf('- io-lab:'));
-    expect(rendered).toContain('io · desktop');
+    expect(rendered).toContain(hostname ? `${hostname} · desktop · Test host` : unknownHostLine);
   }
   expect(mode(SOURCE_STATE)).toBe(0o600);
   expect(expectReadOnly(0, () => sync('--apply')).action).toBe('unchanged');
-  expect(command('doctor', '--json')).toMatchObject({
-    code: 2, json: { hostCard: 'present', source: { state: 'unknown' } },
+  expect(expectReadOnly(2, () => command('doctor', '--json'))).toMatchObject({
+    action: 'held',
+    hostCard: hostname ? 'present' : 'missing',
+    gaps: ['Context source: unknown', ...(hostname ? [] : ['Host card missing'])],
+    source: { state: 'unknown', commit: contextRevision, canonical: null },
   });
 });
 
+test('doctor reads a synced matching card for an explicit valid hostname', () => {
+  seedSources();
+  expect(runContextSync({ home, hostname: 'io', run: remote.run, apply: true }).action)
+    .toBe('applied');
+  for (const [path] of FILES) expect(read(path)).toContain('io · desktop · Test host');
+  const before = snapshot();
+  expect(runContext(home, 'doctor', false, undefined, 'io')).toMatchObject({
+    action: 'held', hostCard: 'present', gaps: ['Context source: unknown'],
+    source: { state: 'unknown', commit: contextRevision, canonical: null },
+    destinations: FILES.map(([path]) => ({ path, status: 'current' })),
+  });
+  expect(snapshot()).toEqual(before);
+});
+
+test('doctor holds a synced CLI profile missing the kernel hostname card', () => {
+  const profile = new Map(sources);
+  if (localCard) profile.delete(localCard);
+  seedSources(profile);
+  expect(sync('--apply').code).toBe(0);
+  for (const [path] of FILES) expect(read(path)).toContain(unknownHostLine);
+  rmSync(log);
+  expect(expectReadOnly(2, () => command('doctor', '--json'))).toMatchObject({
+    action: 'held', hostCard: 'missing', gaps: ['Context source: unknown', 'Host card missing'],
+    source: { state: 'unknown', commit: contextRevision, canonical: null },
+    destinations: FILES.map(([path]) => ({ path, status: 'current' })),
+  });
+  expect(existsSync(log)).toBeFalse();
+});
+
 test('older explicit revision removes tracked sources and can be reversed', () => {
+  seedSources();
   expect(sync('--apply').code).toBe(0);
   remote.addRevision(older, new Map([['core.md', 'Older rules.\n']]));
   installGh();
@@ -130,6 +178,7 @@ test('older explicit revision removes tracked sources and can be reversed', () =
 });
 
 test('source-only apply establishes the restore boundary using the v1 manifest', () => {
+  seedSources();
   expect(command('install', '--apply').code).toBe(0);
   const oldManifest = JSON.parse(read(MANIFEST));
   expect(sync('--apply').code).toBe(0);
@@ -150,6 +199,7 @@ test('source-only apply establishes the restore boundary using the v1 manifest',
 
 for (const path of ['unexpected.txt', 'modules/extra.md', 'hosts/.extra']) {
   test(`sync seals source membership for adoption and a repeated apply: ${path}`, () => {
+    seedSources();
     const extra = `${PROFILE}/${path}`;
     put(extra, 'fixture-secret-payload');
     for (const flags of [[], ['--apply']]) {
@@ -167,6 +217,7 @@ for (const path of ['unexpected.txt', 'modules/extra.md', 'hosts/.extra']) {
 }
 
 test('sync rejects local edits, nonregular sources and retained special modes', () => {
+  seedSources();
   const core = `${PROFILE}/core.md`;
   put(core, 'fixture-secret-payload');
   expect(expectReadOnly(2, sync).action).toBe('held');
@@ -184,11 +235,14 @@ test('sync rejects local edits, nonregular sources and retained special modes', 
 });
 
 test('doctor uses local evidence in order without calling gh', () => {
+  seedSources(profileSources);
   const doctor = () => command('doctor', '--json');
   expect(doctor().json.source.state).toBe('pending-render');
   expect(existsSync(log)).toBeFalse();
   expect(command('install', '--apply').code).toBe(0);
-  expect(doctor().json.source.state).toBe('unmanaged');
+  expect(doctor()).toMatchObject({
+    code: 0, json: { hostCard: 'absent', source: { state: 'unmanaged' } },
+  });
   expect(existsSync(log)).toBeFalse();
   expect(sync('--apply').code).toBe(0);
   rmSync(log);
@@ -209,9 +263,10 @@ test('doctor uses local evidence in order without calling gh', () => {
 });
 
 test('doctor holds unknown on a synced home when fixture main advances', () => {
+  seedSources(profileSources);
   expect(sync('--apply').code).toBe(0);
   expect(JSON.parse(read(SOURCE_STATE)).commit).toBe(contextRevision);
-  remote.addRevision(newer, new Map(sources).set('core.md', 'New rules.\n'), {
+  remote.addRevision(newer, new Map(profileSources).set('core.md', 'New rules.\n'), {
     main: true,
   });
   installGh();
@@ -219,6 +274,7 @@ test('doctor holds unknown on a synced home when fixture main advances', () => {
   const report = expectReadOnly(2, () => command('doctor', '--json'));
   expect(report).toMatchObject({
     action: 'held',
+    hostCard: 'absent',
     source: { state: 'unknown', commit: contextRevision, canonical: null },
     destinations: FILES.map(([path]) => ({ path, status: 'current' })),
   });
@@ -226,6 +282,7 @@ test('doctor holds unknown on a synced home when fixture main advances', () => {
 });
 
 test('doctor holds unknown on a damaged sync record', () => {
+  seedSources();
   expect(sync('--apply').code).toBe(0);
   put(SOURCE_STATE, 'fixture-secret-payload');
   rmSync(log);
@@ -269,6 +326,7 @@ test('root help lists sync and recover beside the existing context verbs', () =>
 });
 
 test('adoption lists every validated differing path without contents or writes', () => {
+  seedSources();
   const changed = `${PROFILE}/core.md`;
   const missing = `${PROFILE}/${modulePath}`;
   const extra = `${PROFILE}/modules/extra.md`;
