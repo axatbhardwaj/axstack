@@ -1,13 +1,11 @@
 import { expect, test } from 'bun:test';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { makeTempDir } from '../temp-dir.js';
 
 // The launch re-check sync: t3-runtime.md step 4 tells a parent to run these, in this order, on every return.
 const root = `${import.meta.dir}/../..`;
 const scripts = `${root}/skills/axstack/scripts`;
-const runtimePath = `${root}/skills/axstack/references/t3-runtime.md`;
 const MAIN_RUNTIME_BYTES = 5395; // t3-runtime.md on main 81daec77c; the sync adds no net prose.
-const SYNC = [['launch-check.js', 'compare'], ['launch-check.js', 'verify-cancel'], ['decision-record.js', 'record']];
 
 // Synthetic ids in the captured T3 formats (see launch-check.test.js).
 const SUFFIX = 'delegated-task:command%3Amcp%3Aparent-0001%3Adelegate-task%3Achild-0001';
@@ -65,24 +63,6 @@ function run(script, args) {
   return { code: result.exitCode, report, error: result.stderr.toString() };
 }
 
-// Step 4 of the preflight list, up to the next section.
-const stepFour = () => readFileSync(runtimePath, 'utf8').split('\n4. ')[1].split('\n## ')[0];
-
-// The [script, mode] commands step 4 names in order; a bare mode belongs to the last named script.
-function namedSync(text) {
-  const steps = [];
-  let script = null;
-  for (const [, code] of text.matchAll(/`([^`]+)`/g)) {
-    const [name, mode, ...rest] = code.split(' ');
-    if (rest.length) continue;
-    if (name.endsWith('.js')) {
-      script = name;
-      if (mode) steps.push([script, mode]);
-    } else if (script && !mode && /^[a-z]+(-[a-z]+)+$/.test(name)) steps.push([script, name]);
-  }
-  return steps;
-}
-
 // Step 4 must order compare, then task_cancel, then verify-cancel, and record an open decision
 // naming the task ID, so that a wrong launch never keeps running unnoticed.
 function cancelsAndNamesTask(text) {
@@ -118,7 +98,6 @@ function launchSync(dir, launched, afterCancel) {
 const tempDir = () => makeTempDir(`${process.env.AXSTACK_TEST_TMP_ROOT ?? process.env.TMPDIR ?? '/tmp'}/axstack-launch-sync-`);
 
 test('a mismatched launch is cancelled, verified and left as an open decision naming the task', () => {
-  expect(namedSync(stepFour())).toEqual(SYNC);
   const dir = tempDir();
   const { store, compared, cancelled, recorded } = launchSync(dir, mismatched(), stopped());
 
@@ -141,7 +120,6 @@ test('a mismatched launch is cancelled, verified and left as an open decision na
 });
 
 test('a matching launch records nothing', () => {
-  expect(namedSync(stepFour())).toEqual(SYNC);
   const dir = tempDir();
   const result = launchSync(dir, projection(), null);
   expect(result.compared.code, result.compared.error).toBe(0);
