@@ -732,14 +732,15 @@ export function createPlacementAdmission(clock = Date.now) {
       const check = liveRechecks.get(report);
       const identity = delegateIdentity(request);
       const current = clock();
-      if (pending || !check || check.attempt || claimedReservations.has(check.reservationKey)
+      if (pending || !check || check.attempt
         || !identity || identity.unknown || !identity.marker || !identity.clientRequestId
         || identity.reservationId !== check.reservationId
         || !(check.observedAt > startedAt && check.now <= current
           && current < check.expiresAt)
-        || !freshRank(check, report, ranked, current) || clock() >= check.expiresAt) return false;
-      pending = { ...check, request: canonical(request) };
+        || !freshRank(check, report, ranked, current) || clock() >= check.expiresAt
+        || claimedReservations.has(check.reservationKey)) return false;
       claimedReservations.add(check.reservationKey);
+      pending = { ...check, request: canonical(request) };
       return true;
     },
     consume(report, ranked, request) {
