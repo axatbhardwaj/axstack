@@ -1,6 +1,6 @@
 ---
 name: voa
-description: Axat's read-only fleet status from T3 threads, GitHub and Linear for "sup", "what's blocked", "what needs me" and periodic sweeps.
+description: What's left across my projects, or run a read-only fleet sweep.
 ---
 
 # VOA (Voice of All Things)

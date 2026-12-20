@@ -1,6 +1,7 @@
-#!/usr/bin/env bun
+#!/usr/bin/env -S bun --no-env-file
 // axnet-load: sample past load on every axnet host and recommend where to start a thread.
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync,
+  readSync } from 'node:fs';
 import {
   DEFAULT_HOST_CEILINGS,
   DEFAULT_HOST_PRIORITY,
@@ -8,11 +9,14 @@ import {
   PROBE_COMMAND,
   parseProbe,
   rankHosts,
+  rankPlacement,
   sshArgs,
   validHostName,
 } from './lib.js';
+import { MAX_PLACEMENT_EVIDENCE_BYTES, parsePlacementEvidence } from './placement-evidence.js';
 
 const HELP = `Usage: axstack load [options]
+       axnet-load [options]
 
 Samples every host in the fleet manifest in parallel and recommends the
 highest-priority routing-pool host with headroom for starting a new thread.
@@ -38,7 +42,8 @@ still ranked.
 Probes are read-only: '${PROBE_COMMAND}'.
 The local host is read directly; others use 'ssh <short-name>' with
 BatchMode=yes, a connect timeout, no forwarding and your ssh config's host keys.
-Nothing is written, launched, scheduled or retained between runs.
+No files or scratch are written. No T3 calls, worker launches, scheduling,
+or service changes occur. Placement evidence is read once per invocation.
 
 Options:
   --json               Print the JSON report instead of the table
@@ -61,11 +66,23 @@ Options:
                        (default axat-vps=75, io=60, iobook=60)
   --priority <hosts>   Comma-separated host priority order, or "none"
                        (default iobox,axat-vps,io,iosatellite,iobook)
+  --placement-evidence <file>
+                       Read private, version 1 UTF-8 JSON (at most 1 MiB)
+                       from a caller-owned regular file with no group or
+                       other access and no final symlink. Filter supplied
+                       work, fleet, dispatch, quota and slot evidence before
+                       ranking peers; use exact local fallback when none pass.
+                       Advisory only and inactive for worker launch before
+                       rollout. No evidence collection beyond load probes.
   --help               Show this help
 
-Exit codes: 0 recommendation made, 1 error, 2 no eligible host has headroom.
+Exit codes: 0 recommendation made, 1 invalid input or error,
+            2 no eligible host has headroom or no eligible placement route.
 
-Run:      bun tools/axnet-load/axnet-load.js --json
+The axnet-load package executable ignores working-directory .env files.
+Pass settings as command-line options or exported environment variables.
+
+Run:      bun --no-env-file tools/axnet-load/axnet-load.js --json
 Compile:  bun build --compile --bytecode --target=bun-linux-x64 \\
             tools/axnet-load/axnet-load.js --outfile axnet-load
           ./axnet-load
@@ -101,6 +118,7 @@ function parseArgs(argv) {
     fleet: `${home}/.config/haoshoku/fleet.json`,
     routing: null,
     local: null,
+    placementEvidence: null,
     timeout: 8,
     maxLoad: 0.8,
     minMemGib: 2,
@@ -113,6 +131,12 @@ function parseArgs(argv) {
     const flag = argv[i];
     if (flag === '--json') opts.json = true;
     else if (flag === '--help' || flag === '-h') opts.help = true;
+    else if (flag === '--placement-evidence') {
+      if (opts.placementEvidence !== null) throw new Error(`duplicate ${flag}`);
+      const path = argv[++i];
+      if (!path || path.startsWith('--')) throw new Error(`${flag} needs a file`);
+      opts.placementEvidence = path;
+    }
     else if (flag === '--ceiling') {
       const value = argv[++i];
       if (value === undefined) throw new Error('--ceiling needs a value');
@@ -172,6 +196,40 @@ function readJson(path, what, implicit = false) {
   }
 }
 
+function readPlacementEvidence(path) {
+  let fd;
+  let bytes;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+    const stat = fstatSync(fd, { bigint: true });
+    if (!stat.isFile() || stat.uid !== BigInt(process.getuid())
+      || (stat.mode & 0o077n) !== 0n) {
+      throw new Error('expected a private, caller-owned regular file');
+    }
+    if (stat.size > MAX_PLACEMENT_EVIDENCE_BYTES) {
+      throw new Error('file exceeds 1 MiB');
+    }
+    const buffer = new Uint8Array(MAX_PLACEMENT_EVIDENCE_BYTES + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const size = readSync(fd, buffer, length, buffer.length - length, null);
+      if (size === 0) break;
+      length += size;
+    }
+    const after = fstatSync(fd, { bigint: true });
+    if (after.size !== BigInt(length) || after.ctimeNs !== stat.ctimeNs
+      || after.mtimeNs !== stat.mtimeNs) {
+      throw new Error('file changed while reading');
+    }
+    bytes = buffer.subarray(0, length);
+  } catch (error) {
+    throw new Error(`cannot read placement evidence: ${error.code ?? error.message}`);
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+  return parsePlacementEvidence(bytes);
+}
+
 function loadConfig(opts) {
   const fleet = readJson(opts.fleet, 'fleet manifest');
   const path = opts.routing ?? defaultRouting();
@@ -220,6 +278,7 @@ async function runProbe(command, timeoutSec) {
 }
 
 async function sample(host, local, timeoutSec) {
+  const sampledAt = Date.now();
   const isLocal = host === local;
   const command = isLocal
     ? ['sh', '-c', PROBE_COMMAND]
@@ -227,7 +286,7 @@ async function sample(host, local, timeoutSec) {
   const probe = isLocal ? 'local' : 'ssh';
   try {
     const result = await runProbe(command, timeoutSec);
-    return { ...result, probe };
+    return { ...result, probe, sampledAt };
   } catch (error) {
     return { ok: false, probe, error: `${probe}: ${error.message}` };
   }
@@ -239,12 +298,14 @@ async function main() {
     process.stdout.write(HELP);
     return 0;
   }
+  const evidence = opts.placementEvidence
+    ? readPlacementEvidence(opts.placementEvidence) : null;
   const { manifest, pool } = loadConfig(opts);
   const local = opts.local ?? localHostName();
   const entries = await Promise.all(
     manifest.map(async (host) => [host.hostname, await sample(host.hostname, local, opts.timeout)]),
   );
-  const result = rankHosts({
+  const capacity = {
     manifest,
     pool,
     samples: Object.fromEntries(entries),
@@ -254,8 +315,12 @@ async function main() {
     maxIoPsi: opts.maxIoPsi,
     hostCeilings: opts.hostCeilings,
     hostPriority: opts.hostPriority,
-  });
-  const report = { generatedAt: new Date().toISOString(), localHost: local, probeCommand: PROBE_COMMAND, ...result };
+  };
+  const now = Date.now();
+  const result = evidence
+    ? rankPlacement({ ...capacity, evidence, localHost: local, now })
+    : rankHosts(capacity);
+  const report = { generatedAt: new Date(now).toISOString(), localHost: local, probeCommand: PROBE_COMMAND, ...result };
   process.stdout.write(opts.json ? `${JSON.stringify(report, null, 2)}\n` : formatTable(report));
   return result.recommendation ? 0 : 2;
 }

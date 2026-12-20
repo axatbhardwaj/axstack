@@ -51,7 +51,7 @@ export function frontMatter(text, keys) {
   return { fields, body };
 }
 
-function parse(name, text) {
+export function parseModule(name, text) {
   const { fields } = frontMatter(text, ['when', 'inline', 'runtimes']);
   const when = fields.get('when');
   const inline = fields.get('inline');
@@ -65,7 +65,7 @@ function parse(name, text) {
 export function readModules(files) {
   return (listMarkdown(files, directory) ?? []).map(name => {
     requireSafe(/^[a-z0-9][a-z0-9_-]*\.md$/.test(name));
-    return parse(name, profileText(files, `modules/${name.slice(0, -3)}`));
+    return parseModule(name, profileText(files, `modules/${name.slice(0, -3)}`));
   });
 }
 

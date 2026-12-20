@@ -55,16 +55,3 @@ export function loadState(files) {
   });
   return { raw, entries, rows };
 }
-
-export function backup(files, file, verify) {
-  if (!file) return;
-  const path = `${BACKUPS}/${hashContent(file.text)}`;
-  if (!files.read(path)) {
-    files.replace(path, { text: file.text, mode: 0o600 }, () => {
-      verify();
-      requireSafe(!files.inspect(path));
-    });
-    files.inspect(path, true);
-  }
-  requireSafe(files.read(path).text === file.text);
-}

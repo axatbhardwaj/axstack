@@ -15,6 +15,7 @@ import { publicDocPaths } from './public-docs.js';
 import { isVendored } from './vendored-paths.js';
 
 const root = `${import.meta.dir}/../..`;
+const VERIFY_SKILL_PATH = '.agents/skills/verify-axstack/SKILL.md';
 
 const ACTIVE_V2_ROLES = Object.freeze([
   'axstack-owner',
@@ -236,6 +237,25 @@ function stripMarkdownCode(text) {
   return out.join('\n');
 }
 
+function hasShortDescription(frontmatter) {
+  const lines = frontmatter.split('\n').filter((line) => !/^\s*(?:#|$)/.test(line));
+  const key = /^(?:description|'description'|"description")[ \t]*:[ \t]*/;
+  const descriptions = lines.filter((line) => key.test(line));
+  if (descriptions.length !== 1) return false;
+
+  const [line] = descriptions;
+  const nextLine = lines[lines.indexOf(line) + 1] ?? '';
+  if (/^[>|]/.test(line.replace(key, '')) || /^[ \t]/.test(nextLine)) return false;
+
+  try {
+    const { description } = Bun.YAML.parse(line);
+    return typeof description === 'string' && description.trim() !== ''
+      && !/[\r\n\u0085\u2028\u2029]/.test(description) && [...description].length <= 80;
+  } catch {
+    return false;
+  }
+}
+
 function checkFrontmatter(base) {
   const issues = [];
   const skillsDir = joinPath(base, 'skills');
@@ -246,31 +266,33 @@ function checkFrontmatter(base) {
   for (const item of walkFiles(skillsDir)) {
     if (item.symlink) issues.push(`skills/${item.rel}: symlink not allowed in skill bundle`);
   }
-  for (const entry of readdirSync(skillsDir, { withFileTypes: true })) {
-    if (!entry.isDirectory() || entry.name === 'axstack') continue;
-    const skillPath = joinPath(skillsDir, entry.name, 'SKILL.md');
+  const shipped = readdirSync(skillsDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && entry.name !== 'axstack')
+    .map((entry) => `skills/${entry.name}/SKILL.md`);
+  for (const path of [...shipped, VERIFY_SKILL_PATH]) {
+    const skillPath = joinPath(base, path);
     if (!existsSync(skillPath)) {
-      issues.push(`skills/${entry.name}: missing SKILL.md`);
+      issues.push(`${path}: missing skill file`);
       continue;
     }
     if (lstatSync(skillPath).isSymbolicLink()) {
-      issues.push(`skills/${entry.name}/SKILL.md: must not be a symlink`);
+      issues.push(`${path}: must not be a symlink`);
       continue;
     }
     const text = readFileSync(skillPath, 'utf8');
     const match = text.match(/^---\n([\s\S]*?)\n---/);
     if (!match) {
-      issues.push(`skills/${entry.name}/SKILL.md: missing YAML frontmatter`);
+      issues.push(`${path}: missing YAML frontmatter`);
       continue;
     }
     const fm = match[1];
+    const name = dirname(path).split('/').at(-1);
     const names = [...fm.matchAll(/^name:\s*(.+)$/gm)].map((m) => m[1].trim());
-    if (names.length !== 1 || names[0] !== entry.name) {
-      issues.push(`skills/${entry.name}/SKILL.md: frontmatter name must equal ${entry.name}`);
+    if (names.length !== 1 || names[0] !== name) {
+      issues.push(`${path}: frontmatter name must equal ${name}`);
     }
-    const descs = [...fm.matchAll(/^description:\s*(\S.*)$/gm)];
-    if (descs.length !== 1) {
-      issues.push(`skills/${entry.name}/SKILL.md: frontmatter needs one non-empty description`);
+    if (!hasShortDescription(fm)) {
+      issues.push(`${path}: expected one non-empty description on one line (max 80 characters)`);
     }
   }
   return issues;
@@ -489,6 +511,7 @@ const VALID_REPO = {
   'AGENTS.md': '# Axstack\nT3 Code only.\n',
   'README.md': '# Axstack\n',
   'package.json': '{"name":"axstack"}\n',
+  [VERIFY_SKILL_PATH]: '---\nname: verify-axstack\ndescription: Check Axstack changes.\n---\n',
   'skills/axstack/references/contracts.md': '# Contracts\nUse `axstack-owner` and `axstack-reviewer`.\n',
   'skills/axstack/scripts/quota-pick.js': '// axstack-owner axstack-driver axstack-author axstack-reviewer axstack-scout axstack-council axstack-verifier axstack-sweeper\n',
   'skills/axstack/scripts/dispatch.js': '// axstack-owner axstack-driver axstack-author axstack-reviewer axstack-scout axstack-council axstack-verifier axstack-sweeper\n',
@@ -547,6 +570,53 @@ test('fixture: frontmatter validator accepts valid skills and rejects broken, mi
   mkdirSync(`${linked}/skills/axstack-link`, { recursive: true });
   symlinkSync(`${linked}/skills/axstack-implement/SKILL.md`, `${linked}/skills/axstack-link/SKILL.md`);
   expect(checkFrontmatter(linked).length).toBeGreaterThan(0);
+});
+
+test.each([
+  ['over 80 characters', `description: ${'x'.repeat(81)}`],
+  ['missing', ''],
+  ['blank', 'description:   '],
+  ['comment only', 'description: # Describe the skill here'],
+  ['quoted blank', 'description: " "'],
+  ['duplicate', 'description: Check Axstack.\ndescription: Check the package.'],
+  ['duplicate blank', 'description: Check Axstack.\ndescription:'],
+  ['duplicate quoted key', 'description: Check Axstack.\n"description": Check the package.'],
+  ['wrapped', 'description: Check Axstack\n  changes.'],
+  ['on the next line', 'description:\n  Check Axstack.'],
+  ['escaped newline', 'description: "Check\\nAxstack."'],
+  ...['>', '|', '>2-', '|+2'].map((indicator) => [
+    `block scalar ${indicator}`, `description: ${indicator}\n  Check Axstack.`,
+  ]),
+])('fixture: rejects a skill description that is %s', (_case, description) => {
+  const path = 'skills/axstack-implement/SKILL.md';
+  const repo = makeRepo({
+    ...VALID_REPO,
+    [path]: `---\nname: axstack-implement\n${description}\n---\n`,
+  });
+  const issues = checkFrontmatter(repo);
+  expect(issues).toHaveLength(1);
+  expect(issues[0]).toContain(path);
+});
+
+test('fixture: enforces the 80-character limit in the repo-local skill', () => {
+  const repo = makeRepo({
+    ...VALID_REPO,
+    [VERIFY_SKILL_PATH]: `---\nname: verify-axstack\ndescription: ${'x'.repeat(80)}\n---\n`,
+  });
+  expect(checkFrontmatter(repo)).toEqual([]);
+  const skill = joinPath(repo, VERIFY_SKILL_PATH);
+  writeFileSync(skill, readFileSync(skill, 'utf8').replace('x'.repeat(80), 'x'.repeat(81)));
+  const issues = checkFrontmatter(repo);
+  expect(issues).toHaveLength(1);
+  expect(issues[0]).toContain(VERIFY_SKILL_PATH);
+});
+
+test('fixture: requires the repo-local skill file', () => {
+  const repo = makeRepo(VALID_REPO);
+  rmSync(joinPath(repo, VERIFY_SKILL_PATH));
+  const issues = checkFrontmatter(repo);
+  expect(issues).toHaveLength(1);
+  expect(issues[0]).toContain(VERIFY_SKILL_PATH);
 });
 
 test('fixture: local link validator resolves valid links, ignores code spans, and catches broken or escaping links', () => {
@@ -686,7 +756,7 @@ test('fixture: only quota sources may reject unknown Gemini models without flagg
   expect(scan(other, bundled)).toEqual([`${other}: unsupported Gemini model reference`]);
 });
 
-test('repository: skill frontmatter is valid across all shipped skills', () => {
+test('repository: skill frontmatter is valid for shipped skills and verify-axstack', () => {
   expect(checkFrontmatter(root)).toEqual([]);
 });
 
