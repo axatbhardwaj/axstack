@@ -76,8 +76,9 @@ function summarySource({ hub, agy }) {
   return agy === 'live' ? 'agy' : 'unavailable';
 }
 
-/** @param {{ settings?: any, settingsPath?: string, agySettingsPath?: string, usage?: any[] | null, cachePath?: string | null, noCache?: boolean, readOnly?: boolean,
- *   now: number }} o */
+/** readingClock adds pools[lab].oldestCheckedAt for quota status only, so that other callers keep their output bytes.
+ * @param {{ settings?: any, settingsPath?: string, agySettingsPath?: string, usage?: any[] | null, cachePath?: string | null, noCache?: boolean, readOnly?: boolean,
+ *   readingClock?: boolean, now: number }} o */
 export async function gather(o) {
   const warnings = [];
   let cache = null;
@@ -143,7 +144,7 @@ export async function gather(o) {
   }
   const all = [...accounts, ...cached];
   const pools = pacePools(all, { now: o.now, holds });
-  for (const pool of Object.values(pools)) pool.oldestCheckedAt = oldestCheckedAt(all, pool.driver, o.now);
+  if (o.readingClock) for (const pool of Object.values(pools)) pool.oldestCheckedAt = oldestCheckedAt(all, pool.driver, o.now);
   if (hubError) for (const lab of ['claude', 'openai']) pools[lab].degraded = true;
   if (agyError) pools.google.degraded = true;
   return { source: summarySource(sources), sources, pools, holds, ...(hubError ? { hubError } : {}), ...(agyError ? { agyError } : {}),
