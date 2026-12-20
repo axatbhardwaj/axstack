@@ -1,8 +1,7 @@
-#!/usr/bin/env -S bun --config=/dev/null
-// Thin package entrypoint (<4 KiB) so installed `axstack host` always
-// re-executes into `bin/axstack.js` with --config=/dev/null, --no-env-file,
-// cwd '/', cache disabled and an explicit two-tier env allowlist, never
-// writing to HOME, while non-host commands keep normal .env loading.
+#!/usr/bin/env -S bun --config=/dev/null --no-env-file
+// Installed commands rely on the caller's environment. `axstack host` also
+// re-executes from '/' with caching disabled and a two-tier environment
+// allowlist, because host checks must never write to HOME.
 import { readFileSync } from 'node:fs';
 
 const BASE_ENV_ALLOW = [
