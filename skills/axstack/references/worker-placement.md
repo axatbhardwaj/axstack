@@ -239,8 +239,9 @@ immutable inputs before work, because a remote checkout can drift.
    `Placement-Reservation:` lines.
 8. On `ok: true` post the `save` record with `reservationId`,
    `recheckItemId` and `attempt`. The attempt holds `schemaVersion 1` for a
-   remote destination or `schemaVersion 2` for local shared fallback; the
-   request's `attemptId`, `clientRequestId` and `marker`; `savedAt` as an
+   remote destination or `schemaVersion 2` for local shared fallback; a
+   unique locally generated `attemptId`; the exact `clientRequestId` of the
+   request and the `marker` from its `Placement-Original:` line; `savedAt` as an
    ISO time with milliseconds after the recheck; and `parent` with only this
    run's `environmentId`, `threadId` and `runId`. Its `target` is the
    reservation binding without `lab` and `quotaPoolId`, plus the delegate
@@ -279,7 +280,7 @@ source value as returned.
   "evidence": {"schemaVersion": 1,
     "local": {"host": "<driver host>", "environmentId": "<driver env>", "projectId": "<driver project>", "checkoutPath": "<driver checkout>"},
     "routes": [{"host": "<peer>", "environmentId": "<peer env>", "projectId": "<peer project>",
-      "binding": {"environmentId": "<peer env>", "projectId": "<peer project>", "lab": "openai", "quotaPoolId": "openai", "model": "gpt-6.2-sol",
+      "binding": {"environmentId": "<peer env>", "projectId": "<peer project>", "lab": "openai", "quotaPoolId": "openai", "model": "gpt-6.3-astra",
         "providerInstanceId": "<provider>", "runtimeMode": "full-access", "options": {"reasoningEffort": "high"}, "isolation": "shared", "role": "axstack-reviewer"},
       "clockBrackets": [{"sentAt": 0, "receivedAt": 0, "peerAt": 0}, {"sentAt": 0, "receivedAt": 0, "peerAt": 0}],
       "fleet": {"clock": "peer", "observedAt": 0, "expiresAt": 0, "policy": {"state": "observed", "accepts": [], "denies": []},
@@ -291,7 +292,7 @@ source value as returned.
     "work": {"actor": "driver", "grantVerified": true, "remoteAllowed": true,
       "scope": {"parentThreadId": "<driver thread>", "grantId": "<grant itemId>", "briefDigest": "<sha256>", "repo": "<host/owner/name>",
         "base": "<base sha>", "requiredHead": "<head sha>", "ref": "<ref>", "dependencies": [], "paths": ["<path>"]},
-      "target": {"role": "axstack-reviewer", "model": "gpt-6.2-sol", "options": {"reasoningEffort": "high"}, "runtimeMode": "full-access"},
+      "target": {"role": "axstack-reviewer", "model": "gpt-6.3-astra", "options": {"reasoningEffort": "high"}, "runtimeMode": "full-access"},
       "runtime": "standard", "heavyCpu": false, "unattended": false, "additionalClasses": [], "writerLabs": ["claude"]}},
   "history": {"boundary": {"position": -1, "itemId": null, "observedAt": 0}, "pages": [{"afterPosition": -1, "read": "<raw t3_thread_read activity page>"}]},
   "verifiedRuns": [{"environmentId": "<driver env>", "threadId": "<driver thread>", "runId": "<running run>"}],
@@ -320,8 +321,25 @@ source value as returned.
 - `forReservation` names the reservation from step 6 onward.
 - `dispatch.source` is a fixed protocol tag, JSON-escaped here. The command
   remains `axstack dispatch`.
+- Binding and target values are examples. Fill them from each destination's
+  `axstack dispatch --json` output by the table below and add no options.
+  `.role` is the Axstack role and `.delegateArgs.role` the `delegate_task` role.
+- Dispatch has no runtime field. Set `runtimeMode` to the mode the
+  approved scope authorizes, matching the current T3 runtime of this run,
+  because a guessed mode cannot bind.
 - A reviewer needs high effort, the exact head and real `writerLabs` that
   exclude its own lab, because the ranker rejects any other review.
+
+| Dispatch path | Field |
+| --- | --- |
+| `.role` | `role` |
+| `.lab` | `lab` |
+| `.lab` | `quotaPoolId` |
+| `.target.providerInstanceId` | `providerInstanceId` |
+| `.target.model` | `model` |
+| `.target.options` | `options` |
+| `.isolation` | `isolation` |
+| `.delegateArgs.role` | `attempt.target.role` |
 
 ### Fleet snapshot
 
@@ -353,7 +371,9 @@ summary cannot recover decisions, bounds or costs never written. Post each
 record as one compact JSON assistant message under `axstack-assignment/1`,
 which placement accounting ignores. Give each assignment one random `key` for
 its whole life and each destination host one opaque `dest` label such as `d1`
-or `local`. Add no new services, timers, files or external reporting,
+or `local`, scoped to one driver thread for the window. Each outcome carries
+the driver's `clock` epoch label, which changes on a host change, reboot or
+observed clock jump. Add no new services, timers, files or external reporting,
 and no new telemetry beyond these messages.
 
 Post a `decision` when eligible work is held before ranking (`before-rank`),
@@ -386,21 +406,24 @@ hides the real times. `rankMs` runs from the first capture to the
 Results are `accepted`, `rejected`, `cancelled`, `reconciling` or `unknown`:
 
 ```json
-{"schema":"axstack-assignment/1","key":"k3f9","phase":"outcome","dest":"d1","result":"accepted","start":[1766300004200,1766300005100],"finish":[1766300400300,1766300401000],"rankMs":3500,"verifyMs":42000,"partial":false}
+{"schema":"axstack-assignment/1","key":"k3f9","phase":"outcome","dest":"d1","clock":"e1","result":"accepted","start":[1766300004200,1766300005100],"finish":[1766300400300,1766300401000],"rankMs":3500,"verifyMs":42000,"partial":false}
 ```
 
 The window starts at the verified rollout instant, when installation was
 verified on every host, and ends exactly seven days later. Then read the
 driver threads with `t3_thread_read` and reply once to the owner in the
 existing thread. Count work once per key by its last decision and report
-rechecks separately. A key without an outcome counts as `unknown`. Count a
-pair as strict overlap only for two accepted peer assignments on
-distinct hosts with both bounds present, where the later start upper bound precedes
-the earlier finish lower bound. Report every other pair as unproven and make
-no speedup claim. Overhead sums `rankMs` and `verifyMs`:
+rechecks separately. A placed key without an outcome counts as `unknown`;
+held keys have no outcome. Drivers share no verified timeline, so count a
+pair as strict overlap only for two accepted peer assignments from the
+same driver thread and the same `clock` epoch, on distinct hosts proven by
+different `dest` labels, with both bounds present, where the later start
+upper bound precedes the earlier finish lower bound. Report every other pair,
+including pairs across drivers, as unproven and make no speedup claim.
+Overhead sums `rankMs` and `verifyMs`:
 
 ```json
-{"schema":"axstack-assignment-week/1","window":{"from":"2026-12-21T06:00:00.000Z","to":"2026-12-28T06:00:00.000Z"},"assignments":{"total":12,"peer":5,"local":4,"held":3},"held":{"beforeRank":1,"rank":1,"recheck":1,"reasons":{"stale-quota":2,"no-peer-route":1}},"rechecks":6,"outcomes":{"accepted":7,"rejected":1,"cancelled":0,"reconciling":0,"unknown":1,"partial":1},"duplicates":0,"clock":{"maxWidthMs":900,"unbounded":1},"overlap":{"pairs":3,"strict":2,"unproven":1},"overheadMs":{"total":512000,"median":45500,"max":98000},"remoteWriters":0}
+{"schema":"axstack-assignment-week/1","window":{"from":"2026-12-21T06:00:00.000Z","to":"2026-12-28T06:00:00.000Z"},"assignments":{"total":12,"peer":5,"local":4,"held":3},"held":{"beforeRank":1,"rank":1,"recheck":1,"reasons":{"stale-quota":2,"mixed-install":1}},"rechecks":6,"outcomes":{"accepted":7,"rejected":1,"cancelled":0,"reconciling":0,"unknown":1},"duplicates":0,"clock":{"maxWidthMs":900,"partial":1},"overlap":{"pairs":3,"strict":2,"unproven":1},"overheadMs":{"total":512000,"median":45500,"max":98000},"remoteWriters":0}
 ```
 
 [spec]: https://github.com/axatbhardwaj/axstack/issues/1038
