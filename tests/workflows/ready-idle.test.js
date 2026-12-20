@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { makeTempDir } from '../temp-dir.js';
 
 // Synthetic fixtures only, run through the real CLI with one JSON document on stdin.
