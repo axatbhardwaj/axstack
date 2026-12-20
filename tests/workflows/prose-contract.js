@@ -2,16 +2,11 @@ import { expect } from 'bun:test';
 
 // Declared instruction checks only; these do not prove live agent compliance.
 // A rule may state its reason as "<rule>, because <reason>" or "<rule>, so that
-// <purpose>"; the reason runs to the next comma or the end of its sentence and is
-// never read as rule text. One boundary: every helper reads the flattened text that
-// sentences() returns. Link markup is dropped first with the one link pattern below,
-// then whitespace is normalised; reasons are found on that text by index, and
-// nothing is written into the caller's text. Two judgement calls follow from it:
-// a marker in a link label starts a reason, because the label is then plain prose;
-// and a link that runs from rule text into a reason belongs to the rule when its
-// label starts in rule text.
+// <purpose>". The reason ends at a comma, sentence end or Markdown block boundary.
+// Drop link markup and find boundaries before normalising whitespace, so a wrap
+// keeps its meaning. A marker in a link label starts a reason, because the label
+// is then plain prose. A link belongs to the rule when its label starts there.
 const link = /\[([^\]]+)\]\(([^)]+)\)/g;
-const flatten = (text) => text.replace(link, '$1').replace(/\s+/g, ' ');
 const reason = /,\s+(?:because|so that)\s+((?:[^,.!?;]|[.!?;](?!\s))*)/gi;
 // Most text holds no marker; testing for one first keeps the helpers fast.
 const marker = /,\s+(?:because|so that)\s/i;
@@ -19,16 +14,84 @@ const spans = (text) => (marker.test(text)
   ? [...text.matchAll(reason)].map((match) => [match.index, match.index + match[0].length]) : []);
 const inside = (held, at) => held.some(([start, end]) => at >= start && at < end);
 const strip = (text) => (marker.test(text) ? text.replace(reason, '') : text);
-export const ruleText = (text) => strip(flatten(text));
-export const reasonOf = (text) => {
-  const plain = flatten(text);
-  return marker.test(plain)
-    ? [...plain.matchAll(reason)].map(([, why]) => why.replace(/[.!?;]\s*$/, '').trim()) : [];
-};
+
+const tableDivider = /^\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?$/;
+const pipes = (line) => [...line.matchAll(/(?<!\\)(?:\\\\)*\|/g)]
+  .map(({ index, 0: match }) => index + match.length - 1);
+
+// Find block boundaries in the source used by the prose checks. Keep a fence's
+// contents together and treat lazy quote continuations as wraps.
+function markdownBreaks(text) {
+  const breaks = [];
+  let quoteDepth = 0;
+  let fence = '';
+  let heading = false;
+  let table = false;
+  let ordered = false;
+  let previous;
+  for (const { 1: line, index: at } of text.matchAll(/([^\r\n]*)(?:\r\n|[\r\n]|$)/g)) {
+    const quotes = /^[ \t]*(?:>[ \t]*)*/.exec(line)[0];
+    const depth = quotes.split('>').length - 1;
+    const body = line.slice(quotes.length);
+    const item = /^(?:[-+*]|(\d{1,9})[.)])(?:[ \t]+|$)/.exec(body);
+    const ordinal = item?.[1];
+    const bullet = item && (!ordinal || Number(ordinal) === 1 || ordered || !previous?.content) ? item[0] : '';
+    const content = body.slice(bullet.length).trimEnd();
+    const opening = /^(`{3,})[^`]*$|^(~{3,})/.exec(content);
+    const delimiter = opening?.[1] ?? opening?.[2] ?? '';
+    const end = at + line.trimEnd().length;
+    const separators = pipes(body);
+    const cells = separators.map((pipe) => at + line.slice(0, quotes.length + pipe).trimEnd().length);
+    const width = separators.length + 1 - Number(separators[0] === 0)
+      - Number(separators.at(-1) === body.trimEnd().length - 1);
+    if (fence) {
+      if (delimiter.startsWith(fence) && content.slice(delimiter.length).trim() === '') {
+        breaks.push(previous.end, end);
+        fence = '';
+      }
+    } else {
+      const nextHeading = /^#{1,6}(?:[ \t]|$)/.test(content);
+      const divider = /^(?:=+|-+|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})$/.test(content);
+      if (bullet || delimiter || heading || nextHeading || divider || !content || depth > quoteDepth) {
+        if (previous) breaks.push(previous.end);
+      }
+      if (divider || !content) breaks.push(end);
+      heading = nextHeading;
+      fence = delimiter;
+      if (!content || heading || divider || fence) ordered = false;
+      if (bullet && content) ordered = Boolean(ordinal);
+      if (!fence && cells.length && tableDivider.test(content)
+        && previous?.cells.length && previous.width === width && depth === quoteDepth) {
+        breaks.push(...previous.cells, previous.end, end);
+        table = true;
+      } else if (table && cells.length && !fence && !heading) {
+        breaks.push(previous.end, ...cells, end);
+      } else {
+        table = false;
+      }
+    }
+    if (depth || !content || heading || delimiter || bullet) quoteDepth = depth;
+    previous = { end, cells, content, width };
+  }
+  return breaks.sort((a, b) => a - b);
+}
+
+function reasonBreaks(text) {
+  if (!marker.test(text) || !/[\r\n]/.test(text)) return [];
+  const breaks = markdownBreaks(text);
+  const cuts = [];
+  let next = 0;
+  for (const { index, 0: match } of text.matchAll(reason)) {
+    while (breaks[next] <= index) next++;
+    const cut = breaks[next];
+    if (cut < index + match.trimEnd().length) cuts.push({ at: cut });
+  }
+  return cuts;
+}
 
 // Clause ranges [start, end) of flattened text: split at sentence ends, then at
 // "and never" outside a reason, so a reason is never promoted to a rule.
-// sentences() and loadedReferences() share it, so both read the same clauses.
+// sentences() and loadedReferences() share these ranges for directive matching.
 const clauseRanges = (text) => {
   const ranges = [];
   let start = 0;
@@ -48,8 +111,8 @@ const clauseRanges = (text) => {
   return ranges;
 };
 export const sentences = (text) => {
-  const flat = flatten(text);
-  return clauseRanges(flat).map(([start, end]) => flat.slice(start, end));
+  const projection = project(text);
+  return projectedClauses(projection).map(([start, end]) => projection.flat.slice(start, end));
 };
 
 // Rule text of each clause. Mutation checks re-read the same text many times, so
@@ -108,8 +171,7 @@ export function checkRule(text, accepts, rewording, inversions, concepts = []) {
   }
 }
 
-// Flatten exactly as flatten() does (links, then whitespace), keeping each link's
-// raw target and the index where its label starts in the flattened text.
+// Keep link and break offsets in the same flattened text used by every helper.
 const project = (text) => {
   const links = [];
   let shift = 0;
@@ -118,30 +180,56 @@ const project = (text) => {
     shift += whole.length - label.length;
     return label;
   });
+  const cuts = reasonBreaks(linked);
+  const positions = cuts.length ? [...links, ...cuts].sort((a, b) => a.at - b.at) : links;
   let removed = 0;
   let next = 0;
   const flat = linked.replace(/\s+/g, (run, at) => {
-    for (; next < links.length && links[next].at < at + run.length; next++) {
-      links[next].at -= removed + Math.min(Math.max(links[next].at - at - 1, 0), run.length - 1);
+    for (; next < positions.length && positions[next].at < at + run.length; next++) {
+      const position = positions[next];
+      position.at -= removed + Math.min(Math.max(position.at - at - 1, 0), run.length - 1);
     }
     removed += run.length - 1;
     return ' ';
   });
-  for (; next < links.length; next++) links[next].at -= removed;
-  return { flat, links };
+  for (; next < positions.length; next++) positions[next].at -= removed;
+  let start = 0;
+  const parts = cuts.map(({ at }) => {
+    const part = [start, at];
+    start = flat[at] === ' ' ? at + 1 : at;
+    return part;
+  });
+  parts.push([start, flat.length]);
+  return { flat, links, parts };
+};
+
+const projectedClauses = ({ flat, parts }) => parts.flatMap(([start, end]) =>
+  clauseRanges(flat.slice(start, end)).map(([from, to]) => [start + from, start + to]));
+
+export const ruleText = (text) => {
+  const { flat, parts } = project(text);
+  return parts.map(([start, end], index) => strip(flat.slice(start, end))
+    + flat.slice(end, parts[index + 1]?.[0] ?? end)).join('');
+};
+
+export const reasonOf = (text) => {
+  const { flat, parts } = project(text);
+  return parts.flatMap(([start, end]) => [...flat.slice(start, end).matchAll(reason)]
+    .map(([, why]) => why.replace(/[.!?;]\s*$/, '').trim()));
 };
 
 // Each clause of a paragraph, as sentences() returns it, with the targets of the
 // links whose labels start in that clause outside every reason.
-export const referenceClauses = (paragraph) => {
-  const { flat, links } = project(paragraph);
-  return clauseRanges(flat).map(([start, end]) => {
+const referencesIn = (projection) => {
+  const { flat, links } = projection;
+  return projectedClauses(projection).map(([start, end]) => {
     const clause = flat.slice(start, end);
     const held = spans(clause);
     return { clause, links: links.filter(({ at }) => at >= start && at < end && !inside(held, at - start))
       .map(({ target }) => target) };
   });
 };
+export const referenceClauses = (paragraph) => referencesIn(project(paragraph));
 
 // Preserve the linked target: a positive load/read directive owns the links in
 // its own clause, rather than every link in a paragraph. A list attaches to the
@@ -149,15 +237,18 @@ export const referenceClauses = (paragraph) => {
 // directive whose rule text ends in a colon and which holds no denied word, its
 // reason included. So no list attaches that main would not attach, except after a
 // lead-in whose link title holds ". ", where main splits the sentence inside the
-// title. An attached list is read whole, as on main; reading it item by item is #865.
+// title. Attachment still adds every link in the next paragraph.
 const directive = /\b(?:load(?:s|ed)?|read|consult|follow)\b/i;
 export function loadedReferences(text) {
   const references = [];
   const paragraphs = text.split(/\n\s*\n/);
   for (let index = 0; index < paragraphs.length; index++) {
-    const clauses = referenceClauses(paragraphs[index]);
+    const projection = project(paragraphs[index]);
+    const clauses = referencesIn(projection);
     for (const { clause, links } of clauses) if (requires(clause, directive)) references.push(...links);
-    const last = clauses.at(-1).clause;
+    // Keep the original paragraph projection for deciding whether a list attaches.
+    const [start, end] = clauseRanges(projection.flat).at(-1);
+    const last = projection.flat.slice(start, end);
     const list = paragraphs[index + 1] ?? '';
     if (!requires(last, directive) || denied.test(last) || !strip(last).endsWith(':') || !/^\s*[-*]\s+\[/m.test(list)) continue;
     for (const [, , target] of list.matchAll(link)) references.push(target);
