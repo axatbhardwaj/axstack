@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { makeTempRoot, runCli } from '../installer/helpers.js';
+import { account, agy, catalogs, hub, iso, NOW, scoped, settings, weekly } from './quota-fixtures.js';
 
 const repo = `${import.meta.dir}/../..`;
 const scratch = makeTempRoot('axstack-skill-triggers-');
@@ -102,12 +103,69 @@ test('the installed route uses the read-only Scout role', () => {
   expect(scouting).toContain('`axstack-scout`');
 });
 
+function installedCouncil() {
+  return readFileSync(installed + '/axstack-council/SKILL.md', 'utf8');
+}
+
+test('the installed Scout command plans a read-only judged panel', () => {
+  const council = installedCouncil();
+  const step = council.match(/^2\. ([\s\S]+?)^3\. /m)?.[1] ?? '';
+  const command = step.match(/`axstack (dispatch [^`]+)`/)?.[1] ?? '';
+  expect(command).not.toBe('');
+  // Follow any separate role flag the skill supplies for step 2.
+  const role = council.split(/^3\. /m)[0].match(/`(--role [^`]+)`/)?.[1];
+  const caps = `${scratch}/capabilities.json`;
+  const settingsFile = `${scratch}/settings.json`;
+  const usage = `${scratch}/usage.json`;
+  const providers = catalogs().map(({ instanceId, driver, models }) => ({
+    providerInstanceId: instanceId,
+    driverKind: driver,
+    canRunChildTask: true,
+    canRunCrossProviderChildTask: true,
+    models: models.map(({ slug, capabilities }) => ({
+      id: slug,
+      options: capabilities.optionDescriptors.map(({ id, options }) => ({
+        id, values: options.map((option) => option.id),
+      })),
+    })),
+  }));
+  writeFileSync(caps, JSON.stringify({ providers }));
+  writeFileSync(settingsFile, JSON.stringify(settings()));
+  writeFileSync(usage, JSON.stringify([
+    hub([
+      account('claude', 'claudeAgent', [weekly(30), scoped('Fable', 20)]),
+      account('openai', 'codex', [weekly(20, 84, 'primary')]),
+    ]),
+    agy({ neonWeekly: 0.7 }),
+  ]));
+  const placeholders = { P: 'scout', N: '80000', '"$CAPS"': caps };
+  const args = [command, role].filter(Boolean).join(' ').split(/\s+/)
+    .map((word) => placeholders[word] ?? word);
+  const { out } = runCli(`${repo}/bin/axstack-entry.js`, [
+    ...args, '--settings', settingsFile, '--usage-file', usage, '--now', iso(NOW),
+  ]);
+  expect(args).not.toContain('--role');
+  const plan = JSON.parse(out);
+  expect(plan).toMatchObject({ action: 'pick', phase: 'scout', mode: 'judged' });
+  expect(plan.proposals.map(({ target }) => target.model).sort())
+    .toEqual(['claude-haiku-5-5', 'gemini-helium', 'gpt-6-luna']);
+  expect(plan.proposals.map(({ delegateArgs }) => [delegateArgs.role, delegateArgs.isolation]))
+    .toEqual(Array(3).fill(['research', 'shared']));
+  expect(plan.judges).toHaveLength(3);
+});
+
 test('installed brainstorm routing starts with Research', () => {
   const brainstorm = entryFor(/\bbrainstorm\w*\b/i);
   const research = brainstorm.indexOf('axstack-research/SKILL.md');
   expect(research).toBeGreaterThanOrEqual(0);
   const council = brainstorm.indexOf('axstack-council/SKILL.md');
   expect(council).toBeGreaterThan(research);
+});
+
+test('the installed Council body scopes Research to brainstorming', () => {
+  const route = installedCouncil().split(/\n\n/)
+    .find((paragraph) => paragraph.includes('routing.md#brainstorm')) ?? '';
+  expect(route).toMatch(/\b(?:for|when) brainstorm\w*\b/i);
 });
 
 test('installed routing covers comparison and recovery', () => {
