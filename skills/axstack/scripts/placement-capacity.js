@@ -22,6 +22,13 @@ const exact = (v, keys) => record(v) && Object.keys(v).length === keys.length
   && keys.every((key) => Object.hasOwn(v, key));
 const bounded = (v, max) => Array.isArray(v) && v.length <= max;
 const pct = (v) => Number.isFinite(v) && v >= 0 && v <= 100;
+const canonical = (value) => JSON.stringify(value, (_, item) => record(item)
+  ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]])) : item);
+export function liveEvidenceDigest(evidence) {
+  if (evidence?.schemaVersion !== 2) return null;
+  try { return Bun.CryptoHasher.hash('sha256', canonical(evidence), 'hex'); }
+  catch { return null; }
+}
 const labOf = (model) => {
   const family = modelFamily(model);
   return family === 'codex' ? 'openai' : family;
@@ -266,18 +273,13 @@ function provenNonRepository(project, route, proofs, clock, now) {
 }
 
 function collectDemand(inventory, live) {
-  const demand = [];
-  const asKey = (host, row) => `${host}/${row.threadId}/${row.runId}`;
+  if (!bounded(live.charges, 6400)) return null;
+  const demand = [...inventory].flatMap(([host, { rows, environmentId }]) =>
+    [...rows.values()].map((row) => Object.assign(row, {
+      host, placement: row.parentEnvironmentId !== null && row.parentEnvironmentId !== environmentId,
+    })));
   const own = new Map();
   const identities = new Set();
-  for (const [host, { rows, environmentId }] of inventory) {
-    for (const row of rows.values()) {
-      row.host = host;
-      row.placement = row.parentEnvironmentId !== null && row.parentEnvironmentId !== environmentId;
-      demand.push(row);
-    }
-  }
-  if (!bounded(live.charges, 6400)) return null;
   for (const charge of live.charges) {
     if (!exact(charge, ['id', 'host', 'binding', 'original']) || !id(charge.id)
       || own.has(charge.id)) return null;
@@ -287,23 +289,20 @@ function collectDemand(inventory, live) {
       || !id(binding.projectId) || !id(binding.model) || binding.lab !== labOf(binding.model)
       || binding.quotaPoolId !== binding.lab
       || member.mapping.get(binding.providerInstanceId) !== binding.lab) return null;
-    let active = null;
+    const observed = member.rows.get(original?.threadId);
+    const active = original && observed?.runId === original.runId ? observed : null;
     if (original !== null) {
       if (!exact(original, ['environmentId', 'threadId', 'runId'])
         || original.environmentId !== binding.environmentId
         || !id(original.threadId) || !id(original.runId)) return null;
-      const key = asKey(host, original);
+      const key = `${host}/${original.threadId}/${original.runId}`;
       if (identities.has(key)) return null;
       identities.add(key);
-      const row = member.rows.get(original.threadId);
-      if (row?.runId === original.runId) {
-        if (row.projectId !== binding.projectId || row.model !== binding.model
-          || row.providerInstanceId !== binding.providerInstanceId
-          || row.parentEnvironmentId !== live.driver.environmentId
-          || row.parentThreadId !== live.driver.threadId) return null;
-        active = row;
-      }
     }
+    if (active && (active.projectId !== binding.projectId || active.model !== binding.model
+      || active.providerInstanceId !== binding.providerInstanceId
+      || active.parentEnvironmentId !== live.driver.environmentId
+      || active.parentThreadId !== live.driver.threadId)) return null;
     own.set(charge.id, { host, lab: binding.lab, binding, active });
     if (!active) demand.push({ host, lab: binding.lab, placement: true });
     // Same-environment placement also consumes a placement slot.
@@ -370,17 +369,16 @@ export function accountLiveCapacity(evidence, now) {
   if (occupancy.credit) {
     const [route] = evidence.routes;
     const { host, binding } = occupancy.credit;
-    if (evidence.routes.length !== 1 || route.host !== host || !record(route.binding)
-      || ['environmentId', 'projectId', 'providerInstanceId', 'lab', 'quotaPoolId',
-        'model', 'role', 'runtimeMode', 'isolation'].some((key) => route.binding[key] !== binding[key])) {
+    if (evidence.routes.length !== 1 || route.host !== host
+      || canonical(route.binding) !== canonical(binding)) {
       return hold('reservation credit is outside its original route');
     }
   }
 
-  const counts = capacityCounts(occupancy.demand, occupancy.credit, live.owner, inventory, quota);
   const occupancyObservedAt = Math.min(live.origin.sentAt,
     ...[...inventory.values()].map(({ start }) => start));
-  return { ...counts, hold: null, routeBindings: new Map(evidence.routes.map((route) => {
+  return { ...capacityCounts(occupancy.demand, occupancy.credit, live.owner, inventory, quota),
+    hold: null, routeBindings: new Map(evidence.routes.map((route) => {
     const member = inventory.get(route.host);
     return [route.host, route.binding != null && member?.environmentId === route.environmentId
       && member.mapping.get(route.binding?.providerInstanceId) === route.binding?.lab
