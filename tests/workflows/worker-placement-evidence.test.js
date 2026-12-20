@@ -474,7 +474,9 @@ test.each([
   const help = invoke(dir, program, '--help');
   expect(help.code).toBe(0);
   expect(help.out).toContain('--placement-evidence <file>');
-  expect(help.out).toMatch(/advisory only and inactive for worker launch/i);
+  expect(help.out).toMatch(/advisory only/i);
+  expect(help.out).toMatch(/eligible read-only workers/i);
+  expect(help.out).not.toMatch(/inactive for worker launch/i);
   expect(help.out).toMatch(/No files or scratch are written/);
   expect(help.out).toMatch(/service changes/);
 });
