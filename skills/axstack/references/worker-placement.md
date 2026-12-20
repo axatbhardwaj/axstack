@@ -173,23 +173,46 @@ immutable inputs before work, because a remote checkout can drift.
 2. **Grant.** The owner sends one exclusive placement grant into this running
    driver run with `t3_thread_send`. Its item ID is `grantId`, because an
    earlier run or another sender cannot authorize this run.
-3. **Start the guard** before any capture, with your harness's background
-   facility so both processes outlive one tool call:
+3. **Start the guard** before any capture in one dedicated persistent harness
+   shell, because FD 3 and FD 4 live in that shell. `$SKILLS` is the
+   installed skills directory:
 
-   ```sh
-   AX=$(command -v axstack) && [ -n "$AX" ] && d=$(mktemp -d) && mkfifo -m 600 "$d/in"
-   sleep 86400 > "$d/in" &
-   bun "$SKILLS/axstack/scripts/placement-session.js" --cli "$AX" < "$d/in" > "$d/out" &
+   ```bash
+   set -eu; umask 077
+   AX=$(command -v axstack || true)
+   case "$AX" in /*) test -x "$AX" ;; *) false ;; esac
+   d=$(mktemp -d)
+   mkfifo "$d/in" "$d/out"
+   trap 'exec 3>&- 4>&-; rm -rf "$d"' EXIT
+   exec 3<>"$d/in" 4<>"$d/out"
+   bun "$SKILLS/axstack/scripts/placement-session.js" --cli "$AX" <"$d/in" >"$d/out" 3>&- 4>&- &
+   pid=$!
+   IFS= read -r -t 30 reply <&4
+   case "$reply" in '{"op":"ready"'*) ;; *) false ;; esac
+   send() { kill -0 "$pid"; timeout 10 cat "$1" >&3; IFS= read -r -t 120 reply <&4; printf '%s\n' "$reply" >"$1.reply"; }
    ```
 
-   `$SKILLS` is the installed skills directory. An empty `AX` stops the
-   recipe, because a non-login shell can miss the install path; then set it
-   to the absolute installed `axstack`.
-   Wait for `{"op":"ready",...}` in `$d/out` before any capture or write.
-   Feed stdin through this FIFO, not a terminal, because a terminal echoes
-   and cuts long JSON lines near 4 KiB. Write one compact line per request
-   with `cat "$d/line" > "$d/in"` and wait for one reply line. If `$d/out`
-   ends with an exit line, stop, because a write then blocks with no reader:
+   Any failed line ends the shell, which closes both FIFOs, ends the guard
+   and removes `$d`. Feed the guard only through these FIFOs, not a terminal,
+   because a terminal echoes and cuts long JSON lines near 4 KiB. Write each
+   request as one compact JSON line ending in a newline to `$d/line`, then:
+
+   ```bash
+   send "$d/line"
+   ```
+
+   The answer is in `$d/line.reply`. Never resend after a failed `send`.
+   Close after the final answer or on any stop:
+
+   ```bash
+   exec 3>&-
+   IFS= read -r -t 30 reply <&4 || true
+   status=0; wait "$pid" || status=$?
+   exec 4>&-; rm -rf "$d"
+   ```
+
+   Exit 0 means nothing is owed. Exit 2 or a signal exit after `prepare`
+   holds the attempt for reconciliation. The protocol lines are:
 
    ```text
    {"op":"rank","input":<derivePlacement input>}
@@ -214,15 +237,24 @@ immutable inputs before work, because a remote checkout can drift.
    Send `prepare` with the exact request: `clientRequestId`, destination IDs,
    dispatch binding and a task holding standalone `Placement-Original:` and
    `Placement-Reservation:` lines.
-8. On `ok: true` post the `save` record. A remote attempt uses
-   `schemaVersion 1` and local shared fallback uses `schemaVersion 2`. Then
-   capture new scans, origin, quota and history through the save. Send
-   no other line between `prepare` and `consume`, because it forfeits the
-   prepared request.
+8. On `ok: true` post the `save` record with `reservationId`,
+   `recheckItemId` and `attempt`. The attempt holds `schemaVersion 1` for a
+   remote destination or `schemaVersion 2` for local shared fallback; the
+   request's `attemptId`, `clientRequestId` and `marker`; `savedAt` as an
+   ISO time with milliseconds after the recheck; and `parent` with only this
+   run's `environmentId`, `threadId` and `runId`. Its `target` is the
+   reservation binding without `lab` and `quotaPoolId`, plus the delegate
+   `role` and the reservation `label` and `projectPath`. Its `inputs` hold
+   `grantId`, `briefSha256` from `briefDigest`, `repository` as owner/name
+   without its host, `base`, `head` from `requiredHead` and `paths`.
+   `writerLabs` copies the reservation, because the checkers compare it.
+   Then capture new scans, origin, quota and history through the save.
+   Send no other line between `prepare` and `consume`, because it forfeits
+   the prepared request.
 9. Send `consume` with the same request. Only on `ok: true` call
    `delegate_task` directly exactly once with that request. Any other answer,
-   error or guard exit leaves zero new submissions. Kill the `sleep` holder
-   when done. A restarted guard or run restores nothing.
+   error or guard exit leaves zero new submissions. Then run the close lines.
+   A restarted guard or run restores nothing.
 10. **Verify.** Save the receipt. For a remote attempt run
     `launch-check.js compare-initial` at receipt and
     `launch-check.js compare-final` at the terminal run with complete peer
@@ -247,20 +279,20 @@ source value as returned.
   "evidence": {"schemaVersion": 1,
     "local": {"host": "<driver host>", "environmentId": "<driver env>", "projectId": "<driver project>", "checkoutPath": "<driver checkout>"},
     "routes": [{"host": "<peer>", "environmentId": "<peer env>", "projectId": "<peer project>",
-      "binding": {"environmentId": "<peer env>", "projectId": "<peer project>", "lab": "openai", "quotaPoolId": "openai", "model": "<model>",
-        "providerInstanceId": "<provider>", "runtimeMode": "full-access", "options": {}, "isolation": "shared", "role": "axstack-reviewer"},
+      "binding": {"environmentId": "<peer env>", "projectId": "<peer project>", "lab": "openai", "quotaPoolId": "openai", "model": "gpt-6.2-sol",
+        "providerInstanceId": "<provider>", "runtimeMode": "full-access", "options": {"reasoningEffort": "high"}, "isolation": "shared", "role": "axstack-reviewer"},
       "clockBrackets": [{"sentAt": 0, "receivedAt": 0, "peerAt": 0}, {"sentAt": 0, "receivedAt": 0, "peerAt": 0}],
       "fleet": {"clock": "peer", "observedAt": 0, "expiresAt": 0, "policy": {"state": "observed", "accepts": [], "denies": []},
         "projects": [{"cursor": null, "nextCursor": null, "entries": [{"id": "<peer project>", "repo": "<host/owner/name>", "checkoutPath": "<peer checkout>"}]}],
         "access": {"parentEnvironmentId": "<driver env>", "tailnet": true, "delegate": true, "parentRead": true},
         "inputs": {"scope": "<work.scope>", "checkoutPath": "<peer checkout>", "immutable": true, "clean": false,
           "basePublished": true, "headPublished": true, "stacked": false}},
-      "dispatch": {"clock": "peer", "observedAt": 0, "expiresAt": 0, "source": "axstack-dispatch", "binding": "<route binding>"}}],
+      "dispatch": {"clock": "peer", "observedAt": 0, "expiresAt": 0, "source": "axstack\u002ddispatch", "binding": "<route binding>"}}],
     "work": {"actor": "driver", "grantVerified": true, "remoteAllowed": true,
       "scope": {"parentThreadId": "<driver thread>", "grantId": "<grant itemId>", "briefDigest": "<sha256>", "repo": "<host/owner/name>",
         "base": "<base sha>", "requiredHead": "<head sha>", "ref": "<ref>", "dependencies": [], "paths": ["<path>"]},
-      "target": {"role": "axstack-reviewer", "model": "<model>", "options": {}, "runtimeMode": "full-access"},
-      "runtime": "standard", "heavyCpu": false, "unattended": false, "additionalClasses": [], "writerLabs": []}},
+      "target": {"role": "axstack-reviewer", "model": "gpt-6.2-sol", "options": {"reasoningEffort": "high"}, "runtimeMode": "full-access"},
+      "runtime": "standard", "heavyCpu": false, "unattended": false, "additionalClasses": [], "writerLabs": ["claude"]}},
   "history": {"boundary": {"position": -1, "itemId": null, "observedAt": 0}, "pages": [{"afterPosition": -1, "read": "<raw t3_thread_read activity page>"}]},
   "verifiedRuns": [{"environmentId": "<driver env>", "threadId": "<driver thread>", "runId": "<running run>"}],
   "live": {
@@ -286,6 +318,10 @@ source value as returned.
 - `live.hosts` lists all five hosts with two complete scans each. Add
   `clockBrackets` to `live.quota` when it was captured on a peer.
 - `forReservation` names the reservation from step 6 onward.
+- `dispatch.source` is a fixed protocol tag, JSON-escaped here. The command
+  remains `axstack dispatch`.
+- A reviewer needs high effort, the exact head and real `writerLabs` that
+  exclude its own lab, because the ranker rejects any other review.
 
 ### Fleet snapshot
 
@@ -315,44 +351,57 @@ colocation guidance. Keep original receipts and return evidence.
 Record each real assignment in the driver's own T3 history, because a later
 summary cannot recover decisions, bounds or costs never written. Post each
 record as one compact JSON assistant message under `axstack-assignment/1`,
-which placement accounting ignores. Use a random per-assignment `key`. Add
-no new services, timers, files or external reporting, and no new telemetry
-beyond these messages.
+which placement accounting ignores. Give each assignment one random `key` for
+its whole life and each destination host one opaque `dest` label such as `d1`
+or `local`. Add no new services, timers, files or external reporting,
+and no new telemetry beyond these messages.
 
-Post a `decision` for every ranking result, including holds before any
-reservation and eligible local fallback. Use short reason codes, never hold
-text:
+Post a `decision` when eligible work is held before ranking (`before-rank`),
+at each rank and at each recheck. A recheck reuses its key, so it never
+counts as new work. Use short reason codes, never hold text:
 
 ```json
-{"schema":"axstack-assignment/1","key":"k3f9","phase":"decision","role":"review","route":"peer","stage":"reserve","reason":null,"at":1766300000000}
+{"schema":"axstack-assignment/1","key":"k3f9","phase":"decision","role":"review","stage":"rank","route":"peer","reason":null,"at":1766300000000}
 ```
 
 ```json
-{"schema":"axstack-assignment/1","key":"k7a2","phase":"decision","role":"scout","route":"local","stage":"reserve","reason":"no-peer-route","at":1766300050000}
+{"schema":"axstack-assignment/1","key":"k3f9","phase":"decision","role":"review","stage":"recheck","route":"peer","reason":null,"at":1766300030000}
 ```
 
 ```json
-{"schema":"axstack-assignment/1","key":"k8c1","phase":"decision","role":"review","route":"held","stage":"before-reserve","reason":"stale-quota","at":1766300100000}
+{"schema":"axstack-assignment/1","key":"k7a2","phase":"decision","role":"scout","stage":"rank","route":"local","reason":"no-peer-route","at":1766300050000}
 ```
-
-Post one `outcome` when the attempt settles. `start` spans the
-`delegate_task` send to its receipt. `finish` spans the last active read to the
-first terminal read. `rankMs` runs from the first capture to the call and
-`verifyMs` from the terminal read to the decision. Use `accepted`, `rejected`,
-`cancelled`, `reconciling` or `unknown`. A missing time is null with
-`partial: true`:
 
 ```json
-{"schema":"axstack-assignment/1","key":"k3f9","phase":"outcome","result":"accepted","start":[1766300004000,1766300006000],"finish":[1766300400000,1766300402000],"rankMs":3500,"verifyMs":42000,"partial":false}
+{"schema":"axstack-assignment/1","key":"k8c1","phase":"decision","role":"review","stage":"before-rank","route":"held","reason":"stale-quota","at":1766300100000}
 ```
 
-The window runs exactly seven days from the first decision after install.
-Then read the driver threads with `t3_thread_read` and reply once to the owner
-in the existing thread. A decision without an outcome counts as `unknown`.
-Count a pair as strict overlap only when both were accepted and the later
-start upper bound precedes the earlier finish lower bound. Report other pairs
-as unproven and make no speedup claim:
+Post one `outcome` when the attempt settles. Take `start` and `finish` from
+the original run's T3 `startedAt` and `completedAt`. Convert peer times to the
+driver clock only through a verified peer clock interval at most one second
+wide from driver observations made while that run was observed. Otherwise
+record null with `partial: true`, because a queued run or an unbounded clock
+hides the real times. `rankMs` runs from the first capture to the
+`delegate_task` call and `verifyMs` from the terminal read to the decision.
+Results are `accepted`, `rejected`, `cancelled`, `reconciling` or `unknown`:
 
 ```json
-{"schema":"axstack-assignment-week/1","window":{"from":"2026-12-21T00:00:00.000Z","to":"2026-12-28T00:00:00.000Z"},"decisions":{"peer":5,"local":4,"held":3},"held":{"beforeReserve":2,"afterReserve":1,"reasons":{"stale-quota":2,"no-peer-route":1}},"outcomes":{"accepted":7,"rejected":1,"cancelled":0,"reconciling":0,"unknown":1,"partial":1},"duplicates":0,"clock":{"maxBoundMs":2000,"unbounded":1},"overlap":{"pairs":3,"strict":2,"unproven":1},"overheadMs":{"median":45500,"max":98000},"remoteWriters":0}
+{"schema":"axstack-assignment/1","key":"k3f9","phase":"outcome","dest":"d1","result":"accepted","start":[1766300004200,1766300005100],"finish":[1766300400300,1766300401000],"rankMs":3500,"verifyMs":42000,"partial":false}
 ```
+
+The window starts at the verified rollout instant, when installation was
+verified on every host, and ends exactly seven days later. Then read the
+driver threads with `t3_thread_read` and reply once to the owner in the
+existing thread. Count work once per key by its last decision and report
+rechecks separately. A key without an outcome counts as `unknown`. Count a
+pair as strict overlap only for two accepted peer assignments on
+distinct hosts with both bounds present, where the later start upper bound precedes
+the earlier finish lower bound. Report every other pair as unproven and make
+no speedup claim. Overhead sums `rankMs` and `verifyMs`:
+
+```json
+{"schema":"axstack-assignment-week/1","window":{"from":"2026-12-21T06:00:00.000Z","to":"2026-12-28T06:00:00.000Z"},"assignments":{"total":12,"peer":5,"local":4,"held":3},"held":{"beforeRank":1,"rank":1,"recheck":1,"reasons":{"stale-quota":2,"no-peer-route":1}},"rechecks":6,"outcomes":{"accepted":7,"rejected":1,"cancelled":0,"reconciling":0,"unknown":1,"partial":1},"duplicates":0,"clock":{"maxWidthMs":900,"unbounded":1},"overlap":{"pairs":3,"strict":2,"unproven":1},"overheadMs":{"total":512000,"median":45500,"max":98000},"remoteWriters":0}
+```
+
+[spec]: https://github.com/axatbhardwaj/axstack/issues/1038
+[join]: https://github.com/axatbhardwaj/axstack/issues/1043
