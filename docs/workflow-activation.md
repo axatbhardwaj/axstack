@@ -118,10 +118,10 @@ Changing a shipped bundle requires bumping its version in `skills/axstack/workfl
 
 ```sh
 cd skills/axstack/workflows
-bun build entries/axstack-load-probe.mjs --target=node --format=esm > "$TMPDIR/axstack-load-probe-v1.mjs"
-cmp "$TMPDIR/axstack-load-probe-v1.mjs" bundles/axstack-load-probe-v1.mjs
-test "$(sha256sum bundles/axstack-load-probe-v1.mjs | cut -d' ' -f1)" = \
-  "$(bun -e 'console.log((await Bun.file("bundle-digests.json").json())["axstack-load-probe@1"])')"
+bun build entries/axstack-load-probe.mjs --target=node --format=esm \
+  | cmp - bundles/axstack-load-probe-v1.mjs \
+  && test "$(sha256sum bundles/axstack-load-probe-v1.mjs | cut -d' ' -f1)" = \
+    "$(bun -e 'console.log((await Bun.file("bundle-digests.json").json())["axstack-load-probe@1"])')"
 ```
 
 New opt-ins install side by side; T3 starts new runs on the newest version while existing runs finish on their version. Drain or cancel active runs (`t3 workflow show <run-id>`, `t3 workflow cancel <run-id>`), then remove an unused version:
