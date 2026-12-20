@@ -22,13 +22,11 @@ interval at most one second wide and use the oldest plausible expiry.
 
 ## Evidence
 
-Call `derivePlacement` in `scripts/placement-reserve.js` with ranker
-`evidence`, driver epoch-ms `now` and independently verified inputs,
-because the calculation cannot authenticate a source. The result always
-reports `grantsAuthority: false`. Use the reported `hold` to stop the
-affected route. Write passing `evidence` to a private 0600 file and rank
-with `axstack load --placement-evidence FILE --json`, because the CLI
-applies host headroom and the existing route gates.
+Call `derivePlacement` in `scripts/placement-reserve.js` with parsed
+ranker `evidence`, `driver: {environmentId, threadId}`, trusted driver
+`now` in epoch milliseconds and the independently verified inputs
+below. It returns reservations, slot and pool counts, ranker
+`evidence` or a `hold`, and always `grantsAuthority: false`.
 
 - Scan unfiltered T3 activity from `afterPosition: -1`. Pair each
   `afterPosition` with raw `read` in `history.pages`. Pin the fresh
@@ -71,87 +69,37 @@ applies host headroom and the existing route gates.
 
 ### Live capacity
 
-Supply version 1 route facts without fixture `slots` or `quotaPools`,
-so that the helper derives a version 2 advisory document from observations.
-Keep the original source records and request bounds private.
+Derive version 2 evidence from live captures and verified `trustedOrigin`. Pin the
+project, base and run. End the grant on interruption or run change without takeover.
 
-- Provide `driver` with `environmentId`, `threadId`, `runId`, `projectId`
-  and `batch`. Pass `trustedOrigin` separately from the request with
-  those identities plus `originHost`, `base`, `grantId`,
-  `approvalMessageId`, `parentThreadId`, `parentEnvironmentId`,
-  `remoteWriters: false` and the four placement ceilings. Verify the
-  original approval and grant in T3 and pin the grant item's ID in
-  `scope.grantId`, because a copied grant cannot designate another driver.
-  End the grant on interruption or run change without takeover.
-- Supply `live.origin` with `environmentId`, original driver-ms
-  `sentAt` and `receivedAt`, matching T3 `thread`, original active `run`,
-  original `grant` activity item and verified `project`
-  (`id`, `repo`, `checkoutPath`), because the grant binds the already
-  running owner-designated origin and the actual project. For a local
-  MCP-created agent subagent, use raw `parentThreadId` and
-  `relationshipToParent: 'subagent'` with no `delegatedFrom`.
-  For a cross-environment delegated origin, match raw `delegatedFrom`
-  and hold conflicting local lineage.
-- Supply all five `live.hosts`, each with `host`, `environmentId`, verified
-  `providers` and two `scans`. Each provider maps `providerInstanceId`
-  to `lab` and the identical lab key as `quotaPoolId`. Each scan has
-  all pages from cursor 0 with `request`, T3 `result`, driver-ms
-  `sentAt` and `receivedAt`. Query all projects and include subagents
-  with statuses preparing, queued, starting, running and waiting.
-  Hold unstable identities, statuses or incomplete pages, because
-  a hidden active or queued run consumes capacity too.
-- Supply `live.quota` with `host`, driver-ms capture bounds `sentAt`
-  and `receivedAt`, and verbatim `status` from
-  `axstack quota status --no-cache --json`. Supply `clockBrackets` for
-  a peer source, because the command's original `now` timestamp controls
-  freshness. Use aggregate headroom and remaining directly. A lab's
-  known live pool is shared across the fleet.
-- Exclude a peer project with null repository identity only with
-  an independently authenticated `nonRepositories` entry for its
-  exact host, environment, project and checkout, because the null
-  alone leaves its identity unknown. Preserve the peer clock stamp.
-  Include ordered `directories` from the exact checkout through
-  `/` with each `path`, `direct: true`, and observed empty
-  `gitMarkers`. Hold missing paths, links, access errors and Git
-  markers in any ancestor.
+- Match local MCP agent parentage through `parentThreadId` and the subagent relationship
+  without `delegatedFrom`. Match remote `delegatedFrom` without local lineage.
+- Read two complete active scans across all projects and subagents on each of five hosts.
+  Preserve request bounds and match each provider to its actual lab.
+- Capture `axstack quota status --no-cache --json` with its original time and peer clock bounds.
+  Use the returned aggregate headroom and remaining directly.
+- Require fresh, authenticated direct-directory and ancestor proof through `/` for a
+  null peer project. Match the exact host, environment, project and checkout.
 
-Cap `maxPlacementWorkersPerHost` at one and
-`maxPlacementWorkersFleet` at two. Cap `maxTotalActiveRunsPerLab`
-and `maxTotalActiveRunsPerSharedPool` at four, because all active
-and pending runs consume lab and pool capacity. Apply lower verified
-limits in `totalByHost`, `totalByLab` or `totalBySharedPool`.
-Charge every unresolved reservation across its host, lab and pool.
-Deduplicate only when the original verified live peer has the same
-environment, thread, run and binding as the inventory observation.
-Hold remote writers. Serialize admissions in the single designated
-run, because a point-in-time scan cannot fence unrelated launches.
+Cap placement at one per host and two fleet-wide, and total runs at four per lab and pool.
+Apply tighter verified limits and charge all active, pending and unresolved demand. Deduplicate
+only exact live peer identities. Hold remote writers. Serialize in the sole authorized run.
 
 ## Submit once and recover
 
-1. Under sole serialized control, check dependencies and disjoint
-   paths. Rank and record the reservation before recheck. Save an
-   attempt after a fresh authentic pass in the same uninterrupted
-   run. A prior run can reserve without a save or closure.
-2. Before live collection in the uninterrupted run, construct
-   `createPlacementAdmission()`, because a saved attempt carries no
-   submission opportunity. After recording the pass, rederive through
-   that pass with `forReservation` and rank the exact result. Call
-   `prepare(report, ranked, request)` with the exact planned direct
-   request before saving. Retain the same guard in memory.
-   After saving, refresh origin, inventory, quota and complete T3
-   activity. Verify zero earlier calls for the marker or key and no
-   intervening relevant activity. Rederive and rank the exact result.
-   Consume with `consume(report, ranked, request)` immediately before
-   the driver's direct T3 `delegate_task` call, because eligibility
-   depends on the intact run, exact request and unexpired evidence.
-   The boolean only reports consumption. Discard on interruption
-   or a gap even if T3 keeps the same run ID.
-   For an exact local read-only fallback, save a `schemaVersion: 2`
-   attempt with the same environment and shared isolation, because
-   version 1 describes a remote receipt. Apply the existing local
-   `launch-check.js compare` and `verify-cancel` procedures. Keep the
-   local save charged through the batch, because remote reconciliation
-   cannot establish local settlement.
+1. Check dependencies and disjoint paths. Rank and record the reservation before
+   recheck, because the exact route must be reserved before a pass can credit it.
+2. Keep the same `createPlacementAdmission()` guard in memory from before live collection.
+   Record a fresh pass and rederive with `forReservation`. Rank the exact private
+   evidence with `axstack load --placement-evidence FILE --json`.
+   Call `prepare(report, ranked, request)`, save, then refresh origin, inventory, quota and complete T3 activity.
+   Confirm zero earlier calls for either marker or key and no intervening relevant activity.
+   Rederive and rank. Require the exact request and unexpired proof at `consume(report, ranked, request)`
+   immediately before the direct T3 `delegate_task`. The boolean reports only consumption.
+   Discard after a gap or interruption even in the same run.
+   For an exact local fallback, save a shared `schemaVersion: 2` attempt in the same environment.
+   Apply local `launch-check.js compare` and `verify-cancel`. Keep the charge through the batch,
+   because remote reconciliation cannot verify local settlement.
 3. On wake or uncertainty make zero new submissions for that save.
    Retain capacity, search complete paginated parent and peer
    history under the original binding, and continue disjoint work.
