@@ -45,6 +45,13 @@ test('installed Research retains its discovery trigger', () => {
 });
 
 // Model selection is tested separately.
+test('installed Council exposes a comparison trigger', () => {
+  const council = catalog(installed).get('axstack-council');
+  expect(council).toMatch(
+    /\b(?:compare|comparing|comparisons?|contrast|weigh)\b/i,
+  );
+});
+
 test('installed Council points file discovery to Scout', () => {
   const shipped = catalog(installed);
   expect(shipped.has('axstack-scout')).toBe(false);
