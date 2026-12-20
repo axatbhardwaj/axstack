@@ -3,7 +3,8 @@ import { quotaCapture } from '../../skills/axstack/scripts/placement-capacity.js
 
 const NOW = Date.parse('2026-12-20T01:00:00.000Z');
 const iso = (ms) => new Date(ms).toISOString();
-const LOCAL = { local: { host: 'io' } };
+const route = (lab) => ({ binding: { lab } });
+const LOCAL = { local: { host: 'io' }, routes: [route('openai')] };
 const INVENTORY = new Map([['io', {}], ['iobook', {}]]);
 
 // One live `axstack quota status --no-cache --json` capture whose OpenAI pool has the given reading clock.
@@ -29,6 +30,20 @@ test('an older filled reading clamps age and expiry to its own clock', () => {
   expect(quotaCapture(quota, LOCAL, INVENTORY, NOW).expiry).toBe(NOW + 10_000);
   expect(openai(quota, NOW + 9_999)).toMatchObject({ age: 89_999 });
   expect(openai(quota, NOW + 10_000)).toBeUndefined();
+});
+
+// Regression: an older in-window Claude reading made a fresh OpenAI recheck look older than its guard.
+test('another lab reading never moves the capture time or vetoes the route expiry', () => {
+  const quota = capture(iso(NOW - 54));
+  quota.status.pools.claude = { ...quota.status.pools.openai, lab: 'claude', driver: 'claudeAgent',
+    oldestCheckedAt: iso(NOW - 5_000) };
+  const fresh = quotaCapture(quota, LOCAL, INVENTORY, NOW);
+  expect(fresh.eligible.get('claude')).toMatchObject({ age: 5_000 });
+  expect(fresh).toMatchObject({ oldest: NOW - 54, expiry: NOW - 54 + 90_000 });
+  const claude = quotaCapture(quota, { ...LOCAL, routes: [route('claude')] }, INVENTORY, NOW);
+  expect(claude).toMatchObject({ oldest: NOW - 54, expiry: NOW + 85_000 });
+  const both = quotaCapture(quota, { ...LOCAL, routes: [route('openai'), route('claude')] }, INVENTORY, NOW);
+  expect(both.expiry).toBe(NOW + 85_000);
 });
 
 test.each([
