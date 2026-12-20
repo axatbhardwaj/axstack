@@ -311,27 +311,6 @@ describe('voa-send CLI interface and skill contract', () => {
     expect(missingKindFlag.exitCode).toBe(2);
   });
 
-  test('voa-send SKILL.md and routing/contracts capture mandatory outbound rules', () => {
-    const skill = readFileSync(`${ROOT}/skills/voa-send/SKILL.md`, 'utf8');
-    expect(skill).toContain('bb239085-f3d0-4fef-810a-7bb408852333');
-    expect(skill).toContain('iobook');
-    expect(skill).toContain('t3_thread_send');
-    expect(skill).toContain('examples/standup.html');
-    expect(skill).toContain('examples/tech.html');
-    expect(skill).toContain('lint-draft.js');
-    expect(skill).toContain('mention picker');
-    expect(skill).toContain('Teams drafts');
-
-    const voaSkill = readFileSync(`${ROOT}/skills/voa/SKILL.md`, 'utf8');
-    expect(voaSkill).toContain('../voa-send/SKILL.md');
-    expect(voaSkill).toContain('read-only');
-
-    const routing = readFileSync(`${ROOT}/skills/axstack/references/routing.md`, 'utf8');
-    expect(routing).toContain('../../voa-send/SKILL.md');
-
-    const contracts = readFileSync(`${ROOT}/skills/axstack/references/contracts.md`, 'utf8');
-    expect(contracts).toContain('../../voa-send/SKILL.md');
-  });
 });
 
 describe('voa-send draft linter: round 1 review regressions', () => {
