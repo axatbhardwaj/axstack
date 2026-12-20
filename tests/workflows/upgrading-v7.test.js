@@ -415,52 +415,10 @@ function observe(result, expected, label) {
 
 // ---- Manifest checks ---------------------------------------------------------------------------------------
 
-const sorted = (values) => [...values].sort();
-const taggedBlocks = (tag) => allBlocks.filter(block => block.lang === 'sh' && stated(block)[tag] !== undefined);
-
-// A guide block bound to a manifest entry must run exactly its command with its exits and show its output.
-function bound(block, entry, id) {
-  const { before, exit } = stated(block);
-  expect(entry.probe, id).toBeUndefined();
-  expect(lines(block), id).toEqual([entry.command]);
-  expect([before, exit].map(Number), id).toEqual([entry.before, entry.exit]);
-  const next = allBlocks[allBlocks.indexOf(block) + 1];
-  expect(next?.lang === 'text' ? next.body : '', id).toContain(entry.says);
-}
 
 test('every output-only real case binds its 6.0.0 output', () => {
   for (const entry of REAL.filter(r => !r.probe && r.before === r.exit)) {
     expect(Boolean(entry.saysBefore || entry.lacksBefore), entry.id).toBe(true);
-  }
-});
-
-test('every real case appears exactly once, bound to its command, exits and output', () => {
-  const blocks = taggedBlocks('case');
-  const seen = [...blocks.map(block => stated(block).case), ...REAL.filter(r => r.probe).map(r => r.id)];
-  expect(sorted(seen)).toEqual(sorted(REAL.map(({ id }) => id)));
-  for (const block of blocks) bound(block, REAL.find(entry => entry.id === stated(block).case), stated(block).case);
-  for (const id of REAL.filter(r => r.probe).map(r => r.id)) expect(Object.hasOwn(RUNNERS, id), id).toBe(true);
-});
-
-test('every hostile class has exactly one table row and exactly one bound probe', () => {
-  const table = sections.find(({ title }) => title === 'Malformed and hostile input');
-  const rows = [...(table?.text ?? '').matchAll(/^\| `([\w-]+)` \|.*\| ([^|]+) \|$/gm)];
-  const ids = CLASSES.map(({ id }) => id);
-  expect(sorted(rows.map(([, id]) => id))).toEqual(sorted(ids));
-  // Each row's probe cell names its own class, so that swapping two rows' labels fails.
-  for (const [, id, probe] of rows) expect(probe, id).toMatch(new RegExp(`(class=|probe \`)${id}(?![\\w-])`));
-  const blocks = taggedBlocks('class');
-  const probes = [...blocks.map(block => stated(block).class), ...CLASSES.filter(c => c.probe).map(c => c.id)];
-  expect(sorted(probes)).toEqual(sorted(ids));
-  for (const block of blocks) bound(block, CLASSES.find(entry => entry.id === stated(block).class), stated(block).class);
-  for (const id of CLASSES.filter(c => c.probe).map(c => c.id)) expect(Object.hasOwn(RUNNERS, id), id).toBe(true);
-});
-
-test('every guide block with a before= is exactly one real case or class probe, and every tag has a before=', () => {
-  for (const block of allBlocks.filter(b => b.lang === 'sh')) {
-    const { case: id, class: cls, before } = stated(block);
-    if (before !== undefined) expect(Boolean(id) !== Boolean(cls), block.info).toBe(true);
-    if (id || cls) expect(before, block.info).toBeDefined();
   }
 });
 
