@@ -56,7 +56,7 @@ below. It returns reservations, slot and pool counts, ranker
   reservations. Keep affected charges on malformed, truncated or
   conflicting evidence. Hold unmatched apparent driver records or
   calls and exclude routes with uncertain occupancy after drift.
-- In inert version 1 fixtures, `coverage.slots` matches `scope`, `observedAt`, `expiresAt`,
+- `coverage.slots` matches `scope`, `observedAt`, `expiresAt`,
   `limit` and `occupied`. `coverage.pools` matches quota `id` and
   original stamp with fixture concurrency limit and occupied count.
   List matched occupied reservation IDs in `included` and prove the
@@ -65,45 +65,44 @@ below. It returns reservations, slot and pool counts, ranker
   actual pool. Preserve quota time and percentage checks. Exclude
   stale or unmatched capacity. `forReservation` rechecks only the
   exact route, binding and checkout and credits its own held slot
-  in ranking. Reported counts retain that charge.
+  in ranking. Reported counts retain that charge. Drivers can race.
 
 ### Live capacity
 
-Derive version 2 evidence from live captures and verified `trustedOrigin`. Pin the
-project, base and run. End the grant on interruption or run change without takeover.
+Verify the sole `trustedOrigin` in T3 and pin the project, base and active run. End the
+grant on interruption or run change. Match local MCP subagent parentage or remote
+`delegatedFrom` without mixed lineage. Take two complete fleet-wide active scans including
+all projects and subagents, and capture `axstack quota status --no-cache --json` with
+original timestamps and peer clock bounds. Require authenticated direct-directory
+and ancestor proof for a null peer checkout, because null leaves identity unknown.
 
-- Match local MCP agent parentage through `parentThreadId` and the subagent relationship
-  without `delegatedFrom`. Match remote `delegatedFrom` without local lineage.
-- Read two complete active scans across all projects and subagents on each of five hosts.
-  Preserve request bounds and match each provider to its actual lab.
-- Capture `axstack quota status --no-cache --json` with its original time and peer clock bounds.
-  Use the returned aggregate headroom and remaining directly.
-- Require fresh, authenticated direct-directory and ancestor proof through `/` for a
-  null peer project. Match the exact host, environment, project and checkout.
-
-Cap placement at one per host and two fleet-wide, and total runs at four per lab and pool.
-Apply tighter verified limits and charge all active, pending and unresolved demand. Deduplicate
-only exact live peer identities. Hold remote writers. Serialize in the sole authorized run.
+Cap placement at one per host and two fleet-wide. Cap total runs at four per lab and pool
+or a tighter verified limit. Charge pending, active and unresolved demand and deduplicate
+only exact live peer identities. Hold remote writers. Reservations do not coordinate across
+drivers, so concurrent drivers can race.
 
 ## Submit once and recover
 
-1. Check dependencies and disjoint paths. Rank and record the reservation before
-   recheck, because the exact route must be reserved before a pass can credit it.
-2. Keep the same `createPlacementAdmission()` guard in memory from before live collection.
-   Record a fresh pass and rederive with `forReservation`. Rank the exact private
-   evidence with `axstack load --placement-evidence FILE --json`.
-   Call `prepare(report, ranked, request)`, save, then refresh origin, inventory, quota and complete T3 activity.
-   Confirm zero earlier calls for either marker or key and no intervening relevant activity.
-   Rederive and rank. Require the exact request and unexpired proof at `consume(report, ranked, request)`
-   immediately before the direct T3 `delegate_task`. The boolean reports only consumption.
-   Discard after a gap or interruption even in the same run.
-   For an exact local fallback, save a shared `schemaVersion: 2` attempt in the same environment.
-   Apply local `launch-check.js compare` and `verify-cancel`. Keep the charge through the batch,
-   because remote reconciliation cannot verify local settlement.
+1. Under sole serialized control, check dependencies and disjoint
+   paths. Rank and record the reservation before recheck. Save an
+   attempt after a fresh authentic pass in the same uninterrupted
+   run. A prior run can reserve without a save or closure.
+2. Before calling, rederive through a fresh cut-off that includes
+   all relevant activity. Refresh changed observations and verify
+   trailing growth is irrelevant. Revalidate the pass and require
+   direct uninterrupted knowledge of zero earlier calls for either
+   marker or key. Consume volatile eligibility before
+   `delegate_task`. Replay or same-run resume restores none.
 3. On wake or uncertainty make zero new submissions for that save.
    Retain capacity, search complete paginated parent and peer
    history under the original binding, and continue disjoint work.
    Target any drift stop at the original task.
+
+Keep one live guard in memory across prepare, save and immediate direct MCP consumption.
+Verify the real `axstack load --placement-evidence FILE --json` invocation and its version
+and digest on both rechecks. Hold activation pending proof of that uninterrupted process.
+Use attempt version 2 and local compare/cancel checks for shared local fallback. Retain the
+local charge through the batch, because remote reconciliation cannot verify settlement.
 
 For failed rechecks, supply independent `closures` with
 `reservationId`, `reservationItemId`, `recheckItemId`,
