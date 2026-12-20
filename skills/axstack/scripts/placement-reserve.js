@@ -1,7 +1,8 @@
 import { modelFamily } from './model-binding.js';
 import { isSavedAttempt, reconcileLaunch } from './remote-reconcile.js';
 import {
-  accountLiveCapacity, exactProject, liveEvidenceDigest, liveRouteCapacity, peerClock, routeEvidenceExpiry,
+  accountLiveCapacity, checkLiveTaskClasses, exactProject, liveEvidenceDigest,
+  liveRouteCapacity, peerClock, routeEvidenceExpiry,
 } from './placement-capacity.js';
 
 const SCHEMA = 'axstack-placement/1';
@@ -560,7 +561,7 @@ function accountCapacity(evidence, coverage, rows, credit, now) {
   };
 }
 
-function accountLive(evidence, live, owner, driver, nonRepositories, rows, credit, now) {
+function accountLive(evidence, live, owner, driver, nonRepositories, classObservations, rows, credit, now) {
   const { schemaVersion, slots, quotaPools, ...routeFacts } = evidence;
   const unavailable = (hold) => ({ hold, slots: [], pools: [], evidence: null });
   if (schemaVersion !== 1 || slots !== undefined || quotaPools !== undefined
@@ -578,10 +579,13 @@ function accountLive(evidence, live, owner, driver, nonRepositories, rows, credi
   });
   const advisory = { ...routeFacts, schemaVersion: 2,
     live: { ...live, owner, driver, nonRepositories: nonRepositories ?? [],
-      charges, credit: credit?.id ?? null } };
+      charges, credit: credit?.id ?? null,
+      ...(classObservations === undefined ? {} : { classObservations }) } };
   const capacity = accountLiveCapacity(advisory, now);
   if (capacity.hold) return unavailable(capacity.hold);
-  const eligible = evidence.work.target.role !== 'axstack-author' && evidence.routes.some((route) => {
+  advisory.routes = advisory.routes.filter((route) =>
+    checkLiveTaskClasses(route, evidence.work, evidence.local.host, classObservations, now).reasons.length === 0);
+  const eligible = evidence.work.target.role !== 'axstack-author' && advisory.routes.some((route) => {
     const isLocal = route.host === evidence.local.host;
     const clock = isLocal ? null : peerClock(route.clockBrackets, now);
     const { reasons, hostSlots, labSlots, quota } = liveRouteCapacity(route, capacity, now);
@@ -602,13 +606,13 @@ const claimedReservations = new Set();
 export function derivePlacement({
   evidence, driver, history, verifiedRuns, coverage, now,
   closures = [], reconciliations = [], verifyNonlaunch = undefined,
-  forReservation = undefined, live, trustedOrigin, nonRepositories,
+  forReservation = undefined, live, trustedOrigin, nonRepositories, classObservations,
 }) {
   if (!id(driver?.environmentId) || !id(driver?.threadId)) {
     return { slots: [], pools: [], evidence: null, hold: 'placement driver unverified',
       reservations: [], grantsAuthority: false };
   }
-  const liveMode = live !== undefined || trustedOrigin !== undefined
+  const liveMode = live !== undefined || trustedOrigin !== undefined || classObservations !== undefined
     || nonRepositories !== undefined || evidence.schemaVersion !== 1;
   const view = historyItems(history, driver, now);
   const cutoff = history?.boundary?.observedAt;
@@ -662,7 +666,8 @@ export function derivePlacement({
       routeMatches(route, credit.reservation)) : availableRoutes,
   };
   const capacity = liveMode
-    ? accountLive(candidate, live, trustedOrigin, driver, nonRepositories, reservations, credit, now)
+    ? accountLive(candidate, live, trustedOrigin, driver, nonRepositories, classObservations,
+      reservations, credit, now)
     : accountCapacity(candidate, coverage, reservations, credit, now);
   const capacityHold = liveMode ? capacity.hold
     : candidate.routes.some(({ host, binding }) =>
@@ -696,7 +701,8 @@ export function derivePlacement({
       recheckItemId: credit.recheck.item.itemId, evidenceSha256: liveEvidenceDigest(result.evidence),
       host: credit.reservation.host, binding: canonical(credit.reservation.binding),
       localHost: evidence.local.host,
-      origin: canonical(trustedOrigin), now, cutoff, observedAt: capacity.observedAt,
+      origin: canonical(trustedOrigin), work: canonical(evidence.work),
+      now, cutoff, observedAt: capacity.observedAt,
       expiresAt, savedAt: credit.save?.at,
       attempt: credit.save ? structuredClone(credit.save.record.attempt) : null,
     });
@@ -753,6 +759,7 @@ export function createPlacementAdmission(clock = Date.now) {
         || prepared.request !== canonical(request)
         || check.reservationKey !== prepared.reservationKey
         || check.recheckItemId !== prepared.recheckItemId || check.origin !== prepared.origin
+        || check.work !== prepared.work
         || identity.reservationId !== check.reservationId || identity.marker !== check.attempt.marker
         || identity.clientRequestId !== check.attempt.clientRequestId || !matchesCall(request, check.attempt)
         || !freshRank(check, report, ranked, current)
