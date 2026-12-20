@@ -221,11 +221,9 @@ function quotaCapture(quota, evidence, inventory, now) {
   const observedAt = timestamp(status.now);
   const peer = quota.host !== evidence.local.host;
   const clock = peer ? peerClock(quota.clockBrackets, now) : null;
-  const oldest = observedAt + (clock?.min ?? 0);
-  const latest = observedAt + (clock?.max ?? 0);
-  const age = ageOf({ clock: peer ? 'peer' : 'driver', observedAt,
+  const window = factWindow({ clock: peer ? 'peer' : 'driver', observedAt,
     expiresAt: observedAt + QUOTA_MAX_AGE_MS }, clock, now, QUOTA_MAX_AGE_MS);
-  if (age === null || oldest < quota.sentAt || latest > quota.receivedAt) return null;
+  if (!window || window.oldest < quota.sentAt || observedAt + (clock?.max ?? 0) > quota.receivedAt) return null;
 
   const eligible = new Map();
   for (const [lab, driver] of Object.entries(QUOTA_DRIVERS)) {
@@ -241,10 +239,10 @@ function quotaCapture(quota, evidence, inventory, now) {
       || !Number.isSafeInteger(pool.knownAccounts) || pool.knownAccounts < pool.viableAccounts
       || !Number.isFinite(pool.headroom) || !pct(pool.remaining) || pool.remaining === 0
       || !['ok', 'behind'].includes(pool.state)) continue;
-    eligible.set(lab, { age, headroom: { poolId: lab, points: pool.headroom,
+    eligible.set(lab, { age: now - window.oldest, headroom: { poolId: lab, points: pool.headroom,
       remainingPct: pool.remaining } });
   }
-  return { eligible, oldest };
+  return { eligible, ...window };
 }
 
 function nonRepositoryProof(project, route, proofs) {
@@ -269,16 +267,14 @@ function provenNonRepository(project, route, proofs, clock, now) {
 
 function collectDemand(inventory, live) {
   const demand = [];
-  const observed = new Map();
   const asKey = (host, row) => `${host}/${row.threadId}/${row.runId}`;
   const own = new Map();
   const identities = new Set();
   for (const [host, { rows, environmentId }] of inventory) {
     for (const row of rows.values()) {
-      const observation = { host, lab: row.lab, placement: row.parentEnvironmentId !== null
-        && row.parentEnvironmentId !== environmentId };
-      observed.set(asKey(host, row), observation);
-      demand.push(observation);
+      row.host = host;
+      row.placement = row.parentEnvironmentId !== null && row.parentEnvironmentId !== environmentId;
+      demand.push(row);
     }
   }
   if (!bounded(live.charges, 6400)) return null;
@@ -305,7 +301,7 @@ function collectDemand(inventory, live) {
           || row.providerInstanceId !== binding.providerInstanceId
           || row.parentEnvironmentId !== live.driver.environmentId
           || row.parentThreadId !== live.driver.threadId) return null;
-        active = observed.get(key);
+        active = row;
       }
     }
     own.set(charge.id, { host, lab: binding.lab, binding, active });
@@ -391,7 +387,7 @@ export function accountLiveCapacity(evidence, now) {
       && route.binding?.quotaPoolId === route.binding?.lab];
   })),
   occupancyObservedAt, observedAt: Math.min(occupancyObservedAt, quota.oldest),
-  expiresAt: Math.min(occupancyObservedAt + FLEET_MAX_AGE_MS, quota.oldest + QUOTA_MAX_AGE_MS),
+  expiresAt: Math.min(occupancyObservedAt + FLEET_MAX_AGE_MS, quota.expiry),
   };
 }
 
@@ -432,31 +428,25 @@ export function routeEvidenceExpiry(evidence, now) {
   const [route] = evidence.routes;
   const isLocal = route.host === evidence.local.host;
   const clock = isLocal ? null : peerClock(route.clockBrackets, now);
-  const facts = [route.fleet, route.dispatch];
-  if (!isLocal) {
-    const projects = projectsFrom(route.fleet?.projects);
-    if (!projects) return null;
-    for (const project of projects.filter(({ repo }) => repo === null)) {
-      facts.push(nonRepositoryProof(project, route, evidence.live.nonRepositories));
-    }
-  }
-  const windows = facts.map((fact) => factWindow(fact, clock, now));
-  return windows.every(Boolean) ? Math.min(...windows.map(({ expiry }) => expiry)) : null;
+  const projects = isLocal ? [] : projectsFrom(route.fleet?.projects);
+  if (!projects) return now;
+  const proofs = projects.filter(({ repo }) => repo === null)
+    .map((project) => nonRepositoryProof(project, route, evidence.live.nonRepositories));
+  const facts = [route.fleet, route.dispatch, ...proofs];
+  return Math.min(...facts.map((fact) => factWindow(fact, clock, now)?.expiry ?? now));
 }
 
 export function liveRouteCapacity(route, capacity, now) {
+  if (capacity.hold) return { reasons: [capacity.hold], hostSlots: null, labSlots: null, quota: null };
   const { host, binding } = route;
   const hostCount = capacity.slots.find((slot) => slot.host === host);
   const pool = capacity.pools.find(({ lab }) => lab === binding?.lab);
   const age = capacity.occupancyObservedAt === undefined ? null : now - capacity.occupancyObservedAt;
   const reasons = [];
-  if (capacity.hold) reasons.push(capacity.hold);
-  else {
-    if (!capacity.routeBindings.get(host)) reasons.push('live provider or shared pool binding unverified');
-    if (!(capacity.fleet.rankFree > 0)) reasons.push('fleet placement slots unavailable');
-    if (!(hostCount?.total.rankFree > 0)) reasons.push('host total run limit reached');
-    if (!(pool?.rankFree > 0)) reasons.push('shared quota pool run slots unavailable');
-  }
+  if (!capacity.routeBindings.get(host)) reasons.push('live provider or shared pool binding unverified');
+  if (!(capacity.fleet.rankFree > 0)) reasons.push('fleet placement slots unavailable');
+  if (!(hostCount?.total.rankFree > 0)) reasons.push('host total run limit reached');
+  if (!(pool?.rankFree > 0)) reasons.push('shared quota pool run slots unavailable');
   return {
     reasons, hostSlots: hostCount && { age, free: hostCount.rankFree },
     labSlots: pool && { age, free: pool.labSlots.rankFree },
