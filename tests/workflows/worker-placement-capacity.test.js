@@ -7,7 +7,7 @@ import { classify, REQUIRED_FACTS, TASK_CLASSES } from '../../src/host-placement
 import { evaluatePlacement } from '../../tools/axnet-load/placement-evidence.js';
 import { rankPlacement } from '../../tools/axnet-load/lib.js';
 
-const HOSTS = ['axat-vps', 'io', 'iobook', 'iobox', 'iosatellite'];
+export const HOSTS = ['axat-vps', 'io', 'iobook', 'iobox', 'iosatellite'];
 const ACTIVE = ['preparing', 'queued', 'starting', 'running', 'waiting'];
 const LOCAL = 'io';
 const PEER = 'iobook';
@@ -18,7 +18,7 @@ const NOW = Date.parse('2026-12-20T01:00:00.000Z');
 const iso = (ms) => new Date(ms).toISOString();
 const TEMP = makeTempRoot('placement-capacity-');
 
-function fixture(now = NOW, destination = PEER, originHost = LOCAL) {
+export function fixture(now = NOW, destination = PEER, originHost = LOCAL) {
   const local = {
     host: originHost, environmentId: `env-${originHost}`, projectId: `project-${originHost}`,
     checkoutPath: `/scratch/${originHost}/axstack`,
@@ -121,7 +121,7 @@ function fixture(now = NOW, destination = PEER, originHost = LOCAL) {
         openai: { lab: 'openai', driver: 'codex', knownAccounts: 2, viableAccounts: 2,
           degradedAccounts: 0, partial: false, duplicates: 0, hold: null, stale: false,
           headroom: 0.9578763227513214, remaining: 94, sessionRemaining: null,
-          forecast: 19.74, fable: null, state: 'ok' },
+          forecast: 19.74, fable: null, state: 'ok', oldestCheckedAt: iso(now - 54) },
       },
       holds: {},
     },
@@ -145,14 +145,11 @@ function advisory(input, charges = [], credit = null) {
       ...(classObservations === undefined ? {} : { classObservations }) } };
 }
 
-function runCli(evidence, entry = 'bin/axstack-entry.js') {
-  const path = mkdtempSync(`${TEMP}/cli-`);
+// Fake read-only load probes: `ssh` and `sh` shims print one idle sample from $FIXTURE.
+export function fakeLoadProbes(path) {
   const write = (name, value, mode = 0o600) =>
     writeFileSync(`${path}/${name}`, value, { mode });
-  write('fleet', JSON.stringify({ hosts: HOSTS.map((hostname) => ({ hostname })) }));
-  write('routing', JSON.stringify({ pool: HOSTS }));
-  write('placement', JSON.stringify(evidence));
-  const probe = `0 0 0 1/100 1
+  write('probe', `0 0 0 1/100 1
 MemTotal: 33554432 kB
 MemAvailable: 31457280 kB
 8
@@ -164,11 +161,19 @@ full avg10=0 avg60=0 avg300=0 total=0
 ---DISK2---
 101.00 50.00
 8 0 sda 0 0 0 0 0 0 0
-`;
-  write('probe', probe);
+`);
   for (const command of ['ssh', 'sh']) {
     write(command, '#!/bin/bash\nexec /usr/bin/cat "$FIXTURE/probe"\n', 0o700);
   }
+}
+
+function runCli(evidence, entry = 'bin/axstack-entry.js') {
+  const path = mkdtempSync(`${TEMP}/cli-`);
+  const write = (name, value) => writeFileSync(`${path}/${name}`, value, { mode: 0o600 });
+  write('fleet', JSON.stringify({ hosts: HOSTS.map((hostname) => ({ hostname })) }));
+  write('routing', JSON.stringify({ pool: HOSTS }));
+  write('placement', JSON.stringify(evidence));
+  fakeLoadProbes(path);
   const args = entry.startsWith('bin/') ? ['load'] : [];
   return Bun.spawnSync([process.execPath, entry, ...args, '--local', evidence.local.host,
     '--fleet', `${path}/fleet`, '--routing', `${path}/routing`,
@@ -448,6 +453,7 @@ test('a peer quota capture uses source time with a bounded peer clock', () => {
   const quota = input.live.quota;
   quota.host = PEER;
   quota.status.now = iso(NOW + 19_946);
+  quota.status.pools.openai.oldestCheckedAt = quota.status.now;
   quota.clockBrackets = [
     { sentAt: NOW - 60, receivedAt: NOW - 60, peerAt: NOW + 19_940 },
     { sentAt: NOW - 40, receivedAt: NOW - 40, peerAt: NOW + 19_960 },
@@ -513,7 +519,7 @@ function append(items, input, kind, fields, at) {
   return item;
 }
 
-function reserve(items, input, reservationId, at, expiresAt = NOW + 1_000) {
+export function reserve(items, input, reservationId, at, expiresAt = NOW + 1_000) {
   const { host, binding, fleet } = input.evidence.routes[0];
   const reservation = append(items, input, 'reserve', { reservationId, host, binding,
     scope: input.evidence.work.scope, projectPath: fleet.inputs.checkoutPath,
@@ -522,7 +528,7 @@ function reserve(items, input, reservationId, at, expiresAt = NOW + 1_000) {
     reservationItemId: reservation.itemId, outcome: 'pass', expiresAt }, at + 1);
 }
 
-function plannedAttempt(input, itemId, at) {
+export function plannedAttempt(input, itemId, at) {
   const { binding, fleet } = input.evidence.routes[0];
   const { lab, quotaPoolId, ...target } = binding;
   const { environmentId, threadId, runId } = input.driver;
@@ -538,13 +544,13 @@ function plannedAttempt(input, itemId, at) {
   };
 }
 
-function save(items, input, reservationId, recheck, at) {
+export function save(items, input, reservationId, recheck, at) {
   const attempt = plannedAttempt(input, JSON.parse(recheck.text).reservationItemId, at);
   append(items, input, 'save', { reservationId, recheckItemId: recheck.itemId, attempt }, at);
   return attempt;
 }
 
-function activity(input, items, ...updates) {
+export function activity(input, items, ...updates) {
   const boundary = { position: items.length - 1, itemId: items.at(-1)?.itemId ?? null,
     observedAt: input.now - 1 };
   const page = { afterPosition: -1, read: {
@@ -614,7 +620,7 @@ function activePeer(attempt, at) {
   } };
 }
 
-function directRequest(attempt, reservationId) {
+export function directRequest(attempt, reservationId) {
   const { role, isolation, runtimeMode, environmentId, projectId, providerInstanceId, model, options }
     = attempt.target;
   return { role, isolation, runtimeMode, clientRequestId: attempt.clientRequestId,
@@ -773,7 +779,10 @@ test.each([
   const result = Bun.spawnSync([process.execPath, ...command, '--help']);
   expect(result.exitCode, result.stderr.toString()).toBe(0);
   expect(result.stdout.toString()).toMatch(/version 1 fixture\s+evidence and version 2 derived live/i);
-  expect(result.stdout.toString()).toMatch(/advisory only and inactive for worker launch/i);
+  // Expected to fail alone until the paired axnet-load help change lands.
+  expect(result.stdout.toString()).toMatch(/advisory only/i);
+  expect(result.stdout.toString()).toMatch(/read-only/i);
+  expect(result.stdout.toString()).not.toMatch(/inactive for worker launch/i);
 });
 
 test('a held peer can be followed by one exact local save checked with the existing local procedure', () => {
@@ -906,6 +915,7 @@ test.each([[89_999, true], [90_000, false]])('keeps 90-second quota with %i ms o
   const input = ageLive(fixture(), 60_000);
   Object.assign(input.live.quota, { sentAt: NOW - age, receivedAt: NOW - age + 10 });
   input.live.quota.status.now = iso(NOW - age);
+  input.live.quota.status.pools.openai.oldestCheckedAt = iso(NOW - age);
   expect(eligible(input)).toBe(ok);
 });
 
