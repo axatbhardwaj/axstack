@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import {
   chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
-  readlinkSync, rmSync, symlinkSync, writeFileSync,
+  readlinkSync, rmSync, rmdirSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import * as context from '../../src/context.js';
 import { makeTempRoot } from './helpers.js';
@@ -129,7 +129,9 @@ for (const corrupt of ['backup', 'manifest.json']) {
     run('install', true);
     expect(mode(state)).toBe(0o700);
     expect(mode(state + '/backups')).toBe(0o700);
-    const name = corrupt === 'backup' ? 'backups/' + readdirSync(file(state + '/backups'))[0] : corrupt;
+    const manifest = JSON.parse(read(state + '/manifest.json'));
+    const name = corrupt === 'backup' ?
+      'backups/' + manifest.entries[0].before.hash : corrupt;
     expect(mode(state + '/' + name)).toBe(0o600);
     put(state + '/' + name, '{}');
     const before = snapshot();
@@ -185,18 +187,47 @@ test('doctor checks the full live Antigravity file at the inclusive limit', () =
   expect(run('doctor', false, 2).gaps.join()).toContain('24000');
 });
 
-test('before each write reject a changed mode and a redirected parent', () => {
+test('a later destination mode change holds and rolls back earlier writes', () => {
+  const seen = [];
   const result = context.runContext(home, 'install', true, path => {
+    seen.push(path);
     if (path === claude) chmodSync(file(codex), 0o400);
   });
+  expect(seen).toEqual([claude]);
   expect(result.action).toBe('held');
-  expect(read(claude)).toBe('old' + suffix);
+  expect(result.gaps).toContain(`${codex} needs reconciliation`);
   expect(mode(codex)).toBe(0o400);
-  const redirect = context.runContext(home, 'install', true, path => {
-    if (path === claude) symlinkSync('.codex-alt', file('.gemini'));
+  expect(read(codex)).toBe('old' + suffix);
+  expect(read(claude)).toBe('old' + suffix);
+  expect(mode(claude)).toBe(0o640);
+  expect(existsSync(file(open))).toBeFalse();
+  expect(existsSync(file(gemini))).toBeFalse();
+  expect(existsSync(file(state + '/manifest.json'))).toBeFalse();
+  expect(existsSync(file(state + '/writer/pending.json'))).toBeTrue();
+});
+
+test('a redirected parent holds and rolls back earlier writes', () => {
+  const aliasBefore = snapshot(file('.codex-alt'));
+  const seen = [];
+  const result = context.runContext(home, 'install', true, path => {
+    seen.push(path);
+    if (path === claude) {
+      rmdirSync(file('.gemini'));
+      symlinkSync('.codex-alt', file('.gemini'));
+    }
   });
-  expect(redirect.action).toBe('held');
-  expect(existsSync(file('.codex-alt/GEMINI.md'))).toBeFalse();
+  expect(seen).toEqual([claude]);
+  expect(readlinkSync(file('.gemini'))).toBe('.codex-alt');
+  expect(result.action).toBe('held');
+  expect(result.gaps.find(gap => gap.endsWith('needs reconciliation')))
+    .toContain('.gemini');
+  expect(read(claude)).toBe('old' + suffix);
+  expect(mode(claude)).toBe(0o640);
+  expect(read(codex)).toBe('old' + suffix);
+  expect(existsSync(file(open))).toBeFalse();
+  expect(snapshot(file('.codex-alt'))).toEqual(aliasBefore);
+  expect(existsSync(file(state + '/manifest.json'))).toBeFalse();
+  expect(existsSync(file(state + '/writer/pending.json'))).toBeTrue();
 });
 
 test('late rollback preserves a concurrent edit and undoes other replacements', () => {
@@ -214,6 +245,29 @@ test('late rollback preserves a concurrent edit and undoes other replacements', 
   expect(existsSync(file(state + '/writer/pending.json'))).toBeTrue();
   run('install', true, 2);
 });
+
+for (const drift of [false, true]) {
+  test(`rollback ${drift ? 'preserves drift in' : 'prunes'} a new directory`, () => {
+    const result = context.runContext(home, 'install', true, path => {
+      if (path !== open) return;
+      if (drift) chmodSync(file('.config/opencode'), 0o755);
+      throw new Error('injected after writing a new destination');
+    });
+    expect(result.action).toBe('held');
+    expect(read(claude)).toBe('old' + suffix);
+    expect(existsSync(file(state + '/writer/pending.json'))).toBe(drift);
+    expect(existsSync(file('.config/opencode'))).toBe(drift);
+    if (drift) {
+      expect(mode('.config/opencode')).toBe(0o755);
+      expect(result.gaps.join()).toContain('.config/opencode');
+      const journal = JSON.parse(read(state + '/writer/pending.json'));
+      expect(journal.dirs).toContainEqual({
+        path: '.config/opencode', before: null,
+        after: { mode: 0o700, gid: process.getegid() },
+      });
+    }
+  });
+}
 
 test('reject redirected state and a rehashed manifest with a foreign path', () => {
   symlinkSync('.codex-alt', file('.local'));

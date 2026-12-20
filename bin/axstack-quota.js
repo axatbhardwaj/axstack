@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+#!/usr/bin/env -S bun --no-env-file
 // axstack-quota: paced subscription status, role picks, saved default and manual holds.
 import { main } from '../skills/axstack/scripts/quota.js';
 

@@ -1,6 +1,6 @@
 ---
 name: axstack-plan
-description: When scoping work or drafting a spec, prototype or ticket map.
+description: Scope a change, sketch a prototype, draft a spec or map tickets.
 ---
 
 # Plan

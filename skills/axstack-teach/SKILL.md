@@ -1,6 +1,6 @@
 ---
 name: axstack-teach
-description: When explicitly asked to teach, tutor, quiz or drill.
+description: When I explicitly ask you to teach, tutor, quiz or drill me.
 ---
 
 # Teach

@@ -1,6 +1,6 @@
 ---
 name: axstack-review
-description: When independently reviewing a candidate, peer PR, codebase, UI or tests.
+description: Give a second opinion on a diff, PR, codebase, UI or tests.
 ---
 
 # Review

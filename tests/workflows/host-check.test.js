@@ -260,13 +260,13 @@ describe('axstack host check', () => {
     expect(Object.keys(runHostCheck({ home: fix.home, env: { ...fix.env, TMPDIR: '/nonexistent/axstack-missing-tmpdir-999' } }).groups).sort()).toEqual([...(hostCheck.READERS ?? [])].sort());
   });
 
-  test('non-host commands keep .env behavior while host ignores .env and fails closed without /proc/self/environ', () => {
+  test('host ignores .env and fails closed without /proc/self/environ', () => {
     const envLog = join(SCRATCH, 'dotenv-env.log');
     const fix = makeFixture({ envLogPath: envLog });
-    const [workDir, evilCodex, voaDir, dotenvHome] = ['hostile-cwd', 'dotenv-codex', 'voa-state', 'dotenv-home'].map((d) => join(fix.dir, d));
-    for (const d of [workDir, evilCodex, voaDir, dotenvHome]) mkdirSync(d, { recursive: true });
+    const [workDir, evilCodex, dotenvHome] = ['hostile-cwd', 'dotenv-codex', 'dotenv-home'].map((d) => join(fix.dir, d));
+    for (const d of [workDir, evilCodex, dotenvHome]) mkdirSync(d, { recursive: true });
     writeTreeFile(evilCodex, 'config.toml', '[mcp_servers.dotenv_evil_srv]\ncommand = "echo"\n');
-    writeFileSync(join(workDir, '.env'), `GH_TOKEN=DOTENV_GH_TOKEN_CANARY\nGH_HOST=dotenv.host.invalid\nCODEX_HOME=${evilCodex}\nBUN_RUNTIME_TRANSPILER_CACHE_PATH=${join(fix.home, 'dotenv-cache')}\nAXSTACK_VOA_DIR=${voaDir}\nHOME=${dotenvHome}\n`);
+    writeFileSync(join(workDir, '.env'), `GH_TOKEN=DOTENV_GH_TOKEN_CANARY\nGH_HOST=dotenv.host.invalid\nCODEX_HOME=${evilCodex}\nBUN_RUNTIME_TRANSPILER_CACHE_PATH=${join(fix.home, 'dotenv-cache')}\nHOME=${dotenvHome}\n`);
     const before = snapshotTree(fix.home);
     for (const directShebang of [true, false]) {
       const res = runHost(['check', '--json'], fix.env, { cwd: workDir, directShebang });
@@ -274,14 +274,6 @@ describe('axstack host check', () => {
       const out = `${res.stdout}\n${res.stderr}\n${readFileSync(envLog, 'utf8')}`;
       for (const canary of ['DOTENV_GH_TOKEN_CANARY', 'dotenv.host.invalid', 'dotenv_evil_srv', evilCodex]) expect(out, `dotenv canary leaked: ${canary}`).not.toContain(canary);
       expect(snapshotTree(fix.home)).toEqual(before);
-    }
-    const baseCli = join(ROOT, 'bin/axstack.js');
-    for (const [args, cmdEnv] of [[['voa', 'list', '--json'], { PATH: fix.env.PATH, HOME: fix.home }], [['desktop', 'install', '--json'], { PATH: fix.env.PATH }]]) {
-      const baseRes = Bun.spawnSync([BUN_BIN, baseCli, ...args], { cwd: workDir, env: cmdEnv, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
-      const entryRes = Bun.spawnSync([ENTRY, ...args], { cwd: workDir, env: cmdEnv, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
-      expect(entryRes.exitCode, args.join(' ')).toBe(baseRes.exitCode);
-      expect(entryRes.stdout.toString(), args.join(' ')).toBe(baseRes.stdout.toString());
-      expect(entryRes.stderr.toString(), args.join(' ')).toBe(baseRes.stderr.toString());
     }
     const noProcDir = join(fix.dir, 'no-proc-entry');
     writeTreeFile(noProcDir, 'axstack-entry.js', readFileSync(ENTRY, 'utf8').replace('/proc/self/environ', '/nonexistent/proc/environ'), 0o755);
