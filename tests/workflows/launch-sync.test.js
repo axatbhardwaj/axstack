@@ -4,6 +4,7 @@ import { makeTempDir } from '../temp-dir.js';
 import { ACTIVE_PLACEMENT_STATUSES } from '../../skills/axstack/scripts/placement-capacity.js';
 import { modelFamily } from '../../skills/axstack/scripts/model-binding.js';
 import { isSavedAttempt } from '../../skills/axstack/scripts/remote-reconcile.js';
+import { assertAllowed } from '../../skills/axstack/scripts/quota-pick.js';
 
 // The launch re-check sync: t3-runtime.md step 4 tells a parent to run these, in this order, on every return.
 const root = `${import.meta.dir}/../..`;
@@ -348,10 +349,37 @@ test('input map matches the installed live placement schema', () => {
   expect(map.evidence.work.writerLabs.length).toBeGreaterThan(0);
   expect(map.evidence.work.writerLabs).not.toContain(lab);
   expect(map.evidence.work.scope.requiredHead).not.toBe(map.evidence.work.scope.base);
+  // Production dispatch policy, not only family and effort.
+  const { role, model, options } = map.evidence.work.target;
+  expect(() => assertAllowed({ model, options }, role)).not.toThrow();
+  expect(() => assertAllowed({ model: 'gpt-6.2-sol', options }, role)).toThrow();
   expect(route.dispatch.source).toBe('axstack-dispatch');
   expect(map.evidence.work.target.role).not.toBe('axstack-author');
   expect(Object.keys(map.classObservations[0]).sort()).toEqual(['clock', 'environmentId', 'host', 'observation']);
   expect(JSON.stringify(map)).not.toMatch(/"now"|"slots"|"quotaPools"/);
+});
+
+// Shape of real `axstack dispatch --role axstack-reviewer --json` output (no runtime field).
+const REVIEW_DISPATCH = {
+  role: 'axstack-reviewer', lab: 'openai', isolation: 'shared', launchMode: 'delegate_task',
+  target: { providerInstanceId: 'codex', model: 'gpt-6.3-astra', options: { reasoningEffort: 'high' } },
+  delegateArgs: { role: 'review', isolation: 'shared',
+    target: { providerInstanceId: 'codex', model: 'gpt-6.3-astra', options: { reasoningEffort: 'high' } } },
+};
+
+test('binding fields come from the documented dispatch output paths', () => {
+  const text = procedure();
+  const rows = [...text.matchAll(/^\| `(\.[\w.]+)` \| `([\w.]+)` \|/gm)].map(([, from, to]) => [from, to]);
+  const read = (path) => path.slice(1).split('.').reduce((value, key) => value?.[key], REVIEW_DISPATCH);
+  const mapped = Object.fromEntries(rows.map(([from, to]) => [to, read(from)]));
+  expect(Object.values(mapped).every((value) => value !== undefined)).toBe(true);
+  expect(mapped).toMatchObject({ role: 'axstack-reviewer', lab: 'openai', quotaPoolId: 'openai',
+    providerInstanceId: 'codex', model: 'gpt-6.3-astra', options: { reasoningEffort: 'high' },
+    isolation: 'shared', 'attempt.target.role': 'review' });
+  expect(() => assertAllowed({ model: mapped.model, options: mapped.options }, mapped.role)).not.toThrow();
+  expect(rows.map(([, to]) => to)).not.toContain('runtimeMode');
+  expect(text).toMatch(/`runtimeMode`[^.]*approved scope[^.]*current T3 runtime/);
+  expect(text).not.toMatch(/runtimeMode`?\s+from the actual `axstack dispatch`/);
 });
 
 test('step 8 maps the save attempt from the reservation as the shipped checkers expect', () => {
@@ -413,9 +441,10 @@ test('assignment records capture decisions and outcomes privately and apart from
     expect(outcome[key][1] - outcome[key][0]).toBeGreaterThanOrEqual(0);
     expect(outcome[key][1] - outcome[key][0]).toBeLessThanOrEqual(1000);
   }
-  for (const key of ['dest', 'rankMs', 'verifyMs', 'result', 'partial']) expect(outcome).toHaveProperty(key);
+  for (const key of ['dest', 'clock', 'rankMs', 'verifyMs', 'result', 'partial']) expect(outcome).toHaveProperty(key);
   for (const phrase of ['startedAt', 'completedAt', 'one second', 'distinct hosts', 'unknown', 'partial',
-    'no new services', 'timers']) expect([phrase, week.includes(phrase)]).toEqual([phrase, true]);
+    'no new services', 'timers', 'same driver thread', 'same `clock` epoch', 'scoped to one driver thread'])
+    expect([phrase, week.includes(phrase)]).toEqual([phrase, true]);
   expect(week).not.toMatch(/send to its receipt|last active read/);
 });
 
@@ -427,6 +456,10 @@ test('week-one report counts each assignment once from the verified rollout inst
   const { assignments, held } = report;
   expect(assignments.total).toBe(assignments.peer + assignments.local + assignments.held);
   expect(held.beforeRank + held.rank + held.recheck).toBe(assignments.held);
+  const sum = (counts) => Object.values(counts).reduce((total, n) => total + n, 0);
+  expect(sum(held.reasons)).toBe(assignments.held);
+  expect(sum(report.outcomes)).toBe(assignments.peer + assignments.local);
+  expect(report.clock.partial).toBeLessThanOrEqual(assignments.peer + assignments.local);
   for (const key of ['rechecks', 'outcomes', 'duplicates', 'clock', 'overlap', 'overheadMs', 'remoteWriters']) {
     expect(report).toHaveProperty(key);
   }
