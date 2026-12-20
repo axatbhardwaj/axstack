@@ -1,6 +1,6 @@
 ---
 name: axstack-plan
-description: Use for intake, brainstorming, scope, specs, prototypes and ticket breakdown.
+description: Scope a change, sketch a prototype, draft a spec or map tickets.
 ---
 
 # Plan

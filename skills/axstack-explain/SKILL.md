@@ -1,6 +1,6 @@
 ---
 name: axstack-explain
-description: Use to explain or defend a system, decision or change, map its impact, diagram a flow or create a visual explanation from evidence.
+description: Explain or diagram a system, change or decision.
 ---
 
 # Explain
