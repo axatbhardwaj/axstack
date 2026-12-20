@@ -67,9 +67,10 @@ Options:
   --priority <hosts>   Comma-separated host priority order, or "none"
                        (default iobox,axat-vps,io,iosatellite,iobook)
   --placement-evidence <file>
-                       Read private, version 1 UTF-8 JSON (at most 1 MiB)
+                       Read private UTF-8 JSON (at most 1 MiB)
                        from a caller-owned regular file with no group or
-                       other access and no final symlink. Filter supplied
+                       other access and no final symlink. Accepts version 1 fixture
+                       evidence and version 2 derived live evidence. Filter supplied
                        work, fleet, dispatch, quota and slot evidence before
                        ranking peers; use exact local fallback when none pass.
                        Advisory only and inactive for worker launch before
