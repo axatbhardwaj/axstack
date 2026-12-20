@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { makeTempRoot } from '../installer/helpers.js';
 
 // Runs the shipped pr-triage-binding.js CLI against a loopback T3 stub and fixture quota caches.
@@ -33,7 +33,9 @@ async function binding({
     ? JSON.stringify({ ...JSON.parse(bytes), holds: { google: new Date(Date.now() + 60_000).toISOString() } }) : null;
   if (xdgBytes) writeFileSync(`${xdg}/axstack/quota.json`, xdgBytes, { mode: 0o600 });
   writeFileSync(`${root}/roles.json`, JSON.stringify({ version: 1, roles }));
-  writeFileSync(`${root}/token`, 'fixture-read-token', { mode: tokenMode });
+  writeFileSync(`${root}/token`, 'fixture-read-token', { mode: 0o600 });
+  // Set the fixture mode after creation, because a restrictive umask can hide unsafe permissions.
+  chmodSync(`${root}/token`, tokenMode);
 
   const rpcReads = [];
   const server = Bun.serve({
