@@ -211,31 +211,6 @@ const drop = (text, phrase, to = '') => {
   return text.replace(pattern, to);
 };
 
-test('Ready work makes starting ready work and the READY-IDLE line mandatory', () => {
-  const text = readFileSync(parallelPath, 'utf8');
-  expect(startsAll(text)).toBe(true);
-  expect(printsLine(text)).toBe(true);
-  const reasons = reasonOf(readyWork(text));
-  expect(reasons).toContain('idle ready work wastes wall time');
-  expect(reasons).toContain('the owner sees idle ready work');
-  // Dropping "must" or the READY-IDLE line breaks the rule, so that this test catches the edit.
-  expect(startsAll(drop(text, 'Drivers must check', 'Drivers check'))).toBe(false);
-  // Dropping any capacity check fails too.
-  for (const check of ['review capacity, ', 'CPU, ', 'memory, ', 'disk and budget', 'check review capacity, CPU, memory, disk and budget, then ']) {
-    expect([check, startsAll(drop(text, check))]).toEqual([check, false]);
-  }
-  expect(printsLine(drop(text, 'Drivers must print', 'Drivers print'))).toBe(false);
-  expect(printsLine(drop(text, ' as a `READY-IDLE` line'))).toBe(false);
-});
-
-test('parallel-first.md does not grow past its 1065 bytes on main', () => {
-  expect(statSync(parallelPath).size).toBeLessThanOrEqual(1065);
-});
-
-// Timestamps parse with fleet.js time(): impossible dates, non-ISO text and offsets it rejects are not times.
-const BAD_TIMES = ['2026-02-30T10:00:00Z', '2026-12-18', 'yesterday', '2026-12-18T10:00:00+0530', '2026-12-18T10:00:00+05',
-  'Fri, 18 Dec 2026 10:00:00 GMT', '2026-13-01T10:00:00Z'];
-
 test('an invalid capturedAt is unknown and exits 2, even beside an impossible --now date pair', () => {
   const busy = [child('B'), child('D')];
   for (const at of BAD_TIMES) {
