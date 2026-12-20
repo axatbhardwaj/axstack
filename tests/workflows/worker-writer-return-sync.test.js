@@ -778,3 +778,25 @@ function rejectWrongEffort(f) {
 test('quarantine retains verified objects when original executed effort drifts', () => {
   rejectWrongEffort(fixture());
 });
+
+test('writer commands advertise transfer and verification options', () => {
+  const transferHelp = run(scripts + 'placement-transfer.js',
+    ['--help'], 'ignore', { PATH: '/usr/bin:/bin' });
+  const verifierHelp = run(scripts + 'placement-verify-return.js',
+    ['--help'], 'ignore', { PATH: '/usr/bin:/bin' });
+  const launchHelp = run(scripts + 'launch-check.js',
+    ['--help'], 'ignore', { PATH: '/usr/bin:/bin' });
+  for (const help of [transferHelp, verifierHelp, launchHelp]) {
+    expect(help.exitCode).toBe(0);
+  }
+  for (const mode of ['inspect', 'pull inspect', 'export', 'pull export']) {
+    expect(transferHelp.stdout.toString()).toContain(mode);
+  }
+  for (const option of ['check-start', 'verify', '--request', '--projection',
+    '--frame', '--start', '--git-dir', 'Exit 0', 'Exit 2', 'scratch',
+    '.placement-return', 'lib/strict-input.js', 'no JSON stdout',
+    'exact writer file paths', 'default branch advanced']) {
+    expect(verifierHelp.stdout.toString()).toContain(option);
+  }
+  expect(launchHelp.stdout.toString()).toContain('compare-initial, compare-final');
+});
