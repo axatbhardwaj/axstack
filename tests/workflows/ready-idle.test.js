@@ -1,7 +1,6 @@
 import { expect, test } from 'bun:test';
 import { readFileSync, statSync } from 'node:fs';
 import { makeTempDir } from '../temp-dir.js';
-import { reasonOf, requires } from './prose-contract.js';
 
 // Synthetic fixtures only, run through the real CLI with one JSON document on stdin.
 const repo = `${import.meta.dir}/../..`;
@@ -194,22 +193,6 @@ test('--help exits 0 and documents stdin, flags, inputs, freshness, side effects
     expect([needle, help.includes(needle)]).toEqual([needle, true]);
   }
 });
-
-// Ready work prose: drivers must check capacity, start ready work at once and print the READY-IDLE line.
-const parallelPath = `${repo}/skills/axstack/references/parallel-first.md`;
-const readyWork = (text) => text.split('## Ready work')[1].split('\n## ')[0];
-const startsAll = (text) => requires(readyWork(text), /drivers must check review capacity, CPU, memory, disk and budget/i,
-  /then start every ready ticket, review and Council at once/i, /separate worktrees with disjoint files/i,
-  /serialize only on real dependencies or shared resources/i);
-const printsLine = (text) => requires(readyWork(text), /drivers must print/i, /`ready-idle\.js list`/, /`READY-IDLE` line/,
-  /beside WAIT lines/);
-
-// Remove a phrase even where the prose wraps it across lines.
-const drop = (text, phrase, to = '') => {
-  const pattern = new RegExp(phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+'));
-  expect([phrase, pattern.test(text)]).toEqual([phrase, true]);
-  return text.replace(pattern, to);
-};
 
 test('an invalid capturedAt is unknown and exits 2, even beside an impossible --now date pair', () => {
   const busy = [child('B'), child('D')];

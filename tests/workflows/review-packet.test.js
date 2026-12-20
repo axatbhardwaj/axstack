@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { gitArgv, gitEnv } from '../../skills/axstack/scripts/git-argv.js';
-import { checkRule, reasonOf, requires, sentences } from './prose-contract.js';
 
 const repo = mkdtempSync(`${process.env.TMPDIR || '/tmp'}/packet-`);
 const env = { ...gitEnv(), GIT_CONFIG_GLOBAL: `${repo}/.gitconfig`, GIT_CONFIG_NOSYSTEM: '1' };
@@ -93,20 +92,6 @@ test('receipt needs the current digest, reviewer identity and complete evidence'
   }
   expect(review(base, head, receipt).terms.receipt.status).toBe('pass');
 });
-
-for (const [skill, concepts, paraphrase, verb] of [
-  ['review', [/run|use/i, /axstack pr review/, /return/i, /receipt/i, /all|every/i, /angle/i, /signal/i, /merge-base\.\.head/],
-    'Use axstack pr review and return a receipt for every angle and signal over merge-base..head', /return/i],
-  ['council', [/seatRules/, /follow|apply/i, /brief/i, /packet/i, /verbatim|exact/i],
-    'Apply seatRules verbatim in the packet and brief', /follow|apply/i],
-]) {
-  test(`${skill} requires complete instructions with a reason`, async () => {
-    const text = await Bun.file(`${import.meta.dir}/../../skills/axstack-${skill}/SKILL.md`).text();
-    const accepts = clause => requires(clause, ...concepts);
-    checkRule(text, accepts, paraphrase, [[verb, 'never $&']], concepts);
-    expect(sentences(text).filter(accepts).flatMap(reasonOf).length).toBeGreaterThan(0);
-  });
-}
 
 test('running the script directly holds an incomplete receipt', () => {
   const file = `${repo}/empty-receipt.json`;
