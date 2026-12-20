@@ -10,7 +10,8 @@ import { gather, loadCatalogs, loadSettings } from './quota-sources.js';
 
 export const help = `Usage: axstack quota <command> [flags]
 Commands:
-  status       Paced pool state for claude, openai and google
+  status       Paced pool state for claude, openai and google; --json pools carry oldestCheckedAt, the ISO
+               time of the oldest usable reading including cache fills (null when unproven, no identities)
   pick         One role target (--role ID) or a judged Council panel (--role axstack-council | --council);
                each pick has target (delegate_task) and modelSelection (t3_thread_launch)
   rebalance    Plan idle thread changes for t3_thread_configure (never changes threads)
