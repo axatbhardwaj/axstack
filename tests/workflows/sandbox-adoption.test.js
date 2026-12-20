@@ -184,6 +184,50 @@ test('clone inventory tolerates a disappearing Git maintenance lock and detects 
   })).toThrow(/ENOENT/);
 });
 
+test.each([
+  ['.git/objects', 'other.lock'],
+  ['.git', 'maintenance.lock'],
+  ['nested/.git/objects', 'maintenance.lock'],
+])('clone inventory reports a disappearing %s/%s', (directory, name) => {
+  const repo = mkdtempSync(`${temporary}/nearby-lock-`);
+  const lock = `${repo}/${directory}/${name}`;
+  mkdirSync(`${repo}/${directory}`, { recursive: true });
+  writeFileSync(lock, 'fixture lock');
+
+  let failure;
+  try {
+    cloneInventory(repo, path => {
+      if (path === lock) rmSync(path);
+      return readFileSync(path);
+    });
+  } catch (error) {
+    failure = error;
+  }
+  expect(failure?.code).toBe('ENOENT');
+  expect(failure?.path).toBe(lock);
+});
+
+test('clone inventory includes a present maintenance lock and propagates its read error', () => {
+  const repo = `${temporary}/present-lock`;
+  const lock = `${repo}/${maintenanceLock}`;
+  const contents = Buffer.from('fixture lock');
+  mkdirSync(`${repo}/.git/objects`, { recursive: true });
+  writeFileSync(lock, contents);
+  expect(cloneInventory(repo)).toContainEqual([lock, contents.toString('base64')]);
+
+  const denied = Object.assign(new Error('fixture read denied'), { code: 'EACCES', path: lock });
+  let failure;
+  try {
+    cloneInventory(repo, path => {
+      if (path === lock) throw denied;
+      return readFileSync(path);
+    });
+  } catch (error) {
+    failure = error;
+  }
+  expect(failure).toBe(denied);
+});
+
 test('held peer sandbox records a limitation without changing host clone or containers (fake runner)', async () => {
   const repo = `${temporary}/clone`; mkdirSync(repo);
   const git = (...args) => {
