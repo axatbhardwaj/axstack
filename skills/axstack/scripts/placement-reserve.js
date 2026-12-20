@@ -2,11 +2,10 @@ import { modelFamily } from './model-binding.js';
 import { isSavedAttempt, reconcileLaunch } from './remote-reconcile.js';
 import {
   accountLiveCapacity, checkLiveTaskClasses, exactProject, liveEvidenceDigest,
-  liveRouteCapacity, peerClock, routeEvidenceExpiry,
+  liveRouteCapacity, peerClock, routeEvidenceExpiry, FLEET_MAX_AGE_MS as MAX_AGE,
 } from './placement-capacity.js';
 
 const SCHEMA = 'axstack-placement/1';
-const MAX_AGE = 60_000;
 const MAX_HISTORY_ITEMS = 100_000;
 const MAX_HISTORY_PAGES = 2_048;
 const MAX_PAGE_ITEMS = 100;
