@@ -114,11 +114,14 @@ Verify `axstack-release-reinstall@12` in the native registry, then run authorize
 
 ## Roll forward or back
 
-Changing a shipped bundle requires bumping its version in `skills/axstack/workflows/catalog.json`, rebuilding from `skills/axstack/workflows/` with the minimum supported Bun, pinning its SHA-256 under `name@version` in `bundle-digests.json`, and verifying byte parity with `bun run test tests/workflows/native-bundle.test.js`:
+Changing a shipped bundle requires bumping its version in `skills/axstack/workflows/catalog.json`, rebuilding from `skills/axstack/workflows/` with the minimum supported Bun and pinning its SHA-256 under `name@version` in `bundle-digests.json`. Verify byte parity by comparing a fresh rebuild with the committed bundle using `cmp`, then check its SHA-256 against the pinned digest:
 
 ```sh
 cd skills/axstack/workflows
-bun build entries/axstack-load-probe.mjs --target=node --format=esm > bundles/axstack-load-probe-v1.mjs
+bun build entries/axstack-load-probe.mjs --target=node --format=esm > "$TMPDIR/axstack-load-probe-v1.mjs"
+cmp "$TMPDIR/axstack-load-probe-v1.mjs" bundles/axstack-load-probe-v1.mjs
+test "$(sha256sum bundles/axstack-load-probe-v1.mjs | cut -d' ' -f1)" = \
+  "$(bun -e 'console.log((await Bun.file("bundle-digests.json").json())["axstack-load-probe@1"])')"
 ```
 
 New opt-ins install side by side; T3 starts new runs on the newest version while existing runs finish on their version. Drain or cancel active runs (`t3 workflow show <run-id>`, `t3 workflow cancel <run-id>`), then remove an unused version:
