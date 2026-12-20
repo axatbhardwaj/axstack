@@ -286,7 +286,8 @@ test('a fresh --no-cache status keeps an older filled reading clock for placemen
     expect(status.pools.claude.oldestCheckedAt).toBe(status.now);
     expect(status.pools.google.oldestCheckedAt).toBeNull();
     expect(r.out).not.toContain('@example.test');
-    const capture = (now) => quotaCapture({ host: 'io', sentAt, receivedAt, status }, { local: { host: 'io' } },
+    const capture = (now) => quotaCapture({ host: 'io', sentAt, receivedAt, status },
+      { local: { host: 'io' }, routes: [{ binding: { lab: 'openai' } }] },
       new Map([['io', {}]]), now);
     const fresh = capture(receivedAt);
     expect(fresh.eligible.get('openai').age).toBe(receivedAt - Date.parse(old));
