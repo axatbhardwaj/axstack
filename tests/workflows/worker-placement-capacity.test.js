@@ -523,7 +523,7 @@ function verifyDirectAdmission(scenario) {
     expect(admission.consume(blocked, null, planned)).toBe(false);
     return;
   }
-  savedInput.evidence.routes[0].dispatch.expiresAt = savedInput.now + 5;
+  if (scenario === 'expired dispatch') savedInput.evidence.routes[0].dispatch.expiresAt = savedInput.now + 5;
   const saved = reservations.derivePlacement(savedInput);
   expect(saved.hold).toBeNull();
   const calls = [];
@@ -531,7 +531,8 @@ function verifyDirectAdmission(scenario) {
   current = savedInput.now;
   const ranked = rankReport(saved, current);
   const request = directRequest(attempt, 'first');
-  if (scenario !== 'interrupted receipt') {
+  const peerStarted = scenario === 'interrupted receipt';
+  if (!peerStarted && scenario !== 'gap before call') {
     if (scenario === 'different marker') request.task = request.task.replace(attempt.marker, 'other');
     else if (scenario === 'changed task') request.task += '\nChanged after prepare';
     else current += 10;
@@ -541,7 +542,7 @@ function verifyDirectAdmission(scenario) {
     return;
   }
   expect(admission.consume(saved, ranked, request)).toBe(true);
-  expect(() => {
+  if (peerStarted) expect(() => {
     calls.push(request);
     peer = activePeer(attempt, NOW + 230);
     throw new Error('interrupted after peer start');
@@ -553,6 +554,14 @@ function verifyDirectAdmission(scenario) {
   expect(replay.prepare(saved, rankReport(saved, current), request)).toBe(false);
   expect(replay.consume(saved, ranked, request)).toBe(false);
   expect(admission.consume(saved, ranked, request)).toBe(false);
+  if (!peerStarted) {
+    const wake = activity(fixture(current), items, { forReservation: 'first' });
+    const fresh = reservations.derivePlacement(wake);
+    expect(fresh.reservations[0]).toMatchObject({ charged: true, submissionCount: 0 });
+    expect(replay.consume(fresh, rankReport(fresh, current), request)).toBe(false);
+    expect(calls).toEqual([]);
+    return;
+  }
 
   const siblingHost = 'iosatellite';
   const sibling = fixture(NOW + 260, siblingHost);
@@ -586,7 +595,7 @@ function verifyDirectAdmission(scenario) {
 }
 
 test.each(['different marker', 'changed task', 'expired dispatch', 'earlier marker',
-  'earlier key', 'interrupted receipt'])(
+  'earlier key', 'gap before call', 'interrupted receipt'])(
   'checks the direct request and preserves charges after %s', verifyDirectAdmission,
 );
 
