@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import { quotaCapture } from '../../skills/axstack/scripts/placement-capacity.js';
+import { accountKey } from '../../skills/axstack/scripts/quota-cache.js';
 import { account, agy, catalogs, failed, hub, iso, liveIo, NOW, settings, weekly } from './quota-fixtures.js';
 
 const root = `${import.meta.dir}/../..`;
@@ -296,6 +297,53 @@ test('a fresh --no-cache status keeps an older filled reading clock for placemen
     expect(expired.eligible.has('openai')).toBe(false);
     expect(expired.eligible.has('claude')).toBe(true);
   } finally { server.stop(true); }
+}));
+
+// Two failed probes restore the cached Codex seat. Only a consistent original clock may survive, and never renewed.
+const shift = (accounts, ms) => accounts.map((a) => ({ ...a, usageLimits: { ...a.usageLimits, checkedAt: iso(ms) } }));
+const probe = (ms) => shift([...liveIo().slice(0, 2), failed('x1', 'codex', { workspaceId: 'ws-1' }), liveIo()[3]], ms);
+const X1 = accountKey(liveIo()[2]);
+test.each([
+  ['a consistent original clock', (e) => e, true],
+  ['a missing inner clock', (e) => ({ ...e, usageLimits: { ...e.usageLimits, checkedAt: undefined } }), false],
+  ['a missing outer clock', (e) => ({ ...e, checkedAt: undefined }), false],
+  ['a malformed inner clock', (e) => ({ ...e, usageLimits: { ...e.usageLimits, checkedAt: 'yesterday' } }), false],
+  ['a non-canonical outer clock', (e) => ({ ...e, checkedAt: '2026-12-12T12:00:00Z' }), false],
+  ['a newer inner clock', (e) => ({ ...e, usageLimits: { ...e.usageLimits, checkedAt: iso(NOW + 30_000) } }), false],
+])('repeated failed probes restore %s without inventing time', (_, edit, kept) => withHome(async ({ dir, cli, put }) => {
+  const file = `${dir}/quota.json`;
+  const status = async (accounts, ms) => {
+    const r = await cli('status', '--usage-file', put('u.json', [hub(accounts, ms)]), '--cache-file', file, ...at(ms), '--json');
+    expect(r.code).toBe(0);
+    return r.json();
+  };
+  await status(liveIo(), NOW);
+  const cache = JSON.parse(fs.readFileSync(file, 'utf8'));
+  cache.accounts[X1] = edit(cache.accounts[X1]);
+  fs.writeFileSync(file, JSON.stringify(cache));
+  for (const ms of [NOW + 40_000, NOW + 80_000]) {
+    const s = await status(probe(ms), ms);
+    expect(s.pools.claude).toMatchObject({ degradedAccounts: 0, oldestCheckedAt: iso(ms) });
+    expect(s.pools.openai).toMatchObject(kept ? { degradedAccounts: 0, knownAccounts: 2, oldestCheckedAt: iso(NOW) }
+      : { degradedAccounts: 1, knownAccounts: 1, oldestCheckedAt: iso(ms) });
+    const entry = JSON.parse(fs.readFileSync(file, 'utf8')).accounts[X1];
+    expect(entry).toEqual(kept ? { ...cache.accounts[X1] } : undefined);
+  }
+  // The original reading still ages out at its own clock; usable unrelated pools stay fresh.
+  const late = await status(probe(NOW + 90_001), NOW + 90_001);
+  expect(late.pools.claude).toMatchObject({ stale: false, oldestCheckedAt: iso(NOW + 90_001) });
+  expect(late.pools.openai).toMatchObject(kept ? { stale: true, oldestCheckedAt: iso(NOW) }
+    : { stale: false, degradedAccounts: 1, oldestCheckedAt: iso(NOW + 90_001) });
+}));
+
+test('a future reading is never cached as a later fill', () => withHome(async ({ dir, cli, put }) => {
+  const file = `${dir}/quota.json`;
+  const run = (accounts, ms) => cli('status', '--usage-file', put('u.json', [hub(accounts, ms)]), '--cache-file', file, ...at(ms), '--json');
+  const ahead = [...liveIo().slice(0, 2), ...shift(liveIo().slice(2, 3), NOW + 60_000), liveIo()[3]];
+  expect((await run(ahead, NOW)).code).toBe(0);
+  expect(JSON.parse(fs.readFileSync(file, 'utf8')).accounts[X1]).toBeUndefined();
+  const s = (await run(probe(NOW + 70_000), NOW + 70_000)).json();
+  expect(s.pools.openai).toMatchObject({ degradedAccounts: 1, oldestCheckedAt: iso(NOW + 70_000) });
 }));
 
 test('default --apply writes nothing when every pool is unknown', () => withHome(async ({ dir, cli, put }) => {
