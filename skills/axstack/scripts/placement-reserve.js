@@ -10,6 +10,10 @@ const MAX_HISTORY_ITEMS = 100_000;
 const MAX_HISTORY_PAGES = 2_048;
 const MAX_PAGE_ITEMS = 100;
 const MAX_DELEGATE_TEXT = 256 * 1024;
+const UNKNOWN_CALL = {
+  unknown: true, marker: undefined, reservationId: undefined, clientRequestId: null,
+  input: null, rejected: false,
+};
 const ROLES = {
   'axstack-author': ['implementation'],
   'axstack-reviewer': ['review'], 'axstack-scout': ['research'],
@@ -312,14 +316,14 @@ function rawCall(item) {
   const delegateName = /(^|[._])delegate_task$/;
   const prefix = text.match(/^\s*\{\s*"toolName"\s*:\s*"([^"]+)"/)?.[1];
   if (prefix && !delegateName.test(prefix)) return null;
-  if (text.length > MAX_DELEGATE_TEXT) return { unknown: true };
+  if (text.length > MAX_DELEGATE_TEXT) return UNKNOWN_CALL;
   let tool;
   try { tool = JSON.parse(text); } catch { /* Incomplete tool item. */ }
   const name = tool?.toolName ?? prefix;
-  if (!name || typeof name !== 'string') return { unknown: true };
+  if (!name || typeof name !== 'string') return UNKNOWN_CALL;
   if (!delegateName.test(name)) return null;
   const identity = delegateIdentity(tool?.input);
-  if (!identity) return { unknown: true };
+  if (!identity) return UNKNOWN_CALL;
   return {
     ...identity, input: tool.input,
     rejected: item.status === 'failed' && tool.output?.isError === true
@@ -346,10 +350,9 @@ function attachCalls(items, rows, identities, driver, position) {
   for (const item of items) {
     const call = rawCall(item);
     if (!call) continue;
-    const byMarker = identities.get(`marker:${call.marker}`) ?? [];
-    const byKey =
-      identities.get(`clientRequestId:${call.clientRequestId}`) ?? [];
-    const matches = new Set([...byMarker, ...byKey]);
+    const byMarker = id(call.marker) && identities.get(`marker:${call.marker}`);
+    const byKey = id(call.clientRequestId) && identities.get(`clientRequestId:${call.clientRequestId}`);
+    const matches = new Set([...(byMarker || []), ...(byKey || [])]);
     const reserved = rows.get(call.reservationId);
     if (reserved) matches.add(reserved);
     if (!matches.size) {
