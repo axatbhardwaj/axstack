@@ -19,7 +19,7 @@ export function renderInstructionBlock() {
     'Auto-merge authorized green own PRs below staging after all checks and explicit repository restrictions clear, because sensitive paths alone trigger enhanced review.',
     'Verify actual effects and investigate unknowns, because branch names cannot prove deployment. Require human consent for staging or higher merges or promotions, live effects including releases on any branch and irreversible acts, because they affect shared state.',
     'Use `t3_thread_launch` only for an explicitly requested separate top-level chat. Check existing work before retrying an uncertain launch.',
-    "Check `axstack load --json` and project availability before placing drivers, because their host must support the work. Keep workers on their driver's host pending rollout, because routes need proof.",
+    "Check `axstack load --json` and project availability before placing drivers, because their host must support the work. Place eligible read-only workers by `references/worker-placement.md` and keep writers on their driver's host, because remote writers lack transfer proof.",
     'Bind the observed environmentId, projectId, provider, model, options and runtimeMode within authorized scope.',
     'Drivers may start packaged workflows. Workflow agent steps run only on their own host with explicit model binding.',
     END,
