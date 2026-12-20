@@ -2,13 +2,13 @@
 
 ## Placement and ownership
 
-This thread owns the request. Reuse matching drivers across projects and
-linked hosts via `t3_thread_list` and `t3_thread_read`. Coordinate shared
-contracts and infrastructure with owners first, because streams compete.
+This thread owns the task. Reuse matching drivers even from another project
+or linked host via `t3_thread_list` and `t3_thread_read`. Align shared
+contracts and infrastructure with owners first, because streams clash.
 
-Before placing, check `axstack load --json`, `t3_environment_links`,
-project availability, tools, host policy, thermal limits and sustained CPU,
-RAM and I/O pressure, and flag gaps, because hosts must qualify.
+Check `axstack load --json`, `t3_environment_links`, project availability,
+tools, host policy, thermal limits and sustained CPU/RAM/I/O pressure
+and flag gaps before placing, because hosts must qualify.
 Keep workers on their driver's host pending rollout, because routes need proof.
 
 Use `delegate_task` for **every child**, including stream drivers. Reserve
@@ -77,7 +77,8 @@ Keep secrets and private data out of tasks.
 
 Workers stay in scope and return proof, gaps and SHA without delegating,
 pushing, publishing or merging, because grants are bounded.
-Children report pending PRs to their parent in `wait=`, so that the root can watch.
+Children return pending PR waits to their parent in `wait=`, because only
+the root watches PRs.
 Drivers coordinate children and forge actions only by explicit brief.
 Each driver's last line uses `axstack-status/1`, so that parents can read state.
 Hold for the owner only with `consent`, `credential` or `irreversible` and
