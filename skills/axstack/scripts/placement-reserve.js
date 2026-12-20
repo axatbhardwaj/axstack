@@ -1,7 +1,7 @@
 import { modelFamily } from './model-binding.js';
 import { isSavedAttempt, reconcileLaunch } from './remote-reconcile.js';
 import {
-  accountLiveCapacity, exactProject, liveRouteCapacity, peerClock, routeEvidenceExpiry,
+  accountLiveCapacity, exactProject, liveEvidenceDigest, liveRouteCapacity, peerClock, routeEvidenceExpiry,
 } from './placement-capacity.js';
 
 const SCHEMA = 'axstack-placement/1';
@@ -593,6 +593,7 @@ function accountLive(evidence, live, owner, driver, nonRepositories, rows, credi
 }
 
 const liveRechecks = new WeakMap();
+const claimedReservations = new Set();
 
 /**
  * Derive fixture or live advisory inputs from trusted captures. For live,
@@ -691,7 +692,8 @@ export function derivePlacement({
       capacity.expiresAt, routeEvidenceExpiry(result.evidence, now));
     liveRechecks.set(result, {
       reservationId: credit.id,
-      reservationItemId: credit.itemId, recheckItemId: credit.recheck.item.itemId,
+      reservationKey: canonical([driver.environmentId, driver.threadId, credit.itemId]),
+      recheckItemId: credit.recheck.item.itemId, evidenceSha256: liveEvidenceDigest(result.evidence),
       host: credit.reservation.host, binding: canonical(credit.reservation.binding),
       localHost: evidence.local.host,
       origin: canonical(trustedOrigin), now, cutoff, observedAt: capacity.observedAt,
@@ -702,13 +704,17 @@ export function derivePlacement({
   return result;
 }
 
-function freshRank(check, ranked, current) {
+function freshRank(check, report, ranked, current) {
   const routes = ranked?.placement?.routes;
   const route = Array.isArray(routes) && routes.length === 1 ? routes[0] : null;
   const generatedAt = timestamp(ranked?.generatedAt);
   const probeAge = route?.evidenceAgesMs?.probe;
   return ranked?.placement?.grantsAuthority === false && ranked.localHost === check.localHost
     && route?.host === check.host && canonical(route.binding) === check.binding
+    && route.hostHeadroom?.withinLimits === true && route.reasons?.length === 0
+    && route.evidenceSchemaVersion === 2 && check.evidenceSha256 !== null
+    && route.evidenceSha256 === check.evidenceSha256
+    && liveEvidenceDigest(report.evidence) === check.evidenceSha256
     && count(probeAge) && generatedAt <= current
     && check.now <= generatedAt - probeAge && current - (generatedAt - probeAge) < MAX_AGE;
 }
@@ -720,21 +726,20 @@ function freshRank(check, ranked, current) {
  */
 export function createPlacementAdmission(clock = Date.now) {
   const startedAt = clock();
-  const used = new Set();
   let pending = null;
   return {
     prepare(report, ranked, request) {
       const check = liveRechecks.get(report);
       const identity = delegateIdentity(request);
       const current = clock();
-      if (pending || !check || check.attempt || used.has(check.reservationItemId)
+      if (pending || !check || check.attempt || claimedReservations.has(check.reservationKey)
         || !identity || identity.unknown || !identity.marker || !identity.clientRequestId
         || identity.reservationId !== check.reservationId
         || !(check.observedAt > startedAt && check.now <= current
           && current < check.expiresAt)
-        || !freshRank(check, ranked, current)) return false;
+        || !freshRank(check, report, ranked, current) || clock() >= check.expiresAt) return false;
       pending = { ...check, request: canonical(request) };
-      used.add(check.reservationItemId);
+      claimedReservations.add(check.reservationKey);
       return true;
     },
     consume(report, ranked, request) {
@@ -745,13 +750,13 @@ export function createPlacementAdmission(clock = Date.now) {
       const current = clock();
       if (!prepared || !check?.attempt || !identity || identity.unknown
         || prepared.request !== canonical(request)
-        || check.reservationItemId !== prepared.reservationItemId
+        || check.reservationKey !== prepared.reservationKey
         || check.recheckItemId !== prepared.recheckItemId || check.origin !== prepared.origin
         || identity.reservationId !== check.reservationId || identity.marker !== check.attempt.marker
         || identity.clientRequestId !== check.attempt.clientRequestId || !matchesCall(request, check.attempt)
-        || !freshRank(check, ranked, current)
+        || !freshRank(check, report, ranked, current)
         || !(prepared.now <= check.savedAt && check.savedAt < check.observedAt
-          && check.savedAt <= check.cutoff && current < check.expiresAt)) return false;
+          && check.savedAt <= check.cutoff && clock() < check.expiresAt)) return false;
       return true;
     },
   };
