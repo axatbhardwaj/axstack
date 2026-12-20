@@ -98,13 +98,19 @@ export function updateCache(path, change) {
   } finally { fs.rmdirSync(`${path}.lock`); }
 }
 
-const age = (entry, now) => now - Date.parse(entry?.checkedAt);
+const canonical = (v) => typeof v === 'string' && Number.isFinite(Date.parse(v)) && iso(Date.parse(v)) === v;
+// One consistent original clock per entry, so that an undated or mixed entry is never restored or relabeled.
+const clockOf = (e) => (canonical(e?.checkedAt) && e.checkedAt === e.usageLimits?.checkedAt ? Date.parse(e.checkedAt) : Number.NaN);
+const age = (entry, now) => now - clockOf(entry);
 const within = (entry, now) => age(entry, now) >= 0 && age(entry, now) <= STALE_TTL;
 
 // Copy only tokenized window metrics, so that no provider payload field can carry a secret into the cache.
+// An undated or future reading is never cached, so that no fill gains an invented clock.
 function sanitize(a, now) {
   const u = a.usageLimits;
-  const checkedAt = Number.isFinite(Date.parse(u.checkedAt)) ? new Date(Date.parse(u.checkedAt)).toISOString() : iso(now);
+  const at = Date.parse(u.checkedAt);
+  if (!Number.isFinite(at) || at > now) return null;
+  const checkedAt = iso(at);
   const verified = u.notApplicable?.session === WEEKLY_ONLY[a.driver] ? { notApplicable: { session: WEEKLY_ONLY[a.driver] } } : {};
   return { driver: a.driver, checkedAt, usageLimits: { checkedAt, windows: u.windows.map(normalizeWindow), ...verified } };
 }
@@ -123,7 +129,8 @@ export function remember(cache, accounts, now, refreshed = []) {
     // First reading wins, as in pacePool; stale or unusable readings never replace last-good telemetry.
     if (seen.has(key)) continue;
     seen.add(key);
-    if (!a.stale && usable(a, now)) next.accounts[key] = sanitize(a, now);
+    const entry = !a.stale && usable(a, now) ? sanitize(a, now) : null;
+    if (entry) next.accounts[key] = entry;
   }
   return next;
 }
