@@ -312,8 +312,10 @@ export function quotaCapture(quota, evidence, inventory, now) {
     expiresAt: observedAt + QUOTA_MAX_AGE_MS }, clock, now, QUOTA_MAX_AGE_MS);
   if (!window || window.oldest < quota.sentAt || observedAt + (clock?.max ?? 0) > quota.receivedAt) return null;
 
+  // The capture time stays the status clock. Only route labs clamp expiry, so that another lab never vetoes it.
+  const routeLabs = new Set((Array.isArray(evidence.routes) ? evidence.routes : []).map((r) => r?.binding?.lab));
   const eligible = new Map();
-  let { oldest, expiry } = window;
+  let { expiry } = window;
   for (const [lab, driver] of Object.entries(QUOTA_DRIVERS)) {
     const pool = status.pools[lab];
     const source = lab === 'google' ? 'agy' : 'hub';
@@ -334,10 +336,9 @@ export function quotaCapture(quota, evidence, inventory, now) {
       || !['ok', 'behind'].includes(pool.state)) continue;
     eligible.set(lab, { age: now - reading.oldest, headroom: { poolId: lab, points: pool.headroom,
       remainingPct: pool.remaining } });
-    oldest = Math.min(oldest, reading.oldest);
-    expiry = Math.min(expiry, reading.expiry);
+    if (routeLabs.has(lab)) expiry = Math.min(expiry, reading.expiry);
   }
-  return { eligible, oldest, expiry };
+  return { eligible, oldest: window.oldest, expiry };
 }
 
 function nonRepositoryProof(project, route, proofs) {
