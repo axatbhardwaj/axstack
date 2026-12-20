@@ -336,6 +336,27 @@ test.each([
     : { stale: false, degradedAccounts: 1, oldestCheckedAt: iso(NOW + 90_001) });
 }));
 
+test.each([
+  ['a missing inner clock', (e) => ({ ...e, usageLimits: { ...e.usageLimits, checkedAt: undefined } })],
+  ['a newer inner clock', (e) => ({ ...e, usageLimits: { ...e.usageLimits, checkedAt: new Date().toISOString() } })],
+])('a status served from the fresh cache never restores %s', (_, edit) => withHome(async ({ dir, cli, put }) => {
+  const state = { calls: 0 };
+  const server = hubServer(state);
+  try {
+    const args = ['status', '--settings', hubSettings(put, server.port), '--json'];
+    const first = (await cli(...args, '--no-cache')).json();
+    const file = `${dir}/.cache/axstack/quota.json`;
+    const cache = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const [key, entry] = Object.entries(cache.accounts).find(([, e]) => e.driver === 'codex');
+    cache.accounts[key] = edit({ ...entry, checkedAt: iso(Date.parse(entry.checkedAt) - 1) });
+    fs.writeFileSync(file, JSON.stringify(cache));
+    const s = (await cli(...args)).json();
+    expect(s.sources.hub).toBe('cache');
+    expect(s.pools.openai).toMatchObject({ knownAccounts: 0, state: 'unknown', oldestCheckedAt: null });
+    expect(s.pools.claude).toMatchObject({ knownAccounts: 1, oldestCheckedAt: first.now });
+  } finally { server.stop(true); }
+}));
+
 test('a future reading is never cached as a later fill', () => withHome(async ({ dir, cli, put }) => {
   const file = `${dir}/quota.json`;
   const run = (accounts, ms) => cli('status', '--usage-file', put('u.json', [hub(accounts, ms)]), '--cache-file', file, ...at(ms), '--json');
