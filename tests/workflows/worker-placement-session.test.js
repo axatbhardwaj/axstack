@@ -250,3 +250,31 @@ test('rejects fixture-only input without live observations', async () => {
   input.coverage = { slots: scopes.map((scope) => ({ ...cover, scope })), pools: [{ ...cover, id: 'openai' }] };
   expect(await session.call({ op: 'rank', input })).toMatchObject({ op: 'rank', ok: false, placement: null });
 }, 30_000);
+
+test('keeps a forfeited request owed after a later disjoint consume succeeds', async () => {
+  const session = start(environment());
+  const { items } = await prepared(session);
+  expect(await session.send('not json')).toMatchObject({ ok: false });
+  const local = (now) => {
+    const input = fixture(now, 'io');
+    input.evidence.work.scope.paths = ['src/second.js'];
+    input.evidence.routes[0].fleet.inputs.scope.paths = ['src/second.js'];
+    return input;
+  };
+  const localInput = () => {
+    const { now, ...input } = activity(local(Date.now()), items, { forReservation: 'local' });
+    return input;
+  };
+  const reservedAt = Date.now() - 10;
+  const recheck = reserve(items, local(reservedAt), 'local', reservedAt, reservedAt + 100_000);
+  const input = localInput();
+  const planned = directRequest(plannedAttempt(input, items.at(-2).itemId, Date.now()), 'local');
+  expect(await session.call({ op: 'prepare', input, request: planned })).toMatchObject({ ok: true });
+  const attempt = save(items, input, 'local', recheck, Date.now());
+  await Bun.sleep(SETTLE_MS);
+  expect(await session.call({ op: 'consume', input: localInput(), request: directRequest(attempt, 'local') }))
+    .toMatchObject({ op: 'consume', ok: true });
+  session.child.stdin.end();
+  expect(await session.next()).toMatchObject({ op: 'exit', ok: false, hold: expect.stringMatching(/reconcile/) });
+  expect(await session.child.exited).toBe(2);
+}, 30_000);
