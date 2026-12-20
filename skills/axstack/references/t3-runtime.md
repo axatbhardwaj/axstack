@@ -9,7 +9,8 @@ contracts and infrastructure with owners first, because streams clash.
 Check `axstack load --json`, `t3_environment_links`, project availability,
 tools, host policy, thermal limits and sustained CPU/RAM/I/O pressure
 and flag gaps before placing, because hosts must qualify.
-Keep workers on their driver's host pending rollout, because routes need proof.
+Place eligible read-only workers by [worker placement](worker-placement.md) and
+keep writers on their driver's host, because remote writers lack transfer proof.
 
 Use `delegate_task` for **every child**, including stream drivers. Reserve
 `t3_thread_launch` with destination and `modelSelection` for explicitly
