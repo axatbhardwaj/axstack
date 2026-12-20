@@ -46,7 +46,7 @@ export function peerClock(brackets, now) {
   return { min, max, from: first.peerAt, through: last.peerAt };
 }
 
-export function ageOf(fact, clock, now, maxAge = FLEET_MAX_AGE_MS) {
+function factWindow(fact, clock, now, maxAge = FLEET_MAX_AGE_MS) {
   if (!fact || !time(fact.observedAt) || !time(fact.expiresAt)) return null;
   if (fact.clock === 'peer') {
     if (!clock || fact.observedAt < clock.from
@@ -59,7 +59,12 @@ export function ageOf(fact, clock, now, maxAge = FLEET_MAX_AGE_MS) {
   if (oldest < 0 || fact.observedAt + bounds.max > now || now >= expiry) {
     return null;
   }
-  return now - oldest;
+  return { oldest, expiry };
+}
+
+export function ageOf(fact, clock, now, maxAge = FLEET_MAX_AGE_MS) {
+  const window = factWindow(fact, clock, now, maxAge);
+  return window ? now - window.oldest : null;
 }
 
 function captured(read, now, maxAge = FLEET_MAX_AGE_MS) {
@@ -75,6 +80,18 @@ function boundedLimit(value, max) {
 function tighterLimits(values, keys, max) {
   return values === undefined || (record(values) && Object.entries(values)
     .every(([key, value]) => keys.includes(key) && boundedLimit(value, max)));
+}
+
+function originParentMatches(thread, owner) {
+  if (!record(thread) || thread.createdBy !== 'agent' || thread.creationSource !== 'mcp') return false;
+  if (owner.parentEnvironmentId === owner.environmentId) {
+    return !Object.hasOwn(thread, 'delegatedFrom') && thread.parentThreadId === owner.parentThreadId
+      && thread.parentThreadId !== thread.threadId && thread.relationshipToParent === 'subagent';
+  }
+  const parent = thread.delegatedFrom;
+  return Object.hasOwn(thread, 'delegatedFrom') && record(parent)
+    && thread.parentThreadId == null && thread.relationshipToParent == null
+    && parent.environmentId === owner.parentEnvironmentId && parent.threadId === owner.parentThreadId;
 }
 
 function trustedGrant(evidence, now) {
@@ -105,8 +122,7 @@ function trustedGrant(evidence, now) {
     && thread?.threadId === owner.threadId && thread.projectId === owner.projectId
     && thread.activeRunId === owner.runId && thread.latestRunId === owner.runId
     && thread.archived === false && thread.status === 'running'
-    && thread.delegatedFrom?.threadId === owner.parentThreadId
-    && thread.delegatedFrom.environmentId === owner.parentEnvironmentId
+    && originParentMatches(thread, owner)
     && run?.runId === owner.runId && run.status === 'running' && run.completedAt === null
     && run.providerInstanceId === thread.providerInstanceId && run.model === thread.model
     && timestamp(run.requestedAt) <= timestamp(run.startedAt)
@@ -231,12 +247,15 @@ function quotaCapture(quota, evidence, inventory, now) {
   return { eligible, oldest };
 }
 
-function provenNonRepository(project, route, proofs, clock, now) {
+function nonRepositoryProof(project, route, proofs) {
   const matches = proofs.filter((p) => p?.host === route.host
     && p.environmentId === route.environmentId && p.projectId === project.id);
-  if (matches.length !== 1) return false;
-  const proof = matches[0];
-  if (proof.checkoutPath !== project.checkoutPath || proof.clock !== 'peer'
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function provenNonRepository(project, route, proofs, clock, now) {
+  const proof = nonRepositoryProof(project, route, proofs);
+  if (!proof || proof.checkoutPath !== project.checkoutPath || proof.clock !== 'peer'
     || ageOf(proof, clock, now) === null || !bounded(proof.directories, 128)) return false;
   const dirs = project.checkoutPath.slice(1).split('/');
   const ancestors = [...dirs.map((_, i) => `/${dirs.slice(0, i + 1).join('/')}`).reverse(), '/'];
@@ -339,9 +358,12 @@ export function accountLiveCapacity(evidence, now) {
   const inventory = fleetInventory(live.hosts, now);
   const origin = inventory?.get(evidence.local.host);
   const driver = origin?.rows.get(live.driver.threadId);
+  const parent = live.origin.thread.delegatedFrom;
   if (origin?.environmentId !== live.driver.environmentId
     || driver?.runId !== live.driver.runId || driver.projectId !== live.driver.projectId
     || driver.status !== 'running' || driver.model !== live.origin.thread.model
+    || driver.parentThreadId !== (parent?.threadId ?? null)
+    || driver.parentEnvironmentId !== (parent?.environmentId ?? null)
     || driver.providerInstanceId !== live.origin.thread.providerInstanceId) {
     return hold('complete, stable five-host T3 demand unverified');
   }
@@ -369,6 +391,7 @@ export function accountLiveCapacity(evidence, now) {
       && route.binding?.quotaPoolId === route.binding?.lab];
   })),
   occupancyObservedAt, observedAt: Math.min(occupancyObservedAt, quota.oldest),
+  expiresAt: Math.min(occupancyObservedAt + FLEET_MAX_AGE_MS, quota.oldest + QUOTA_MAX_AGE_MS),
   };
 }
 
@@ -403,6 +426,22 @@ export function exactProject(route, work, origin, isLocal, live, clock, now) {
     && matches[0].checkoutPath === route.fleet?.inputs?.checkoutPath
     && (!isLocal || (route.environmentId === origin.environmentId
       && matches[0].checkoutPath === origin.checkoutPath));
+}
+
+export function routeEvidenceExpiry(evidence, now) {
+  const [route] = evidence.routes;
+  const isLocal = route.host === evidence.local.host;
+  const clock = isLocal ? null : peerClock(route.clockBrackets, now);
+  const facts = [route.fleet, route.dispatch];
+  if (!isLocal) {
+    const projects = projectsFrom(route.fleet?.projects);
+    if (!projects) return null;
+    for (const project of projects.filter(({ repo }) => repo === null)) {
+      facts.push(nonRepositoryProof(project, route, evidence.live.nonRepositories));
+    }
+  }
+  const windows = facts.map((fact) => factWindow(fact, clock, now));
+  return windows.every(Boolean) ? Math.min(...windows.map(({ expiry }) => expiry)) : null;
 }
 
 export function liveRouteCapacity(route, capacity, now) {
