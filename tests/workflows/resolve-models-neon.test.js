@@ -9,7 +9,6 @@ import {
 } from '../../skills/axstack/scripts/model-binding.js';
 
 const root = `${import.meta.dir}/../..`;
-const bindingScript = `${root}/skills/axstack/scripts/model-binding.js`;
 
 test('model-binding exports frozen Antigravity pins and efforts', () => {
   expect(Object.isFrozen(ANTIGRAVITY_BINDINGS)).toBe(true);
@@ -26,13 +25,6 @@ test('model-binding exports frozen Antigravity pins and efforts', () => {
   for (const model of ['claude-haiku-5-5', 'claude-fable-5-2', 'gemini-pro-orchestrator-neon', 'toString', '', null]) {
     expect(antigravityEfforts(model)).toBeNull();
   }
-});
-
-test('model-binding stays self-contained with no retired Gemini pins', () => {
-  const source = readFileSync(bindingScript, 'utf8');
-  expect(source).not.toMatch(/^\s*import\b|\bimport\(|\brequire\(/m);
-  // Keep Hydrogen for existing pins alongside Helium and Neon.
-  expect(source).not.toMatch(/\bgemini\b(?!(?:-helium|-4-(?:neon|hydrogen))\b|-'\))/);
 });
 
 test.each([

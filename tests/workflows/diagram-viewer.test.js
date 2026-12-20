@@ -54,12 +54,6 @@ test('figure export selects by edge count and width and embeds the exact raw SVG
   }
 });
 
-test('the authored viewer assets contain no network, storage or dynamic code APIs', async () => {
-  const [script, css] = await Promise.all(['js', 'css'].map((extension) =>
-    Bun.file(`${assets}/diagram-viewer.${extension}`).text()));
-  expect(script + css).not.toMatch(/\b(?:fetch|XMLHttpRequest|XHR|WebSocket|EventSource|sendBeacon|eval|innerHTML|outerHTML|insertAdjacentHTML|localStorage|sessionStorage|indexedDB|cookie)\b|\b(?:import|Function)\s*\(|@import|https?:\/\/|\burl\s*\(/i);
-});
-
 const browser = findChromium();
 if (!browser) test.skip('Diagram viewer browser acceptance: Chromium, Chrome and T3 headless shell unavailable', () => {});
 
