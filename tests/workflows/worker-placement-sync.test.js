@@ -589,8 +589,11 @@ test('failed recheck closes with verified zero-call coverage', () => {
   const incomplete = derive(store, evidence, { history: partial });
   expect(incomplete.hold).toBeTruthy();
   expect(incomplete.reservations[0].charged).toBe(true);
+  expect(derive(structuredClone(store), evidence, {
+    history: activity(store, NOW + 100), now: NOW + 120_099,
+  }).reservations[0]).toMatchObject({ charged: false, closed: true });
   const stale = derive(store, evidence, {
-    history: activity(store, NOW + 100), now: NOW + 60_100,
+    history: activity(store, NOW + 100), now: NOW + 120_100,
   });
   expect(stale.reservations[0]).toMatchObject({
     charged: true, closed: true,
