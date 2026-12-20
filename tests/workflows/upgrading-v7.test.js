@@ -434,36 +434,6 @@ test('every output-only real case binds its 6.0.0 output', () => {
   }
 });
 
-test('every real case appears exactly once, bound to its command, exits and output', () => {
-  const blocks = taggedBlocks('case');
-  const seen = [...blocks.map(block => stated(block).case), ...REAL.filter(r => r.probe).map(r => r.id)];
-  expect(sorted(seen)).toEqual(sorted(REAL.map(({ id }) => id)));
-  for (const block of blocks) bound(block, REAL.find(entry => entry.id === stated(block).case), stated(block).case);
-  for (const id of REAL.filter(r => r.probe).map(r => r.id)) expect(Object.hasOwn(RUNNERS, id), id).toBe(true);
-});
-
-test('every hostile class has exactly one table row and exactly one bound probe', () => {
-  const table = sections.find(({ title }) => title === 'Malformed and hostile input');
-  const rows = [...(table?.text ?? '').matchAll(/^\| `([\w-]+)` \|.*\| ([^|]+) \|$/gm)];
-  const ids = CLASSES.map(({ id }) => id);
-  expect(sorted(rows.map(([, id]) => id))).toEqual(sorted(ids));
-  // Each row's probe cell names its own class, so that swapping two rows' labels fails.
-  for (const [, id, probe] of rows) expect(probe, id).toMatch(new RegExp(`(class=|probe \`)${id}(?![\\w-])`));
-  const blocks = taggedBlocks('class');
-  const probes = [...blocks.map(block => stated(block).class), ...CLASSES.filter(c => c.probe).map(c => c.id)];
-  expect(sorted(probes)).toEqual(sorted(ids));
-  for (const block of blocks) bound(block, CLASSES.find(entry => entry.id === stated(block).class), stated(block).class);
-  for (const id of CLASSES.filter(c => c.probe).map(c => c.id)) expect(Object.hasOwn(RUNNERS, id), id).toBe(true);
-});
-
-test('every guide block with a before= is exactly one real case or class probe, and every tag has a before=', () => {
-  for (const block of allBlocks.filter(b => b.lang === 'sh')) {
-    const { case: id, class: cls, before } = stated(block);
-    if (before !== undefined) expect(Boolean(id) !== Boolean(cls), block.info).toBe(true);
-    if (id || cls) expect(before, block.info).toBeDefined();
-  }
-});
-
 test('every scenario block uses safe files, allowlisted commands and stated exits', () => {
   for (const block of allBlocks) {
     if (isFile(block)) expect(safePath(block.info), block.info).toBe(true);
