@@ -34,17 +34,17 @@ that request. Any other answer holds the assignment.
 The session grants no authority and never calls T3, delegates, saves records
 or retries.
 
-Interruption: SIGINT, SIGTERM or SIGHUP, or end of input after a prepare
-without a successful consume, prints {"op":"exit","ok":false,"hold":...} and
-exits nonzero. Then reconcile the saved attempt from T3 history and never
-resubmit it.
+Interruption: SIGINT, SIGTERM or SIGHUP, or end of input after any prepare
+that lacked its successful consume, even if later work succeeded, prints
+{"op":"exit","ok":false,"hold":...} and exits nonzero. Then reconcile the
+saved attempt from T3 history and never resubmit it.
 
 Side effects: one private 0700 scratch directory under TMPDIR holds each 0600
 evidence file only while the CLI runs and is removed on exit. The CLI runs its
 read-only load probes. No other files, services or network calls.
 
 Exit codes: 0 end of input with nothing owed, 1 usage error,
-            2 end of input with a prepared request unconsumed,
+            2 end of input after any prepared request went unconsumed,
             128+signal on interruption.
 `;
 const OPS = ['rank', 'prepare', 'consume'];
@@ -150,7 +150,6 @@ function createSession(cli) {
   // The guard starts before any capture it will admit.
   const admission = createPlacementAdmission();
   const scratch = mkdtempSync(`${(Bun.env.TMPDIR || '/tmp').replace(/\/+$/, '')}/axstack-placement-session-`);
-  let owed = false;
   let child = null;
   let sequence = 0;
   let closed = false;
@@ -227,16 +226,19 @@ function createSession(cli) {
     async serve(stream) {
       write({ op: 'ready', ok: true, hold: null, cli });
       let awaitingConsume = false;
+      // Sticky until exit, so that later disjoint work never hides an earlier forfeiture.
+      let forfeited = false;
       for await (const line of lines(stream)) {
         const answer = await handle(line, awaitingConsume);
-        // Any line after a prepare spends it; consume already did unless it was refused early.
-        if (awaitingConsume) admission.consume(null, null, null);
+        if (awaitingConsume) {
+          // Any line after a prepare spends it; consume already did unless it was refused early.
+          admission.consume(null, null, null);
+          forfeited ||= !(answer.op === 'consume' && answer.ok);
+        }
         awaitingConsume = answer.op === 'prepare' && answer.ok;
-        if (awaitingConsume) owed = true;
-        if (answer.op === 'consume' && answer.ok) owed = false;
         write(answer);
       }
-      if (owed) close(false, INTERRUPTED, 2);
+      if (forfeited || awaitingConsume) close(false, INTERRUPTED, 2);
       else close(true, null, 0);
     },
     interrupt(signal) {
