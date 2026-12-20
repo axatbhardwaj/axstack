@@ -4,11 +4,14 @@ Write for the next decision the agent must make. Keep skills lean, direct, and s
 
 ## Authoring principles
 
-- **One-line discovery trigger:** Use `When ..., use axstack-...` in frontmatter `description`. Name triggers without summarizing the procedure.
+- **One-line discovery trigger:** Use the user's words for when to select
+  the skill in frontmatter `description`, within 80 characters. Keep
+  explicit request boundaries and leave procedures to the skill body,
+  so that models can pick and combine skills by intent.
 - **Outcome first:** Open with the deliverable or state change. Order steps only when dependencies require ordering.
 - **Local constraints:** Place each guard next to the action it governs rather than repeating disclaimers across paragraphs.
 - **Single source of truth:** Keep shared rules in one file under `skills/axstack/references/` and point to it with when to read it.
-- **Prose budget:** Core skill prose is bounded by `tests/workflows/prose-size.test.js` (`tests/workflows/prose-budget.json`). Cut boilerplate before adding text.
+- **Prose targets** are set in `tests/workflows/prose-budget.json`. CI reports guidance size and warns when it exceeds a target. Cut boilerplate before adding text.
 - **Original prose only:** Rewriting prose never authorizes changes to role policies, stop paths, timers, or merge authority.
 
 ## Validation

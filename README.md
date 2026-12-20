@@ -35,6 +35,21 @@ axstack quota status
 
 Reload skills in T3 after installation. `axstack check` verifies local binaries, PATH shim drift, and owned instructions; it does not prove live provider auth or schedule activation. See [Installation](docs/installation.md) for all harnesses, flags, upgrades, and uninstall.
 
+### CLI environment
+
+The installed `axstack` command, its quota alias, and binaries built with
+`bun run build:aot` ignore working-directory `.env` files. If you relied on
+one, pass the command's flags or export the supported variables in your shell.
+For VOA, both forms accept an absolute state directory. The flag takes precedence.
+
+```sh
+axstack voa list --state-dir /absolute/path/to/state --json
+AXSTACK_VOA_DIR=/absolute/path/to/state axstack voa list --json
+```
+
+When invoking a JavaScript entry directly with Bun, pass `bun --no-env-file`
+before the script path to disable Bun's automatic `.env` loading.
+
 ### First task
 
 Open your repository in T3 Code. Invoke skills with `$skill` in Codex or `/skill` in Claude:

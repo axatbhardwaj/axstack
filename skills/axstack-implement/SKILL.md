@@ -1,6 +1,6 @@
 ---
 name: axstack-implement
-description: Use to build a scoped change, repair an own PR or watch it through review, checks, merge and cleanup.
+description: Build this change or take over, fix or watch my PR.
 ---
 
 # Implement and watch
