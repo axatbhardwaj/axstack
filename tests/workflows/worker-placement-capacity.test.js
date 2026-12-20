@@ -2,7 +2,8 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { makeTempRoot } from '../installer/helpers.js';
 import * as reservations from '../../skills/axstack/scripts/placement-reserve.js';
-import { accountLiveCapacity, liveEvidenceDigest } from '../../skills/axstack/scripts/placement-capacity.js';
+import { accountLiveCapacity, checkLiveTaskClasses, liveEvidenceDigest } from '../../skills/axstack/scripts/placement-capacity.js';
+import { classify, REQUIRED_FACTS, TASK_CLASSES } from '../../src/host-placement.js';
 import { evaluatePlacement } from '../../tools/axnet-load/placement-evidence.js';
 import { rankPlacement } from '../../tools/axnet-load/lib.js';
 
@@ -17,17 +18,17 @@ const NOW = Date.parse('2026-12-20T01:00:00.000Z');
 const iso = (ms) => new Date(ms).toISOString();
 const TEMP = makeTempRoot('placement-capacity-');
 
-function fixture(now = NOW, destination = PEER) {
+function fixture(now = NOW, destination = PEER, originHost = LOCAL) {
   const local = {
-    host: LOCAL, environmentId: 'env-io', projectId: 'project-io',
-    checkoutPath: '/scratch/io/axstack',
+    host: originHost, environmentId: `env-${originHost}`, projectId: `project-${originHost}`,
+    checkoutPath: `/scratch/${originHost}/axstack`,
   };
   const driver = {
     environmentId: local.environmentId, threadId: 'sole-driver',
     runId: 'original-run', projectId: local.projectId, batch: 'read-only-batch',
   };
   const owner = {
-    ...driver, originHost: LOCAL, base: BASE, grantId: 'grant-item',
+    ...driver, originHost, base: BASE, grantId: 'grant-item',
     parentThreadId: 'owner-thread', parentEnvironmentId: local.environmentId,
     approvalMessageId: 'approved-message',
     maxPlacementWorkersPerHost: 1, maxPlacementWorkersFleet: 2,
@@ -64,7 +65,7 @@ function fixture(now = NOW, destination = PEER) {
     role: 'axstack-scout', model: MODEL, options: { reasoningEffort: 'medium' },
     runtimeMode: 'full-access',
   };
-  const isLocal = destination === LOCAL;
+  const isLocal = destination === originHost;
   const stamp = { clock: isLocal ? 'driver' : 'peer', observedAt: now - 50, expiresAt: now + 59_950 };
   const binding = {
     ...target, environmentId: `env-${destination}`, projectId: `project-${destination}`,
@@ -104,7 +105,7 @@ function fixture(now = NOW, destination = PEER) {
     result: { threads: structuredClone(threads), total: threads.length, nextCursor: null, projectId: null },
   });
   const hosts = HOSTS.map((host) => {
-    const threads = host === LOCAL ? [originThread] : [];
+    const threads = host === originHost ? [originThread] : [];
     return {
       host, environmentId: `env-${host}`,
       providers: [{ providerInstanceId: 'codex-personal', lab: 'openai', quotaPoolId: 'openai' }],
@@ -112,7 +113,7 @@ function fixture(now = NOW, destination = PEER) {
     };
   });
   const quota = {
-    host: LOCAL, sentAt: now - 55, receivedAt: now - 45,
+    host: originHost, sentAt: now - 55, receivedAt: now - 45,
     status: {
       action: 'status', now: iso(now - 54), source: 'hub',
       sources: { hub: 'live', agy: 'unavailable' },
@@ -138,9 +139,10 @@ function fixture(now = NOW, destination = PEER) {
 }
 
 function advisory(input, charges = [], credit = null) {
-  const { evidence, driver, trustedOrigin: owner, live, nonRepositories } = input;
+  const { evidence, driver, trustedOrigin: owner, live, nonRepositories, classObservations } = input;
   return { ...evidence, schemaVersion: 2,
-    live: { ...live, owner, driver, nonRepositories, charges, credit } };
+    live: { ...live, owner, driver, nonRepositories, charges, credit,
+      ...(classObservations === undefined ? {} : { classObservations }) } };
 }
 
 function runCli(evidence, entry = 'bin/axstack-entry.js') {
@@ -168,7 +170,7 @@ full avg10=0 avg60=0 avg300=0 total=0
     write(command, '#!/bin/bash\nexec /usr/bin/cat "$FIXTURE/probe"\n', 0o700);
   }
   const args = entry.startsWith('bin/') ? ['load'] : [];
-  return Bun.spawnSync([process.execPath, entry, ...args, '--local', LOCAL,
+  return Bun.spawnSync([process.execPath, entry, ...args, '--local', evidence.local.host,
     '--fleet', `${path}/fleet`, '--routing', `${path}/routing`,
     '--placement-evidence', `${path}/placement`, '--json'], {
     env: { ...Bun.env, FIXTURE: path, PATH: `${path}:${Bun.env.PATH}` },
@@ -187,6 +189,120 @@ test('admits raw local T3 subagent lineage with real quota and five-host occupan
   expect(check.quotaHeadroom).toEqual({ poolId: 'openai', points: 0.9578763227513214, remainingPct: 94 });
   expect(check.slots).toMatchObject({ hostFree: 1, labFree: 3 });
   expect(accountLiveCapacity(advisory(input), NOW).hold).toBeNull();
+});
+
+function classRead(route, localHost, at, facts) {
+  return { host: route.host, environmentId: route.environmentId,
+    clock: route.host === localHost ? 'driver' : 'peer',
+    observation: { host: route.host, observedAt: at,
+      facts: Object.fromEntries(Object.entries(facts).map(([name, value]) => [name, {
+        state: value === null ? 'unknown' : 'observed', value, observedAt: at,
+      }])) },
+  };
+}
+
+test.each(['work.unattended', 'additionalClasses'])(
+  'holds hosted unattended work with an accepting card and unknown AC via %s', (field) => {
+    const input = fixture(Date.now() - 10, 'axat-vps', 'axat-vps');
+    input.evidence.work.unattended = field === 'work.unattended';
+    input.evidence.work.additionalClasses = field === 'additionalClasses' ? ['unattended'] : [];
+    const [route] = input.evidence.routes;
+    route.fleet.policy.accepts = ['unattended'];
+    input.classObservations = [classRead(route, 'axat-vps', input.now - 50, { ac: null })];
+    const derived = reservations.derivePlacement(input);
+    const result = runCli(derived.evidence ?? advisory(input));
+    expect(result.exitCode, result.stderr.toString()).toBe(2);
+    expect(derived.hold).toBeTruthy();
+  },
+);
+
+test.each(TASK_CLASSES)('uses the installed fleet fact semantics for %s', (task) => {
+  const input = fixture(NOW, LOCAL);
+  const [route] = input.evidence.routes;
+  const { work } = input.evidence;
+  work.additionalClasses = [task];
+  route.fleet.policy.accepts = [task];
+  const card = { ...route.fleet.policy, host: LOCAL };
+  const facts = Object.fromEntries(REQUIRED_FACTS[task].map((key) => [key, true]));
+  if (task === 'heavy-cpu') Object.assign(facts, { cpus: 8, 'mem.available.kib': 1024 });
+  const variants = [facts, {}, ...REQUIRED_FACTS[task].flatMap((key) =>
+    [false, null, 'yes'].map((value) => ({ ...facts, [key]: value })))];
+  for (const values of variants) {
+    const capture = classRead(route, LOCAL, NOW - 50, values);
+    const verdict = classify(JSON.stringify({ card, observation: capture.observation, task, nowMs: NOW }));
+    expect(checkLiveTaskClasses(route, work, LOCAL, [capture], NOW).reasons.length === 0)
+      .toBe(verdict.state === 'eligible');
+  }
+});
+
+test.each([
+  ['absent capture', (f) => { f.classObservations = []; }],
+  ['stale capture', (f) => { f.classObservations[0].observation.observedAt = NOW - 60_000; }],
+  ['stale host card', (f) => { f.evidence.routes[0].fleet.observedAt = NOW - 60_000; }],
+  ['future capture', (f) => { f.classObservations[0].observation.observedAt = NOW + 1; }],
+  ['mismatched observed hostname', (f) => { f.classObservations[0].observation.host = PEER; }],
+  ['mismatched captured environment', (f) => { f.classObservations[0].environmentId = 'other-env'; }],
+  ['conflicting duplicate', (f) => { f.classObservations.push(f.classObservations[0]); }],
+  ['false AC', (f) => { f.classObservations[0].observation.facts.ac.value = false; }],
+  ['stale individual fact', (f) => { f.classObservations[0].observation.facts.ac.observedAt--; }],
+  ['positive verdict without facts', (f) => {
+    f.classObservations[0].observation = { host: LOCAL, observedAt: NOW - 50, placement: { unattended: 'eligible' } };
+  }],
+])('excludes unattended work with %s in prefilter, derivation and CLI logic', (_label, change) => {
+  const input = fixture(NOW, LOCAL);
+  const [route] = input.evidence.routes;
+  input.evidence.work.unattended = true;
+  route.fleet.policy.accepts = ['unattended'];
+  input.classObservations = [classRead(route, LOCAL, NOW - 50, { ac: true })];
+  change(input);
+  expect(checkLiveTaskClasses(route, input.evidence.work, LOCAL, input.classObservations, NOW).reasons)
+    .not.toEqual([]);
+  expect(reservations.derivePlacement(input).evidence).toBeNull();
+  expect(evaluatePlacement(advisory(input), { localHost: LOCAL, now: NOW }).get(LOCAL).reasons)
+    .not.toEqual([]);
+});
+
+test('requires all task classes and observed closed lid with existing iosatellite guards', () => {
+  const input = fixture(NOW, 'iosatellite');
+  const [route] = input.evidence.routes;
+  input.evidence.work.additionalClasses = ['unattended', 'heavy-cpu'];
+  route.fleet.policy.accepts = ['unattended', 'heavy-cpu'];
+  route.fleet.unattended = { ac: true, closedLid: true, ssh: true, t3: true };
+  const facts = { ac: true, lid: 'closed', cpus: 4, 'mem.available.kib': 8192 };
+  input.classObservations = [classRead(route, LOCAL, NOW - 50, facts)];
+  expect(reservations.derivePlacement(input).hold).toBeNull();
+  for (const changes of [{ lid: 'open' }, { cpus: null }, { ac: false }]) {
+    input.classObservations = [classRead(route, LOCAL, NOW - 50, { ...facts, ...changes })];
+    expect(reservations.derivePlacement(input).evidence).toBeNull();
+  }
+  input.classObservations = [classRead(route, LOCAL, NOW - 50, facts)];
+  route.fleet.unattended.t3 = false;
+  expect(reservations.derivePlacement(input).evidence).toBeNull();
+});
+
+test('eligible peers remain available when the control origin cannot run the class', () => {
+  const now = Date.now() - 10;
+  const originHost = 'axat-vps';
+  const input = fixture(now, originHost, originHost);
+  const peers = ['io', 'iobook'];
+  for (const host of peers) {
+    const candidate = fixture(now, host, originHost);
+    input.evidence.routes.push(...candidate.evidence.routes);
+    input.nonRepositories.push(...candidate.nonRepositories);
+  }
+  input.evidence.work.additionalClasses = ['unattended'];
+  input.classObservations = input.evidence.routes.map((route) => {
+    route.fleet.policy.accepts = ['unattended'];
+    return classRead(route, originHost, now - 50, { ac: route.host === originHost ? null : true });
+  });
+  const derived = reservations.derivePlacement(input);
+  expect(derived.evidence.routes.map(({ host }) => host)).toEqual(peers);
+  const cli = runCli(advisory(input));
+  expect(cli.exitCode, cli.stderr.toString()).toBe(0);
+  const { placement } = JSON.parse(cli.stdout.toString());
+  expect(placement.routes.map(({ host }) => host).sort()).toEqual(peers);
+  expect(placement.excluded.find(({ host }) => host === originHost).reasons.join(' '))
+    .toMatch(/unattended/);
 });
 
 function useRemoteParent(input) {
@@ -506,12 +622,23 @@ function directRequest(attempt, reservationId) {
     task: `Placement-Original: ${attempt.marker}\nPlacement-Reservation: ${reservationId}` };
 }
 
+function requireObservedAc(input, at) {
+  const [route] = input.evidence.routes;
+  input.evidence.work.unattended = true;
+  route.fleet.policy.accepts = ['unattended'];
+  route.clockBrackets[0] = { sentAt: at - 1, receivedAt: at - 1, peerAt: at - 1 };
+  input.classObservations = [classRead(route, input.evidence.local.host, at, { ac: true })];
+}
+
 function verifyDirectAdmission(scenario) {
   let current = NOW;
   const admission = reservations.createPlacementAdmission(() => current);
   const duplicate = reservations.createPlacementAdmission(() => current);
   const items = [];
   const original = fixture(NOW + 100);
+  if (['expired class reading', 'removed class after prepare'].includes(scenario)) {
+    requireObservedAc(original, original.now - 70);
+  }
   const check = reserve(items, original, 'first', NOW + 80);
   current = original.now;
   const preSave = reservations.derivePlacement(activity(original, items, { forReservation: 'first' }));
@@ -543,6 +670,7 @@ function verifyDirectAdmission(scenario) {
     return;
   }
   if (scenario === 'expired dispatch') savedInput.evidence.routes[0].dispatch.expiresAt = savedInput.now + 5;
+  if (scenario === 'expired class reading') requireObservedAc(savedInput, savedInput.now - 59_995);
   const saved = reservations.derivePlacement(savedInput);
   expect(saved.hold).toBeNull();
   const calls = [];
@@ -631,11 +759,22 @@ function verifyDirectAdmission(scenario) {
   expect(calls).toEqual([request]);
 }
 
-test.each(['different marker', 'changed task', 'expired dispatch', 'earlier marker',
-  'earlier key', 'gap before call', 'interrupted receipt', 'duplicate guard', 'synthetic ranking',
+test.each(['different marker', 'changed task', 'expired dispatch', 'expired class reading',
+  'removed class after prepare', 'earlier marker', 'earlier key', 'gap before call', 'interrupted receipt',
+  'duplicate guard', 'synthetic ranking',
   'fixture ranking', 'different live ranking', 'report mutation'])(
   'checks the direct request and preserves charges after %s', verifyDirectAdmission,
 );
+
+test.each([
+  ['standalone', ['tools/axnet-load/axnet-load.js']],
+  ['multicall', ['bin/axstack-entry.js', 'load']],
+])('describes both placement evidence formats through %s help', (_name, command) => {
+  const result = Bun.spawnSync([process.execPath, ...command, '--help']);
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(result.stdout.toString()).toMatch(/version 1 fixture\s+evidence and version 2 derived live/i);
+  expect(result.stdout.toString()).toMatch(/advisory only and inactive for worker launch/i);
+});
 
 test('a held peer can be followed by one exact local save checked with the existing local procedure', () => {
   let current = NOW;

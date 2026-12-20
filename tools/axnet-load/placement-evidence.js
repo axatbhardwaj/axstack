@@ -4,8 +4,8 @@ import { modelFamily } from '../../skills/axstack/scripts/model-binding.js';
 
 export const MAX_PLACEMENT_EVIDENCE_BYTES = 1024 * 1024;
 import {
-  accountLiveCapacity, ageOf, exactProject, FLEET_MAX_AGE_MS,
-  liveEvidenceDigest, liveRouteCapacity, peerClock, QUOTA_MAX_AGE_MS,
+  accountLiveCapacity, ageOf, checkLiveTaskClasses, exactProject, FLEET_MAX_AGE_MS,
+  liveEvidenceDigest, liveRouteCapacity, peerClock, QUOTA_MAX_AGE_MS, requiredClasses,
 } from '../../skills/axstack/scripts/placement-capacity.js';
 
 export { FLEET_MAX_AGE_MS };
@@ -192,15 +192,6 @@ const canonical = (value) => JSON.stringify(value, (_, entry) => record(entry)
   : entry);
 const equal = (left, right) => canonical(left) === canonical(right);
 
-function requiredClasses(work) {
-  const classes = new Set(work.additionalClasses);
-  if (work.heavyCpu) classes.add('heavy-cpu');
-  if (work.unattended) classes.add('unattended');
-  if (work.runtime === 'browser') classes.add('browser-test');
-  if (work.runtime === 'device') classes.add('android-emulator');
-  return classes;
-}
-
 function checkInputs(reasons, route, work, origin, isLocal, writer, live, clock, now) {
   const { fleet } = route;
   if (!exactProject(route, work, origin, isLocal, live, clock, now)) {
@@ -350,6 +341,9 @@ function evaluateRoute(route, evidence, localHost, now, liveCapacity) {
     reasons.push('fleet observation stale, expired, future or missing clock bounds');
   }
   checkHost(reasons, route, evidence, isLocal);
+  if (liveCapacity) {
+    reasons.push(...checkLiveTaskClasses(route, work, localHost, evidence.live.classObservations, now).reasons);
+  }
   const live = liveCapacity && !liveCapacity.hold ? evidence.live : null;
   checkInputs(reasons, route, work, local, isLocal, writer, live, clock, now);
   const dispatchAge = checkDispatch(reasons, route, work, writer, clock, now);

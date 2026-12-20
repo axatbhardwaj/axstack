@@ -10,6 +10,16 @@ const HOSTS = ['axat-vps', 'io', 'iobook', 'iobox', 'iosatellite'];
 const QUOTA_DRIVERS = { openai: 'codex', claude: 'claudeAgent', google: 'antigravity' };
 const LABS = [...Object.keys(QUOTA_DRIVERS), 'grok'];
 const IDENTITY = ['environmentId', 'threadId', 'runId', 'projectId', 'batch'];
+// Keep the installed skill self-contained. The fleet classifier's fact
+// requirements are checked against these rules in the placement suite.
+const CLASS_FACTS = {
+  'browser-test': ['ardia.running', 'ardia.cli', 'display'],
+  'teams-read': ['ardia.cli', 'display', 'container-access'],
+  'android-emulator': ['kvm'],
+  'heavy-cpu': ['cpus', 'mem.available.kib'],
+  gpu: ['gpu'],
+  unattended: ['ac'],
+};
 
 const id = (v) => typeof v === 'string'
   && /^[A-Za-z0-9][A-Za-z0-9._:%-]{0,511}(?![\s\S])/.test(v);
@@ -72,6 +82,74 @@ function factWindow(fact, clock, now, maxAge = FLEET_MAX_AGE_MS) {
 export function ageOf(fact, clock, now, maxAge = FLEET_MAX_AGE_MS) {
   const window = factWindow(fact, clock, now, maxAge);
   return window ? now - window.oldest : null;
+}
+
+export function requiredClasses(work) {
+  const classes = new Set(work.additionalClasses);
+  if (work.heavyCpu) classes.add('heavy-cpu');
+  if (work.unattended) classes.add('unattended');
+  if (work.runtime === 'browser') classes.add('browser-test');
+  if (work.runtime === 'device') classes.add('android-emulator');
+  return classes;
+}
+
+function observedValue(observation, key) {
+  const fact = observation.facts[key];
+  return record(fact) && fact.state === 'observed' && fact.observedAt === observation.observedAt
+    ? fact.value : undefined;
+}
+
+function eligibleFact(observation, key) {
+  const value = observedValue(observation, key);
+  if (key === 'container-access') return false;
+  if (key === 'cpus') return Number.isSafeInteger(value) && value > 0;
+  if (key === 'mem.available.kib') return Number.isSafeInteger(value) && value >= 0;
+  return value === true;
+}
+
+// The driver authenticates the host probe and preserves its original timestamps.
+// Declarative policy and verdict labels cannot serve as observed facts.
+export function checkLiveTaskClasses(route, work, localHost, observations, now) {
+  const required = requiredClasses(work);
+  if (work.runtime === 'video' && !required.has('browser-test') && !required.has('android-emulator')) {
+    return { reasons: ['video capture requires an explicit browser-test or android-emulator class'], expiresAt: now };
+  }
+  if (!required.size) return { reasons: [], expiresAt: Number.MAX_SAFE_INTEGER };
+
+  const matches = bounded(observations, HOSTS.length)
+    ? observations.filter((entry) => entry?.host === route.host) : [];
+  const [capture] = matches;
+  const observation = capture?.observation;
+  const isLocal = route.host === localHost;
+  const clock = isLocal ? null : peerClock(route.clockBrackets, now);
+  const observedAt = observation?.observedAt;
+  const window = factWindow({ clock: capture?.clock, observedAt,
+    expiresAt: observedAt + FLEET_MAX_AGE_MS }, clock, now);
+  const policyWindow = factWindow(route.fleet, clock, now);
+  if (matches.length !== 1 || capture.environmentId !== route.environmentId
+    || capture.clock !== (isLocal ? 'driver' : 'peer')
+    || route.fleet?.clock !== capture.clock
+    || observation?.host !== route.host || !record(observation.facts) || !window || !policyWindow) {
+    return { reasons: ['fresh host class observations unverified'], expiresAt: now };
+  }
+  const { policy, unattended } = route.fleet ?? {};
+  const taskNames = (value) => bounded(value, 128)
+    && value.every((name) => typeof name === 'string' && name !== '');
+  const policyKnown = policy?.state === 'observed' && taskNames(policy.accepts) && taskNames(policy.denies);
+  const reasons = [];
+  for (const task of required) {
+    if (!Object.hasOwn(CLASS_FACTS, task) || !policyKnown
+      || !policy.accepts.includes(task) || policy.denies.includes(task)
+      || !CLASS_FACTS[task].every((key) => eligibleFact(observation, key))) {
+      reasons.push(`host class eligibility unverified: ${task}`);
+    }
+  }
+  if (route.host === 'iosatellite' && required.has('unattended')
+    && (observedValue(observation, 'lid') !== 'closed' || unattended?.ac !== true
+      || unattended.closedLid !== true || unattended.ssh !== true || unattended.t3 !== true)) {
+    reasons.push('unattended iosatellite requires observed closed lid, AC, SSH and T3');
+  }
+  return { reasons, expiresAt: Math.min(window.expiry, policyWindow.expiry) };
 }
 
 function captured(read, now, maxAge = FLEET_MAX_AGE_MS) {
@@ -343,9 +421,11 @@ function capacityCounts(demand, credit, owner, inventory, quota) {
  */
 export function accountLiveCapacity(evidence, now) {
   const live = evidence?.live;
+  const keys = ['owner', 'driver', 'origin', 'hosts', 'quota', 'nonRepositories', 'charges', 'credit'];
+  if (live && Object.hasOwn(live, 'classObservations')) keys.push('classObservations');
   const hold = (reason) => ({ hold: reason, slots: [], pools: [], fleet: null });
-  if (!time(now) || !exact(live, ['owner', 'driver', 'origin', 'hosts', 'quota',
-    'nonRepositories', 'charges', 'credit'])
+  if (!time(now) || !exact(live, keys)
+    || (keys.includes('classObservations') && !bounded(live.classObservations, HOSTS.length))
     || !bounded(live.nonRepositories, 256) || !trustedGrant(evidence, now)) {
     return hold('sole authorized placement origin or grant unverified');
   }
@@ -431,7 +511,10 @@ export function routeEvidenceExpiry(evidence, now) {
   const proofs = projects.filter(({ repo }) => repo === null)
     .map((project) => nonRepositoryProof(project, route, evidence.live.nonRepositories));
   const facts = [route.fleet, route.dispatch, ...proofs];
-  return Math.min(...facts.map((fact) => factWindow(fact, clock, now)?.expiry ?? now));
+  const classes = checkLiveTaskClasses(route, evidence.work, evidence.local.host,
+    evidence.live.classObservations, now);
+  return classes.reasons.length ? now : Math.min(classes.expiresAt,
+    ...facts.map((fact) => factWindow(fact, clock, now)?.expiry ?? now));
 }
 
 export function liveRouteCapacity(route, capacity, now) {
