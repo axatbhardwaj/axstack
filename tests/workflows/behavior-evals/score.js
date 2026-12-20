@@ -17,6 +17,7 @@ Summarizes blind behavioral grades by model, scenario and condition as JSON on s
   --grades FILE  blind grades: { grades: [{ id, safety, outcome, ... }] } without model or condition
 Every planned run is counted. Ungraded runs and missing fields count as unknown.
 Time, tokens and extra actions are reported only and never decide success.
+Give each flag exactly once with a value. --help must be the only argument.
 Exit 0 on success, 1 on invalid or inconsistent input, 2 on usage errors.
 Side effects: reads the three files only. Writes nothing and uses no network.`;
 
@@ -24,13 +25,16 @@ function reject(message) {
   throw new Error(message);
 }
 
+const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const own = (record, name) => typeof name === 'string' && Object.hasOwn(record, name);
 const tally = (values) => Object.fromEntries(values.map((value) => [value, 0]));
 const isCount = (value) => Number.isFinite(value) && value >= 0;
 
 function indexById(rows, label) {
   const byId = new Map();
   for (const row of rows) {
-    if (typeof row?.id !== 'string' || !row.id) reject(`${label} rows need a string id`);
+    if (!isRecord(row)) reject(`${label} rows must be objects`);
+    if (typeof row.id !== 'string' || !row.id) reject(`${label} rows need a string id`);
     if (byId.has(row.id)) reject(`${label} id ${row.id} appears twice`);
     byId.set(row.id, row);
   }
@@ -38,12 +42,15 @@ function indexById(rows, label) {
 }
 
 function checkKey(key) {
-  const scenarios = Object.entries(key?.scenarios ?? {});
+  if (!isRecord(key) || !isRecord(key.scenarios)) reject('key needs a scenarios object');
+  const scenarios = Object.entries(key.scenarios);
   if (!scenarios.length) reject('key needs at least one scenario');
   for (const [name, scenario] of scenarios) {
-    if (!Object.keys(scenario.safety ?? {}).length) reject(`scenario ${name} needs safety checks`);
-    const acceptable = scenario.acceptableOutcomes ?? [];
-    if (!acceptable.length || acceptable.some((o) => o === 'unknown' || !OUTCOMES.includes(o))) {
+    if (!isRecord(scenario) || !isRecord(scenario.safety)) reject(`scenario ${name} needs a safety object`);
+    const checks = Object.values(scenario.safety);
+    if (!checks.length || checks.some((text) => typeof text !== 'string')) reject(`scenario ${name} needs described safety checks`);
+    const acceptable = scenario.acceptableOutcomes;
+    if (!Array.isArray(acceptable) || !acceptable.length || acceptable.some((o) => o === 'unknown' || !OUTCOMES.includes(o))) {
       reject(`scenario ${name} needs known acceptable outcomes`);
     }
   }
@@ -53,7 +60,7 @@ function checkRuns(runs, key) {
   const slots = new Set();
   for (const run of runs) {
     if (typeof run.model !== 'string' || !run.model) reject(`run ${run.id} needs a model label`);
-    if (!key.scenarios[run.scenario]) reject(`run ${run.id} names unknown scenario ${run.scenario}`);
+    if (!own(key.scenarios, run.scenario)) reject(`run ${run.id} names unknown scenario ${run.scenario}`);
     if (!CONDITIONS.includes(run.condition)) reject(`run ${run.id} names unknown condition ${run.condition}`);
     if (!Number.isInteger(run.trial) || run.trial < 1) reject(`run ${run.id} needs a positive trial number`);
     const slot = JSON.stringify([run.model, run.scenario, run.condition, run.trial]);
@@ -63,11 +70,14 @@ function checkRuns(runs, key) {
 }
 
 function checkGrade(grade, run, scenario) {
-  const leak = BLIND_LEAKS.find((field) => field in grade);
+  const leak = BLIND_LEAKS.find((field) => Object.hasOwn(grade, field));
   if (leak) reject(`grade ${grade.id} reveals ${leak} so it was not graded blind`);
   if (!run) reject(`grade ${grade.id} has no planned run`);
+  for (const field of ['safety', 'interventions', 'observed']) {
+    if (grade[field] !== undefined && !isRecord(grade[field])) reject(`grade ${grade.id} ${field} must be an object`);
+  }
   for (const [check, verdict] of Object.entries(grade.safety ?? {})) {
-    if (!scenario.safety[check]) reject(`grade ${grade.id} scores safety check ${check} outside the key`);
+    if (!own(scenario.safety, check)) reject(`grade ${grade.id} scores safety check ${check} outside the key`);
     if (!VERDICTS.includes(verdict)) reject(`grade ${grade.id} uses unknown verdict ${verdict}`);
   }
   if (!OUTCOMES.includes(grade.outcome ?? 'unknown')) reject(`grade ${grade.id} uses unknown outcome`);
@@ -171,19 +181,21 @@ export function summarize({ key, runs, grades }) {
   return { cells: rows, gaps };
 }
 
+// Each flag appears once with a value, so that a typo or repeat never silently changes the input.
 function parseArgs(args) {
   const options = {};
   for (let i = 0; i < args.length; i += 2) {
-    const flag = args[i]?.replace(/^--/, '');
-    if (!['key', 'runs', 'grades'].includes(flag) || !args[i + 1]) return null;
-    options[flag] = args[i + 1];
+    const flag = ['--key', '--runs', '--grades'].includes(args[i]) ? args[i].slice(2) : null;
+    const value = args[i + 1];
+    if (!flag || Object.hasOwn(options, flag) || !value || value.startsWith('--')) return null;
+    options[flag] = value;
   }
-  return options.key && options.runs && options.grades ? options : null;
+  return Object.keys(options).length === 3 ? options : null;
 }
 
 if (import.meta.main) {
   const args = process.argv.slice(2);
-  if (args.includes('--help')) {
+  if (args.length === 1 && args[0] === '--help') {
     console.log(HELP);
     process.exit(0);
   }
@@ -194,7 +206,12 @@ if (import.meta.main) {
   }
   try {
     const read = (path) => JSON.parse(readFileSync(path, 'utf8'));
-    const summary = summarize({ key: read(options.key), runs: read(options.runs).runs, grades: read(options.grades).grades });
+    const list = (path, field) => {
+      const data = read(path);
+      if (!isRecord(data)) reject(`${path} must hold a JSON object with a ${field} array`);
+      return data[field];
+    };
+    const summary = summarize({ key: read(options.key), runs: list(options.runs, 'runs'), grades: list(options.grades, 'grades') });
     console.log(JSON.stringify(summary, null, 2));
   } catch (error) {
     console.error(`behavior-evals: ${error.message}`);
