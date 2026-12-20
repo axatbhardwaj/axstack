@@ -4,7 +4,7 @@ import {
   unlinkSync, writeFileSync,
 } from 'node:fs';
 import { classify } from './context-classify.js';
-import { FILES, contextFiles, requireSafe } from './context-files.js';
+import { FILES, PROFILE, contextFiles, requireSafe } from './context-files.js';
 import { observeInventory } from './context-inventory.js';
 import { decodeJournal } from './context-journal.js';
 import {
@@ -223,15 +223,26 @@ export function reconciliation(paths) {
   return `${paths.map(display).join(', ')} needs reconciliation`;
 }
 
+export function requirePrivateSyncSources({ kind, entries }) {
+  if (kind === 'sync' && entries.some(({ path, after }) =>
+    path.startsWith(`${PROFILE}/`) && after !== null && after.mode !== fileMode,
+  )) {
+    throw new Error('Managed context sources require mode 0600');
+  }
+}
+
 export function readJournal(home, raw) {
   let path = PENDING;
   try {
     const files = contextFiles(home);
-    return decodeJournal(home, raw, hash => {
+    const journal = decodeJournal(home, raw, hash => {
       // The decoder validates the journal and hash before requesting bytes.
       path = `${BACKUPS}/${hash}`;
       return files.read(path)?.text;
     });
+    path = PENDING;
+    requirePrivateSyncSources(journal);
+    return journal;
   } catch {
     throw ContextRecoveryError.at(path);
   }
