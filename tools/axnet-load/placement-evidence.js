@@ -269,7 +269,7 @@ function oneMatching(values, matches) {
   return entries.length === 1 ? entries[0] : null;
 }
 
-// Only inert fixture capacity is supported until there is an authorized live source.
+// Version 1 accepts only inert fixture capacity.
 function readSlots(values, scope, now) {
   const slot = oneMatching(values, (entry) => equal(entry.scope, scope));
   const age = ageOf(slot, null, now);
