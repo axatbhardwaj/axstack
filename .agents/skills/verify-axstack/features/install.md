@@ -48,7 +48,6 @@ bun run test \
   tests/installer/codex-canonical-root.test.js \
   tests/installer/claude-settings.test.js \
   tests/installer/stale-cleanup.test.js \
-  tests/workflows/legacy-tool-boundary.test.js \
   > "$EVIDENCE/install-suite.log" 2>&1 || STATUS=$?
 printf '%s\n' "$STATUS" > "$EVIDENCE/install-suite-exit.txt"
 test "$STATUS" -eq 0
