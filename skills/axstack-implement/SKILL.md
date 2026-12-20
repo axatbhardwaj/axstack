@@ -1,6 +1,6 @@
 ---
 name: axstack-implement
-description: When building scoped work or repairing or watching your own PR.
+description: Build this change or take over, fix or watch my PR.
 ---
 
 # Implement and watch
