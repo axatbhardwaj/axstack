@@ -87,7 +87,11 @@ Keep the original source records and request bounds private.
   `sentAt` and `receivedAt`, matching T3 `thread`, original active `run`,
   original `grant` activity item and verified `project`
   (`id`, `repo`, `checkoutPath`), because the grant binds the already
-  running owner-designated origin and the actual project.
+  running owner-designated origin and the actual project. For a local
+  MCP-created agent subagent, use raw `parentThreadId` and
+  `relationshipToParent: 'subagent'` with no `delegatedFrom`.
+  For a cross-environment delegated origin, match raw `delegatedFrom`
+  and hold conflicting local lineage.
 - Supply all five `live.hosts`, each with `host`, `environmentId`, verified
   `providers` and two `scans`. Each provider maps `providerInstanceId`
   to `lab` and the identical lab key as `quotaPoolId`. Each scan has
@@ -131,13 +135,17 @@ run, because a point-in-time scan cannot fence unrelated launches.
 2. Before live collection in the uninterrupted run, construct
    `createPlacementAdmission()`, because a saved attempt carries no
    submission opportunity. After recording the pass, rederive through
-   that pass with `forReservation`. Rank the exact returned evidence
-   and call `prepare(report, ranked)` before saving. After saving,
-   refresh origin, inventory, quota and history.
-   Rederive and run the CLI on the exact returned evidence. Use
-   `submit(report, ranked, delegate)` for that one ranked route.
-   The guard checks the original grant and pass, fresh captures and
-   probe, and consumes before calling the delegate callback.
+   that pass with `forReservation` and rank the exact result. Call
+   `prepare(report, ranked, request)` with the exact planned direct
+   request before saving. Retain the same guard in memory.
+   After saving, refresh origin, inventory, quota and complete T3
+   activity. Verify zero earlier calls for the marker or key and no
+   intervening relevant activity. Rederive and rank the exact result.
+   Consume with `consume(report, ranked, request)` immediately before
+   the driver's direct T3 `delegate_task` call, because eligibility
+   depends on the intact run, exact request and unexpired evidence.
+   The boolean only reports consumption. Discard on interruption
+   or a gap even if T3 keeps the same run ID.
    For an exact local read-only fallback, save a `schemaVersion: 2`
    attempt with the same environment and shared isolation, because
    version 1 describes a remote receipt. Apply the existing local
