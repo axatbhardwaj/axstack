@@ -155,8 +155,8 @@ Use only the installed package and existing T3 tools, because no private
 helper or fixture source is required. Keep captures in a `mktemp -d`
 directory, because the CLI rejects files with group or other access.
 
-**Restrictions.** Place only read-only roles (reviewer, scout, Council seat,
-read-only verifier) with `isolation:"shared"`. Authors and writers stay local
+**Restrictions.** Place only read-only roles (reviewer, read-only verifier,
+`axstack-sweeper`, scout and Council seats) with `isolation:"shared"`. Authors and writers stay local
 with `remoteWriters: false`. Run tests only on `io`. Browser tests use Ardia on
 `io` and overflow only to fleet-ready `iosatellite`. Keep native and
 target-specific checks on their required runtime. The VOA sweep stays on `io` and only VOA
@@ -322,15 +322,25 @@ source value as returned.
 - `dispatch.source` is a fixed protocol tag, JSON-escaped here. The command
   remains `axstack dispatch`.
 - Binding and target values are examples. Fill them from each destination's
-  `axstack dispatch --json` output by the table below and add no options.
-  `.role` is the Axstack role and `.delegateArgs.role` the `delegate_task` role.
+  `axstack dispatch --json` output and add no options. Flat picks (reviewer,
+  read-only verifier, `axstack-sweeper`) use the first table below. `.role` is
+  the Axstack role and `.delegateArgs.role` the `delegate_task` role.
+- Panels (`axstack-scout`, `axstack-council`) return root `.role` plus seats
+  in `proposals[]` and `judges[]`. Map each seat as its own assignment by the
+  second table with the root role. Council still needs three proposals and
+  three fresh judgments.
 - Dispatch has no runtime field. Set `runtimeMode` to the mode the
   approved scope authorizes, matching the current T3 runtime of this run,
   because a guessed mode cannot bind.
 - A reviewer needs high effort, the exact head and real `writerLabs` that
-  exclude its own lab, because the ranker rejects any other review.
+  exclude its own lab, because the ranker rejects any other review. A seat
+  with delegate role `review` (every judge) places only under the same rules.
+  `axstack-scout` placement admits research only, so its judges never place.
+- Work that cannot place keeps the unchanged local procedure in
+  `t3-runtime.md` under standing policy or holds. That is ordinary local dispatch,
+  not the shared local guard fallback.
 
-| Dispatch path | Field |
+| Flat pick path | Field |
 | --- | --- |
 | `.role` | `role` |
 | `.lab` | `lab` |
@@ -340,6 +350,17 @@ source value as returned.
 | `.target.options` | `options` |
 | `.isolation` | `isolation` |
 | `.delegateArgs.role` | `attempt.target.role` |
+
+| Panel seat path | Field |
+| --- | --- |
+| `.role` | `role` |
+| `seat.lab` | `lab` |
+| `seat.lab` | `quotaPoolId` |
+| `seat.delegateArgs.target.providerInstanceId` | `providerInstanceId` |
+| `seat.delegateArgs.target.model` | `model` |
+| `seat.delegateArgs.target.options` | `options` |
+| `seat.delegateArgs.isolation` | `isolation` |
+| `seat.delegateArgs.role` | `attempt.target.role` |
 
 ### Fleet snapshot
 
