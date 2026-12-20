@@ -1,6 +1,6 @@
 ---
 name: axstack-council
-description: Use for substantive planning, blind comparisons or review and repair recovery.
+description: Scout code, brainstorm, weigh plans, compare or unstick reviews or repairs.
 ---
 
 # Council
@@ -10,6 +10,10 @@ Follow [contracts](../axstack/references/contracts.md) and
 Run needed phases only. Recovery requires a changed approach and red-to-green
 regression proof before fresh independent review, because advice needs proof.
 Council never grants approval or resets [rounds](../axstack-implement/SKILL.md#3-publish-and-review).
+
+Use `--role axstack-scout` in step 2 for a read-only codebase map. Follow the
+[brainstorm route](../axstack/references/routing.md#brainstorm) to ground
+the brief in Research first.
 
 1. Draft one brief with question, revision, criteria, exclusions, evidence,
    output budget and format. Request proposal, trade-offs, strongest objection,
