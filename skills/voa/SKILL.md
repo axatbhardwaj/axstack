@@ -1,6 +1,6 @@
 ---
 name: voa
-description: When reporting fleet status to Axat or running a read-only sweep.
+description: What's left across my projects, or run a read-only fleet sweep.
 ---
 
 # VOA (Voice of All Things)

@@ -1,6 +1,6 @@
 ---
 name: axstack-debug
-description: When reproducing a bug or tracing a failure to its cause.
+description: Reproduce this bug or find what caused the failure.
 ---
 
 # Debug

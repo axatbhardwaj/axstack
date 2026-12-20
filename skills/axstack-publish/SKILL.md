@@ -1,6 +1,6 @@
 ---
 name: axstack-publish
-description: When explicitly asked to publish an Explain article.
+description: Explicitly request publication of an Explain article.
 ---
 
 # Publish

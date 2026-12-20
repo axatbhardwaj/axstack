@@ -1,6 +1,6 @@
 ---
 name: axstack-explain
-description: When explaining or diagramming a system, decision or change.
+description: Explain or diagram a system, change or decision.
 ---
 
 # Explain

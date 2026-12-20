@@ -1,6 +1,6 @@
 ---
 name: voa-send
-description: When drafting or sending messages to others on Axat's behalf.
+description: Draft or send a message to someone on my behalf.
 ---
 
 # VOA Send
