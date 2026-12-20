@@ -1,6 +1,8 @@
 import { modelFamily } from './model-binding.js';
 
-export const FLEET_MAX_AGE_MS = 60_000;
+// One placement freshness limit for fleet, slot, history and probe facts.
+export const FLEET_MAX_AGE_MS = 120_000;
+export const TRANSFER_MAX_AGE_MS = 60_000;
 export const QUOTA_MAX_AGE_MS = 90_000;
 export const ACTIVE_PLACEMENT_STATUSES = Object.freeze([
   'preparing', 'queued', 'starting', 'running', 'waiting',
