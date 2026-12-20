@@ -1,6 +1,6 @@
 # Inspect the package payload
 
-Entry points: `package.json.files`, `bin/`, `src/`, `skills/`, `profiles/`, `tools/`, and `docs/*.md`. Checks: `tests/installer/package.test.js` and `tests/workflows/prose-size.test.js`. Prerequisites: Launch, Bun `>=1.3.14`, Linux with Bash and POSIX `grep`. The dry run needs no npm or network and writes no tarball.
+Entry points: `package.json.files`, `bin/`, `src/`, `skills/`, `profiles/`, `tools/`, and `docs/*.md`. Check: `tests/installer/package.test.js`. Prerequisites: Launch, Bun `>=1.3.14`, Linux with Bash and POSIX `grep`. The dry run needs no npm or network and writes no tarball.
 
 For lockfile changes, verify `bun install --frozen-lockfile` leaves `bun.lock` byte-identical on both the minimum Bun in `package.json.engines` (`1.3.14`) and the authoring Bun.
 
@@ -103,11 +103,11 @@ if grep -Eq '\.agents/|\.claude/|verify-axstack/|tests/workflows/fixtures/mermai
 fi
 ```
 
-Run the package and prose-budget suites:
+Run the package suite:
 
 ```bash
 doctor > "$EVIDENCE/package-tests-doctor.log" 2>&1
-bun run test tests/installer/package.test.js tests/workflows/prose-size.test.js \
+bun run test tests/installer/package.test.js \
   > "$EVIDENCE/package-tests.log" 2>&1
 ```
 
