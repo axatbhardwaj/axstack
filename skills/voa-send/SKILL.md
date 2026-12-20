@@ -1,6 +1,6 @@
 ---
 name: voa-send
-description: Canonical workflow for all outbound messages to people on Axat's behalf (chat, DMs, Teams, Slack, Telegram, email), with Teams authority, dual prep, lint, and Astra delivery. Never use for reports to Axat.
+description: Draft or send a message to someone on my behalf.
 ---
 
 # VOA Send

@@ -32,8 +32,7 @@ test('already defined tasks go straight to work without another planning round',
     'Use the chosen issue directly for a bounded change with acceptance checks.', [/directly/i, 'after planning']);
 });
 
-test('Council names planning and always judges, so that --judge never gates judging', () => {
-  expect(council).toMatch(/^description: Use for substantive planning, /m);
+test('Council always judges, so that --judge never gates judging', () => {
   expect(council).not.toMatch(/only on request|optional judging/i);
   expect(requires(council, /always/i, /judg/i)).toBe(true);
   expect(requires(council, /three fresh/i, /judges/i)).toBe(true);
