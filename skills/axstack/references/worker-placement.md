@@ -1,4 +1,6 @@
-**Inactive until rollout authorization**
+**Active for eligible read-only workers.** Remote writers stay disabled
+(`remoteWriters: false`) pending separate transfer proof. Placement output
+is advisory and grants no authority.
 
 # Cross-host worker reservations
 
@@ -118,7 +120,7 @@ a class after the recheck can bypass its observed eligibility.
 
 Keep one live guard in memory across prepare, save and immediate direct MCP consumption.
 Verify the real `axstack load --placement-evidence FILE --json` invocation and its version
-and digest on both rechecks. Hold activation pending proof of that uninterrupted process.
+and digest on both rechecks. Use the packaged session guard below for that process.
 Use attempt version 2 and local compare/cancel checks for shared local fallback. Retain the
 local charge through the batch, because remote reconciliation cannot verify settlement.
 
@@ -147,11 +149,91 @@ reservation, attempt, marker and key. Verify original execution,
 immutable inputs and scoped return with the final checker and
 quarantine for writers. Rejection needs a new decision and checks.
 
-Keep unlinked in source and packages pending separate rollout
-authority. Verify release and install paths, live capacity and
-writer transfer before activation. Roll back by stopping placement
-and draining or proving settled effects before restoring colocation.
-Preserve original receipts and return evidence.
+## Driver procedure
+
+Use only the installed package and existing T3 tools, because no private
+helper or fixture source is required. Keep every input in an owned 0700
+directory as 0600 files, because the CLI rejects group or other access.
+
+1. **Scope.** Verify the quoted grant with `t3_thread_read` at its source and
+   the brief SHA-256. Place only read-only roles (reviewer, scout, Council
+   seat, read-only verifier) with `isolation:"shared"` and immutable pinned
+   inputs. Keep authors and every writer local with `remoteWriters: false`.
+2. **Binding.** Call `orchestrator_capabilities` once and run
+   `axstack dispatch` per destination for role, provider, model, options and
+   runtime. Read `t3_environment_links` for reciprocal delegate and
+   parent-read routes and `t3_project_list` per environment for one exact
+   canonical project match.
+3. **Occupancy and history.** Take two complete fleet-wide `t3_thread_list`
+   scans with all projects, subagents and active statuses per environment.
+   Page the driver's own activity with `t3_thread_read` from
+   `afterPosition: -1` into `history.pages` and pin `history.boundary`.
+4. **Host and quota facts.** Run `axstack fleet view --max-age 120 --json`
+   and, over the existing tailnet route, `axstack host check --json` for
+   `classObservations`. Record driver send and receive milliseconds around
+   each peer call for clock brackets. Capture
+   `axstack quota status --no-cache --json` with send and receive times. Each
+   pool carries `oldestCheckedAt`; a null or missing value holds that pool,
+   because a relabelled reading cannot prove age.
+5. **Assemble `input`.** Build the `derivePlacement` argument object from
+   those captures as described above. Missing, mixed or unverifiable facts
+   leave a hold, never a guess.
+6. **Start the guard before the pre-save capture.** Verify
+   `axstack --version` and the resolved path, then run in the foreground:
+
+   ```sh
+   bun "$SKILLS/axstack/scripts/placement-session.js" --cli "$(command -v axstack)"
+   ```
+
+   Keep this one process open for the whole assignment, for example a
+   harness terminal session that accepts stdin writes. Send one JSON line,
+   read one JSON reply carrying `op` and `ok`, then send the next.
+   - `{"op":"rank","input":{...}}` runs the real CLI and returns the ranked
+     placement or a hold. Post the `reserve` record, refresh evidence and
+     post the `recheck` record.
+   - `{"op":"prepare","input":{...},"request":{...}}` with the exact
+     `delegate_task` arguments. Then post the `save` record with the attempt.
+   - `{"op":"consume","input":{...},"request":{...}}` with the identical
+     request and fresh history through the save.
+7. **Submit once.** Only after `consume` returns `ok: true` call
+   `delegate_task` immediately with exactly that request. Any `ok: false`,
+   hold, error or a guard that exits before the call ends the attempt with
+   zero new submissions. A restarted guard or driver run restores nothing;
+   start a fresh reservation after reconciliation.
+8. **Verify.** On return run `launch-check.js compare-initial` and
+   `launch-check.js compare-final` against the original run. On drift use
+   `task_cancel` and `verify-cancel`. Reconcile uncertainty from parent and
+   peer history before any retry.
+
+The session lives for one uninterrupted driver run and one batch. Fleet facts
+expire 120 seconds and quota 90 seconds after their oldest plausible reading.
+
+**Mixed installations.** If a peer lacks the session guard, `oldestCheckedAt`
+or matching installed version, use eligible local capacity or hold, because
+older packages cannot prove binding or age.
+
+**Rollback.** Stop starting guards and new remote placement. Drain or prove
+stop and settled effects, then reinstall the prior release, which restores
+colocation guidance. Keep original receipts and return evidence.
+
+## Week-one measurement
+
+After one week of real use, read the driver threads with `t3_thread_read`
+and report one compact message to the owner. Use no new telemetry, service,
+upload or timer, because T3 history already holds every record.
+
+- Count from placement records, delegate activity and terminal runs only.
+- Report counts, durations and short hold reason codes. Omit host names,
+  IDs, links, paths, repositories, task text, models and accounts.
+- Count an overlap pair as strict only when both outputs were accepted and
+  the later start upper bound precedes the earlier finish lower bound on the
+  driver clock. Report other pairs as unproven and claim no speedup.
+- Overhead runs from the `rank` line to `delegate_task` plus return
+  verification.
+
+```json
+{"schema":"axstack-placement-week/1","window":{"from":"2026-12-21","to":"2026-12-28"},"eligible":12,"placed":{"peer":5,"local":4},"held":{"count":3,"reasons":{"stale-quota":2,"no-route":1}},"outcomes":{"accepted":8,"rejected":0,"reconciling":1},"duplicates":0,"clock":{"maxBracketMs":420,"unbounded":0},"overlap":{"pairs":3,"strict":2,"unproven":1},"overheadSeconds":{"median":41,"max":95},"remoteWriters":0}
+```
 
 [spec]: https://github.com/axatbhardwaj/axstack/issues/1038
 [join]: https://github.com/axatbhardwaj/axstack/issues/1043
