@@ -11,16 +11,17 @@ Run needed phases only. Recovery requires a changed approach and red-to-green
 regression proof before fresh independent review, because advice needs proof.
 Council never grants approval or resets [rounds](../axstack-implement/SKILL.md#3-publish-and-review).
 
-Use `--role axstack-scout` in step 2 for a read-only codebase map. Follow the
-[brainstorm route](../axstack/references/routing.md#brainstorm) to ground
-the brief in Research first.
+For brainstorming, [Research first](../axstack/references/routing.md#brainstorm),
+because ideas need evidence.
 
 1. Draft one brief with question, revision, criteria, exclusions, evidence,
    output budget and format. Request proposal, trade-offs, strongest objection,
    likely failure and cheapest discriminating check.
-2. Run `axstack dispatch --council --phase P --capabilities "$CAPS" --json`
-   for `scout`, `research`, `alignment`, `spec` (default), `tickets` or
-   `recovery`. Use `--budget` for budget research and `--tokens` for Haiku.
+2. For a read-only codebase map run
+   `axstack dispatch --council --phase scout --tokens N --capabilities "$CAPS" --json`,
+   because Haiku needs a token count. Replace `scout --tokens N` with
+   `research`, `research --budget --tokens N`, `alignment`, `spec` (default),
+   `tickets` or `recovery` as needed.
    Hold missing seats on exit 2, because quorum matters. Disclose Fable fallback.
 3. Seats must apply `seatRules` verbatim in brief and packet, because effort
    biases votes.
