@@ -70,7 +70,7 @@ function syncPlan() {
   const files = contextFiles(home);
   const desired = [
     [core, image('new rules')], [legacy, null], [card, null],
-    ...FILES.map(([path]) => [path, image('rendered rules')]),
+    ...FILES.map(([path]) => [path, image('rendered rules', 0o640)]),
     [MANIFEST, image('fixture manifest')], [SOURCE_STATE, image('new revision')],
   ];
   return desired.map(([path, after]) => ({ path, before: files.read(path), after }));
@@ -115,6 +115,7 @@ test('sync writes in order and an unchanged plan leaves the tree alone', () => {
   }, path => writes.push(path))).toBeTrue();
   expect(writes).toEqual([core, card, ...FILES.map(([path]) => path),
     MANIFEST, SOURCE_STATE]);
+  expect(lstatSync(file(claude)).mode & 0o777).toBe(0o640);
   expect(existsSync(file(hosts))).toBeFalse();
   expect(existsSync(file(LOCK))).toBeFalse();
   const after = snapshot();
@@ -124,13 +125,35 @@ test('sync writes in order and an unchanged plan leaves the tree alone', () => {
   expect(snapshot()).toEqual(after);
 });
 
+test('sync requires 0600 for a changed source before creating state', () => {
+  const entries = syncPlan();
+  entries.find(row => row.path === core).after.mode = 0o644;
+  const before = snapshot();
+  expect(() => applySyncContext(contextFiles(home), { entries }))
+    .toThrow('Managed context sources require mode 0600');
+  expect(snapshot()).toEqual(before);
+  expect(existsSync(file(STATE))).toBeFalse();
+});
+
+test('sync requires 0600 for a source in an otherwise unchanged plan', () => {
+  chmodSync(file(core), 0o640);
+  const entries = syncPlan().map(row => ({ ...row, after: row.before }));
+  const before = snapshot();
+  expect(() => applySyncContext(contextFiles(home), { entries }))
+    .toThrow('Managed context sources require mode 0600');
+  expect(snapshot()).toEqual(before);
+  expect(existsSync(file(STATE))).toBeFalse();
+});
+
 test('fresh recovery rolls back a mixed sync and removes only its stage', () => {
+  chmodSync(file(core), 0o644);
   const entries = syncPlan();
   // An unplanned source after the render makes both live and cold
   // recovery hold. Remove it to allow recovery to undo the mixed state.
   expect(leaveJournal(MANIFEST, entries)).toContain(extra);
   const pending = JSON.parse(readFileSync(file(PENDING), 'utf8'));
   expect(readFileSync(file(core), 'utf8')).toBe('new rules');
+  expect(lstatSync(file(core)).mode & 0o777).toBe(0o600);
   expect(existsSync(file(card))).toBeFalse();
   // Model the next durable boundary before source.json is installed.
   rmdirSync(file(hosts));
@@ -158,6 +181,7 @@ test('fresh recovery rolls back a mixed sync and removes only its stage', () => 
   expect(snapshot()).toEqual(before);
   expect(reload(true).action).toBe('rolled-back');
   expect(readFileSync(file(core), 'utf8')).toBe('old rules');
+  expect(lstatSync(file(core)).mode & 0o777).toBe(0o644);
   expect(readFileSync(file(card), 'utf8')).toBe('old host');
   expect(lstatSync(file(card)).mode & 0o777).toBe(0o640);
   expect(lstatSync(file(hosts)).mode & 0o777).toBe(0o755);
@@ -229,6 +253,19 @@ test('cold recovery identifies a malformed pending journal', () => {
   delete pending.checksum;
   pending.checksum = hashContent(pending);
   put(PENDING, JSON.stringify(pending));
+  expectHeldAt(PENDING);
+});
+
+test('cold recovery holds a matching 0644 source after image', () => {
+  expect(leaveJournal(SOURCE_STATE, syncPlan())).toContain(extra);
+  rmSync(file(extra));
+  expect(reload().recovery).toBe('commit');
+  const pending = JSON.parse(readFileSync(file(PENDING), 'utf8'));
+  pending.entries.find(row => row.path === core).after.mode = 0o644;
+  delete pending.checksum;
+  pending.checksum = hashContent(pending);
+  put(PENDING, JSON.stringify(pending));
+  chmodSync(file(core), 0o644);
   expectHeldAt(PENDING);
 });
 
