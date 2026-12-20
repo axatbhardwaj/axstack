@@ -5,7 +5,7 @@ import { modelFamily } from '../../skills/axstack/scripts/model-binding.js';
 export const MAX_PLACEMENT_EVIDENCE_BYTES = 1024 * 1024;
 import {
   accountLiveCapacity, ageOf, exactProject, FLEET_MAX_AGE_MS,
-  liveRouteCapacity, peerClock, QUOTA_MAX_AGE_MS,
+  liveEvidenceDigest, liveRouteCapacity, peerClock, QUOTA_MAX_AGE_MS,
 } from '../../skills/axstack/scripts/placement-capacity.js';
 
 export { FLEET_MAX_AGE_MS };
@@ -384,7 +384,8 @@ export function evaluatePlacement(input, { localHost, now }) {
   const evidence = validateEvidence(input);
   if (!host(localHost) || !time(now)) invalidEvidence('invalid local host or time');
   const live = evidence.schemaVersion === 2 ? accountLiveCapacity(evidence, now) : null;
+  const provenance = live ? { evidenceSchemaVersion: 2, evidenceSha256: liveEvidenceDigest(evidence) } : {};
   return new Map(evidence.routes.map((entry) => [
-    entry.host, evaluateRoute(entry, evidence, localHost, now, live),
+    entry.host, { ...evaluateRoute(entry, evidence, localHost, now, live), ...provenance },
   ]));
 }
