@@ -194,6 +194,10 @@ test('--help exits 0 and documents stdin, flags, inputs, freshness, side effects
   }
 });
 
+// Timestamps parse with fleet.js time(): impossible dates, non-ISO text and offsets it rejects are not times.
+const BAD_TIMES = ['2026-02-30T10:00:00Z', '2026-12-18', 'yesterday', '2026-12-18T10:00:00+0530', '2026-12-18T10:00:00+05',
+  'Fri, 18 Dec 2026 10:00:00 GMT', '2026-13-01T10:00:00Z'];
+
 test('an invalid capturedAt is unknown and exits 2, even beside an impossible --now date pair', () => {
   const busy = [child('B'), child('D')];
   for (const at of BAD_TIMES) {
