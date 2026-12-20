@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+#!/usr/bin/env -S bun --no-env-file
 // axnet-load: sample past load on every axnet host and recommend where to start a thread.
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync,
   readSync } from 'node:fs';
@@ -79,7 +79,10 @@ Options:
 Exit codes: 0 recommendation made, 1 invalid input or error,
             2 no eligible host has headroom or no eligible placement route.
 
-Run:      bun tools/axnet-load/axnet-load.js --json
+The axnet-load package executable ignores working-directory .env files.
+Pass settings as command-line options or exported environment variables.
+
+Run:      bun --no-env-file tools/axnet-load/axnet-load.js --json
 Compile:  bun build --compile --bytecode --target=bun-linux-x64 \\
             tools/axnet-load/axnet-load.js --outfile axnet-load
           ./axnet-load

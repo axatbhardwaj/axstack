@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { killGroup } from '../../skills/axstack/scripts/command-capture.js';
 
 function canonical(path) {
   try {
@@ -23,12 +24,57 @@ function run(t3, env, cwd, args) {
   return command.stdout.toString();
 }
 
+function ownsListener(pid, group, port) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  const proc = `/proc/${pid}`;
+  try {
+    const stat = readFileSync(`${proc}/stat`, 'utf8');
+    const [, , pgid, sid] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+    if (Number(pgid) !== group || Number(sid) !== group) return false;
+    // The TCP table maps the exact IPv4 loopback listener to its socket inode.
+    const local = `0100007F:${port.toString(16).toUpperCase().padStart(4, '0')}`;
+    const sockets = new Set(readFileSync('/proc/net/tcp', 'utf8').trim().split('\n')
+      .map((row) => row.trim().split(/\s+/))
+      .filter((row) => row[1] === local && row[3] === '0A')
+      .map((row) => `socket:[${row[9]}]`));
+    for (const fd of readdirSync(`${proc}/fd`)) {
+      try {
+        if (sockets.has(readlinkSync(`${proc}/fd/${fd}`))) return true;
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
+  } catch {
+    // A vanished or unreadable process cannot prove ownership.
+  }
+  return false;
+}
+
+function groupRunning(pid) {
+  // An orphaned zombie can retain the group ID after all runnable children exit.
+  const ps = Bun.spawnSync(['ps', '-s', String(pid), '-o', 'pgid=,stat=']);
+  if (ps.exitCode !== 0 && (ps.exitCode !== 1 || ps.stderr.length)) throw new Error('could not inspect isolated T3 process group');
+  return ps.stdout.toString().trim().split('\n').some((line) => {
+    const [pgid, status] = line.trim().split(/\s+/);
+    return Number(pgid) === pid && !/^[XZ]/.test(status);
+  });
+}
+
+async function waitForGroupExit(pid) {
+  const deadline = performance.now() + 4000;
+  do {
+    if (!groupRunning(pid)) return true;
+    await Bun.sleep(50);
+  } while (performance.now() < deadline);
+  return false;
+}
+
 export async function usingIsolatedT3({ t3, defaultLocation = false, beforeStart }, work) {
   const originalHome = Bun.env.HOME;
   const temp = realpathSync(Bun.env.TMPDIR || '/tmp');
   const resolvedHome = realpathSync(originalHome);
   if (temp === resolvedHome || temp.startsWith(resolvedHome + '/')) throw new Error('isolated T3 scratch must be outside HOME');
-  const root = mkdtempSync(temp + '/axstack-isolated-t3-');
+  const root = realpathSync(mkdtempSync(temp + '/axstack-isolated-t3-'));
   const home = root + '/home';
   const base = defaultLocation ? home + '/.t3' : root + '/base';
   const workflows = defaultLocation ? base + '/workflows' : root + '/workflows';
@@ -40,40 +86,56 @@ export async function usingIsolatedT3({ t3, defaultLocation = false, beforeStart
     ...(!defaultLocation ? { T3CODE_WORKFLOWS: workflows } : {}),
   };
   let child;
-  let port;
-  const guard = () => assertIsolatedBase(base, originalHome);
+  const runtimePath = base + '/userdata/server-runtime.json';
+  const guard = () => {
+    assertIsolatedBase(base, originalHome);
+    if (canonical(base + '/userdata') !== base + '/userdata') throw new Error('isolated T3 state must stay in scratch');
+  };
   const stop = async (signal = 'SIGTERM') => {
-    guard();
     if (!child) return;
-    const process = child;
-    if (process.exitCode === null && process.signalCode === null) process.kill(signal);
-    const exited = await Promise.race([process.exited.then(() => true), Bun.sleep(4000).then(() => false)]);
-    if (!exited) {
-      process.kill('SIGKILL');
-      await process.exited;
+    const proc = child;
+    if (groupRunning(proc.pid)) {
+      killGroup(proc, signal);
+      if (!await waitForGroupExit(proc.pid)) {
+        killGroup(proc, 'SIGKILL');
+        if (!await waitForGroupExit(proc.pid)) throw new Error('isolated T3 process group did not exit');
+      }
     }
-    child = null;
+    await proc.exited;
+    if (child === proc) child = null;
   };
   const startServer = async () => {
     guard();
     if (child) throw new Error('isolated server already running');
+    rmSync(runtimePath, { force: true });
     const listener = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response() });
-    port = listener.port;
+    const port = listener.port;
+    const origin = `http://127.0.0.1:${port}`;
     await listener.stop(true);
     child = Bun.spawn([t3, 'serve', '--base-dir', base, '--host', '127.0.0.1', '--port', String(port), '--no-browser', project], {
-      env, cwd: project, stdout: 'ignore', stderr: 'ignore',
+      env, cwd: project, detached: true, stdout: 'ignore', stderr: 'ignore',
     });
-    const deadline = Date.now() + 12_000;
-    while (child.exitCode === null && Date.now() < deadline) {
-      const response = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(400) }).catch(() => null);
-      if (response?.ok) {
-        await response.body?.cancel();
-        const state = await Bun.file(base + '/userdata/server-runtime.json').json().catch(() => null);
-        if (state?.pid === child.pid) return;
+    const proc = child;
+    const deadline = performance.now() + 12_000;
+    try {
+      while (performance.now() < deadline) {
+        if ((proc.exitCode !== null || proc.signalCode !== null) && !groupRunning(proc.pid)) break;
+        let state;
+        try {
+          if (realpathSync(runtimePath) === runtimePath) state = JSON.parse(readFileSync(runtimePath, 'utf8'));
+        } catch { /* The runtime record may still be under construction. */ }
+        if (state?.origin === origin && ownsListener(state.pid, proc.pid, port)) {
+          const response = await fetch(`${origin}/`, { redirect: 'error', signal: AbortSignal.timeout(400) }).catch(() => null);
+          await response?.body?.cancel().catch(() => {});
+          if (response?.ok && ownsListener(state.pid, proc.pid, port)) return;
+        }
+        await Bun.sleep(100);
       }
-      await Bun.sleep(100);
+      throw new Error('isolated T3 server did not become ready');
+    } catch (error) {
+      await stop();
+      throw error;
     }
-    throw new Error('isolated T3 server did not become ready');
   };
   const commandArgs = (args) => {
     guard();
