@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import * as fs from 'node:fs';
+import { quotaCapture } from '../../skills/axstack/scripts/placement-capacity.js';
 import { account, agy, catalogs, failed, hub, iso, liveIo, NOW, settings, weekly } from './quota-fixtures.js';
 
 const root = `${import.meta.dir}/../..`;
@@ -27,7 +28,7 @@ test('--help lists subcommands, flags, exit codes and side effects', () => withH
     'Exit', '2', 'defaultModelSelection', 'Writes', 'modelSelection', '--purpose',
     'performance|investigation|peer|complex|maintenance', 'Astra medium', 'Haiku medium', '80000', 'writer model ID',
     'planning uses --council', '--phase', 'scout|research|alignment|spec|tickets|recovery', '--budget',
-    'always judged']) expect(out).toContain(word);
+    'always judged', 'oldestCheckedAt']) expect(out).toContain(word);
   for (const gone of ['--kind', 'axstack-escalate', 'xhigh|', 'max|']) expect(out).not.toContain(gone);
 }));
 
@@ -223,6 +224,7 @@ function hubServer(state) {
       { id: 'c1', auth_index: 'c1', provider: 'claude', email: 'seat1@example.test' },
       { id: 'x1', auth_index: 'x1', provider: 'codex' }] });
     const body = await req.json();
+    if (state.fail?.includes(body.auth_index)) return Response.json({ status_code: 503, body: '' });
     const reset = new Date(Date.now() + 84 * 3600000).toISOString();
     const usage = body.auth_index === 'c1' ? { five_hour: null, seven_day: { utilization: 42, resets_at: reset },
       limits: [{ kind: 'weekly_all', group: 'weekly', is_active: true, percent: 42, resets_at: reset, scope: null }] }
@@ -258,6 +260,40 @@ test('live hub: 90s cache avoids refetch, --no-cache refetches, hub down degrade
       expect(text).not.toContain('hub-key-sentinel');
       expect(text).not.toContain('@example.test');
     }
+  } finally { server.stop(true); }
+}));
+
+test('a fresh --no-cache status keeps an older filled reading clock for placement', () => withHome(async ({ dir, cli, put }) => {
+  const state = { calls: 0 };
+  const server = hubServer(state);
+  try {
+    const args = ['status', '--settings', hubSettings(put, server.port), '--no-cache', '--json'];
+    expect((await cli(...args)).code).toBe(0);
+    // Age the cached Codex reading by 60 seconds, then fail its live probe so that fillFailed restores it.
+    const file = `${dir}/.cache/axstack/quota.json`;
+    const cache = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const [key, entry] = Object.entries(cache.accounts).find(([, e]) => e.driver === 'codex');
+    const old = iso(Date.parse(entry.checkedAt) - 60_000);
+    cache.accounts[key] = { ...entry, checkedAt: old, usageLimits: { ...entry.usageLimits, checkedAt: old } };
+    fs.writeFileSync(file, JSON.stringify(cache));
+    state.fail = ['x1'];
+    const sentAt = Date.now();
+    const r = await cli(...args);
+    const receivedAt = Date.now();
+    const status = r.json();
+    expect(status.sources.hub).toBe('live');
+    expect(status.pools.openai).toMatchObject({ knownAccounts: 1, stale: false, oldestCheckedAt: old });
+    expect(status.pools.claude.oldestCheckedAt).toBe(status.now);
+    expect(status.pools.google.oldestCheckedAt).toBeNull();
+    expect(r.out).not.toContain('@example.test');
+    const capture = (now) => quotaCapture({ host: 'io', sentAt, receivedAt, status }, { local: { host: 'io' } },
+      new Map([['io', {}]]), now);
+    const fresh = capture(receivedAt);
+    expect(fresh.eligible.get('openai').age).toBe(receivedAt - Date.parse(old));
+    expect(fresh.expiry).toBe(Date.parse(old) + 90_000);
+    const expired = capture(Date.parse(old) + 90_000);
+    expect(expired.eligible.has('openai')).toBe(false);
+    expect(expired.eligible.has('claude')).toBe(true);
   } finally { server.stop(true); }
 }));
 
