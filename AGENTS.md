@@ -9,8 +9,6 @@
 - Agents merge a PR editing `.axstack/stops.json` after an enhanced
   `--security` independent review and the usual merge checks, because the
   policy sets path restrictions.
-- Agents merge prose-budget PRs after the usual merge checks, because the
-  prose targets are reported by CI.
 - Use T3 Code as the only active runtime.
 - Route every delegated worker, reviewer, or cross-harness dispatch through the
   `t3-code` MCP, never native subagents.
