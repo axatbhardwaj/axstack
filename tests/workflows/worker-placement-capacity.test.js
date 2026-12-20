@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { makeTempRoot } from '../installer/helpers.js';
 import * as reservations from '../../skills/axstack/scripts/placement-reserve.js';
-import { accountLiveCapacity } from '../../skills/axstack/scripts/placement-capacity.js';
+import { accountLiveCapacity, liveEvidenceDigest } from '../../skills/axstack/scripts/placement-capacity.js';
 import { evaluatePlacement } from '../../tools/axnet-load/placement-evidence.js';
 import { rankPlacement } from '../../tools/axnet-load/lib.js';
 
@@ -66,27 +66,23 @@ function fixture(now = NOW, destination = PEER) {
   };
   const isLocal = destination === LOCAL;
   const stamp = { clock: isLocal ? 'driver' : 'peer', observedAt: now - 50, expiresAt: now + 59_950 };
+  const binding = {
+    ...target, environmentId: `env-${destination}`, projectId: `project-${destination}`,
+    lab: 'openai', quotaPoolId: 'openai', providerInstanceId: 'codex-personal', isolation: 'shared',
+  };
+  const checkoutPath = `/scratch/${destination}/axstack`;
   const route = {
-    host: destination, environmentId: `env-${destination}`, projectId: `project-${destination}`,
+    host: destination, environmentId: binding.environmentId, projectId: binding.projectId, binding,
     clockBrackets: [
       { sentAt: now - 100, receivedAt: now - 100, peerAt: now - 100 },
       { sentAt: now, receivedAt: now, peerAt: now },
     ],
-  };
-  const binding = {
-    ...target, environmentId: route.environmentId, projectId: route.projectId,
-    lab: 'openai', quotaPoolId: 'openai', providerInstanceId: 'codex-personal',
-    isolation: 'shared',
-  };
-  const checkoutPath = `/scratch/${destination}/axstack`;
-  Object.assign(route, {
-    binding,
     fleet: {
       ...stamp, policy: { state: 'observed', accepts: [], denies: [] },
       projects: [{
         cursor: null, nextCursor: null,
         entries: [
-          { id: route.projectId, repo: REPO, checkoutPath },
+          { id: binding.projectId, repo: REPO, checkoutPath },
           { id: 'scratch-project', repo: null, checkoutPath: '/scratch/blank' },
         ],
       }],
@@ -95,7 +91,7 @@ function fixture(now = NOW, destination = PEER) {
         headPublished: true, stacked: false },
     },
     dispatch: { ...stamp, source: 'axstack-dispatch', binding: structuredClone(binding) },
-  });
+  };
   const evidence = {
     schemaVersion: 1, local, routes: [route],
     work: { actor: 'driver', grantVerified: true, remoteAllowed: true, scope, target,
@@ -135,14 +131,10 @@ function fixture(now = NOW, destination = PEER) {
     directories: ['/scratch/blank', '/scratch', '/'].map((path) =>
       ({ path, direct: true, gitMarkers: [] })),
   }];
-  return {
+  return activity({
     now, evidence, driver, trustedOrigin: owner, live: { origin, hosts, quota },
-    nonRepositories,
-    verifiedRuns: [driver],
-    history: { boundary: { position: -1, itemId: null, observedAt: now - 1 },
-      pages: [{ afterPosition: -1, read: { thread: { threadId: driver.threadId, itemCount: 0 },
-        nextPosition: null, hasMore: false, items: [] } }] },
-  };
+    nonRepositories, verifiedRuns: [driver],
+  }, []);
 }
 
 function advisory(input, charges = [], credit = null) {
@@ -214,11 +206,15 @@ test('admits a genuine cross-environment delegated origin with its original acti
 
 test.each(['bin/axstack-entry.js', 'tools/axnet-load/axnet-load.js'])(
   'ranks the complete live source evidence at %s', (entry) => {
-    const result = runCli(advisory(fixture(Date.now() - 10)), entry);
+    const evidence = advisory(fixture(Date.now() - 10));
+    const result = runCli(evidence, entry);
     expect(result.exitCode, result.stderr.toString()).toBe(0);
     const report = JSON.parse(result.stdout.toString());
     expect(report.recommendation.host).toBe(PEER);
     expect(report.placement.grantsAuthority).toBe(false);
+    expect(report.placement.routes[0]).toMatchObject({
+      evidenceSchemaVersion: 2, evidenceSha256: liveEvidenceDigest(evidence),
+    });
   },
 );
 
@@ -391,7 +387,7 @@ test('retains existing peer guards and excludes live writers even with free capa
 function append(items, input, kind, fields, at) {
   const position = items.length;
   const item = {
-    position, itemId: `item-${position}`, runId: input.driver.runId,
+    position, itemId: crypto.randomUUID(), runId: input.driver.runId,
     sourceThreadId: input.driver.threadId, updatedAt: iso(at),
     type: 'assistant_message', visibility: 'local', createdBy: 'agent',
     creationSource: 'provider', status: 'completed', textTruncated: false,
@@ -403,20 +399,21 @@ function append(items, input, kind, fields, at) {
 
 function reserve(items, input, reservationId, at) {
   const { host, binding, fleet } = input.evidence.routes[0];
-  return append(items, input, 'reserve', { reservationId, host, binding,
+  const reservation = append(items, input, 'reserve', { reservationId, host, binding,
     scope: input.evidence.work.scope, projectPath: fleet.inputs.checkoutPath,
     label: 'Scoped probe', writerLabs: [] }, at);
+  return append(items, input, 'recheck', { reservationId,
+    reservationItemId: reservation.itemId, outcome: 'pass', expiresAt: NOW + 1_000 }, at + 1);
 }
 
-function plannedAttempt(input, reservationId, at) {
+function plannedAttempt(input, itemId, at) {
   const { binding, fleet } = input.evidence.routes[0];
   const { lab, quotaPoolId, ...target } = binding;
   const { environmentId, threadId, runId } = input.driver;
   const { grantId, briefDigest, base, requiredHead, paths } = input.evidence.work.scope;
   return {
     schemaVersion: target.environmentId === environmentId ? 2 : 1,
-    attemptId: `attempt-${reservationId}`,
-    clientRequestId: `key-${reservationId}`, marker: `marker-${reservationId}`,
+    attemptId: `attempt-${itemId}`, clientRequestId: `key-${itemId}`, marker: `marker-${itemId}`,
     parent: { environmentId, threadId, runId }, savedAt: iso(at),
     target: { ...target, role: 'research', label: 'Scoped probe', projectPath: fleet.inputs.checkoutPath },
     inputs: { grantId, briefSha256: briefDigest, repository: 'owner/axstack',
@@ -426,7 +423,7 @@ function plannedAttempt(input, reservationId, at) {
 }
 
 function save(items, input, reservationId, recheck, at) {
-  const attempt = plannedAttempt(input, reservationId, at);
+  const attempt = plannedAttempt(input, JSON.parse(recheck.text).reservationItemId, at);
   append(items, input, 'save', { reservationId, recheckItemId: recheck.itemId, attempt }, at);
   return attempt;
 }
@@ -450,6 +447,19 @@ function rankReport(report, now) {
       memAvailableBytes: 30 * 1024 ** 3, ioPsi: [0, 0, 0], diskIops: 0, sampledAt: now,
     }])), maxLoad: 0.8, minMemGib: 8,
   }), localHost: LOCAL, generatedAt: iso(now) };
+}
+
+function fixtureRank({ evidence }, now) {
+  const { live, ...facts } = structuredClone(evidence);
+  const [route] = facts.routes;
+  route.fleet.projects[0].entries.pop();
+  const stamp = { clock: 'driver', observedAt: now - 1, expiresAt: now + 100 };
+  facts.slots = [{ host: route.host }, { lab: route.binding.lab }].map((scope) => ({
+    ...stamp, scope, limit: 5, occupied: 0, reserved: 0, source: 'placement-fixture', authority: 'fixture',
+  }));
+  facts.quotaPools = [{ ...stamp, id: route.binding.quotaPoolId, lab: route.binding.lab,
+    source: 'axstack-quota', state: 'ok', windowElapsedPct: 60, usedPct: 30 }];
+  return rankReport({ evidence: { ...facts, schemaVersion: 1 } }, now);
 }
 
 function activePeer(attempt, at) {
@@ -499,17 +509,26 @@ function directRequest(attempt, reservationId) {
 function verifyDirectAdmission(scenario) {
   let current = NOW;
   const admission = reservations.createPlacementAdmission(() => current);
+  const duplicate = reservations.createPlacementAdmission(() => current);
   const items = [];
   const original = fixture(NOW + 100);
-  const reserved = reserve(items, original, 'first', NOW + 80);
-  const check = append(items, original, 'recheck', { reservationId: 'first',
-    reservationItemId: reserved.itemId, outcome: 'pass', expiresAt: NOW + 1_000 }, NOW + 81);
+  const check = reserve(items, original, 'first', NOW + 80);
   current = original.now;
   const preSave = reservations.derivePlacement(activity(original, items, { forReservation: 'first' }));
-  const planned = directRequest(plannedAttempt(original, 'first', NOW + 102), 'first');
+  const planned = directRequest(plannedAttempt(original, items[0].itemId, NOW + 102), 'first');
   expect(preSave.hold).toBeNull();
   expect(admission.prepare(preSave, rankReport(preSave, current - 1), planned)).toBe(false);
+  if (scenario === 'fixture ranking') {
+    const ranked = fixtureRank(preSave, current);
+    expect(ranked.placement.routes[0].host).toBe(PEER);
+    expect(admission.prepare(preSave, ranked, planned)).toBe(false);
+  }
   expect(admission.prepare(preSave, rankReport(preSave, current), planned)).toBe(true);
+  if (scenario === 'duplicate guard') {
+    const second = reservations.derivePlacement(structuredClone(original));
+    const prepared = duplicate.prepare(second, rankReport(second, current), planned);
+    expect(prepared).toBe(false);
+  }
   const attempt = save(items, original, 'first', check, NOW + 102);
   const savedInput = activity(fixture(NOW + 200), items, { forReservation: 'first' });
   if (scenario.startsWith('earlier ')) {
@@ -531,6 +550,24 @@ function verifyDirectAdmission(scenario) {
   current = savedInput.now;
   const ranked = rankReport(saved, current);
   const request = directRequest(attempt, 'first');
+  if (scenario === 'duplicate guard') {
+    expect(admission.consume(saved, ranked, request)).toBe(true);
+    expect(duplicate.consume(saved, ranked, request)).toBe(false);
+    return;
+  }
+  if (['synthetic ranking', 'fixture ranking', 'different live ranking', 'report mutation'].includes(scenario)) {
+    let proof = ranked;
+    if (scenario === 'synthetic ranking') delete proof.placement.routes[0].evidenceSha256;
+    if (scenario === 'fixture ranking') proof = fixtureRank(saved, current);
+    if (scenario === 'report mutation') saved.evidence.live.quota.status.pools.openai.remaining--;
+    if (scenario === 'different live ranking') {
+      const other = structuredClone(saved);
+      other.evidence.live.quota.status.pools.openai.remaining--;
+      proof = rankReport(other, current);
+    }
+    expect(admission.consume(saved, proof, request)).toBe(false);
+    return;
+  }
   const peerStarted = scenario === 'interrupted receipt';
   if (!peerStarted && scenario !== 'gap before call') {
     if (scenario === 'different marker') request.task = request.task.replace(attempt.marker, 'other');
@@ -595,7 +632,8 @@ function verifyDirectAdmission(scenario) {
 }
 
 test.each(['different marker', 'changed task', 'expired dispatch', 'earlier marker',
-  'earlier key', 'gap before call', 'interrupted receipt'])(
+  'earlier key', 'gap before call', 'interrupted receipt', 'duplicate guard', 'synthetic ranking',
+  'fixture ranking', 'different live ranking', 'report mutation'])(
   'checks the direct request and preserves charges after %s', verifyDirectAdmission,
 );
 
@@ -604,9 +642,7 @@ test('a held peer can be followed by one exact local save checked with the exist
   const admission = reservations.createPlacementAdmission(() => current);
   const items = [];
   const first = fixture(NOW + 100);
-  const peer = reserve(items, first, 'peer', NOW + 80);
-  const peerCheck = append(items, first, 'recheck', { reservationId: 'peer',
-    reservationItemId: peer.itemId, outcome: 'pass', expiresAt: NOW + 1_000 }, NOW + 81);
+  const peerCheck = reserve(items, first, 'peer', NOW + 80);
   save(items, first, 'peer', peerCheck, NOW + 82);
   const localInput = (now) => {
     const input = fixture(now, LOCAL);
@@ -617,12 +653,10 @@ test('a held peer can be followed by one exact local save checked with the exist
   const local = localInput(NOW + 200);
   const held = reservations.derivePlacement(activity(local, items));
   expect(rankReport(held, local.now).placement.routes.map(({ host }) => host)).toEqual([LOCAL]);
-  const reserved = reserve(items, local, 'local', NOW + 150);
-  const check = append(items, local, 'recheck', { reservationId: 'local',
-    reservationItemId: reserved.itemId, outcome: 'pass', expiresAt: NOW + 1_000 }, NOW + 151);
+  const check = reserve(items, local, 'local', NOW + 150);
   current = local.now;
   const before = reservations.derivePlacement(activity(local, items, { forReservation: 'local' }));
-  const planned = directRequest(plannedAttempt(local, 'local', NOW + 202), 'local');
+  const planned = directRequest(plannedAttempt(local, items.at(-2).itemId, NOW + 202), 'local');
   expect(admission.prepare(before, rankReport(before, current), planned)).toBe(true);
   const attempt = save(items, local, 'local', check, NOW + 202);
   current = NOW + 300;
@@ -631,22 +665,21 @@ test('a held peer can be followed by one exact local save checked with the exist
   expect(after.reservations.map(({ id, charged }) => [id, charged])).toEqual([['peer', true], ['local', true]]);
   expect(admission.consume(after, rankReport(after, current), directRequest(attempt, 'local'))).toBe(true);
 
-  const { environmentId, projectId, providerInstanceId, model, runtimeMode, options, role, isolation }
-    = attempt.target;
-  const observed = { providerInstanceId, model, executedModel: `${model}-medium`, status: 'running' };
-  const childThreadId = 'local-child';
-  const runId = 'local-child-run';
-  const link = `[Local](t3-thread://v2/${environmentId}/${childThreadId})`;
+  const { target, role, isolation, runtimeMode } = directRequest(attempt, 'local');
+  const { peer: child } = activePeer(attempt, current).evidence.peerHistory.pages[0].records[0];
+  const { thread, recentRuns } = child.pages[0].read;
+  const [run] = recentRuns;
+  run.executedModel = `${target.model}-medium`;
+  const { threadId: childThreadId, link, projectId } = thread;
   const taskId = 'local-task';
   const projection = {
-    task: { ...observed, taskId, childThreadId, link, workState: 'working', latestTerminalStatus: null,
-      options: Object.entries(options).map(([id, value]) => ({ id, value })) },
-    thread: { thread: { ...observed, threadId: childThreadId, link, projectId, runtimeMode,
-      activeRunId: runId, latestRunId: runId, runCount: 1, worktreePath: null },
-    recentRuns: [{ ...observed, runId, ordinal: 1 }] },
+    task: { ...run, taskId, childThreadId, link, workState: 'working', latestTerminalStatus: null,
+      options: Object.entries(target.options).map(([id, value]) => ({ id, value })) },
+    thread: { thread, recentRuns },
   };
-  const request = { taskId, childThreadId, parentWorktreePath: null, environmentId, projectId,
-    runtimeMode, delegateArgs: { role, isolation, target: { providerInstanceId, model, options } } };
+  const request = { taskId, childThreadId, parentWorktreePath: null, environmentId: target.environmentId,
+    projectId, runtimeMode, delegateArgs: { role, isolation,
+      target: { providerInstanceId: target.providerInstanceId, model: target.model, options: target.options } } };
   const file = (name, value) => {
     const path = `${TEMP}/${name}.json`;
     writeFileSync(path, JSON.stringify(value), { mode: 0o600 });
