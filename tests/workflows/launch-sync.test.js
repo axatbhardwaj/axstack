@@ -224,6 +224,8 @@ const guardRecipe = () => {
   const [start, request, close] = blocks(procedure(), 'bash');
   return { start, request, close };
 };
+// Absolute bash, so that the missing-CLI case can run with PATH limited to the fixture bin.
+const BASH = Bun.which('bash');
 function runRecipe(script, withCli = true) {
   const dir = tempDir();
   mkdirSync(`${dir}/bin`);
@@ -233,9 +235,11 @@ function runRecipe(script, withCli = true) {
   }
   const bunDir = process.execPath.slice(0, process.execPath.lastIndexOf('/'));
   const started = Date.now();
-  const result = Bun.spawnSync(['bash', '-c', script], {
+  // Without a CLI, PATH holds only the fixture bin, because Bun's own directory can hold axstack.
+  const path = withCli ? `${dir}/bin:${bunDir}:/usr/bin:/bin` : `${dir}/bin`;
+  const result = Bun.spawnSync([BASH, '-c', script], {
     stdout: 'pipe', stderr: 'pipe', timeout: 60_000,
-    env: { PATH: `${dir}/bin:${bunDir}:/usr/bin:/bin`, HOME: dir, TMPDIR: dir, SKILLS: `${root}/skills` },
+    env: { PATH: path, HOME: dir, TMPDIR: dir, SKILLS: `${root}/skills` },
   });
   return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString(), ms: Date.now() - started };
 }
@@ -256,9 +260,11 @@ test('documented guard recipe drives the shipped guard and closes it cleanly', (
 
 test('documented guard recipe fails closed without a CLI or after the guard exits', () => {
   const { start, request } = guardRecipe();
-  const missing = runRecipe(`${start}\necho STARTED`, false);
+  expect(BASH).toStartWith('/');
+  const missing = runRecipe(`echo SHELL_UP\n${start}\necho STARTED`, false);
+  expect(missing.out).toMatch(/^SHELL_UP$/m);
   expect(missing.code).not.toBe(0);
-  expect(missing.out).not.toContain('STARTED');
+  expect(missing.out).not.toMatch(/^STARTED$/m);
   expect(missing.ms).toBeLessThan(10_000);
   const dead = runRecipe([start, 'echo "D=$d"', 'kill "$pid"; wait "$pid" || true',
     `printf '%s\\n' '{"op":"rank","input":{}}' >"$d/line"`, request, 'echo SENT'].join('\n'));
