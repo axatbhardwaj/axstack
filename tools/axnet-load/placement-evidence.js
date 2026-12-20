@@ -6,6 +6,7 @@ export const MAX_PLACEMENT_EVIDENCE_BYTES = 1024 * 1024;
 import {
   accountLiveCapacity, ageOf, checkLiveTaskClasses, exactProject, FLEET_MAX_AGE_MS,
   liveEvidenceDigest, liveRouteCapacity, peerClock, QUOTA_MAX_AGE_MS, requiredClasses,
+  TRANSFER_MAX_AGE_MS,
 } from '../../skills/axstack/scripts/placement-capacity.js';
 
 export { FLEET_MAX_AGE_MS };
@@ -215,7 +216,7 @@ function checkInputs(reasons, route, work, origin, isLocal, writer, live, clock,
 
 function checkTransfer(route, origin, clock, now) {
   const { installedTransfer: installed, transfer } = route;
-  return ageOf(transfer, clock, now) !== null
+  return ageOf(transfer, clock, now, TRANSFER_MAX_AGE_MS) !== null
     && transfer.host === route.host
     && transfer.environmentId === route.environmentId
     && transfer.projectId === route.projectId
