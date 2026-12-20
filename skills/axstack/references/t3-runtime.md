@@ -2,14 +2,14 @@
 
 ## Placement and ownership
 
-This thread owns the request. Find drivers across projects and linked
-hosts via `t3_thread_list` and `t3_thread_read`. Reuse matching drivers even from another project
-and coordinate shared contracts and infrastructure with owners first, because
-streams can compete.
+This thread owns the task. Reuse matching drivers even from another project
+or linked host via `t3_thread_list` and `t3_thread_read`. Align shared
+contracts and infrastructure with owners first, because streams clash.
 
-Check `axstack load --json`, `t3_environment_links`, project, tools, host policy,
-thermal limits and sustained CPU, RAM and I/O pressure before placing.
-Keep workers with their driver. Flag unavailable targets before host-bound work.
+Check `axstack load --json`, `t3_environment_links`, project availability,
+tools, host policy, thermal limits and sustained CPU/RAM/I/O pressure
+and flag gaps before placing, because hosts must qualify.
+Keep workers on their driver's host pending rollout, because routes need proof.
 
 Use `delegate_task` for **every child**, including stream drivers. Reserve
 `t3_thread_launch` with destination and `modelSelection` for explicitly
