@@ -239,8 +239,9 @@ immutable inputs before work, because a remote checkout can drift.
    `Placement-Reservation:` lines.
 8. On `ok: true` post the `save` record with `reservationId`,
    `recheckItemId` and `attempt`. The attempt holds `schemaVersion 1` for a
-   remote destination or `schemaVersion 2` for local shared fallback; the
-   request's `attemptId`, `clientRequestId` and `marker`; `savedAt` as an
+   remote destination or `schemaVersion 2` for local shared fallback; a
+   unique locally generated `attemptId`; the exact `clientRequestId` of the
+   request and the `marker` from its `Placement-Original:` line; `savedAt` as an
    ISO time with milliseconds after the recheck; and `parent` with only this
    run's `environmentId`, `threadId` and `runId`. Its `target` is the
    reservation binding without `lab` and `quotaPoolId`, plus the delegate
@@ -279,7 +280,7 @@ source value as returned.
   "evidence": {"schemaVersion": 1,
     "local": {"host": "<driver host>", "environmentId": "<driver env>", "projectId": "<driver project>", "checkoutPath": "<driver checkout>"},
     "routes": [{"host": "<peer>", "environmentId": "<peer env>", "projectId": "<peer project>",
-      "binding": {"environmentId": "<peer env>", "projectId": "<peer project>", "lab": "openai", "quotaPoolId": "openai", "model": "gpt-6.2-sol",
+      "binding": {"environmentId": "<peer env>", "projectId": "<peer project>", "lab": "openai", "quotaPoolId": "openai", "model": "gpt-6.3-astra",
         "providerInstanceId": "<provider>", "runtimeMode": "full-access", "options": {"reasoningEffort": "high"}, "isolation": "shared", "role": "axstack-reviewer"},
       "clockBrackets": [{"sentAt": 0, "receivedAt": 0, "peerAt": 0}, {"sentAt": 0, "receivedAt": 0, "peerAt": 0}],
       "fleet": {"clock": "peer", "observedAt": 0, "expiresAt": 0, "policy": {"state": "observed", "accepts": [], "denies": []},
@@ -291,7 +292,7 @@ source value as returned.
     "work": {"actor": "driver", "grantVerified": true, "remoteAllowed": true,
       "scope": {"parentThreadId": "<driver thread>", "grantId": "<grant itemId>", "briefDigest": "<sha256>", "repo": "<host/owner/name>",
         "base": "<base sha>", "requiredHead": "<head sha>", "ref": "<ref>", "dependencies": [], "paths": ["<path>"]},
-      "target": {"role": "axstack-reviewer", "model": "gpt-6.2-sol", "options": {"reasoningEffort": "high"}, "runtimeMode": "full-access"},
+      "target": {"role": "axstack-reviewer", "model": "gpt-6.3-astra", "options": {"reasoningEffort": "high"}, "runtimeMode": "full-access"},
       "runtime": "standard", "heavyCpu": false, "unattended": false, "additionalClasses": [], "writerLabs": ["claude"]}},
   "history": {"boundary": {"position": -1, "itemId": null, "observedAt": 0}, "pages": [{"afterPosition": -1, "read": "<raw t3_thread_read activity page>"}]},
   "verifiedRuns": [{"environmentId": "<driver env>", "threadId": "<driver thread>", "runId": "<running run>"}],
@@ -320,6 +321,8 @@ source value as returned.
 - `forReservation` names the reservation from step 6 onward.
 - `dispatch.source` is a fixed protocol tag, JSON-escaped here. The command
   remains `axstack dispatch`.
+- Binding and target values are examples. Copy `role`, `model`, `options`
+  and `runtimeMode` from the actual `axstack dispatch` output per destination.
 - A reviewer needs high effort, the exact head and real `writerLabs` that
   exclude its own lab, because the ranker rejects any other review.
 
