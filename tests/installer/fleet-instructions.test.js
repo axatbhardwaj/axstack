@@ -26,12 +26,13 @@ test('real install owns runnable pinned routing and uninstall preserves account 
   expect(block).toContain('`axstack load --json`');
   expect(block).toContain('project availability');
   expect(block).toContain(
-    "Keep workers on their driver's host pending rollout, because routes need proof.",
+    "keep writers on their driver's host, because remote writers lack transfer proof.",
   );
-  expect(block).not.toContain('worker-placement.md');
-  for (const reference of ['t3-runtime.md', 'routing.md']) {
+  expect(block).not.toContain('pending rollout');
+  for (const reference of ['t3-runtime.md', 'routing.md', 'worker-placement.md']) {
     expect(block).toContain(`references/${reference}`);
-    expect(readFileSync(join(skills, 'axstack/references', reference), 'utf8').length).toBeGreaterThan(0);
+    expect(readFileSync(join(skills, 'axstack/references', reference), 'utf8'))
+      .toBe(readFileSync(join(repo, 'skills/axstack/references', reference), 'utf8'));
   }
   expect(block).not.toMatch(/fleet-route|fleet-dispatch|AXSTACK-ACCEPT|dispatch-plan/);
   expect(block).toContain('axstack dispatch');
