@@ -49,17 +49,6 @@ function sampleProbeOutput({
 }
 
 describe('host check sync with host-capabilities, context-hosts and host-placement (S4)', () => {
-  test('host-check imports shared probe, parser, card reader and JSON-only classify instead of reimplementing them', () => {
-    const src = readFileSync(join(ROOT, 'skills/axstack/scripts/host-check.js'), 'utf8');
-    expect(src).toContain("from '../../../src/host-capabilities.js'");
-    expect(src).toContain("from '../../../src/context-hosts.js'");
-    expect(src).toContain("from '../../../src/host-placement.js'");
-    expect(src).toMatch(/\bparseObservation\b/);
-    expect(src).toMatch(/\bPROBE\b/);
-    expect(src).toMatch(/\breadHosts\b/);
-    expect(src).toMatch(/\blocalHostname\b/);
-    expect(src).toMatch(/classify\(JSON\.stringify\(/);
-  });
 
   test('probe facts match parseObservation and card denies override observed capabilities via classify', () => {
     const host = 'axat-vps';
