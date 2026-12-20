@@ -1,7 +1,9 @@
 import { expect, test } from 'bun:test';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { makeTempDir } from '../temp-dir.js';
 import { ACTIVE_PLACEMENT_STATUSES } from '../../skills/axstack/scripts/placement-capacity.js';
+import { modelFamily } from '../../skills/axstack/scripts/model-binding.js';
+import { isSavedAttempt } from '../../skills/axstack/scripts/remote-reconcile.js';
 
 // The launch re-check sync: t3-runtime.md step 4 tells a parent to run these, in this order, on every return.
 const root = `${import.meta.dir}/../..`;
@@ -155,8 +157,9 @@ test('runtime guidance activates read-only placement and scopes local steps', ()
 
 const guideText = () => readFileSync(placementPath, 'utf8');
 const section = (text, heading) => text.split(`\n## ${heading}\n`)[1]?.split('\n## ')[0] ?? '';
-const blocks = (text, lang) => [...text.matchAll(new RegExp('```' + lang + '\\n([\\s\\S]*?)\\n```', 'g'))]
-  .map(([, body]) => body);
+// Fences may sit indented inside a list item; strip that indent from the body.
+const blocks = (text, lang) => [...text.matchAll(new RegExp('^( *)```' + lang + '\\n([\\s\\S]*?)\\n\\1```', 'gm'))]
+  .map(([, indent, body]) => body.split('\n').map((line) => line.slice(indent.length)).join('\n'));
 const jsonBlocks = (text) => blocks(text, 'json').map((body) => JSON.parse(body));
 const procedure = () => section(guideText(), 'Driver procedure');
 
@@ -196,9 +199,8 @@ test('session protocol omits now, waits for ready and refreshes captures before 
     expect(text).toContain(line);
   }
   expect(text).not.toMatch(/"now"\s*:/);
-  expect(text).toContain('[ -n "$AX" ]');
   expect(text).toContain('--cli "$AX"');
-  expect(text).toMatch(/exit line[^.]*stop/i);
+  expect(blocks(text, 'bash').join('\n')).not.toMatch(/\bsleep\b|&&\s*mkfifo/);
   expect(text).toMatch(/no other line between `prepare` and `consume`/);
   expect(text.indexOf('{"op":"ready"')).toBeLessThan(text.indexOf('{"op":"rank"'));
   const steps = text.slice(text.indexOf('{"op":"consume"') + 1);
@@ -207,6 +209,62 @@ test('session protocol omits now, waits for ready and refreshes captures before 
   expect([at('Send `prepare`'), at('`save`'), at('Send `consume`')].every((i) => i > 0)).toBe(true);
   expect(fresh.some((i) => i < at('Send `prepare`'))).toBe(true);
   expect(fresh.some((i) => i > at('`save`') && i < at('Send `consume`'))).toBe(true);
+});
+
+test('placement guide defines every reference link it uses', () => {
+  const guide = guideText();
+  expect(guide).toMatch(/^\[spec\]: https:\/\/github\.com\/axatbhardwaj\/axstack\/issues\/1038$/m);
+  expect(guide).toMatch(/^\[join\]: https:\/\/github\.com\/axatbhardwaj\/axstack\/issues\/1043$/m);
+  const used = [...guide.matchAll(/\]\[([\w-]+)\]/g)].map(([, label]) => label);
+  for (const label of new Set(used)) expect([label, new RegExp(`^\\[${label}\\]: \\S+$`, 'm').test(guide)]).toEqual([label, true]);
+});
+
+const guardRecipe = () => {
+  const [start, request, close] = blocks(procedure(), 'bash');
+  return { start, request, close };
+};
+function runRecipe(script, withCli = true) {
+  const dir = tempDir();
+  mkdirSync(`${dir}/bin`);
+  if (withCli) {
+    writeFileSync(`${dir}/bin/axstack`, '#!/bin/sh\nexit 3\n');
+    chmodSync(`${dir}/bin/axstack`, 0o755);
+  }
+  const bunDir = process.execPath.slice(0, process.execPath.lastIndexOf('/'));
+  const started = Date.now();
+  const result = Bun.spawnSync(['bash', '-c', script], {
+    stdout: 'pipe', stderr: 'pipe', timeout: 60_000,
+    env: { PATH: `${dir}/bin:${bunDir}:/usr/bin:/bin`, HOME: dir, TMPDIR: dir, SKILLS: `${root}/skills` },
+  });
+  return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString(), ms: Date.now() - started };
+}
+
+test('documented guard recipe drives the shipped guard and closes it cleanly', () => {
+  const { start, request, close } = guardRecipe();
+  for (const part of [start, request, close]) expect(part).toBeDefined();
+  const run = runRecipe([start, `printf '%s\\n' '{"op":"rank","input":{}}' >"$d/line"`, request,
+    'printf "REPLY %s\\n" "$(cat "$d/line.reply")"', close, 'printf "STATUS %s D %s\\n" "$status" "$d"',
+    'kill -0 "$pid" 2>/dev/null || echo GONE'].join('\n'));
+  expect(run.code, run.err).toBe(0);
+  const reply = JSON.parse(run.out.match(/^REPLY (.*)$/m)[1]);
+  expect(reply).toMatchObject({ op: 'rank', ok: false, grantsAuthority: false });
+  expect(run.out).toMatch(/^STATUS 0 D /m);
+  expect(existsSync(run.out.match(/^STATUS 0 D (.*)$/m)[1])).toBe(false);
+  expect(run.out).toContain('GONE');
+});
+
+test('documented guard recipe fails closed without a CLI or after the guard exits', () => {
+  const { start, request } = guardRecipe();
+  const missing = runRecipe(`${start}\necho STARTED`, false);
+  expect(missing.code).not.toBe(0);
+  expect(missing.out).not.toContain('STARTED');
+  expect(missing.ms).toBeLessThan(10_000);
+  const dead = runRecipe([start, 'echo "D=$d"', 'kill "$pid"; wait "$pid" || true',
+    `printf '%s\\n' '{"op":"rank","input":{}}' >"$d/line"`, request, 'echo SENT'].join('\n'));
+  expect(dead.code).not.toBe(0);
+  expect(dead.out).not.toContain('SENT');
+  expect(dead.ms).toBeLessThan(20_000);
+  expect(existsSync(dead.out.match(/^D=(.*)$/m)[1])).toBe(false);
 });
 
 test('remote verification uses remote launch-check modes and keeps local modes local', () => {
@@ -280,10 +338,45 @@ test('input map matches the installed live placement schema', () => {
   for (const key of Object.keys(map.driver)) expect(origin).toHaveProperty(key);
   const [route] = map.evidence.routes;
   expect(route.binding.isolation).toBe('shared');
+  // tools/axnet-load/placement-evidence.js: a reviewer needs high effort outside every writer lab.
+  const family = modelFamily(route.binding.model);
+  const lab = family === 'codex' ? 'openai' : family;
+  expect(route.binding.lab).toBe(lab);
+  expect(Object.values(route.binding.options)).toEqual(['high']);
+  expect(map.evidence.work.target.options).toEqual(route.binding.options);
+  expect(map.evidence.work.target.model).toBe(route.binding.model);
+  expect(map.evidence.work.writerLabs.length).toBeGreaterThan(0);
+  expect(map.evidence.work.writerLabs).not.toContain(lab);
+  expect(map.evidence.work.scope.requiredHead).not.toBe(map.evidence.work.scope.base);
   expect(route.dispatch.source).toBe('axstack-dispatch');
   expect(map.evidence.work.target.role).not.toBe('axstack-author');
   expect(Object.keys(map.classObservations[0]).sort()).toEqual(['clock', 'environmentId', 'host', 'observation']);
   expect(JSON.stringify(map)).not.toMatch(/"now"|"slots"|"quotaPools"/);
+});
+
+test('step 8 maps the save attempt from the reservation as the shipped checkers expect', () => {
+  const step = procedure().split('\n8. ')[1].split('\n9. ')[0];
+  for (const phrase of ['`attemptId`', '`clientRequestId`', '`marker`', '`savedAt`', 'ISO', '`parent`',
+    '`runId`', '`lab`', '`quotaPoolId`', '`role`', '`label`', '`projectPath`', '`briefSha256`',
+    '`briefDigest`', '`repository`', 'without its host', '`requiredHead`', '`writerLabs`']) {
+    expect([phrase, step.includes(phrase)]).toEqual([phrase, true]);
+  }
+  const map = jsonBlocks(procedure()).find((block) => block.trustedOrigin);
+  const { lab, quotaPoolId, ...binding } = { ...map.evidence.routes[0].binding,
+    environmentId: 'env-peer', projectId: 'project-peer', providerInstanceId: 'codex-peer' };
+  expect([lab, quotaPoolId]).toEqual(['openai', 'openai']);
+  const repo = 'github.com/owner/axstack';
+  const attempt = (change = {}) => ({
+    schemaVersion: 1, attemptId: 'attempt-1', clientRequestId: 'client-1', marker: 'marker-1',
+    savedAt: new Date().toISOString(), parent: { environmentId: 'env-io', threadId: 'driver', runId: 'run-1' },
+    target: { ...binding, role: 'review', label: 'Review peer', projectPath: '/scratch/peer/axstack' },
+    inputs: { grantId: 'grant-item', briefSha256: 'a'.repeat(64), repository: repo.split('/').slice(1).join('/'),
+      base: 'b'.repeat(40), head: 'c'.repeat(40), paths: ['src/first.js'] },
+    writerLabs: map.evidence.work.writerLabs, ...change,
+  });
+  expect(isSavedAttempt(attempt())).toBe(true);
+  expect(isSavedAttempt(attempt({ savedAt: String(Date.now()) }))).toBe(false);
+  expect(isSavedAttempt(attempt({ inputs: { ...attempt().inputs, repository: repo } }))).toBe(false);
 });
 
 const walkJson = (value, keys = [], strings = []) => {
@@ -299,8 +392,7 @@ const PRIVATE_TEXT = /:\/\/|^[~/]|\/[\w.-]+\/|@|[0-9a-f]{8}-[0-9a-f]{4}|^[0-9a-f
 test('assignment records capture decisions and outcomes privately and apart from placement records', () => {
   const week = section(guideText(), 'Week-one measurement');
   const records = jsonBlocks(week).filter((block) => block.schema === 'axstack-assignment/1');
-  const phases = new Set(records.map(({ phase }) => phase));
-  expect([...phases].sort()).toEqual(['decision', 'outcome']);
+  expect([...new Set(records.map(({ phase }) => phase))].sort()).toEqual(['decision', 'outcome']);
   for (const record of records) {
     // placement-reserve.js treats only axstack-placement schemas as placement records.
     expect(record.schema).not.toMatch(/^axstack-placement(?:\/|$)/);
@@ -312,30 +404,42 @@ test('assignment records capture decisions and outcomes privately and apart from
   }
   const decisions = records.filter(({ phase }) => phase === 'decision');
   expect(new Set(decisions.map(({ route }) => route))).toEqual(new Set(['peer', 'local', 'held']));
-  expect(decisions.find(({ route }) => route === 'held')).toMatchObject({ stage: 'before-reserve' });
+  expect(new Set(decisions.map(({ stage }) => stage))).toEqual(new Set(['before-rank', 'rank', 'recheck']));
+  const recheck = decisions.find(({ stage }) => stage === 'recheck');
+  expect(decisions.some((d) => d.stage === 'rank' && d.key === recheck.key)).toBe(true);
   const outcome = records.find(({ phase }) => phase === 'outcome');
   for (const key of ['start', 'finish']) {
     expect(outcome[key]).toHaveLength(2);
-    expect(outcome[key][0]).toBeLessThanOrEqual(outcome[key][1]);
+    expect(outcome[key][1] - outcome[key][0]).toBeGreaterThanOrEqual(0);
+    expect(outcome[key][1] - outcome[key][0]).toBeLessThanOrEqual(1000);
   }
-  for (const key of ['rankMs', 'verifyMs', 'result']) expect(outcome).toHaveProperty(key);
-  for (const phrase of ['unknown', 'partial', 'no new services', 'timers']) expect(week).toContain(phrase);
+  for (const key of ['dest', 'rankMs', 'verifyMs', 'result', 'partial']) expect(outcome).toHaveProperty(key);
+  for (const phrase of ['startedAt', 'completedAt', 'one second', 'distinct hosts', 'unknown', 'partial',
+    'no new services', 'timers']) expect([phrase, week.includes(phrase)]).toEqual([phrase, true]);
+  expect(week).not.toMatch(/send to its receipt|last active read/);
 });
 
-test('week-one report covers seven real days in aggregate counts without identities', () => {
+test('week-one report counts each assignment once from the verified rollout instant', () => {
   const week = section(guideText(), 'Week-one measurement');
   const report = jsonBlocks(week).find((block) => block.schema === 'axstack-assignment-week/1');
   expect(report).toBeDefined();
   expect(Date.parse(report.window.to) - Date.parse(report.window.from)).toBe(7 * 86_400_000);
-  for (const key of ['decisions', 'held', 'outcomes', 'duplicates', 'clock', 'overlap',
-    'overheadMs', 'remoteWriters']) expect(report).toHaveProperty(key);
-  expect(report.held).toHaveProperty('beforeReserve');
+  const { assignments, held } = report;
+  expect(assignments.total).toBe(assignments.peer + assignments.local + assignments.held);
+  expect(held.beforeRank + held.rank + held.recheck).toBe(assignments.held);
+  for (const key of ['rechecks', 'outcomes', 'duplicates', 'clock', 'overlap', 'overheadMs', 'remoteWriters']) {
+    expect(report).toHaveProperty(key);
+  }
+  expect(report.overheadMs).toHaveProperty('total');
   expect(report.outcomes).toHaveProperty('unknown');
+  expect(report.overlap.strict + report.overlap.unproven).toBe(report.overlap.pairs);
   expect(report.remoteWriters).toBe(0);
   const { keys, strings } = walkJson(report);
   expect(keys.filter((key) => PRIVATE_KEY.test(key))).toEqual([]);
   expect(strings.filter((text) => PRIVATE_TEXT.test(text))).toEqual([]);
-  for (const phrase of ['t3_thread_read', 'strict', 'unproven', 'no speedup']) expect(week).toContain(phrase);
+  for (const phrase of ['t3_thread_read', 'rollout', 'once per key', 'strict', 'unproven', 'no speedup']) {
+    expect([phrase, week.includes(phrase)]).toEqual([phrase, true]);
+  }
 });
 
 test('a mismatched launch is cancelled, verified and left as an open decision naming the task', () => {
