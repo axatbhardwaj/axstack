@@ -845,8 +845,13 @@ const AGED = {
     origin.grant.updatedAt = iso(at - 200);
     Object.assign(origin.run, { requestedAt: iso(at - 302), startedAt: iso(at - 300) });
   },
-  'host demand scans': (f, at) => f.live.hosts.forEach(({ scans }) => scans.forEach(([page], pass) =>
-    Object.assign(page, { sentAt: at + 2 * pass, receivedAt: at + 2 * pass + 1 }))),
+  'host demand scans': (f, at) => {
+    f.live.hosts.forEach(({ scans }) => {
+      scans.forEach(([page], pass) => {
+        Object.assign(page, { sentAt: at + 2 * pass, receivedAt: at + 2 * pass + 1 });
+      });
+    });
+  },
   'activity history': (f, at) => { f.history.boundary.observedAt = at; },
 };
 
