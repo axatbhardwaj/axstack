@@ -1,7 +1,7 @@
 // Quota inputs: settings, catalogs, usage snapshots, live hub and cache. Returns paced pools.
 import * as fs from 'node:fs';
 import { activeHolds, FRESH_TTL, fillFailed, fromCache, readCache, remember, STALE_TTL, updateCache } from './quota-cache.js';
-import { normalizeWindow, pacePools } from './quota-pace.js';
+import { normalizeWindow, pacePools, usable } from './quota-pace.js';
 import { normalizeAntigravity, readAgy } from './agy-usage.js';
 import { readHub } from './hub-usage.js';
 
@@ -58,6 +58,15 @@ function fromSnapshots(snapshots, now) {
     }
   }
   return { accounts: accounts.map((a) => aged(tokenize(a), now)), hubError, hubSeen };
+}
+
+// The oldest usable reading behind a pool, so that a filled or cached reading never inherits the command clock.
+// A missing or future reading clock is unproven, so that placement can exclude it.
+function oldestCheckedAt(accounts, driver, now) {
+  const times = accounts.filter((a) => a.driver === driver && usable(a, now))
+    .map((a) => Date.parse(a.usageLimits?.checkedAt));
+  if (!times.length || times.some((t) => !Number.isFinite(t) || t > now)) return null;
+  return new Date(Math.min(...times)).toISOString();
 }
 
 function summarySource({ hub, agy }) {
@@ -132,7 +141,9 @@ export async function gather(o) {
       } catch (error) { warnings.push(error.message); }
     }
   }
-  const pools = pacePools([...accounts, ...cached], { now: o.now, holds });
+  const all = [...accounts, ...cached];
+  const pools = pacePools(all, { now: o.now, holds });
+  for (const pool of Object.values(pools)) pool.oldestCheckedAt = oldestCheckedAt(all, pool.driver, o.now);
   if (hubError) for (const lab of ['claude', 'openai']) pools[lab].degraded = true;
   if (agyError) pools.google.degraded = true;
   return { source: summarySource(sources), sources, pools, holds, ...(hubError ? { hubError } : {}), ...(agyError ? { agyError } : {}),
