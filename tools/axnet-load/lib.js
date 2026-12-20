@@ -1,4 +1,5 @@
 // Pure helpers for axnet-load: probe parsing, ssh arguments, ranking and output.
+import { evaluatePlacement, FLEET_MAX_AGE_MS } from './placement-evidence.js';
 
 // Read-only probe. Plain `cat` plus `;` runs unchanged under fish, bash and sh.
 export const PROBE_COMMAND = 'cat /proc/loadavg /proc/meminfo; nproc; echo ---IO---; cat /proc/pressure/io; echo ---DISK1---; cat /proc/uptime /proc/diskstats; sleep 0.25; echo ---DISK2---; cat /proc/uptime /proc/diskstats';
@@ -309,6 +310,51 @@ function compare(a, b) {
     || a.host.localeCompare(b.host);
 }
 
+function validPlacementProbe(sample) {
+  const nonnegative = (value) => Number.isFinite(value) && value >= 0;
+  const triple = (value) => Array.isArray(value) && value.length === 3
+    && Array.from(value).every(nonnegative);
+  return Number.isSafeInteger(sample.cpus) && sample.cpus > 0
+    && triple(sample.load)
+    && Number.isSafeInteger(sample.memTotalBytes) && sample.memTotalBytes > 0
+    && Number.isSafeInteger(sample.memAvailableBytes)
+    && sample.memAvailableBytes >= 0 && sample.memAvailableBytes <= sample.memTotalBytes
+    && (sample.diskIops === null || nonnegative(sample.diskIops))
+    && (sample.ioPsi === null || (triple(sample.ioPsi)
+      && sample.ioPsi.every((value) => value <= 100)));
+}
+
+function measurePlacement(row, sample, check, now, limits) {
+  const reasons = [...(check?.reasons ?? ['missing route evidence'])];
+  if (!row.inPool) reasons.push('host is outside the routing pool');
+  const { sampledAt } = sample;
+  if (!row.reachable || !Number.isSafeInteger(sampledAt) || sampledAt < 0
+    || sampledAt > now || now - sampledAt >= FLEET_MAX_AGE_MS) {
+    reasons.push('fresh load probe unavailable');
+  }
+  if (row.reachable && (row.diskIops === null || row.ioPsiPct === null)) {
+    reasons.push('disk IOPS or I/O stall headroom unobserved');
+  }
+  reasons.push(...(row.problems ?? []));
+  const hostHeadroom = row.reachable ? {
+    cpuPressure: row.pressure, maxCpuPressure: limits.maxLoad,
+    usableMemoryGib: row.usableMemGib, minMemoryGib: limits.minMemGib,
+    diskIops: row.diskIops, maxDiskIops: limits.maxIops * row.ceiling,
+    ioStallPct: row.ioPsiPct, maxIoStallPct: limits.maxIoPsi * row.ceiling,
+    withinLimits: row.headroom && row.diskIops !== null && row.ioPsiPct !== null,
+  } : null;
+  return {
+    ...check, host: row.host, reasons, hostHeadroom,
+    evidenceAgesMs: { ...check?.evidenceAgesMs,
+      probe: Number.isSafeInteger(sampledAt) ? now - sampledAt : null },
+  };
+}
+
+export function rankPlacement({ evidence, localHost, now, ...capacity }) {
+  const checks = evaluatePlacement(evidence, { localHost, now });
+  return rankHosts(capacity, { checks, localHost, now });
+}
+
 export function rankHosts({
   manifest,
   pool,
@@ -319,8 +365,11 @@ export function rankHosts({
   maxIoPsi = 25,
   hostCeilings = DEFAULT_HOST_CEILINGS,
   hostPriority = DEFAULT_HOST_PRIORITY,
-}) {
+}, placement = null) {
   const known = new Set(manifest.map((host) => host.hostname));
+  if (placement && known.size !== manifest.length) {
+    throw new Error('placement requires unique fleet manifest hosts');
+  }
   const poolSet = new Set(pool);
   const warnings = pool
     .filter((name) => !known.has(name))
@@ -330,9 +379,15 @@ export function rankHosts({
     : [];
   const priorityIndex = new Map(priorityList.map((name, index) => [name, index]));
   const activeCeilings = {};
+  const measured = new Map();
+  const limits = { maxLoad, minMemGib, maxIops, maxIoPsi };
   const rows = manifest.map((entry, order) => {
     const host = entry.hostname;
-    const sample = samples[host] ?? { ok: false, probe: 'none', error: 'not sampled' };
+    const observed = (Object.hasOwn(samples, host) ? samples[host] : null)
+      ?? { ok: false, probe: 'none', error: 'not sampled' };
+    const sample = placement && observed.ok && !validPlacementProbe(observed)
+      ? { ...observed, ok: false, error: 'invalid load probe readings' }
+      : observed;
     const inPool = poolSet.has(host);
     const eligible = inPool;
     const ceiling = resolveCeiling(host, hostCeilings);
@@ -352,33 +407,69 @@ export function rankHosts({
       ceiling,
       ineligible: inPool ? null : `not in routing pool (role ${entry.role ?? 'unknown'})`,
     };
-    return sample.ok
-      ? measure(row, sample, { maxLoad, minMemGib, maxIops, maxIoPsi, ceiling }, warnings)
+    const result = sample.ok
+      ? measure(row, sample, { ...limits, ceiling }, warnings)
       : { ...row, reachable: false, error: sample.error };
+    if (placement) {
+      const check = measurePlacement(result, sample, placement.checks.get(host),
+        placement.now, limits);
+      measured.set(host, check);
+      result.eligible = check.reasons.length === 0;
+      result.ineligible = check.reasons.length ? check.reasons.join('; ') : null;
+    }
+    return result;
   });
-  rows.sort(compare);
+  rows.sort((a, b) => {
+    if (placement && group(a) === 0 && group(b) === 0) {
+      const localLast = Number(a.host === placement.localHost)
+        - Number(b.host === placement.localHost);
+      if (localLast) return localLast;
+    }
+    return compare(a, b);
+  });
+  const best = rows.find((row) => group(row) === 0);
+  const routes = [];
   let rank = 0;
   for (const row of rows) {
-    if (group(row) === 0) row.rank = ++rank;
-    row.reason = explain(row);
+    const deferred = placement && row.host === placement.localHost
+      && best?.host !== row.host && group(row) === 0;
+    if (group(row) === 0 && !deferred) {
+      row.rank = ++rank;
+      if (placement) routes.push({ ...measured.get(row.host), rank });
+    }
+    row.reason = deferred ? 'local fallback deferred while peers are eligible'
+      : explain(row);
     delete row.order;
     delete row.priorityRank;
     delete row.effectiveExact;
     delete row.usableMemBytesExact;
   }
-  const best = rows.find((row) => group(row) === 0);
   const recommendation = best ? { host: best.host, reason: best.reason } : null;
   const noHeadroom = best
     ? null
-    : rows.some((row) => group(row) === 1)
+    : placement
+      ? 'no eligible placement route'
+      : rows.some((row) => group(row) === 1)
       ? 'no eligible host has headroom; wait or free capacity before starting a thread'
       : 'no eligible host has headroom: no reachable routing-pool host was sampled';
+  const report = placement ? {
+    schemaVersion: 1, advisory: true, grantsAuthority: false, routes,
+    excluded: [...measured.values()].filter(({ reasons }) => reasons.length > 0),
+  } : null;
+  if (report) {
+    for (const [host, check] of placement.checks) {
+      if (known.has(host)) continue;
+      report.excluded.push({ ...check, host, hostHeadroom: null,
+        reasons: [...check.reasons, 'host is outside the fleet manifest'] });
+    }
+  }
   return {
     hosts: rows,
     recommendation,
     noHeadroom,
     warnings,
     thresholds: { maxLoad, minMemGib, maxIops, maxIoPsi, hostCeilings: activeCeilings, hostPriority: priorityList },
+    ...(report ? { placement: report } : {}),
   };
 }
 
@@ -419,6 +510,18 @@ export function formatTable(result) {
     lines.push(`Host ceilings: ${summary} (effective capacity scaled to ceiling; remainder reserved).`);
   }
   for (const warning of result.warnings) lines.push(`Warning: ${warning}`);
+  if (result.placement) {
+    lines.push('Worker placement is advisory and inactive for launch.');
+    for (const route of result.placement.routes) {
+      const { host, binding, quotaHeadroom, evidenceAgesMs } = route;
+      const ages = Object.entries(evidenceAgesMs).map(([fact, age]) => `${fact}=${age}`).join(', ');
+      lines.push(`${host} ${binding.environmentId}/${binding.projectId}: ${binding.role}, ${binding.providerInstanceId}/${binding.model}`);
+      lines.push(`  Quota ${quotaHeadroom.poolId}: ${quotaHeadroom.points} points; evidence ages (ms): ${ages}`);
+    }
+    for (const { host, reasons, hostHeadroom } of result.placement.excluded) {
+      if (hostHeadroom === null) lines.push(`${host} excluded: ${reasons.join('; ')}`);
+    }
+  }
   lines.push(
     result.recommendation
       ? `Recommendation: ${result.recommendation.host} (${result.recommendation.reason})`
