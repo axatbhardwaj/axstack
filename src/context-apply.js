@@ -12,7 +12,7 @@ import {
 import { MANIFEST, encode, sameFile, snapshot } from './context-state.js';
 import {
   clearJournal, inspectTransaction, newDir, readJournal, requireImage,
-  rollbackJournal, writeAfter, writeJournal,
+  requirePrivateSyncSources, rollbackJournal, writeAfter, writeJournal,
 } from './context-transaction.js';
 
 export function contextManifestEntry(files, state, changes, restore = false) {
@@ -69,6 +69,7 @@ function applyPlan(files, kind, entries, removeDirectories, afterWrite, verifyIn
   const txId = crypto.randomUUID();
   const initial = buildJournal(files, kind, entries, removeDirectories, txId);
   encodeJournal(home, initial);
+  requirePrivateSyncSources(initial);
   requireSafe(!readWriter(files));
   if (!checkBefore(home, initial, verifyInput)) return false;
 
@@ -135,6 +136,7 @@ export function applyContext(files, state, changes, profile, restore, afterWrite
 
 /**
  * Supply all fixed files and the union of local and target source files.
+ * Every retained or written source must have mode 0600 in its after image.
  * Use contextManifestEntry for the manifest. Only modules/ and hosts/ may
  * be removed. afterWrite receives each changed file path after publication.
  * Returns false for a verified no-op and throws if the plan cannot be applied.
