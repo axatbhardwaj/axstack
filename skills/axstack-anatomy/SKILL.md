@@ -1,6 +1,6 @@
 ---
 name: axstack-anatomy
-description: When explicitly asked for an isometric, physical-object or anatomy figure.
+description: Explicitly request an isometric, physical-object or anatomy figure.
 ---
 
 # Anatomy
