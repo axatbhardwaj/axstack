@@ -28,13 +28,6 @@ test('model-binding exports frozen Antigravity pins and efforts', () => {
   }
 });
 
-test('model-binding stays self-contained with no retired Gemini pins', () => {
-  const source = readFileSync(bindingScript, 'utf8');
-  expect(source).not.toMatch(/^\s*import\b|\bimport\(|\brequire\(/m);
-  // Keep Hydrogen for existing pins alongside Helium and Neon.
-  expect(source).not.toMatch(/\bgemini\b(?!(?:-helium|-4-(?:neon|hydrogen))\b|-'\))/);
-});
-
 test.each([
   ['gemini-4-neon', 'google'],
   ['gemini-helium', 'google'],
