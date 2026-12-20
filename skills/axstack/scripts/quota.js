@@ -152,7 +152,8 @@ async function inputs(f, required) {
   refuseInputCache(cachePath, [loaded?.path, usagePath, f['--threads']]);
   const g = await gather({ settings: loaded?.settings, settingsPath: loaded?.path, usage, cachePath,
     agySettingsPath: settingsPath ?? settingsDefault(),
-    noCache: f['--no-cache'] === true, readOnly: f.command === 'rebalance' && !f['--record'], now });
+    noCache: f['--no-cache'] === true, readOnly: f.command === 'rebalance' && !f['--record'],
+    readingClock: f.command === 'status', now });
   return { now, loaded, g, cachePath };
 }
 
