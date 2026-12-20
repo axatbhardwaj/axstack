@@ -1,6 +1,6 @@
 ---
 name: axstack-research
-description: Use to answer a bounded question from primary sources with citations and explicit limitations.
+description: When you want to research or find something unknown.
 ---
 
 # Research

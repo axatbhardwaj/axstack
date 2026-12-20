@@ -1,6 +1,6 @@
 ---
 name: axstack-debug
-description: Use to reproduce a bug, failing test or regression, isolate its cause and hand off a verified repair target.
+description: Reproduce this bug or find what caused the failure.
 ---
 
 # Debug

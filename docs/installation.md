@@ -86,24 +86,23 @@ Doctor reads the card before and after planning and compares both with the
 card the render used. Any difference holds with `Host card changed during doctor`
 and reports the later status, because reads that differ describe no real state.
 
-Doctor is read-only and reports missing, outdated, locally modified,
-conflicting or current context. Exit 2 indicates a hold, 1 invalid arguments
-and 0 success. All commands accept `--json`. Mutators preview unless given
-`--apply`. Uninstall removes only owned context and its separator. Restore
-undoes the last install or uninstall, including permissions and prior absence,
-if complete outputs still match. Neither recovery command needs the profile.
+Doctor reports missing, outdated, locally modified, conflicting or
+current outputs. It also checks the local source state as described
+below. Exit 2 indicates a hold, 1 invalid arguments and 0 success.
+All commands accept `--json`. Mutators preview unless given `--apply`.
+Uninstall removes only owned context and its separator. Restore undoes
+the last change to the outputs, including permissions and prior absence,
+if complete outputs still match and the restore window is still open.
+Uninstall and restore can run without the profile.
 
-The private directory `~/.local/state/axstack/context/` holds `manifest.json`
-and content-addressed `backups/`. A failed batch rolls back unchanged outputs.
-If `writer/` remains after interruption or a reconciliation warning, compare
-its pending manifest and backups with live files before clearing it, because
-another writer or a later edit may still need protection.
+The private directory `~/.local/state/axstack/context/` holds
+`manifest.json`, content-addressed `backups/` and the writer lock.
+The writer records a pending journal before changing live files.
 
-Restore covers one change. Before another install or uninstall, keep a
-private copy of the original files and their permissions if you need a
-longer rollback window, because the next change replaces the restore point.
-Neither the current nor the proposed Antigravity file may exceed 24,000
-bytes. A larger original would prevent a safe restore.
+Restore covers one change. A new install, uninstall or sync that applies a
+change replaces the restore point. Both the current and proposed Antigravity
+file must fit within 24,000 bytes, because restore must be able to write
+the original.
 
 If doctor reports a missing owned destination, stop other writers and keep
 the manifest and backups intact, because deleting them loses ownership of
@@ -112,6 +111,52 @@ snapshot for that home. Recover only the missing file or block from a
 matching backup and preserve later edits, because restore checks the full
 file and permissions. If you cannot establish a match, leave the operation
 on hold for manual reconciliation. Rerun doctor before applying changes.
+
+#### Sync from the bound repository
+
+Bind the approved private source repo with
+`axstack bind --context <owner/name> --apply`. Sync verifies the binding
+through `gh`, pins `main` to a commit and validates the whole tree in memory.
+The tree contains `core.md` and optional `legacy.md`, `modules/*.md` and
+`hosts/*.md`. The first apply adopts a byte-identical local profile.
+Later applies require the local profile to match either the last sync or
+the requested revision. Extra entries or local edits hold.
+
+```sh
+axstack context sync --json
+axstack context sync --apply
+axstack context doctor --json
+axstack context recover
+axstack context recover --apply
+```
+
+Apply writes sources at 0600, renders all four outputs, updates the render
+manifest and records the applied revision last in `source.json`.
+A repeat of the same state writes nothing. Use
+`axstack context sync --revision <full-lowercase-commit-sha> --apply` to
+roll back the profile. Restore covers the outputs only. A source-only
+apply closes the previous output restore window.
+
+Doctor reports the first applicable source state in this order.
+
+| State | Condition |
+| --- | --- |
+| `interrupted` | A writer lock or journal remains |
+| `locally-modified` | The managed profile differs from its recorded state |
+| `pending-render` | An output needs rendering or reconciliation |
+| `unmanaged` | No source revision has been applied |
+| `unknown` | The managed profile passes local checks or its source record cannot be verified |
+
+Doctor only reads local evidence. It leaves the canonical revision unset
+and exits 2 for a clean managed profile, because local checks cannot
+establish which revision is current. Doctor exits 0 when the outputs are
+current, the source is `unmanaged`, and the local card is `present` or
+`absent`.
+
+Recover previews an interrupted writer. Apply clears a finished writer or
+rolls a partial transaction back to its saved images. An active writer, a
+recent ownerless lock or any foreign change holds. Preserve the journal and
+backups when recovery calls for reconciliation.
 
 #### On-demand context modules
 

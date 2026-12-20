@@ -1,6 +1,6 @@
 ---
 name: axstack-publish
-description: Use on an explicit request to publish one Explain HTML article privately or publicly through the configured notes host.
+description: Explicitly request publication of an Explain article.
 ---
 
 # Publish
