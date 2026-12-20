@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { lintDraft } from '../../skills/voa-send/scripts/lint-draft.js';
 
 const ROOT = `${import.meta.dir}/../..`;
