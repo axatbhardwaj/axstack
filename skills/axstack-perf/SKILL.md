@@ -1,6 +1,6 @@
 ---
 name: axstack-perf
-description: When measuring or improving performance on a user path.
+description: Find what's slow or speed up a user journey.
 ---
 
 # Performance
