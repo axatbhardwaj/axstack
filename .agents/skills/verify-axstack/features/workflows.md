@@ -75,7 +75,7 @@ Repeat `tests/workflows/native-bundle.test.js` on the minimum supported Bun (`1.
 
 ## Direct release publication and prose budget
 
-Prose-budget changes use the usual merge checks, because CI enforces the limits. The [PR gate recipe](reports.md#pr-gate-facts-and-pr-shape) checks that the prose-budget path passes and the policy file requires an opt-in from the trusted base.
+Prose-budget changes use the usual merge checks, because CI reports both guidance byte targets and warns on overruns. The [PR gate recipe](reports.md#pr-gate-facts-and-pr-shape) checks that the prose-budget path passes and the policy file requires an opt-in from the trusted base.
 
 ```bash
 doctor > "$EVIDENCE/release-doctor.log" 2>&1
@@ -92,6 +92,6 @@ printf '%s\n' "$STATUS" > "$EVIDENCE/release-tests-exit.txt"
 test "$STATUS" -eq 0
 ```
 
-Proof: `.github/workflows/publish.yml` enforces tag/manifest match, full suite, and cache-only `npm@12.0.2 publish . --access public`; `publish-token.test.js` proves synthetic Bearer transmission to a loopback Bun server when cached `npm@12.0.2` is prepared (or skips with an explicit local reason); `prose-size.test.js` guards the core skill byte budget. Live npm registry publication and 5-host reinstall remain separate driver-owned checks.
+Proof: `.github/workflows/publish.yml` enforces tag/manifest match, full suite, and cache-only `npm@12.0.2 publish . --access public`; `publish-token.test.js` proves synthetic Bearer transmission to a loopback Bun server when cached `npm@12.0.2` is prepared (or skips with an explicit local reason); `prose-size.test.js` reports the aggregate and always-loaded guidance byte totals and targets and warns on overruns. Live npm registry publication and 5-host reinstall remain separate driver-owned checks.
 
 See [UI and Explain delivery](ui.md) and [Anatomy source and theme](anatomy.md) for visual checks.
