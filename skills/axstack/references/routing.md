@@ -1,9 +1,8 @@
 # Pick the smallest useful phase
 
-Match skills to the requested outcome, because words alone can mislead.
-Treat incidental mentions, quotes and negations as context. Combine
-skills for requested outcomes and read their bodies and relevant
-references on demand, so that each phase has the guidance it needs.
+Pick by intent, because incidental mentions can mislead. Treat quotes
+and negations as context. Combine requested phases and load relevant
+skill bodies and references on demand.
 
 | Need | Entry |
 | --- | --- |
@@ -27,16 +26,14 @@ acceptance checks and exclusions. For substantial or cross-project changes
 check the approved spec and ticket map. Use Plan for gaps. Before taking a PR,
 distinguish read-only observation, review and authorized maintenance.
 
-Use Scout to map project files and a verifier for render checks within the
-current phase via [T3](t3-runtime.md). For research alone, scale the work
-to the question as described in Research.
+Use Scout for file maps and the verifier for renders via
+[T3](t3-runtime.md) within the current phase. Simple research starts
+with a lookup.
 End reports and designs at delivery unless implementation was requested.
 
 ## Brainstorm
 
-Use Research first to gather relevant facts, constraints and uncertainties.
-Run Council's `alignment` panel for ideas grounded in that evidence. Use
-its blind proposals and fresh judging, then synthesize options with
-trade-offs and open questions. Apply Plan intake only to a requested
-planning outcome, because ideation stops at options. Brainstorming grants
-no authority to build, publish or send.
+Ground ideas in Research first. Run Council's `alignment` panel for blind
+proposals and fresh judging. Synthesize options, trade-offs and unknowns,
+because ideation ends at options. Use Plan only for a planning request.
+Building, publishing and sending require separate authority.
