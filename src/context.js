@@ -5,6 +5,9 @@ import {
 } from './context-hosts.js';
 import { profileText, projectFile } from './context-block.js';
 import { FILES, GEMINI, contextFiles, requireSafe } from './context-files.js';
+import { recoverContext } from './context-recover.js';
+import { runSourceSync } from './context-source.js';
+import { observeDoctorSource, revisionSha } from './context-source-state.js';
 import { LOCK, loadState, sameFile } from './context-state.js';
 export { projectContext } from './context-block.js';
 
@@ -16,10 +19,19 @@ export function runContext(home, verb, apply, afterWrite = undefined, hostname =
   const before = localHostCard(home, local);
   afterWrite?.('hostCard');
   const seen = {};
-  const result = planContext(home, verb, apply, afterWrite, local, seen);
+  const plan = planContext(home, verb, apply, afterWrite, local, seen);
   afterWrite?.('plan');
   const planned = plannedHostCard(seen.hosts, local);
-  return withHostCard(result, [before, planned, localHostCard(home, local)]);
+  const { state, recorded } = observeDoctorSource(home, plan.gaps.length > 0);
+  const source = { state, commit: recorded?.commit ?? null, canonical: null };
+  return withHostCard({ ...plan, source }, [before, planned, localHostCard(home, local)]);
+}
+
+export function runContextSync(options) {
+  const hostname = options.hostname === undefined ? localHostname() :
+    validHostname(options.hostname);
+  return runSourceSync(options, (files, state, profile, gaps) =>
+    planRender(files, state, { ...profile, hostname }, 'install', gaps));
 }
 
 // An unsafe home reads as unreadable, because the card could not be checked.
@@ -41,6 +53,8 @@ function withHostCard(result, [before, planned, after]) {
   const hostCard = after.status;
   const gaps = [
     ...result.gaps,
+    ...(result.source.state === 'unmanaged' ? [] :
+      [`Context source: ${result.source.state}`]),
     ...(changed ? ['Host card changed during doctor'] : []),
     ...(['missing', 'unreadable'].includes(hostCard) ? [`Host card ${hostCard}`] : []),
   ];
@@ -48,12 +62,9 @@ function withHostCard(result, [before, planned, after]) {
 }
 
 function planContext(home, verb, apply, afterWrite, hostname, seen = {}) {
-  const destinations = [];
   const gaps = [];
-  const held = { action: 'held', destinations, gaps };
   const doctor = verb === 'doctor';
   const restore = verb === 'restore';
-  const changes = [];
   let files;
   let state;
   try {
@@ -63,15 +74,9 @@ function planContext(home, verb, apply, afterWrite, hostname, seen = {}) {
     if (restore) requireSafe(state.raw);
   } catch {
     gaps.push('Unsafe home, busy writer or unavailable recovery state');
-    return held;
+    return { action: 'held', destinations: [], gaps };
   }
-  function check(path, operation) {
-    try {
-      return operation();
-    } catch {
-      gaps.push(`Cannot safely preview ${path}`);
-    }
-  }
+  const check = previewCheck(gaps);
   const profile = doctor || verb === 'install' ? {
     core: check('core.md', () => profileText(files, 'core')),
     modules: check('modules', () => readModules(files)),
@@ -81,6 +86,27 @@ function planContext(home, verb, apply, afterWrite, hostname, seen = {}) {
   } : null;
   seen.hosts = profile?.hosts;
   if (profile?.hosts) profile.hostname = hostname === undefined ? localHostname() : validHostname(hostname);
+  const { destinations, changes } = planRender(files, state, profile, verb, gaps, check);
+  const held = { action: 'held', destinations, gaps };
+  if (gaps.length) return held;
+  const changed = changes.some(change => !sameFile(change.before, change.after));
+  if (apply && changed && !doctor) {
+    try {
+      applyContext(files, state, changes, profile, restore, afterWrite, gaps);
+    } catch {
+      gaps.push('Context transaction stopped');
+      return held;
+    }
+  }
+  const action = doctor ? 'current' : !apply ? 'preview' : changed ? 'applied' : 'unchanged';
+  return { action, destinations, gaps };
+}
+
+function planRender(files, state, profile, verb, gaps, check = previewCheck(gaps)) {
+  const destinations = [];
+  const changes = [];
+  const doctor = verb === 'doctor';
+  const restore = verb === 'restore';
   for (const [index, pair] of FILES.entries()) {
     const [path, alias] = pair;
     const before = check(path, () => files.read(path));
@@ -125,21 +151,22 @@ function planContext(home, verb, apply, afterWrite, hostname, seen = {}) {
       changes.push({ path, pair, targets, before, after, oldSeparator, separator });
     });
   }
-  if (gaps.length) return held;
-  const changed = changes.some(change => !sameFile(change.before, change.after));
-  if (apply && changed && !doctor) {
+  return { destinations, changes };
+}
+
+function previewCheck(gaps) {
+  return (path, operation) => {
     try {
-      applyContext(files, state, changes, profile, restore, afterWrite, gaps);
+      return operation();
     } catch {
-      gaps.push('Context transaction stopped');
-      return held;
+      gaps.push(`Cannot safely preview ${path}`);
     }
-  }
-  const action = doctor ? 'current' : !apply ? 'preview' : changed ? 'applied' : 'unchanged';
-  return { action, destinations, gaps };
+  };
 }
 
 const HELP = `Usage: axstack context install|uninstall|restore [--apply] [--json]
+       axstack context sync [--revision <sha>] [--apply] [--json]
+       axstack context recover [--apply] [--json]
        axstack context doctor [--json]
 Install reads ~/.config/axstack/context/core.md and optional legacy.md, modules/*.md
 and hosts/*.md (This host from the kernel hostname). Doctor checks sources,
@@ -148,33 +175,67 @@ ownership and the local host card without writes. Mutators preview by default.
 backups under ~/.local/state/axstack/context. It creates missing directories
 and uses an exclusive writer/ lock there. Alternate links must
 point directly to their primary. Uninstall strips owned context only.
-Restore recovers the last pre-apply files and modes if outputs still match.
---json prints action, destinations, targets, bytes, doctor status and gaps.
+Restore recovers the previous outputs and modes if current outputs still match.
+Sync verifies the repository bound by axstack bind, reads its complete
+main tree (or a full lowercase --revision SHA) through gh and previews the
+render. --apply writes sources at 0600, renders the outputs, then records the
+revision. Adoption requires a byte-identical local profile.
+Recover inspects an interrupted writer. --apply clears a finished writer or
+rolls back a recognized partial write. Foreign changes require reconciliation.
+Doctor uses local evidence only. Source states in order:
+interrupted, locally-modified, pending-render, unmanaged, unknown.
+A clean managed source is unknown, because doctor skips remote comparison.
+Only unmanaged sources add no source gap.
+--json prints the action, gaps and command-specific status and paths.
 Doctor hostCard states, where missing and unreadable are gaps:
 absent without hosts/, because cards are optional.
 present for a valid local card, because routing can read it.
 missing without a valid card for this hostname, because routing cannot place it.
 unreadable when home, hosts/ or the card is unsafe, because unchecked is not missing.
 A card that changes during doctor holds, because differing reads describe no state.
-No services or approvals. For uncached Bun runs set BUN_RUNTIME_TRANSPILER_CACHE_PATH=0.
+For uncached Bun runs set BUN_RUNTIME_TRANSPILER_CACHE_PATH=0.
 Exit 0 for success, 2 for held, 1 for invalid arguments.`;
 
 export function contextCli(argv) {
   const [verb, ...args] = argv;
-  const valid = ['install', 'doctor', 'uninstall', 'restore'].includes(verb);
+  const valid = ['install', 'doctor', 'uninstall', 'restore', 'sync', 'recover'].includes(verb);
   if ((verb === '--help' && !args.length) || (valid && args.length === 1 && args[0] === '--help')) {
     console.log(HELP);
     return 0;
   }
-  if (!valid || new Set(args).size !== args.length ||
-    args.some(arg => arg !== '--json' && (arg !== '--apply' || verb === 'doctor'))) {
-    throw new Error(HELP);
+  if (!valid) throw new Error(HELP);
+  const flags = new Set();
+  let revision;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (flags.has(arg)) throw new Error(HELP);
+    flags.add(arg);
+    if (verb === 'sync' && arg === '--revision') {
+      revision = args[++i];
+      if (!revisionSha(revision)) throw new Error(HELP);
+    } else if (arg !== '--json' && !(arg === '--apply' && verb !== 'doctor')) {
+      throw new Error(HELP);
+    }
   }
-  const plan = runContext(Bun.env.HOME, verb, args.includes('--apply'));
-  if (args.includes('--json')) console.log(JSON.stringify(plan));
+  const home = Bun.env.HOME;
+  const apply = flags.has('--apply');
+  const plan = verb === 'sync' ? runContextSync({ home, revision, apply }) :
+    verb === 'recover' ? recoverContext(home, apply) :
+    runContext(home, verb, apply);
+  if (flags.has('--json')) console.log(JSON.stringify(plan));
   else {
     console.log(`Context ${verb}: ${plan.action}`);
-    for (const item of plan.destinations) {
+    if ('revision' in plan && plan.revision) console.log(`Revision: ${plan.revision}`);
+    if ('recovery' in plan && plan.recovery) console.log(`Recovery: ${plan.recovery}`);
+    if ('source' in plan) {
+      const { state, commit, canonical } = plan.source;
+      console.log(`Source: ${state} (applied ${commit ?? 'unknown'}, canonical ${canonical ?? 'unknown'})`);
+    }
+    if ('hostCard' in plan) console.log(`Host card: ${plan.hostCard}`);
+    if ('sources' in plan) {
+      for (const { path, status } of plan.sources) console.log(`${path}: ${status}`);
+    }
+    for (const item of 'destinations' in plan ? plan.destinations : []) {
       console.log(`${item.path}: ${item.status ?? `${item.bytes} bytes`} (${item.targets.join(', ')})`);
     }
     for (const gap of plan.gaps) console.log(gap);
