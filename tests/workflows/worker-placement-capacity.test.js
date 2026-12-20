@@ -237,8 +237,8 @@ test.each(TASK_CLASSES)('uses the installed fleet fact semantics for %s', (task)
 
 test.each([
   ['absent capture', (f) => { f.classObservations = []; }],
-  ['stale capture', (f) => { f.classObservations[0].observation.observedAt = NOW - 60_000; }],
-  ['stale host card', (f) => { f.evidence.routes[0].fleet.observedAt = NOW - 60_000; }],
+  ['stale capture', (f) => { f.classObservations[0].observation.observedAt = NOW - 120_000; }],
+  ['stale host card', (f) => { f.evidence.routes[0].fleet.observedAt = NOW - 120_000; }],
   ['future capture', (f) => { f.classObservations[0].observation.observedAt = NOW + 1; }],
   ['mismatched observed hostname', (f) => { f.classObservations[0].observation.host = PEER; }],
   ['mismatched captured environment', (f) => { f.classObservations[0].environmentId = 'other-env'; }],
@@ -383,7 +383,7 @@ test.each([
   ['missing host', (f) => { f.live.hosts.pop(); }],
   ['duplicated environment', (f) => { f.live.hosts[0].environmentId = f.driver.environmentId; }],
   ['filtered pages', (f) => { f.live.hosts[0].scans[0][0].request.includeSubagents = false; }],
-  ['stale page', (f) => { f.live.hosts[0].scans[0][0].sentAt = NOW - 60_000; }],
+  ['stale page', (f) => { f.live.hosts[0].scans[0][0].sentAt = NOW - 120_000; }],
   ['future page', (f) => { f.live.hosts[0].scans[1][0].receivedAt = NOW + 1; }],
   ['incomplete page', (f) => { f.live.hosts[0].scans[0][0].result.nextCursor = 1; }],
   ['conflicting pages', (f) => demand(f, 'iobox', {}, [1])],
@@ -396,7 +396,7 @@ test.each([
   ['quota timestamp outside capture', (f) => { f.live.quota.status.now = iso(NOW - 90_000); }],
   ['different shared pool', (f) => { f.evidence.routes[0].binding.quotaPoolId = 'invented'; }],
   ['missing null project proof', (f) => { f.nonRepositories = []; }],
-  ['stale null project proof', (f) => { f.nonRepositories[0].observedAt = NOW - 60_000; }],
+  ['stale null project proof', (f) => { f.nonRepositories[0].observedAt = NOW - 120_000; }],
   ['different null project proof', (f) => { f.nonRepositories[0].projectId = 'unrelated'; }],
   ['unknown directory ancestry', (f) => { f.nonRepositories[0].directories.pop(); }],
   ['symlink or missing directory', (f) => { f.nonRepositories[0].directories[0].direct = false; }],
@@ -513,13 +513,13 @@ function append(items, input, kind, fields, at) {
   return item;
 }
 
-function reserve(items, input, reservationId, at) {
+function reserve(items, input, reservationId, at, expiresAt = NOW + 1_000) {
   const { host, binding, fleet } = input.evidence.routes[0];
   const reservation = append(items, input, 'reserve', { reservationId, host, binding,
     scope: input.evidence.work.scope, projectPath: fleet.inputs.checkoutPath,
     label: 'Scoped probe', writerLabs: [] }, at);
   return append(items, input, 'recheck', { reservationId,
-    reservationItemId: reservation.itemId, outcome: 'pass', expiresAt: NOW + 1_000 }, at + 1);
+    reservationItemId: reservation.itemId, outcome: 'pass', expiresAt }, at + 1);
 }
 
 function plannedAttempt(input, itemId, at) {
@@ -554,13 +554,13 @@ function activity(input, items, ...updates) {
   return Object.assign(input, { history: { boundary, pages: [page] } }, ...updates);
 }
 
-function rankReport(report, now) {
+function rankReport(report, now, sampledAt = now) {
   return { ...rankPlacement({
     evidence: report.evidence, now, localHost: LOCAL, pool: HOSTS,
     manifest: HOSTS.map((hostname) => ({ hostname })),
     samples: Object.fromEntries(HOSTS.map((host) => [host, {
       ok: true, probe: 'ssh', cpus: 8, load: [0, 0, 0], memTotalBytes: 32 * 1024 ** 3,
-      memAvailableBytes: 30 * 1024 ** 3, ioPsi: [0, 0, 0], diskIops: 0, sampledAt: now,
+      memAvailableBytes: 30 * 1024 ** 3, ioPsi: [0, 0, 0], diskIops: 0, sampledAt,
     }])), maxLoad: 0.8, minMemGib: 8,
   }), localHost: LOCAL, generatedAt: iso(now) };
 }
@@ -670,7 +670,7 @@ function verifyDirectAdmission(scenario) {
     return;
   }
   if (scenario === 'expired dispatch') savedInput.evidence.routes[0].dispatch.expiresAt = savedInput.now + 5;
-  if (scenario === 'expired class reading') requireObservedAc(savedInput, savedInput.now - 59_995);
+  if (scenario === 'expired class reading') requireObservedAc(savedInput, savedInput.now - 119_995);
   const saved = reservations.derivePlacement(savedInput);
   expect(saved.hold).toBeNull();
   const calls = [];
@@ -827,4 +827,132 @@ test('a held peer can be followed by one exact local save checked with the exist
   const result = Bun.spawnSync([process.execPath, 'skills/axstack/scripts/launch-check.js', 'compare',
     '--request', file('local-request', request), '--projection', file('local-projection', projection), '--json']);
   expect(result.exitCode, result.stdout.toString()).toBe(0);
+});
+
+const FRESH_MS = 120_000;
+const stamp = (fact, at) => Object.assign(fact, { observedAt: at, expiresAt: at + FRESH_MS });
+// Each live placement observation except quota, which stays separately fresh.
+const AGED = {
+  'host card': (f, at) => stamp(f.evidence.routes[0].fleet, at),
+  'dispatch binding': (f, at) => stamp(f.evidence.routes[0].dispatch, at),
+  'null project proof': (f, at) => stamp(f.nonRepositories[0], at),
+  'class observation': (f, at) => {
+    f.classObservations = [classRead(f.evidence.routes[0], f.evidence.local.host, at, { ac: true })];
+  },
+  'origin capture': (f, at) => {
+    const { origin } = f.live;
+    Object.assign(origin, { sentAt: at, receivedAt: at + 1 });
+    origin.grant.updatedAt = iso(at - 200);
+    Object.assign(origin.run, { requestedAt: iso(at - 302), startedAt: iso(at - 300) });
+  },
+  'host demand scans': (f, at) => f.live.hosts.forEach(({ scans }) => scans.forEach(([page], pass) =>
+    Object.assign(page, { sentAt: at + 2 * pass, receivedAt: at + 2 * pass + 1 }))),
+  'activity history': (f, at) => { f.history.boundary.observedAt = at; },
+};
+
+function ageLive(input, age) {
+  const [route] = input.evidence.routes;
+  const early = input.now - 200_000;
+  route.clockBrackets[0] = { sentAt: early, receivedAt: early, peerAt: early };
+  input.evidence.work.unattended = true;
+  route.fleet.policy.accepts = ['unattended'];
+  for (const change of Object.values(AGED)) change(input, input.now - age);
+  return input;
+}
+
+function eligible(input) {
+  const report = reservations.derivePlacement(input);
+  return report.hold === null && evaluatePlacement(report.evidence,
+    { localHost: LOCAL, now: input.now }).get(PEER).reasons.length === 0;
+}
+
+test.each([60_000, 119_999])('keeps live placement evidence usable at %i ms with fresh quota', (age) => {
+  const input = ageLive(fixture(), age);
+  const report = reservations.derivePlacement(input);
+  expect(report.hold).toBeNull();
+  const check = evaluatePlacement(report.evidence, { localHost: LOCAL, now: NOW }).get(PEER);
+  expect(check.reasons).toEqual([]);
+  expect(check.evidenceAgesMs).toMatchObject({ fleet: age, dispatch: age });
+  expect(checkLiveTaskClasses(input.evidence.routes[0], input.evidence.work, LOCAL,
+    input.classObservations, NOW)).toEqual({ reasons: [], expiresAt: NOW - age + FRESH_MS });
+  expect(accountLiveCapacity(advisory(input), NOW))
+    .toMatchObject({ hold: null, expiresAt: NOW - age + FRESH_MS });
+  expect(rankReport(report, NOW).placement.routes.map(({ host }) => host)).toEqual([PEER]);
+});
+
+test.each(Object.keys(AGED).flatMap((name) => [120_000, 180_000, -1].map((age) => [name, age])))(
+  'rejects a %s aged %i ms', (name, age) => {
+    const input = ageLive(fixture(), 60_000);
+    AGED[name](input, NOW - age);
+    expect(eligible(input)).toBe(false);
+  },
+);
+
+test.each(['host card', 'dispatch binding', 'null project proof'])('keeps a tighter %s expiry', (name) => {
+  const input = ageLive(fixture(), 60_000);
+  const [route] = input.evidence.routes;
+  const fact = { 'host card': route.fleet, 'dispatch binding': route.dispatch,
+    'null project proof': input.nonRepositories[0] }[name];
+  fact.expiresAt = NOW;
+  expect(eligible(input)).toBe(false);
+});
+
+test.each([[89_999, true], [90_000, false]])('keeps 90-second quota with %i ms old capture', (age, ok) => {
+  const input = ageLive(fixture(), 60_000);
+  Object.assign(input.live.quota, { sentAt: NOW - age, receivedAt: NOW - age + 10 });
+  input.live.quota.status.now = iso(NOW - age);
+  expect(eligible(input)).toBe(ok);
+});
+
+test.each([[1_000, true], [1_001, false]])('keeps the one-second peer clock at %i ms', (width, ok) => {
+  const input = ageLive(fixture(), 60_000);
+  input.evidence.routes[0].clockBrackets[1] = { sentAt: NOW - width, receivedAt: NOW, peerAt: NOW - width };
+  expect(eligible(input)).toBe(ok);
+});
+
+test.each([60_000, 119_999, 120_000, -1])('ranks a load probe %i ms old only within 120 seconds', (age) => {
+  const report = reservations.derivePlacement(fixture());
+  expect(rankReport(report, NOW, NOW - age).placement.routes.map(({ host }) => host))
+    .toEqual(age >= 0 && age < FRESH_MS ? [PEER] : []);
+});
+
+test.each(['bin/axstack-entry.js', 'tools/axnet-load/axnet-load.js'].flatMap((entry) =>
+  [[60_000, 0], [115_000, 0], [120_000, 2]].map(([age, code]) => [entry, age, code])))(
+  'ranks live evidence through %s at %i ms with exit %i', (entry, age, code) => {
+    const result = runCli(advisory(ageLive(fixture(Date.now() - 10), age)), entry);
+    expect(result.exitCode, result.stderr.toString()).toBe(code);
+    const { placement } = JSON.parse(result.stdout.toString());
+    if (code === 0) expect(placement.routes.map(({ host }) => host)).toEqual([PEER]);
+    else expect(placement.excluded.find(({ host }) => host === PEER).reasons).not.toEqual([]);
+  },
+);
+
+test.each([[60_000, true], [119_999, true], [120_000, false]])(
+  'prepares and consumes a live recheck %i ms after it was written', (age, admitted) => {
+    let current = NOW;
+    const admission = reservations.createPlacementAdmission(() => current);
+    const items = [];
+    const original = fixture(NOW + 100);
+    const check = reserve(items, original, 'first', NOW + 80, NOW + 81 + FRESH_MS);
+    current = original.now;
+    const preSave = reservations.derivePlacement(activity(original, items, { forReservation: 'first' }));
+    expect(preSave.hold).toBeNull();
+    const planned = directRequest(plannedAttempt(original, items[0].itemId, NOW + 102), 'first');
+    expect(admission.prepare(preSave, rankReport(preSave, current), planned)).toBe(true);
+    const attempt = save(items, original, 'first', check, NOW + 102);
+    current = NOW + 81 + age;
+    const saved = reservations.derivePlacement(activity(fixture(current), items, { forReservation: 'first' }));
+    if (admitted) expect(saved.hold).toBeNull();
+    expect(admission.consume(saved, rankReport(saved, current), directRequest(attempt, 'first')))
+      .toBe(admitted);
+  },
+);
+
+test('rejects a live recheck window longer than 120 seconds', () => {
+  const items = [];
+  const input = fixture(NOW + 100);
+  reserve(items, input, 'first', NOW + 80, NOW + 81 + FRESH_MS + 1);
+  const report = reservations.derivePlacement(activity(input, items, { forReservation: 'first' }));
+  expect(report.reservations[0].conflict).toBe(true);
+  expect(report.hold).toBeTruthy();
 });
