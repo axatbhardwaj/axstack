@@ -98,11 +98,11 @@ export function updateCache(path, change) {
   } finally { fs.rmdirSync(`${path}.lock`); }
 }
 
-const canonical = (v) => typeof v === 'string' && Number.isFinite(Date.parse(v)) && iso(Date.parse(v)) === v;
-// One consistent original clock per entry, so that an undated or mixed entry is never restored or relabeled.
-const clockOf = (e) => (canonical(e?.checkedAt) && e.checkedAt === e.usageLimits?.checkedAt ? Date.parse(e.checkedAt) : Number.NaN);
-const age = (entry, now) => now - clockOf(entry);
+const age = (entry, now) => now - Date.parse(entry?.checkedAt);
 const within = (entry, now) => age(entry, now) >= 0 && age(entry, now) <= STALE_TTL;
+const canonical = (v) => typeof v === 'string' && Number.isFinite(Date.parse(v)) && iso(Date.parse(v)) === v;
+// Live restore needs one consistent original clock, so that an undated or mixed entry is never restored or relabeled.
+const restorable = (e, now) => canonical(e?.checkedAt) && e.checkedAt === e.usageLimits?.checkedAt && within(e, now);
 
 // Copy only tokenized window metrics, so that no provider payload field can carry a secret into the cache.
 // An undated or future reading is never cached, so that no fill gains an invented clock.
@@ -120,7 +120,7 @@ function sanitize(a, now) {
 export function remember(cache, accounts, now, refreshed = []) {
   const present = new Set(accounts.map(accountKey));
   const kept = Object.entries(cache.accounts ?? {})
-    .filter(([key, e]) => within(e, now) && (!refreshed.includes(e.driver) || present.has(key)));
+    .filter(([key, e]) => restorable(e, now) && (!refreshed.includes(e.driver) || present.has(key)));
   const next = { version: 1, fetchedAt: iso(now), accounts: Object.fromEntries(kept), holds: activeHolds(cache, now),
     ...(cache.rebalance ? { rebalance: cache.rebalance } : {}) };
   const seen = new Set();
@@ -144,10 +144,15 @@ export function fromCache(cache, now, drivers = null) {
     .map(([key, e]) => restore({ id: key, driver: e.driver }, e, now));
 }
 
+/** Live callers read only restorable entries; offline fromCache readers keep their pinned behavior. */
+export function restorableCache(cache, now) {
+  return { ...cache, accounts: Object.fromEntries(Object.entries(cache.accounts ?? {}).filter(([, e]) => restorable(e, now))) };
+}
+
 export function fillFailed(cache, accounts, now) {
   return accounts.map((a) => {
     const entry = usable(a, now) ? null : cache.accounts?.[accountKey(a)];
-    return entry && within(entry, now) ? restore(a, entry, now) : a;
+    return entry && restorable(entry, now) ? restore(a, entry, now) : a;
   });
 }
 

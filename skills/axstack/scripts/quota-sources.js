@@ -1,6 +1,6 @@
 // Quota inputs: settings, catalogs, usage snapshots, live hub and cache. Returns paced pools.
 import * as fs from 'node:fs';
-import { activeHolds, FRESH_TTL, fillFailed, fromCache, readCache, remember, STALE_TTL, updateCache } from './quota-cache.js';
+import { activeHolds, FRESH_TTL, fillFailed, fromCache, readCache, remember, restorableCache, STALE_TTL, updateCache } from './quota-cache.js';
 import { normalizeWindow, pacePools, usable } from './quota-pace.js';
 import { normalizeAntigravity, readAgy } from './agy-usage.js';
 import { readHub } from './hub-usage.js';
@@ -83,7 +83,7 @@ export async function gather(o) {
   const warnings = [];
   let cache = null;
   if (o.cachePath) {
-    try { cache = readCache(o.cachePath); } catch (error) { warnings.push(error.message); }
+    try { cache = restorableCache(readCache(o.cachePath), o.now); } catch (error) { warnings.push(error.message); }
   }
   let holds = cache ? activeHolds(cache, o.now) : {};
   const sources = { hub: 'usage-file', agy: 'usage-file' };
