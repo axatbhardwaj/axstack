@@ -1,6 +1,8 @@
 import { modelFamily } from './model-binding.js';
 import { isSavedAttempt, reconcileLaunch } from './remote-reconcile.js';
-import { accountLiveCapacity, exactProject, liveRouteCapacity, peerClock } from './placement-capacity.js';
+import {
+  accountLiveCapacity, exactProject, liveRouteCapacity, peerClock, routeEvidenceExpiry,
+} from './placement-capacity.js';
 
 const SCHEMA = 'axstack-placement/1';
 const MAX_AGE = 60_000;
@@ -288,6 +290,22 @@ function hasTaskId(output) {
   return false;
 }
 
+function delegateIdentity(input) {
+  if (!object(input) || typeof input.task !== 'string' || input.task.length > MAX_DELEGATE_TEXT) {
+    return null;
+  }
+  const lines = input.task.split(/\r?\n/);
+  const markers = lines.filter((line) => line.startsWith('Placement-Original: '));
+  const reservations = lines.filter((line) => line.startsWith('Placement-Reservation: '));
+  const marker = markers[0]?.slice('Placement-Original: '.length);
+  const reservationId = reservations[0]?.slice('Placement-Reservation: '.length);
+  return {
+    marker, reservationId, clientRequestId: id(input.clientRequestId) ? input.clientRequestId : null,
+    unknown: markers.length > 1 || reservations.length > 1
+      || (marker != null && !id(marker)) || (reservationId != null && !id(reservationId)),
+  };
+}
+
 function rawCall(item) {
   if (item.type !== 'dynamic_tool') return null;
   const text = typeof item.text === 'string' ? item.text : '';
@@ -300,28 +318,13 @@ function rawCall(item) {
   const name = tool?.toolName ?? prefix;
   if (!name || typeof name !== 'string') return { unknown: true };
   if (!delegateName.test(name)) return null;
-  if (!object(tool?.input) || typeof tool.input.task !== 'string') {
-    return { unknown: true };
-  }
-  const lines = tool.input.task.split(/\r?\n/);
-  const markerLines = lines.filter((line) =>
-    line.startsWith('Placement-Original: '));
-  const reservationLines = lines.filter((line) =>
-    line.startsWith('Placement-Reservation: '));
-  const marker = markerLines[0]?.slice('Placement-Original: '.length);
-  const reservationId =
-    reservationLines[0]?.slice('Placement-Reservation: '.length);
-  const { clientRequestId } = tool.input;
+  const identity = delegateIdentity(tool?.input);
+  if (!identity) return { unknown: true };
   return {
-    marker, reservationId,
-    clientRequestId: id(clientRequestId) ? clientRequestId : null,
-    input: tool.input,
+    ...identity, input: tool.input,
     rejected: item.status === 'failed' && tool.output?.isError === true
       && !hasTaskId(tool.output),
-    unknown: item.textTruncated !== false || markerLines.length > 1
-      || reservationLines.length > 1
-      || (marker != null && !id(marker))
-      || (reservationId != null && !id(reservationId)),
+    unknown: item.textTruncated !== false || identity.unknown,
   };
 }
 
@@ -681,12 +684,15 @@ export function derivePlacement({
   const result = { ...capacity, evidence: hold ? null : capacity.evidence,
     hold, reservations, grantsAuthority: false };
   if (liveMode && !hold && credit && credit.recheck?.record.outcome === 'pass') {
+    const expiresAt = Math.min(credit.recheck.record.expiresAt, cutoff + MAX_AGE,
+      capacity.expiresAt, routeEvidenceExpiry(result.evidence, now) ?? now);
     liveRechecks.set(result, {
+      reservationId: credit.id,
       reservationItemId: credit.itemId, recheckItemId: credit.recheck.item.itemId,
       host: credit.reservation.host, binding: canonical(credit.reservation.binding),
       localHost: evidence.local.host,
       origin: canonical(trustedOrigin), now, cutoff, observedAt: capacity.observedAt,
-      expiresAt: credit.recheck.record.expiresAt, savedAt: credit.save?.at,
+      expiresAt, savedAt: credit.save?.at,
       attempt: credit.save ? structuredClone(credit.save.record.attempt) : null,
     });
   }
@@ -705,38 +711,45 @@ function freshRank(check, ranked, current) {
 }
 
 /**
- * Keep one volatile submission opportunity in the uninterrupted origin run.
- * The driver owns the clock, serializes admissions, and refreshes CLI headroom
- * before submit. Construct before collecting the pre-save recheck.
+ * Consume one volatile opportunity before a direct tool call by the driver.
+ * Construct once before collecting the pre-save recheck and discard on a gap.
+ * The boolean is neither a task receipt nor proof that a call was made.
  */
 export function createPlacementAdmission(clock = Date.now) {
   const startedAt = clock();
   const used = new Set();
   let pending = null;
   return {
-    prepare(report, ranked) {
+    prepare(report, ranked, request) {
       const check = liveRechecks.get(report);
+      const identity = delegateIdentity(request);
       const current = clock();
       if (pending || !check || check.attempt || used.has(check.reservationItemId)
+        || !identity || identity.unknown || !identity.marker || !identity.clientRequestId
+        || identity.reservationId !== check.reservationId
         || !(check.observedAt > startedAt && check.now <= current
           && current < check.expiresAt)
         || !freshRank(check, ranked, current)) return false;
-      pending = check;
+      pending = { ...check, request: canonical(request) };
       used.add(check.reservationItemId);
       return true;
     },
-    submit(report, ranked, delegate) {
+    consume(report, ranked, request) {
       const prepared = pending;
       pending = null;
       const check = liveRechecks.get(report);
+      const identity = delegateIdentity(request);
       const current = clock();
-      if (!prepared || !check?.attempt || typeof delegate !== 'function'
+      if (!prepared || !check?.attempt || !identity || identity.unknown
+        || prepared.request !== canonical(request)
         || check.reservationItemId !== prepared.reservationItemId
         || check.recheckItemId !== prepared.recheckItemId || check.origin !== prepared.origin
+        || identity.reservationId !== check.reservationId || identity.marker !== check.attempt.marker
+        || identity.clientRequestId !== check.attempt.clientRequestId || !matchesCall(request, check.attempt)
         || !freshRank(check, ranked, current)
         || !(prepared.now <= check.savedAt && check.savedAt < check.observedAt
-          && check.savedAt <= check.cutoff && current < check.expiresAt)) return { submitted: false };
-      return { submitted: true, result: delegate(structuredClone(check.attempt)) };
+          && check.savedAt <= check.cutoff && current < check.expiresAt)) return false;
+      return true;
     },
   };
 }
