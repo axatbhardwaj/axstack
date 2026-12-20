@@ -5,7 +5,6 @@ import { makeTempDir } from '../temp-dir.js';
 // The launch re-check sync: t3-runtime.md step 4 tells a parent to run these, in this order, on every return.
 const root = `${import.meta.dir}/../..`;
 const scripts = `${root}/skills/axstack/scripts`;
-const MAIN_RUNTIME_BYTES = 5395; // t3-runtime.md on main 81daec77c; the sync adds no net prose.
 
 // Synthetic ids in the captured T3 formats (see launch-check.test.js).
 const SUFFIX = 'delegated-task:command%3Amcp%3Aparent-0001%3Adelegate-task%3Achild-0001';
@@ -61,15 +60,6 @@ function run(script, args) {
   let report = null;
   try { report = JSON.parse(output); } catch { /* non-JSON output stays null */ }
   return { code: result.exitCode, report, error: result.stderr.toString() };
-}
-
-// Step 4 must order compare, then task_cancel, then verify-cancel, and record an open decision
-// naming the task ID, so that a wrong launch never keeps running unnoticed.
-function cancelsAndNamesTask(text) {
-  const at = (needle) => text.indexOf(needle);
-  const order = ['`launch-check.js compare`', '`task_cancel`', '`verify-cancel`', '`decision-record.js record`'].map(at);
-  return order.every((i) => i >= 0) && order.every((i, k) => k === 0 || i > order[k - 1])
-    && /`decision-record\.js record`[^.]*open[^.]*task ID/.test(text);
 }
 
 // The parent's side of the sync, run through the real CLIs: compare, and on a fail
