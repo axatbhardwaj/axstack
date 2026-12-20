@@ -15,8 +15,12 @@ Keep unpublished or stacked peer inputs local or held. `iobox` and
 closed-lid AC, SSH and T3. Rank eligible peers before exact local
 fallback. Require writer transfer and quarantine verification.
 
-Preserve original 60-second fleet and slot stamps. Bind actual
-quota pools within 90 seconds per batch. Bracket peer observations
+Preserve original fleet, slot, history and probe stamps for at most
+120 seconds, because two verification passes outlast 60 seconds.
+Keep writer transfer proof within 60 seconds. Pass `--max-age 120`
+when `axstack fleet view` feeds placement, so that its 60-second
+default keeps no valid observation out. Bind actual quota pools within
+90 seconds per batch. Bracket peer observations
 with driver send and receive times. Allow an applicable offset
 interval at most one second wide and use the oldest plausible expiry.
 
