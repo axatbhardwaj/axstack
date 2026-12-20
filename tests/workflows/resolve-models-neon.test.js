@@ -9,7 +9,6 @@ import {
 } from '../../skills/axstack/scripts/model-binding.js';
 
 const root = `${import.meta.dir}/../..`;
-const bindingScript = `${root}/skills/axstack/scripts/model-binding.js`;
 
 test('model-binding exports frozen Antigravity pins and efforts', () => {
   expect(Object.isFrozen(ANTIGRAVITY_BINDINGS)).toBe(true);
