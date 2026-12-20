@@ -301,7 +301,7 @@ function fleetInventory(hosts, now) {
   return byHost;
 }
 
-function quotaCapture(quota, evidence, inventory, now) {
+export function quotaCapture(quota, evidence, inventory, now) {
   const status = quota?.status;
   if (!inventory.has(quota?.host) || !captured(quota, now, QUOTA_MAX_AGE_MS)
     || status?.action !== 'status' || !record(status.pools) || !record(status.holds)) return null;
@@ -313,10 +313,16 @@ function quotaCapture(quota, evidence, inventory, now) {
   if (!window || window.oldest < quota.sentAt || observedAt + (clock?.max ?? 0) > quota.receivedAt) return null;
 
   const eligible = new Map();
+  let { oldest, expiry } = window;
   for (const [lab, driver] of Object.entries(QUOTA_DRIVERS)) {
     const pool = status.pools[lab];
     const source = lab === 'google' ? 'agy' : 'hub';
-    if (status.sources?.[source] !== 'live'
+    // Expire at the oldest constituent reading, so that a filled reading never inherits the status clock.
+    // Older installations omit the reading clock and stay excluded.
+    const checkedAt = timestamp(pool?.oldestCheckedAt);
+    const reading = checkedAt <= observedAt ? factWindow({ clock: peer ? 'peer' : 'driver', observedAt: checkedAt,
+      expiresAt: checkedAt + QUOTA_MAX_AGE_MS }, clock, now, QUOTA_MAX_AGE_MS) : null;
+    if (!reading || status.sources?.[source] !== 'live'
       || ![source, 'hub', 'mixed'].includes(status.source)
       || status[source === 'hub' ? 'hubError' : 'agyError'] != null
       || pool?.lab !== lab || pool.driver !== driver
@@ -326,10 +332,12 @@ function quotaCapture(quota, evidence, inventory, now) {
       || !Number.isSafeInteger(pool.knownAccounts) || pool.knownAccounts < pool.viableAccounts
       || !Number.isFinite(pool.headroom) || !pct(pool.remaining) || pool.remaining === 0
       || !['ok', 'behind'].includes(pool.state)) continue;
-    eligible.set(lab, { age: now - window.oldest, headroom: { poolId: lab, points: pool.headroom,
+    eligible.set(lab, { age: now - reading.oldest, headroom: { poolId: lab, points: pool.headroom,
       remainingPct: pool.remaining } });
+    oldest = Math.min(oldest, reading.oldest);
+    expiry = Math.min(expiry, reading.expiry);
   }
-  return { eligible, ...window };
+  return { eligible, oldest, expiry };
 }
 
 function nonRepositoryProof(project, route, proofs) {
