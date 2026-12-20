@@ -1,6 +1,5 @@
-import { expect, test } from 'bun:test';
+import { afterEach, expect, test } from 'bun:test';
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
 import { makeTempRoot } from '../installer/helpers.js';
 // Shares the capacity fixtures; running this file alone also runs those tests.
 import {
@@ -8,7 +7,7 @@ import {
 } from './worker-placement-capacity.test.js';
 
 const TEMP = makeTempRoot('placement-session-');
-const CLI = resolve('bin/axstack-entry.js');
+const CLI = `${process.cwd()}/bin/axstack-entry.js`;
 // Run an isolated copy of the skill scripts, as an installed skill would.
 const SCRIPTS = `${TEMP}/skills/axstack/scripts`;
 cpSync('skills/axstack/scripts', SCRIPTS, { recursive: true });
@@ -20,15 +19,16 @@ function environment() {
   const home = mkdtempSync(`${TEMP}/home-`);
   const probes = mkdtempSync(`${TEMP}/probes-`);
   const scratch = mkdtempSync(`${TEMP}/scratch-`);
-  const config = (path, value) => {
-    mkdirSync(dirname(`${home}/.config/${path}`), { recursive: true });
-    writeFileSync(`${home}/.config/${path}`, JSON.stringify(value), { mode: 0o600 });
+  const config = (dir, name, value) => {
+    mkdirSync(`${home}/.config/${dir}`, { recursive: true });
+    writeFileSync(`${home}/.config/${dir}/${name}`, JSON.stringify(value), { mode: 0o600 });
   };
-  config('haoshoku/fleet.json', { hosts: HOSTS.map((hostname) => ({ hostname })) });
-  config('axstack/fleet-routing.json', { pool: HOSTS });
+  config('haoshoku', 'fleet.json', { hosts: HOSTS.map((hostname) => ({ hostname })) });
+  config('axstack', 'fleet-routing.json', { pool: HOSTS });
   fakeLoadProbes(probes);
-  return { scratch, env: { ...Bun.env, HOME: home, FIXTURE: probes, TMPDIR: scratch,
-    PATH: `${probes}:${dirname(process.execPath)}:${Bun.env.PATH}` } };
+  const bun = process.execPath.slice(0, process.execPath.lastIndexOf('/'));
+  return { scratch, probes, env: { ...Bun.env, HOME: home, FIXTURE: probes, TMPDIR: scratch,
+    PATH: `${probes}:${bun}:${Bun.env.PATH}` } };
 }
 
 async function* lines(stream) {
@@ -42,19 +42,32 @@ async function* lines(stream) {
   }
 }
 
-function start({ env }) {
-  const child = Bun.spawn([process.execPath, SESSION, '--cli', CLI],
+const sessions = [];
+afterEach(async () => {
+  for (const { child } of sessions.splice(0)) {
+    child.kill('SIGKILL');
+    await child.exited;
+  }
+});
+
+function start({ env }, cli = CLI) {
+  const child = Bun.spawn([process.execPath, SESSION, '--cli', cli],
     { env, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' });
   const reader = lines(child.stdout);
-  return {
+  const session = {
     child,
     next: async () => (await reader.next()).value,
-    async call(message) {
-      child.stdin.write(`${JSON.stringify(message)}\n`);
+    // Sends raw text or bytes, then one newline.
+    async send(raw) {
+      child.stdin.write(raw);
+      child.stdin.write('\n');
       child.stdin.flush();
       return (await reader.next()).value;
     },
+    call: (message) => session.send(JSON.stringify(message)),
   };
+  sessions.push(session);
+  return session;
 }
 
 // Live input at the real current time with the session clock left to the helper.
@@ -171,3 +184,69 @@ test.each([
   session.child.stdin.end();
   expect(await session.child.exited).toBe(0);
 });
+
+test.each([
+  ['a consume without a request', ({ input }) => JSON.stringify({ op: 'consume', input })],
+  ['malformed JSON', () => '{"op":"consume"'],
+  ['duplicate keys', ({ input, request }) =>
+    `{"op":"rank","op":"consume","input":${JSON.stringify(input)},"request":${JSON.stringify(request)}}`],
+  ['caller time', ({ input, request }) => JSON.stringify({ op: 'consume', input: { ...input, now: Date.now() }, request })],
+  ['invalid UTF-8', ({ input, request }) => {
+    const [head, tail] = JSON.stringify({ op: 'consume', input: { ...input, note: '@' }, request }).split('"@"');
+    return Buffer.concat([Buffer.from(`${head}"`), Buffer.from([0xff]), Buffer.from(`"${tail}`)]);
+  }],
+  ['an oversized line', () => `"${'x'.repeat(32 * 1024 * 1024)}"`],
+  ['a rank gap', ({ input }) => JSON.stringify({ op: 'rank', input })],
+])('forfeits a prepared request after %s', async (_name, line) => {
+  const session = start(environment());
+  const { items, request } = await prepared(session);
+  const input = live(items, 'first');
+  expect(await session.send(line({ input, request }))).toMatchObject({ ok: false, grantsAuthority: false });
+  expect(await session.call({ op: 'consume', input: live(items, 'first'), request }))
+    .toMatchObject({ op: 'consume', ok: false });
+  session.child.stdin.end();
+  expect(await session.next()).toMatchObject({ op: 'exit', ok: false, hold: expect.stringMatching(/reconcile/) });
+  expect(await session.child.exited).toBe(2);
+}, 30_000);
+
+// Wrappers around the real CLI that alter only its exit or its first output line.
+test.each([
+  ['exits nonzero', '"$cli" "$@"\nexit 3', { exitCode: 3 }],
+  ['prints a duplicate key', '"$cli" "$@" | sed \'1s/^{/{"localHost":"io",/\'', {}],
+  ['prints invalid UTF-8', '"$cli" "$@" | sed \'1s/^{/{"note":"\\xff",/\'', {}],
+])('refuses to prepare when the load CLI %s', async (_name, body, expected) => {
+  const fixtureEnv = environment();
+  const cli = `${fixtureEnv.probes}/axstack`;
+  writeFileSync(cli, `#!/bin/bash\ncli='${CLI}'\n${body}\n`, { mode: 0o700 });
+  const session = start(fixtureEnv, cli);
+  expect(await session.next()).toMatchObject({ op: 'ready', ok: true });
+  await Bun.sleep(SETTLE_MS);
+  const items = [];
+  const reservedAt = Date.now() - 10;
+  reserve(items, fixture(reservedAt), 'first', reservedAt, reservedAt + 100_000);
+  const input = live(items, 'first');
+  const request = directRequest(plannedAttempt(input, items[0].itemId, Date.now()), 'first');
+  expect(await session.call({ op: 'prepare', input, request }))
+    .toMatchObject({ op: 'prepare', ok: false, ...expected });
+}, 30_000);
+
+test('rejects fixture-only input without live observations', async () => {
+  const session = start(environment());
+  expect(await session.next()).toMatchObject({ op: 'ready', ok: true });
+  const input = live([]);
+  for (const key of ['live', 'trustedOrigin', 'nonRepositories', 'classObservations']) delete input[key];
+  const { evidence } = input;
+  const [route] = evidence.routes;
+  route.fleet.projects[0].entries.pop();
+  const at = Date.now();
+  const stamp = { clock: 'driver', observedAt: at - 1, expiresAt: at + 60_000 };
+  const scopes = [{ host: route.host }, { lab: route.binding.lab }];
+  evidence.slots = scopes.map((scope) => ({ ...stamp, scope, limit: 5, occupied: 0, reserved: 0,
+    source: 'placement-fixture', authority: 'fixture' }));
+  evidence.quotaPools = [{ ...stamp, id: 'openai', lab: 'openai', source: 'axstack-quota', state: 'ok',
+    windowElapsedPct: 60, usedPct: 30 }];
+  const cover = { observedAt: stamp.observedAt, expiresAt: stamp.expiresAt, limit: 5, occupied: 0,
+    disjoint: 0, included: [] };
+  input.coverage = { slots: scopes.map((scope) => ({ ...cover, scope })), pools: [{ ...cover, id: 'openai' }] };
+  expect(await session.call({ op: 'rank', input })).toMatchObject({ op: 'rank', ok: false, placement: null });
+}, 30_000);
