@@ -1,6 +1,6 @@
 ---
 name: axstack-cleanup
-description: Use to reconcile finished T3 work and safely retire owned threads, scratch, worktrees, watches and merged branches.
+description: When retiring owned resources after work settles.
 ---
 
 # Cleanup

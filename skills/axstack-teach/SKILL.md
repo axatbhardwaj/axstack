@@ -1,6 +1,6 @@
 ---
 name: axstack-teach
-description: When the user explicitly asks to be taught, tutored, quizzed, or drilled to mastery on a topic ("teach me", "tutor me", "quiz me", "drill me", "help me master"), use axstack-teach to run a Socratic tutoring loop with adversarial review and T3 inline visuals when possible.
+description: When explicitly asked to teach, tutor, quiz or drill.
 ---
 
 # Teach
