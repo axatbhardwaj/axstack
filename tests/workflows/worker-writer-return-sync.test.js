@@ -800,9 +800,10 @@ test('draft guidance follows the shipped command order and retains rollout gates
   }
   for (const guide of [docs, read('docs/host-operations.md')]) {
     expect(guide).toContain(
-      "Keep workers on their driver's host pending rollout, because routes need proof.",
+      "keep writers on their driver's host, because remote writers lack transfer proof.",
     );
-    expect(guide).not.toContain('worker-placement.md');
+    expect(guide).toContain('skills/axstack/references/worker-placement.md');
+    expect(guide).not.toContain('pending rollout');
   }
   const transferHelp = run(scripts + 'placement-transfer.js',
     ['--help'], 'ignore', { PATH: '/usr/bin:/bin' });
