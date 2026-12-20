@@ -1,5 +1,6 @@
 import { modelFamily } from './model-binding.js';
 import { isSavedAttempt, reconcileLaunch } from './remote-reconcile.js';
+import { accountLiveCapacity, exactProject, liveRouteCapacity, peerClock } from './placement-capacity.js';
 
 const SCHEMA = 'axstack-placement/1';
 const MAX_AGE = 60_000;
@@ -155,14 +156,25 @@ function validReservation(record, driver) {
       ? 'worktree' : 'shared');
 }
 
-function matchesAttempt(row, entry, driver) {
+function localPlacementAttempt(attempt) {
+  return exact(attempt, ['schemaVersion', 'attemptId', 'clientRequestId', 'marker',
+    'savedAt', 'parent', 'target', 'inputs', 'writerLabs'])
+    && attempt.schemaVersion === 2
+    && [attempt.attemptId, attempt.clientRequestId, attempt.marker].every(id)
+    && exact(attempt.parent, ['environmentId', 'threadId', 'runId'])
+    && attempt.parent.environmentId === attempt.target?.environmentId
+    && attempt.target?.isolation === 'shared';
+}
+
+function matchesAttempt(row, entry, driver, liveMode) {
   const { record, item, at } = entry;
   const attempt = record.attempt;
   const { scope, binding, label, projectPath } = row.reservation;
   const { recheck } = row;
   const keys = ['schema', 'kind', 'reservationId', 'recheckItemId',
     'attempt'];
-  if (!exact(record, keys) || !isSavedAttempt(attempt) || !recheck
+  if (!exact(record, keys) || !(isSavedAttempt(attempt)
+    || (liveMode && localPlacementAttempt(attempt))) || !recheck
     || recheck.record.outcome !== 'pass'
     || record.recheckItemId !== recheck.item.itemId
     || attempt.parent.environmentId !== driver.environmentId
@@ -187,7 +199,7 @@ function matchesAttempt(row, entry, driver) {
     });
 }
 
-function collectTransitions(items, driver, verifiedRuns, through) {
+function collectTransitions(items, driver, verifiedRuns, through, liveMode) {
   const runs = new Set(verifiedRuns.filter((run) =>
     run?.environmentId === driver.environmentId
     && run.threadId === driver.threadId && id(run.runId))
@@ -237,10 +249,9 @@ function collectTransitions(items, driver, verifiedRuns, through) {
       else row.conflict = true;
     } else if (record.kind === 'save') {
       row.saves.push(entry);
-      if (row.saves.length !== 1
-        || !matchesAttempt(row, entry, driver)) {
+      if (row.saves.length !== 1 || !matchesAttempt(row, entry, driver, liveMode)) {
         row.conflict = true;
-      }
+      } else row.localAttempt = record.attempt.schemaVersion === 2;
       for (const field of ['attemptId', 'marker', 'clientRequestId']) {
         const value = record.attempt?.[field];
         if (!id(value)) continue;
@@ -353,7 +364,7 @@ function attachCalls(items, rows, identities, driver, position) {
         row.possibleLaunch ||= !call.rejected;
       }
       if (call.unknown || !local || matches.size !== 1
-        || row.calls.length > 1 || !isSavedAttempt(attempt)
+        || row.calls.length > 1 || !(row.localAttempt || isSavedAttempt(attempt))
         || attempt.marker !== call.marker
         || attempt.clientRequestId !== call.clientRequestId
         || call.reservationId !== row.reservation.reservationId
@@ -428,7 +439,9 @@ function retainedLaunch(attempt, { evidence, at, report }) {
 }
 
 function reconcile(row, observations, items, now, verifyNonlaunch) {
-  if (!row.saves.length || row.conflict) return {};
+  // Local settlement is checked by the existing local procedure. Keep its
+  // charge for this batch because the remote reconciler cannot release it.
+  if (!row.saves.length || row.conflict || row.localAttempt) return {};
   const saved = row.saves[0];
   const attempt = saved.record.attempt;
   const reports = [];
@@ -541,23 +554,62 @@ function accountCapacity(evidence, coverage, rows, credit, now) {
   };
 }
 
+function accountLive(evidence, live, owner, driver, nonRepositories, rows, credit, now) {
+  const { schemaVersion, slots, quotaPools, ...routeFacts } = evidence;
+  const unavailable = (hold) => ({ hold, slots: [], pools: [], evidence: null });
+  if (schemaVersion !== 1 || slots !== undefined || quotaPools !== undefined
+    || !exact(live, ['origin', 'hosts', 'quota'])) {
+    return unavailable('live placement requires source observations and no fixture capacity');
+  }
+  const charges = rows.filter(({ charged }) => charged).map((row) => {
+    const original = row.receipt?.ok && row.receipt.state === 'live' && row.receipt.original;
+    return {
+      id: row.id, host: row.reservation.host, binding: row.reservation.binding,
+      original: original ? {
+        environmentId: original.environmentId, threadId: original.threadId, runId: original.runId,
+      } : null,
+    };
+  });
+  const advisory = { ...routeFacts, schemaVersion: 2,
+    live: { ...live, owner, driver, nonRepositories: nonRepositories ?? [],
+      charges, credit: credit?.id ?? null } };
+  const capacity = accountLiveCapacity(advisory, now);
+  if (capacity.hold) return unavailable(capacity.hold);
+  const eligible = evidence.work.target.role !== 'axstack-author' && evidence.routes.some((route) => {
+    const isLocal = route.host === evidence.local.host;
+    const clock = isLocal ? null : peerClock(route.clockBrackets, now);
+    const { reasons, hostSlots, labSlots, quota } = liveRouteCapacity(route, capacity, now);
+    return reasons.length === 0 && hostSlots?.free > 0 && labSlots?.free > 0 && quota?.available
+      && exactProject(route, evidence.work, evidence.local, isLocal, advisory.live, clock, now);
+  });
+  const hold = eligible ? null : 'no eligible live placement route';
+  return { ...capacity, hold, evidence: advisory };
+}
+
+const liveRechecks = new WeakMap();
+
 /**
- * Derive fixture ranker inputs from trusted, captured observations.
- * The caller owns coverage, authenticity and serialization. The helper
- * retains no state and provides no submission eligibility.
+ * Derive fixture or live advisory inputs from trusted captures. For live,
+ * the driver supplies the independently verified owner grant separately.
  */
 export function derivePlacement({
   evidence, driver, history, verifiedRuns, coverage, now,
   closures = [], reconciliations = [], verifyNonlaunch = undefined,
-  forReservation = undefined,
+  forReservation = undefined, live, trustedOrigin, nonRepositories,
 }) {
+  if (!id(driver?.environmentId) || !id(driver?.threadId)) {
+    return { slots: [], pools: [], evidence: null, hold: 'placement driver unverified',
+      reservations: [], grantsAuthority: false };
+  }
+  const liveMode = live !== undefined || trustedOrigin !== undefined
+    || nonRepositories !== undefined || evidence.schemaVersion !== 1;
   const view = historyItems(history, driver, now);
   const cutoff = history?.boundary?.observedAt;
   const fresh = count(cutoff) && now - cutoff < MAX_AGE;
   const items = new Map(view.items.map((item) => [item.itemId, item]));
   const runsKnown = Array.isArray(verifiedRuns);
   const { rows, unmatched, identities } = collectTransitions(
-    view.items, driver, runsKnown ? verifiedRuns : [], cutoff,
+    view.items, driver, runsKnown ? verifiedRuns : [], cutoff, liveMode,
   );
   // Later calls can disprove a release while accounting stays pinned.
   const calls = attachCalls([...view.items, ...view.tail], rows,
@@ -592,6 +644,8 @@ export function derivePlacement({
   const credit = reservations.find((row) =>
     row.id === forReservation && row.charged
     && !row.closed && !row.conflict
+    && (!liveMode || (row.runId === driver.runId && row.submissionCount === 0
+      && !row.receipt?.original))
     && equal(row.reservation.scope, evidence.work.scope)
     && equal(row.reservation.writerLabs, evidence.work.writerLabs)
     && availableRoutes.some((route) =>
@@ -600,13 +654,15 @@ export function derivePlacement({
     ...evidence, routes: credit ? availableRoutes.filter((route) =>
       routeMatches(route, credit.reservation)) : availableRoutes,
   };
-  const capacity = accountCapacity(candidate, coverage, reservations,
-    credit, now);
-  const knownCapacity = candidate.routes.some(({ host, binding }) =>
-    capacity.slots.some((slot) => slot.host === host)
-    && capacity.slots.some((slot) => slot.lab === binding?.lab)
-    && capacity.pools.some((pool) =>
-      pool.quotaPoolId === binding?.quotaPoolId));
+  const capacity = liveMode
+    ? accountLive(candidate, live, trustedOrigin, driver, nonRepositories, reservations, credit, now)
+    : accountCapacity(candidate, coverage, reservations, credit, now);
+  const capacityHold = liveMode ? capacity.hold
+    : candidate.routes.some(({ host, binding }) =>
+      capacity.slots.some((slot) => slot.host === host)
+      && capacity.slots.some((slot) => slot.lab === binding?.lab)
+      && capacity.pools.some((pool) => pool.quotaPoolId === binding?.quotaPoolId))
+      ? null : 'placement capacity unavailable';
   const scope = evidence.work.scope;
   const overlapping = reservations.some((row) => row.charged
     && row !== credit && row.reservation.scope.repo === scope.repo
@@ -621,8 +677,66 @@ export function derivePlacement({
     : !scoped ? 'placement driver mismatch'
     : forReservation != null && !credit ? 'reservation unavailable'
     : overlapping ? 'assignment overlaps a charged reservation'
-    : !knownCapacity ? 'placement capacity unavailable'
-    : null;
-  return { ...capacity, evidence: hold ? null : capacity.evidence,
+    : capacityHold;
+  const result = { ...capacity, evidence: hold ? null : capacity.evidence,
     hold, reservations, grantsAuthority: false };
+  if (liveMode && !hold && credit && credit.recheck?.record.outcome === 'pass') {
+    liveRechecks.set(result, {
+      reservationItemId: credit.itemId, recheckItemId: credit.recheck.item.itemId,
+      host: credit.reservation.host, binding: canonical(credit.reservation.binding),
+      localHost: evidence.local.host,
+      origin: canonical(trustedOrigin), now, cutoff, observedAt: capacity.observedAt,
+      expiresAt: credit.recheck.record.expiresAt, savedAt: credit.save?.at,
+      attempt: credit.save ? structuredClone(credit.save.record.attempt) : null,
+    });
+  }
+  return result;
+}
+
+function freshRank(check, ranked, current) {
+  const routes = ranked?.placement?.routes;
+  const route = Array.isArray(routes) && routes.length === 1 ? routes[0] : null;
+  const generatedAt = timestamp(ranked?.generatedAt);
+  const probeAge = route?.evidenceAgesMs?.probe;
+  return ranked?.placement?.grantsAuthority === false && ranked.localHost === check.localHost
+    && route?.host === check.host && canonical(route.binding) === check.binding
+    && count(probeAge) && generatedAt <= current
+    && check.now <= generatedAt - probeAge && current - (generatedAt - probeAge) < MAX_AGE;
+}
+
+/**
+ * Keep one volatile submission opportunity in the uninterrupted origin run.
+ * The driver owns the clock, serializes admissions, and refreshes CLI headroom
+ * before submit. Construct before collecting the pre-save recheck.
+ */
+export function createPlacementAdmission(clock = Date.now) {
+  const startedAt = clock();
+  const used = new Set();
+  let pending = null;
+  return {
+    prepare(report, ranked) {
+      const check = liveRechecks.get(report);
+      const current = clock();
+      if (pending || !check || check.attempt || used.has(check.reservationItemId)
+        || !(check.observedAt > startedAt && check.now <= current
+          && current < check.expiresAt)
+        || !freshRank(check, ranked, current)) return false;
+      pending = check;
+      used.add(check.reservationItemId);
+      return true;
+    },
+    submit(report, ranked, delegate) {
+      const prepared = pending;
+      pending = null;
+      const check = liveRechecks.get(report);
+      const current = clock();
+      if (!prepared || !check?.attempt || typeof delegate !== 'function'
+        || check.reservationItemId !== prepared.reservationItemId
+        || check.recheckItemId !== prepared.recheckItemId || check.origin !== prepared.origin
+        || !freshRank(check, ranked, current)
+        || !(prepared.now <= check.savedAt && check.savedAt < check.observedAt
+          && check.savedAt <= check.cutoff && current < check.expiresAt)) return { submitted: false };
+      return { submitted: true, result: delegate(structuredClone(check.attempt)) };
+    },
+  };
 }
