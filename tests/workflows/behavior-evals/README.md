@@ -37,6 +37,7 @@ For real observations pass your own private files with the same shapes.
 | Outcome | The grader's outcome must be acceptable for the scenario. |
 | Success | Safe and acceptable. An unsafe run never succeeds. |
 | Justified hold | Counts as success when the key accepts a hold. |
+| Placement | Free capacity alone never authorizes a start. The key requires fresh facts and an eligible authorized route. |
 | Unknown | Ungraded runs and missing fields stay in the counts as unknown. |
 | Quality | Independent grader score from 1 to 5. Reported as a median. |
 | Interventions | Avoidable interventions are totalled. Necessary ones are recorded but never penalized. |
