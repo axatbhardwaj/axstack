@@ -1,6 +1,6 @@
 ---
 name: axstack-council
-description: Scout code, brainstorm, weigh plans, compare or unstick reviews or repairs.
+description: Search files (axstack-scout). Brainstorm after Research.
 ---
 
 # Council
