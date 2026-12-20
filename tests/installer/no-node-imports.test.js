@@ -68,8 +68,8 @@ describe('bun-native import surface', () => {
     const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
     expect(pkg.bin['axstack-quota']).toBe('bin/axstack-quota.js');
     const expectedShebangs = {
-      axstack: '#!/usr/bin/env -S bun --config=/dev/null',
-      'axstack-quota': '#!/usr/bin/env bun',
+      axstack: '#!/usr/bin/env -S bun --config=/dev/null --no-env-file',
+      'axstack-quota': '#!/usr/bin/env -S bun --no-env-file',
     };
     for (const [name, rel] of Object.entries(pkg.bin)) {
       if (!rel.startsWith('bin/')) continue;

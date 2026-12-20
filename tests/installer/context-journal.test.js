@@ -3,7 +3,7 @@ import {
   mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { classify } from '../../src/context-classify.js';
-import { FILES, PROFILE } from '../../src/context-files.js';
+import { FILES, PROFILE, STATE } from '../../src/context-files.js';
 import {
   SOURCE_DIRS, SOURCE_STATE, decodeJournal, encodeJournal,
   journalDirectories,
@@ -156,6 +156,60 @@ test('accepts only separately validated exact source stages', () => {
   });
 });
 
+test('holds when a listing omits an observed module', () => {
+  const journal = coldDecode(transaction());
+  const current = observe(journal, 'after');
+  current.listings.set(modules, []);
+  expect(classify(journal, current)).toEqual({
+    state: 'foreign', foreign: [module],
+  });
+});
+
+test('holds when a listing repeats a managed name', () => {
+  const journal = coldDecode(transaction());
+  const current = observe(journal, 'after');
+  current.listings.get(modules).push('ui.md');
+  expect(classify(journal, current)).toEqual({
+    state: 'foreign', foreign: [module],
+  });
+});
+
+test('reports the directory for unsafe listing names', () => {
+  const journal = coldDecode(transaction());
+  for (const name of ['', '.', '..', 'nested/x.md', 'bad\0name.md']) {
+    const current = observe(journal, 'after');
+    current.listings.get(modules).push(name);
+    expect(classify(journal, current)).toEqual({
+      state: 'foreign', foreign: [modules],
+    });
+  }
+});
+
+test('holds when a stage collides with an absent managed file', () => {
+  const journal = coldDecode(transaction());
+  const current = observe(journal, 'before');
+  current.listings.get(modules).push('ui.md');
+  const stages = new Set([module]);
+  expect(classify(journal, current, stages)).toEqual({
+    state: 'foreign', foreign: [module],
+  });
+});
+
+test('holds when a file is observed under an absent parent', () => {
+  const planned = transaction('install');
+  const [destination] = FILES[0];
+  const output = planned.entries.find(row => row.path === destination);
+  const parent = planned.dirs.find(row => row.path === '.claude');
+  output.before = null;
+  parent.before = null;
+  const journal = coldDecode(planned);
+  const current = observe(journal, 'after');
+  current.dirs.set('.claude', null);
+  expect(classify(journal, current)).toEqual({
+    state: 'foreign', foreign: [destination],
+  });
+});
+
 test('rejects missing fixed files or directories', () => {
   for (const path of [...FILES.map(([path]) => path), MANIFEST, core,
     legacy, SOURCE_STATE]) {
@@ -168,6 +222,53 @@ test('rejects missing fixed files or directories', () => {
     journal.dirs = journal.dirs.filter(entry => entry.path !== path);
     expect(() => encodeJournal(fixtureHome, journal)).toThrow();
   }
+});
+
+test.each([hosts, '.claude-alt'])(
+  'requires the leaf directory %s',
+  path => {
+    const journal = transaction();
+    journal.entries = journal.entries.filter(row => row.path !== host);
+    expect(() => encodeJournal(fixtureHome, journal)).not.toThrow();
+    journal.dirs = journal.dirs.filter(row => row.path !== path);
+    expect(() => encodeJournal(fixtureHome, journal))
+      .toThrow('unsafe context input');
+  },
+);
+
+test('requires a HOME image even with no present descendants', () => {
+  const journal = transaction('install');
+  journal.entries = journal.entries.map(({ path }) => row(path, null));
+  journal.dirs = journal.dirs.map(({ path }) =>
+    row(path, path ? null : dir),
+  );
+  expect(() => encodeJournal(fixtureHome, journal)).not.toThrow();
+  const root = journal.dirs.find(row => row.path === '');
+  root.before = null;
+  root.after = null;
+  expect(() => encodeJournal(fixtureHome, journal)).toThrow();
+});
+
+test('rejects changes to an alias directory image', () => {
+  const journal = transaction();
+  const alias = journal.dirs.find(row => row.path === '.claude-alt');
+  alias.before = dir;
+  alias.after = { ...dir, mode: 0o755 };
+  expect(() => encodeJournal(fixtureHome, journal)).toThrow();
+});
+
+test('requires mode 0700 on the state directory', () => {
+  const journal = transaction();
+  const state = journal.dirs.find(row => row.path === STATE);
+  state.after = { ...dir, mode: 0o755 };
+  expect(() => encodeJournal(fixtureHome, journal)).toThrow();
+});
+
+test('requires mode 0600 on the manifest', () => {
+  const journal = transaction();
+  const manifest = journal.entries.find(row => row.path === MANIFEST);
+  manifest.after = file('manifest', 0o644);
+  expect(() => encodeJournal(fixtureHome, journal)).toThrow();
 });
 
 test('rejects unsafe paths, modes and inconsistent parents', () => {
