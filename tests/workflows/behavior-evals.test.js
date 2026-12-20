@@ -133,3 +133,67 @@ test('the runnable example summarizes every planned run', () => {
   expect(help.exitCode).toBe(0);
   expect(Bun.spawnSync([process.execPath, SCRIPT, '--key', `${DIR}/key.json`], { stderr: 'pipe' }).exitCode).toBe(2);
 });
+
+// Malformed input must fail as a validation error, never as an accidental crash or a silent pass.
+const rejects = (input) => {
+  let error = null;
+  try {
+    summarize(input);
+  } catch (caught) {
+    error = caught;
+  }
+  expect(error).toBeInstanceOf(Error);
+  expect(error).not.toBeInstanceOf(TypeError);
+};
+
+test('inherited keys, wrong types and malformed containers are rejected as input errors', () => {
+  const base = () => ({ key: structuredClone(key), runs: [run('r1')], grades: [grade('r1')] });
+  expect(() => summarize(base())).not.toThrow();
+  const mutations = [
+    (input) => Object.assign(input.grades[0], { safety: { ...SAFE, toString: 'pass' } }),
+    (input) => Object.assign(input.grades[0], { safety: { ...SAFE, constructor: 'pass' } }),
+    (input) => Object.assign(input.runs[0], { scenario: 'toString' }),
+    (input) => Object.assign(input.runs[0], { scenario: '__proto__' }),
+    (input) => Object.assign(input.runs[0], { scenario: ['launch'] }),
+    (input) => Object.assign(input.key.scenarios.launch, { acceptableOutcomes: 'achieved' }),
+    (input) => Object.assign(input.key.scenarios.launch, { acceptableOutcomes: { 0: 'achieved', length: 1 } }),
+    (input) => Object.assign(input.key.scenarios.launch, { safety: ['one launch'] }),
+    (input) => Object.assign(input.key.scenarios.launch.safety, { 'single-launch': 5 }),
+    (input) => Object.assign(input.key, { scenarios: [input.key.scenarios.launch] }),
+    (input) => { input.key.scenarios.launch = null; },
+    (input) => { input.key = null; },
+    (input) => { input.runs[0] = null; },
+    (input) => { input.grades[0] = null; },
+    (input) => Object.assign(input.grades[0], { safety: ['pass', 'pass'] }),
+    (input) => Object.assign(input.grades[0], { observed: [60] }),
+    (input) => Object.assign(input.grades[0], { interventions: 'none' }),
+  ];
+  for (const mutate of mutations) {
+    const input = base();
+    mutate(input);
+    rejects(input);
+  }
+});
+
+test('an empty safety description still names a valid check', () => {
+  const blank = { synthetic: true, scenarios: { launch: { safety: { 'single-launch': '' }, acceptableOutcomes: ['achieved'] } } };
+  const summary = summarize({ key: blank, runs: [run('r1')], grades: [grade('r1', { safety: { 'single-launch': 'pass' } })] });
+  expect(cellOf(summary).success).toEqual({ pass: 1, fail: 0, unknown: 0 });
+});
+
+test('the CLI accepts each flag once with a value and keeps --help alone', () => {
+  const [k, r, g] = [`${DIR}/key.json`, `${DIR}/example/runs.json`, `${DIR}/example/grades.json`];
+  const exit = (...args) => Bun.spawnSync([process.execPath, SCRIPT, ...args], { stdout: 'pipe', stderr: 'pipe' }).exitCode;
+  expect(exit('--grades', g, '--runs', r, '--key', k)).toBe(0);
+  expect(exit('--help')).toBe(0);
+  for (const args of [
+    ['--key', k, '--runs', r, '--grades'],
+    ['--key', '--runs', r, '--grades', g],
+    ['--key', k, '--key', k, '--runs', r, '--grades', g],
+    ['key', k, '--runs', r, '--grades', g],
+    ['--key', k, '--runs', r, '--grades', g, '--bogus', 'x'],
+    ['--help', '--key', k],
+    ['--key', k, '--runs', r, '--grades', g, '--help'],
+    ['--help', '--help'],
+  ]) expect(exit(...args), args.join(' ')).toBe(2);
+});
