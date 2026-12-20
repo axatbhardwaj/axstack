@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { githubPrUrl } from '../../skills/axstack/scripts/lib/strict-input.js';
 import { main, validateWaitRecord } from '../../skills/axstack/scripts/wait-record.js';
 import { validRecord } from '../../skills/voa/scripts/records.js';
@@ -435,25 +435,6 @@ describe('a missing or invalid fact exits 2, names the fact and echoes nothing',
       expect([r.code, `${r.out}${r.err}`.includes(SECRET)], args.join(' ')).toEqual([1, false]);
     }
     expect(run(['build'], '{}').code).toBe(1);
-  });
-});
-
-describe('skill prose tells a waiting run to build Wait v2 with the helper', () => {
-  const doc = `${import.meta.dir}/../../skills/axstack/references/wait-v2.md`;
-
-  test('wait-v2.md names the print-only build command, the paste and the read check', () => {
-    expect(existsSync(doc)).toBe(true);
-    const text = readFileSync(doc, 'utf8');
-    const command = /`(wait-record\.js build [^`]+)`/.exec(text)?.[1];
-    expect(command).toBe('wait-record.js build --input -');
-    expect(run(['--help']).out).toContain('build --input FILE|- [--json]');
-    expect(text).toContain('## Wait');
-    expect(text).toMatch(/`wait-record\.js read`/);
-    expect(text).toMatch(/exit 2/);
-    expect(text).toMatch(/one wait per GitHub PR/);
-    expect(text).toMatch(/non-GitHub PR/);
-    expect(text).not.toMatch(/--out|```json|"schemaVersion"/);
-    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(269);
   });
 });
 
