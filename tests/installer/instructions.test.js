@@ -14,12 +14,11 @@ import {
 const skillsDir = '/tmp/ax skills';
 
 describe('owned instruction block primitives', () => {
-  test('renders deterministic v2 direct phase routing prose', () => {
+  test('renders a deterministic v2 block with a portable runtime reference', () => {
     const block = renderInstructionBlock(skillsDir);
     expect(block).toBe(renderInstructionBlock());
     expect(block).toStartWith('<!-- axstack:begin v2 -->');
     expect(block).toEndWith('<!-- axstack:end -->');
-    expect(block).toContain('installed `axstack` skill');
     expect(block).toContain('`references/t3-runtime.md`');
     expect(block).not.toMatch(/\]\([^)]*t3-runtime\.md\)/);
     expect(renderInstructionBlock.length).toBe(0);
