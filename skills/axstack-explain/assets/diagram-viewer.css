@@ -8,7 +8,6 @@
   --diagram-border: var(--pele-border, var(--border, #777));
   --diagram-focus: var(--pele-accent, var(--primary, #88aaff));
   --diagram-ink: var(--pele-fg, var(--foreground, CanvasText));
-  --diagram-surface: var(--pele-surface, var(--secondary, Canvas));
   color: var(--diagram-ink);
 }
 
@@ -41,6 +40,10 @@
 
 .diagram-viewer:not([data-diagram-ready]) input:checked ~ .diagram-viewer__frame svg {
   inline-size: 100%;
+}
+
+.diagram-viewer__fallback {
+  color: inherit;
 }
 
 .diagram-viewer__tools[hidden],
@@ -101,7 +104,7 @@
   padding-inline: 0.625rem;
   border: 1px solid var(--diagram-border);
   border-radius: var(--radius, 0.5rem);
-  background: var(--diagram-surface);
+  background: color-mix(in srgb, var(--secondary, Canvas) 34%, transparent);
   color: inherit;
   font: inherit;
   font-size: 0.875rem;
