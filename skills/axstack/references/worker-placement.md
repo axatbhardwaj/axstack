@@ -67,6 +67,20 @@ below. It returns reservations, slot and pool counts, ranker
   exact route, binding and checkout and credits its own held slot
   in ranking. Reported counts retain that charge. Drivers can race.
 
+### Live capacity
+
+Verify the sole `trustedOrigin` in T3 and pin the project, base and active run. End the
+grant on interruption or run change. Match local MCP subagent parentage or remote
+`delegatedFrom` without mixed lineage. Take two complete fleet-wide active scans including
+all projects and subagents, and capture `axstack quota status --no-cache --json` with
+original timestamps and peer clock bounds. Require authenticated direct-directory
+and ancestor proof for a null peer checkout, because null leaves identity unknown.
+
+Cap placement at one per host and two fleet-wide. Cap total runs at four per lab and pool
+or a tighter verified limit. Charge pending, active and unresolved demand and deduplicate
+only exact live peer identities. Hold remote writers. Reservations do not coordinate across
+drivers, so concurrent drivers can race.
+
 ## Submit once and recover
 
 1. Under sole serialized control, check dependencies and disjoint
@@ -83,6 +97,12 @@ below. It returns reservations, slot and pool counts, ranker
    Retain capacity, search complete paginated parent and peer
    history under the original binding, and continue disjoint work.
    Target any drift stop at the original task.
+
+Keep one live guard in memory across prepare, save and immediate direct MCP consumption.
+Verify the real `axstack load --placement-evidence FILE --json` invocation and its version
+and digest on both rechecks. Hold activation pending proof of that uninterrupted process.
+Use attempt version 2 and local compare/cancel checks for shared local fallback. Retain the
+local charge through the batch, because remote reconciliation cannot verify settlement.
 
 For failed rechecks, supply independent `closures` with
 `reservationId`, `reservationItemId`, `recheckItemId`,

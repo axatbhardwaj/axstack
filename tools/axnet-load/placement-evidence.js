@@ -3,9 +3,12 @@ import { validRefname } from '../../skills/axstack/scripts/consent-ref.js';
 import { modelFamily } from '../../skills/axstack/scripts/model-binding.js';
 
 export const MAX_PLACEMENT_EVIDENCE_BYTES = 1024 * 1024;
-export const FLEET_MAX_AGE_MS = 60_000;
-const QUOTA_MAX_AGE_MS = 90_000;
-const CLOCK_WIDTH_MS = 1000;
+import {
+  accountLiveCapacity, ageOf, exactProject, FLEET_MAX_AGE_MS,
+  liveEvidenceDigest, liveRouteCapacity, peerClock, QUOTA_MAX_AGE_MS,
+} from '../../skills/axstack/scripts/placement-capacity.js';
+
+export { FLEET_MAX_AGE_MS };
 const LOCAL_ONLY_ORIGINS = ['iobox', 'iosatellite'];
 const LABS = ['claude', 'openai', 'google', 'grok'];
 const ROLES = ['axstack-author', 'axstack-reviewer', 'axstack-scout',
@@ -130,13 +133,18 @@ const quota = shape({
 const evidenceShape = shape({
   schemaVersion: oneOf(1), local, work, routes: list(route, 64),
 }, { slots: list(slot, 68), quotaPools: list(quota, 64) });
+const liveEvidenceShape = shape({
+  schemaVersion: oneOf(2), local, work, routes: list(route, 64), live: record,
+});
 
 function invalidEvidence(reason) {
   throw new Error(`invalid placement evidence: ${reason}`);
 }
 
 function validateEvidence(value) {
-  if (!evidenceShape(value)) invalidEvidence('expected the version 1 schema');
+  if (!evidenceShape(value) && !liveEvidenceShape(value)) {
+    invalidEvidence('expected the version 1 fixture or version 2 live schema');
+  }
   if (!unique(value.routes.map((entry) => entry.host))
     || !unique(value.routes.map((entry) => entry.environmentId))
     || !unique(value.work.scope.paths)
@@ -184,40 +192,6 @@ const canonical = (value) => JSON.stringify(value, (_, entry) => record(entry)
   : entry);
 const equal = (left, right) => canonical(left) === canonical(right);
 
-function peerClock(brackets, now) {
-  if (brackets?.length !== 2) return null;
-  const [first, last] = brackets;
-  if (first.receivedAt > last.sentAt || first.peerAt > last.peerAt
-    || brackets.some(({ sentAt, receivedAt }) => sentAt > receivedAt
-      || receivedAt > now)) return null;
-
-  const lower = brackets.map(({ sentAt, peerAt }) => sentAt - peerAt);
-  const upper = brackets.map(({ receivedAt, peerAt }) => receivedAt - peerAt);
-  const min = Math.min(...lower);
-  const max = Math.max(...upper);
-  // Require overlapping bounds and keep the oldest plausible offset.
-  if (Math.max(...lower) > Math.min(...upper) || max - min > CLOCK_WIDTH_MS) {
-    return null;
-  }
-  return { min, max, from: first.peerAt, through: last.peerAt };
-}
-
-function ageOf(fact, clock, now, maxAge = FLEET_MAX_AGE_MS) {
-  if (!fact || !time(fact.observedAt) || !time(fact.expiresAt)) return null;
-  if (fact.clock === 'peer') {
-    if (!clock || fact.observedAt < clock.from
-      || fact.observedAt > clock.through) return null;
-  } else if (fact.clock !== 'driver') return null;
-
-  const bounds = fact.clock === 'peer' ? clock : { min: 0, max: 0 };
-  const oldest = fact.observedAt + bounds.min;
-  const expiry = Math.min(oldest + maxAge, fact.expiresAt + bounds.min);
-  if (oldest < 0 || fact.observedAt + bounds.max > now || now >= expiry) {
-    return null;
-  }
-  return now - oldest;
-}
-
 function requiredClasses(work) {
   const classes = new Set(work.additionalClasses);
   if (work.heavyCpu) classes.add('heavy-cpu');
@@ -227,36 +201,9 @@ function requiredClasses(work) {
   return classes;
 }
 
-function projectsFrom(pages) {
-  if (!pages?.length || pages[0].cursor !== null
-    || pages.at(-1).nextCursor !== null) return null;
-  const cursors = pages.map(({ cursor }) => cursor);
-  if (!unique(cursors) || pages.some((page, index) => index > 0
-    && (page.cursor === null || page.cursor !== pages[index - 1].nextCursor))) {
-    return null;
-  }
-  const projects = pages.flatMap(({ entries }) => entries);
-  return unique(projects.map(({ id }) => id)) ? projects : null;
-}
-
-function exactProject(route, work, origin, isLocal) {
-  const projects = projectsFrom(route.fleet?.projects);
-  if (!projects || (!isLocal && projects.some(({ repo }) => repo === null))) {
-    return false;
-  }
-  const matches = isLocal
-    ? projects.filter(({ id }) => id === origin.projectId)
-    : projects.filter(({ repo }) => repo === work.scope.repo);
-  return matches.length === 1 && matches[0].id === route.projectId
-    && matches[0].repo === work.scope.repo
-    && matches[0].checkoutPath === route.fleet?.inputs?.checkoutPath
-    && (!isLocal || (route.environmentId === origin.environmentId
-      && matches[0].checkoutPath === origin.checkoutPath));
-}
-
-function checkInputs(reasons, route, work, origin, isLocal, writer) {
+function checkInputs(reasons, route, work, origin, isLocal, writer, live, clock, now) {
   const { fleet } = route;
-  if (!exactProject(route, work, origin, isLocal)) {
+  if (!exactProject(route, work, origin, isLocal, live, clock, now)) {
     reasons.push('project or checkout identity is missing or ambiguous');
   }
   if (!equal(fleet?.inputs?.scope, work.scope)) {
@@ -322,7 +269,7 @@ function oneMatching(values, matches) {
   return entries.length === 1 ? entries[0] : null;
 }
 
-// Only inert fixture capacity is supported until there is an authorized live source.
+// Version 1 accepts only inert fixture capacity.
 function readSlots(values, scope, now) {
   const slot = oneMatching(values, (entry) => equal(entry.scope, scope));
   const age = ageOf(slot, null, now);
@@ -385,7 +332,7 @@ function checkHost(reasons, route, evidence, isLocal) {
   }
 }
 
-function evaluateRoute(route, evidence, localHost, now) {
+function evaluateRoute(route, evidence, localHost, now, liveCapacity) {
   const { work, local } = evidence;
   const isLocal = route.host === localHost;
   const writer = work.target.role === 'axstack-author';
@@ -403,15 +350,22 @@ function evaluateRoute(route, evidence, localHost, now) {
     reasons.push('fleet observation stale, expired, future or missing clock bounds');
   }
   checkHost(reasons, route, evidence, isLocal);
-  checkInputs(reasons, route, work, local, isLocal, writer);
+  const live = liveCapacity && !liveCapacity.hold ? evidence.live : null;
+  checkInputs(reasons, route, work, local, isLocal, writer, live, clock, now);
   const dispatchAge = checkDispatch(reasons, route, work, writer, clock, now);
   if (!isLocal && writer && !checkTransfer(route, local, clock, now)) {
     reasons.push('exact-route versioned writer transfer proof unavailable');
   }
+  if (liveCapacity && writer) reasons.push('live placement is limited to read-only work');
 
-  const hostSlots = readSlots(evidence.slots, { host: route.host }, now);
-  const labSlots = readSlots(evidence.slots, { lab: route.binding?.lab }, now);
-  const quota = readQuota(evidence, route.binding, now);
+  const capacity = liveCapacity ? liveRouteCapacity(route, liveCapacity, now) : {
+    reasons: [],
+    hostSlots: readSlots(evidence.slots, { host: route.host }, now),
+    labSlots: readSlots(evidence.slots, { lab: route.binding?.lab }, now),
+    quota: readQuota(evidence, route.binding, now),
+  };
+  const { hostSlots, labSlots, quota } = capacity;
+  reasons.push(...capacity.reasons);
   if (!(hostSlots?.free > 0)) reasons.push('authorized host slots unavailable');
   if (!(labSlots?.free > 0)) reasons.push('authorized lab slots unavailable');
   if (!quota?.available) reasons.push('quota pool unavailable');
@@ -429,7 +383,9 @@ function evaluateRoute(route, evidence, localHost, now) {
 export function evaluatePlacement(input, { localHost, now }) {
   const evidence = validateEvidence(input);
   if (!host(localHost) || !time(now)) invalidEvidence('invalid local host or time');
+  const live = evidence.schemaVersion === 2 ? accountLiveCapacity(evidence, now) : null;
+  const provenance = live ? { evidenceSchemaVersion: 2, evidenceSha256: liveEvidenceDigest(evidence) } : {};
   return new Map(evidence.routes.map((entry) => [
-    entry.host, evaluateRoute(entry, evidence, localHost, now),
+    entry.host, { ...evaluateRoute(entry, evidence, localHost, now, live), ...provenance },
   ]));
 }
