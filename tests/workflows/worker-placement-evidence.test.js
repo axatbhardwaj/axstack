@@ -252,8 +252,9 @@ test.each(['axstack-council', 'axstack-scout', 'axstack-sweeper'])(
 test.each([
   ['browser', 'browser-test', 'medium'],
   ['device', 'android-emulator', 'medium'],
-  ['video', null, 'high'],
-])('preserves the Astra binding for %s verification', (runtime, taskClass, effort) => {
+  ['video', 'browser-test', 'high'],
+  ['video', 'android-emulator', 'high'],
+])('preserves the Astra binding for %s verification on %s', (runtime, taskClass, effort) => {
   const evidence = fixture();
   const peer = route(evidence);
   evidence.work.runtime = runtime;
@@ -261,10 +262,21 @@ test.each([
     binding.role = 'axstack-verifier';
     binding.options.reasoningEffort = effort;
   }
-  if (taskClass) {
-    expect(problems(evidence).join(' ')).toContain(taskClass);
-    peer.fleet.policy.accepts.push(taskClass);
+  if (runtime === 'video') {
+    const otherClass = taskClass === 'browser-test' ? 'android-emulator' : 'browser-test';
+    const captureRequired = /video capture requires an explicit.*class/;
+    peer.fleet.policy.denies.push(taskClass, otherClass);
+    expect(problems(evidence).join(' ')).toMatch(captureRequired);
+    peer.fleet.policy.denies.length = 0;
+    peer.fleet.policy.accepts.push(otherClass);
+    expect(problems(evidence).join(' ')).toMatch(captureRequired);
+    evidence.work.additionalClasses.push(taskClass);
   }
+  expect(problems(evidence)).toContain(`host class unavailable: ${taskClass}`);
+  peer.fleet.policy.accepts.push(taskClass);
+  peer.fleet.policy.denies.push(taskClass);
+  expect(problems(evidence)).toContain(`host class unavailable: ${taskClass}`);
+  peer.fleet.policy.denies.pop();
   expect(problems(evidence)).toEqual([]);
   for (const binding of [evidence.work.target, peer.binding, peer.dispatch.binding]) {
     binding.options.reasoningEffort = effort === 'high' ? 'medium' : 'high';
