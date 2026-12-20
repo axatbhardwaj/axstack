@@ -81,6 +81,20 @@ or a tighter verified limit. Charge pending, active and unresolved demand and de
 only exact live peer identities. Hold remote writers. Reservations do not coordinate across
 drivers, so concurrent drivers can race.
 
+Supply independently authenticated `classObservations` for routes with required task
+classes. Each entry binds `host`, `environmentId`, `clock` and the original `observation`
+from `axstack host check --json` under `groups.capability.observation` or from the source
+snapshot used by `axstack fleet view`, because card acceptance and summary verdicts
+do not establish observed eligibility. Read the host over its existing trusted route
+and preserve its clock bounds, observation time and per-fact timestamps.
+Use `checkLiveTaskClasses(route, work, localHost, classObservations, now)` before
+including a live route. Every required class needs fresh positive facts, including
+unattended from either the flag or additional classes. An ineligible control host
+can coordinate eligible peers. For unattended iosatellite also require an observed
+closed lid and independently verified SSH and T3, because AC alone is insufficient.
+Keep the same work requirements from preparation through consumption, because dropping
+a class after the recheck can bypass its observed eligibility.
+
 ## Submit once and recover
 
 1. Under sole serialized control, check dependencies and disjoint
