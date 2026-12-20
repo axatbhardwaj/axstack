@@ -1,0 +1,568 @@
+import { expect, test } from 'bun:test';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { makeTempRoot } from '../installer/helpers.js';
+import * as reservations from '../../skills/axstack/scripts/placement-reserve.js';
+import { accountLiveCapacity } from '../../skills/axstack/scripts/placement-capacity.js';
+import { evaluatePlacement } from '../../tools/axnet-load/placement-evidence.js';
+import { rankPlacement } from '../../tools/axnet-load/lib.js';
+
+const HOSTS = ['axat-vps', 'io', 'iobook', 'iobox', 'iosatellite'];
+const ACTIVE = ['preparing', 'queued', 'starting', 'running', 'waiting'];
+const LOCAL = 'io';
+const PEER = 'iobook';
+const BASE = 'b'.repeat(40);
+const MODEL = 'gpt-6.3-astra';
+const REPO = 'github.com/owner/axstack';
+const NOW = Date.parse('2026-12-20T01:00:00.000Z');
+const iso = (ms) => new Date(ms).toISOString();
+const TEMP = makeTempRoot('placement-capacity-');
+
+function fixture(now = NOW, destination = PEER) {
+  const local = {
+    host: LOCAL, environmentId: 'env-io', projectId: 'project-io',
+    checkoutPath: '/scratch/io/axstack',
+  };
+  const driver = {
+    environmentId: local.environmentId, threadId: 'sole-driver',
+    runId: 'original-run', projectId: local.projectId, batch: 'read-only-batch',
+  };
+  const owner = {
+    ...driver, originHost: LOCAL, base: BASE, grantId: 'grant-item',
+    parentThreadId: 'owner-thread', parentEnvironmentId: local.environmentId,
+    approvalMessageId: 'approved-message',
+    maxPlacementWorkersPerHost: 1, maxPlacementWorkersFleet: 2,
+    maxTotalActiveRunsPerLab: 4, maxTotalActiveRunsPerSharedPool: 4,
+    remoteWriters: false,
+  };
+  const originThread = {
+    threadId: driver.threadId, projectId: driver.projectId,
+    latestRunId: driver.runId, status: 'running', archived: false,
+    delegatedFrom: { environmentId: local.environmentId, threadId: owner.parentThreadId },
+    providerInstanceId: 'codex-personal', model: MODEL,
+  };
+  const origin = {
+    environmentId: driver.environmentId, sentAt: now - 11, receivedAt: now - 10,
+    thread: { ...originThread, activeRunId: driver.runId },
+    run: { runId: driver.runId, status: 'running', providerInstanceId: 'codex-personal',
+      model: MODEL, requestedAt: iso(now - 302), startedAt: iso(now - 300), completedAt: null },
+    project: { id: local.projectId, repo: REPO, checkoutPath: local.checkoutPath },
+    grant: {
+      itemId: owner.grantId, sourceThreadId: driver.threadId,
+      senderThreadId: owner.parentThreadId, runId: driver.runId,
+      createdBy: 'agent', creationSource: 'mcp', visibility: 'local',
+      status: 'completed', type: 'user_message', textTruncated: false,
+      updatedAt: iso(now - 200),
+    },
+  };
+  const scope = {
+    parentThreadId: driver.threadId, grantId: owner.grantId,
+    briefDigest: 'a'.repeat(64), repo: REPO, base: BASE, requiredHead: BASE,
+    ref: 'refs/heads/main', dependencies: [], paths: ['src/first.js'],
+  };
+  const target = {
+    role: 'axstack-scout', model: MODEL, options: { reasoningEffort: 'medium' },
+    runtimeMode: 'full-access',
+  };
+  const isLocal = destination === LOCAL;
+  const stamp = { clock: isLocal ? 'driver' : 'peer', observedAt: now - 50, expiresAt: now + 59_950 };
+  const route = {
+    host: destination, environmentId: `env-${destination}`, projectId: `project-${destination}`,
+    clockBrackets: [
+      { sentAt: now - 100, receivedAt: now - 100, peerAt: now - 100 },
+      { sentAt: now, receivedAt: now, peerAt: now },
+    ],
+  };
+  const binding = {
+    ...target, environmentId: route.environmentId, projectId: route.projectId,
+    lab: 'openai', quotaPoolId: 'openai', providerInstanceId: 'codex-personal',
+    isolation: 'shared',
+  };
+  const checkoutPath = `/scratch/${destination}/axstack`;
+  Object.assign(route, {
+    binding,
+    fleet: {
+      ...stamp, policy: { state: 'observed', accepts: [], denies: [] },
+      projects: [{
+        cursor: null, nextCursor: null,
+        entries: [
+          { id: route.projectId, repo: REPO, checkoutPath },
+          { id: 'scratch-project', repo: null, checkoutPath: '/scratch/blank' },
+        ],
+      }],
+      access: { parentEnvironmentId: local.environmentId, tailnet: true, delegate: true, parentRead: true },
+      inputs: { scope: structuredClone(scope), checkoutPath, immutable: true, clean: isLocal, basePublished: true,
+        headPublished: true, stacked: false },
+    },
+    dispatch: { ...stamp, source: 'axstack-dispatch', binding: structuredClone(binding) },
+  });
+  const evidence = {
+    schemaVersion: 1, local, routes: [route],
+    work: { actor: 'driver', grantVerified: true, remoteAllowed: true, scope, target,
+      runtime: 'standard', heavyCpu: false, unattended: false, additionalClasses: [], writerLabs: [] },
+  };
+  const snapshot = (host, at, threads) => ({
+    request: { allProjects: true, includeSubagents: true, statuses: ACTIVE.slice(), limit: 100,
+      cursor: 0, environmentId: `env-${host}` },
+    sentAt: at, receivedAt: at + 1,
+    result: { threads: structuredClone(threads), total: threads.length, nextCursor: null, projectId: null },
+  });
+  const hosts = HOSTS.map((host) => {
+    const threads = host === LOCAL ? [originThread] : [];
+    return {
+      host, environmentId: `env-${host}`,
+      providers: [{ providerInstanceId: 'codex-personal', lab: 'openai', quotaPoolId: 'openai' }],
+      scans: [[snapshot(host, now - 40, threads)], [snapshot(host, now - 20, threads)]],
+    };
+  });
+  const quota = {
+    host: LOCAL, sentAt: now - 55, receivedAt: now - 45,
+    status: {
+      action: 'status', now: iso(now - 54), source: 'hub',
+      sources: { hub: 'live', agy: 'unavailable' },
+      pools: {
+        openai: { lab: 'openai', driver: 'codex', knownAccounts: 2, viableAccounts: 2,
+          degradedAccounts: 0, partial: false, duplicates: 0, hold: null, stale: false,
+          headroom: 0.9578763227513214, remaining: 94, sessionRemaining: null,
+          forecast: 19.74, fable: null, state: 'ok' },
+      },
+      holds: {},
+    },
+  };
+  const nonRepositories = [{
+    ...stamp, host: destination, environmentId: route.environmentId,
+    projectId: 'scratch-project', checkoutPath: '/scratch/blank',
+    directories: ['/scratch/blank', '/scratch', '/'].map((path) =>
+      ({ path, direct: true, gitMarkers: [] })),
+  }];
+  return {
+    now, evidence, driver, trustedOrigin: owner, live: { origin, hosts, quota },
+    nonRepositories,
+    verifiedRuns: [driver],
+    history: { boundary: { position: -1, itemId: null, observedAt: now - 1 },
+      pages: [{ afterPosition: -1, read: { thread: { threadId: driver.threadId, itemCount: 0 },
+        nextPosition: null, hasMore: false, items: [] } }] },
+  };
+}
+
+function advisory(input, charges = [], credit = null) {
+  const { evidence, driver, trustedOrigin: owner, live, nonRepositories } = input;
+  return { ...evidence, schemaVersion: 2,
+    live: { ...live, owner, driver, nonRepositories, charges, credit } };
+}
+
+function runCli(evidence, entry = 'bin/axstack-entry.js') {
+  const path = mkdtempSync(`${TEMP}/cli-`);
+  const write = (name, value, mode = 0o600) =>
+    writeFileSync(`${path}/${name}`, value, { mode });
+  write('fleet', JSON.stringify({ hosts: HOSTS.map((hostname) => ({ hostname })) }));
+  write('routing', JSON.stringify({ pool: HOSTS }));
+  write('placement', JSON.stringify(evidence));
+  const probe = `0 0 0 1/100 1
+MemTotal: 33554432 kB
+MemAvailable: 31457280 kB
+8
+---IO---
+full avg10=0 avg60=0 avg300=0 total=0
+---DISK1---
+100.00 50.00
+8 0 sda 0 0 0 0 0 0 0
+---DISK2---
+101.00 50.00
+8 0 sda 0 0 0 0 0 0 0
+`;
+  write('probe', probe);
+  for (const command of ['ssh', 'sh']) {
+    write(command, '#!/bin/bash\nexec /usr/bin/cat "$FIXTURE/probe"\n', 0o700);
+  }
+  const args = entry.startsWith('bin/') ? ['load'] : [];
+  return Bun.spawnSync([process.execPath, entry, ...args, '--local', LOCAL,
+    '--fleet', `${path}/fleet`, '--routing', `${path}/routing`,
+    '--placement-evidence', `${path}/placement`, '--json'], {
+    env: { ...Bun.env, FIXTURE: path, PATH: `${path}:${Bun.env.PATH}` },
+    stdout: 'pipe', stderr: 'pipe', timeout: 15_000,
+  });
+}
+
+test('derives a read-only route with real aggregate quota and five-host occupancy', () => {
+  const input = fixture();
+  const report = reservations.derivePlacement(input);
+  expect(report.hold).toBeNull();
+  expect(report.grantsAuthority).toBe(false);
+  const check = evaluatePlacement(report.evidence, { localHost: LOCAL, now: NOW }).get(PEER);
+  expect(check.reasons).toEqual([]);
+  expect(check.quotaHeadroom).toEqual({ poolId: 'openai', points: 0.9578763227513214, remainingPct: 94 });
+  expect(check.slots).toMatchObject({ hostFree: 1, labFree: 3 });
+  expect(accountLiveCapacity(advisory(input), NOW).hold).toBeNull();
+});
+
+test.each(['bin/axstack-entry.js', 'tools/axnet-load/axnet-load.js'])(
+  'ranks the complete live source evidence at %s', (entry) => {
+    const result = runCli(advisory(fixture(Date.now() - 10)), entry);
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    const report = JSON.parse(result.stdout.toString());
+    expect(report.recommendation.host).toBe(PEER);
+    expect(report.placement.grantsAuthority).toBe(false);
+  },
+);
+
+function demand(input, host, thread, passes = [0, 1]) {
+  const carrier = input.live.hosts.find((entry) => entry.host === host);
+  for (const pass of passes) {
+    const { result } = carrier.scans[pass].at(-1);
+    result.threads.push({
+      threadId: 'other-thread', latestRunId: 'other-run', status: 'queued',
+      projectId: 'unrelated-project', providerInstanceId: 'codex-personal',
+      model: MODEL, ...thread,
+    });
+    result.total++;
+  }
+}
+
+test.each([
+  ['missing origin', (f) => { delete f.trustedOrigin; }],
+  ['second driver', (f) => { f.driver.threadId = 'competing-driver'; }],
+  ['new run after wake', (f) => { f.driver.runId = 'after-wake'; }],
+  ['different project', (f) => { f.live.origin.project.id = 'other'; }],
+  ['unproved original run', (f) => { f.live.origin.run.status = 'waiting'; }],
+  ['different grant sender', (f) => { f.live.origin.grant.senderThreadId = 'someone-else'; }],
+  ['increased limits', (f) => { f.trustedOrigin.maxTotalActiveRunsPerLab = 5; }],
+  ['fixture counts added to observations', (f) => { f.evidence.slots = []; }],
+  ['missing host', (f) => { f.live.hosts.pop(); }],
+  ['duplicated environment', (f) => { f.live.hosts[0].environmentId = f.driver.environmentId; }],
+  ['filtered pages', (f) => { f.live.hosts[0].scans[0][0].request.includeSubagents = false; }],
+  ['stale page', (f) => { f.live.hosts[0].scans[0][0].sentAt = NOW - 60_000; }],
+  ['future page', (f) => { f.live.hosts[0].scans[1][0].receivedAt = NOW + 1; }],
+  ['incomplete page', (f) => { f.live.hosts[0].scans[0][0].result.nextCursor = 1; }],
+  ['conflicting pages', (f) => demand(f, 'iobox', {}, [1])],
+  ['unknown provider', (f) => demand(f, 'iobox', { providerInstanceId: 'unknown' })],
+  ['unknown model lab', (f) => demand(f, 'iobox', { model: 'unknown' })],
+  ['quota cache fallback', (f) => { f.live.quota.status.sources.hub = 'cache'; }],
+  ['quota supplied by a fixture', (f) => { f.live.quota.status.source = 'usage-file'; }],
+  ['quota stale account', (f) => { f.live.quota.status.pools.openai.stale = true; }],
+  ['quota without viable accounts', (f) => { f.live.quota.status.pools.openai.viableAccounts = 0; }],
+  ['quota timestamp outside capture', (f) => { f.live.quota.status.now = iso(NOW - 90_000); }],
+  ['different shared pool', (f) => { f.evidence.routes[0].binding.quotaPoolId = 'invented'; }],
+  ['missing null project proof', (f) => { f.nonRepositories = []; }],
+  ['stale null project proof', (f) => { f.nonRepositories[0].observedAt = NOW - 60_000; }],
+  ['different null project proof', (f) => { f.nonRepositories[0].projectId = 'unrelated'; }],
+  ['unknown directory ancestry', (f) => { f.nonRepositories[0].directories.pop(); }],
+  ['symlink or missing directory', (f) => { f.nonRepositories[0].directories[0].direct = false; }],
+  ['Git marker in ancestor', (f) => { f.nonRepositories[0].directories[1].gitMarkers = ['HEAD']; }],
+  ['duplicate project canonical key', (f) => {
+    f.evidence.routes[0].fleet.projects[0].entries[1].repo = REPO;
+  }],
+])('holds live placement with %s', (_case, change) => {
+  const input = fixture();
+  change(input);
+  const result = reservations.derivePlacement(input);
+  expect(result.hold).toBeTruthy();
+  expect(result.evidence).toBeNull();
+});
+
+test('counts unrelated active and pending runs across all hosts under tighter limits', () => {
+  const input = fixture();
+  demand(input, 'iobox', { status: 'running' });
+  demand(input, 'iosatellite', { latestRunId: null });
+  const result = reservations.derivePlacement(input);
+  expect(result.hold).toBeNull();
+  expect(result.pools.find(({ lab }) => lab === 'openai')).toMatchObject({
+    occupied: 3, free: 1, labSlots: { occupied: 3, free: 1 },
+  });
+
+  for (const field of ['maxTotalActiveRunsPerLab', 'maxTotalActiveRunsPerSharedPool']) {
+    const tighter = structuredClone(input);
+    tighter.trustedOrigin[field] = 3;
+    expect(reservations.derivePlacement(tighter).hold).toBeTruthy();
+  }
+  const tighter = structuredClone(input);
+  tighter.trustedOrigin.totalByLab = { openai: 3 };
+  expect(reservations.derivePlacement(tighter).hold).toBeTruthy();
+  demand(input, 'axat-vps', {});
+  expect(reservations.derivePlacement(input).hold).toBeTruthy();
+});
+
+test('one known incoming placement occupies the peer slot before the fleet cap', () => {
+  const input = fixture();
+  demand(input, PEER, { delegatedFrom: { environmentId: 'env-axat-vps', threadId: 'other-driver' } });
+  const result = reservations.derivePlacement(input);
+  expect(result.hold).toBeTruthy();
+  expect(result.fleet).toMatchObject({ occupied: 1, free: 1 });
+  expect(result.slots.find(({ host }) => host === PEER)).toMatchObject({ occupied: 1, free: 0 });
+});
+
+test('a peer quota capture uses source time with a bounded peer clock', () => {
+  const input = fixture();
+  const quota = input.live.quota;
+  quota.host = PEER;
+  quota.status.now = iso(NOW + 19_946);
+  quota.clockBrackets = [
+    { sentAt: NOW - 60, receivedAt: NOW - 60, peerAt: NOW + 19_940 },
+    { sentAt: NOW - 40, receivedAt: NOW - 40, peerAt: NOW + 19_960 },
+  ];
+  expect(reservations.derivePlacement(input).hold).toBeNull();
+  quota.clockBrackets[1].peerAt++;
+  expect(reservations.derivePlacement(input).evidence).toBeNull();
+});
+
+test('reads subsequent pages and treats a split or duplicate quota mapping as unknown', () => {
+  const input = fixture();
+  demand(input, LOCAL, {});
+  const local = input.live.hosts.find(({ host }) => host === LOCAL);
+  for (const scan of local.scans) {
+    const [page] = scan;
+    const second = structuredClone(page);
+    second.request.cursor = 1;
+    second.sentAt += 2;
+    second.receivedAt += 2;
+    second.result.threads = [page.result.threads.pop()];
+    page.result.nextCursor = 1;
+    scan.push(second);
+  }
+  const cap = reservations.derivePlacement(input);
+  expect(cap.hold).toBeNull();
+  expect(cap.pools.find(({ lab }) => lab === 'openai').occupied).toBe(2);
+
+  const changed = structuredClone(input);
+  changed.live.hosts.find(({ host }) => host === LOCAL).scans[1][1].result.threads[0]
+    = changed.live.hosts.find(({ host }) => host === LOCAL).scans[1][0].result.threads[0];
+  expect(reservations.derivePlacement(changed).hold).toBeTruthy();
+  local.providers.push({ providerInstanceId: 'copied', lab: 'openai', quotaPoolId: 'another-pool' });
+  expect(reservations.derivePlacement(input).hold).toBeTruthy();
+});
+
+test('retains existing peer guards and excludes live writers even with free capacity', () => {
+  const blocked = fixture(Date.now() - 10);
+  blocked.evidence.routes[0].fleet.access.parentRead = false;
+  const result = runCli(advisory(blocked));
+  expect(result.exitCode, result.stderr.toString()).toBe(2);
+  expect(JSON.parse(result.stdout.toString()).placement.excluded
+    .find(({ host }) => host === PEER).reasons.join(' ')).toMatch(/reciprocal/);
+
+  const writer = fixture();
+  const route = writer.evidence.routes[0];
+  writer.evidence.work.target.role = route.binding.role = route.dispatch.binding.role = 'axstack-author';
+  route.binding.isolation = route.dispatch.binding.isolation = 'worktree';
+  expect(reservations.derivePlacement(writer).hold).toBeTruthy();
+  expect(evaluatePlacement(advisory(writer), { now: NOW, localHost: LOCAL })
+    .get(PEER).reasons).toContain('live placement is limited to read-only work');
+});
+
+function append(items, input, kind, fields, at) {
+  const position = items.length;
+  const item = {
+    position, itemId: `item-${position}`, runId: input.driver.runId,
+    sourceThreadId: input.driver.threadId, updatedAt: iso(at),
+    type: 'assistant_message', visibility: 'local', createdBy: 'agent',
+    creationSource: 'provider', status: 'completed', textTruncated: false,
+    text: JSON.stringify({ schema: 'axstack-placement/1', kind, ...fields }),
+  };
+  items.push(item);
+  return item;
+}
+
+function reserve(items, input, reservationId, at) {
+  const { host, binding, fleet } = input.evidence.routes[0];
+  return append(items, input, 'reserve', { reservationId, host, binding,
+    scope: input.evidence.work.scope, projectPath: fleet.inputs.checkoutPath,
+    label: 'Scoped probe', writerLabs: [] }, at);
+}
+
+function save(items, input, reservationId, recheck, at) {
+  const { binding, fleet } = input.evidence.routes[0];
+  const { lab, quotaPoolId, ...target } = binding;
+  const { environmentId, threadId, runId } = input.driver;
+  const { grantId, briefDigest, base, requiredHead, paths } = input.evidence.work.scope;
+  const attempt = {
+    schemaVersion: target.environmentId === environmentId ? 2 : 1,
+    attemptId: `attempt-${reservationId}`,
+    clientRequestId: `key-${reservationId}`, marker: `marker-${reservationId}`,
+    parent: { environmentId, threadId, runId }, savedAt: iso(at),
+    target: { ...target, role: 'research', label: 'Scoped probe', projectPath: fleet.inputs.checkoutPath },
+    inputs: { grantId, briefSha256: briefDigest, repository: 'owner/axstack',
+      base, head: requiredHead, paths },
+    writerLabs: [],
+  };
+  append(items, input, 'save', { reservationId, recheckItemId: recheck.itemId, attempt }, at);
+  return attempt;
+}
+
+function activity(input, items, ...updates) {
+  const boundary = { position: items.length - 1, itemId: items.at(-1)?.itemId ?? null,
+    observedAt: input.now - 1 };
+  const page = { afterPosition: -1, read: {
+    thread: { threadId: input.driver.threadId, itemCount: items.length },
+    nextPosition: items.at(-1)?.position ?? null, hasMore: false, items: structuredClone(items),
+  } };
+  return Object.assign(input, { history: { boundary, pages: [page] } }, ...updates);
+}
+
+function rankReport(report, now) {
+  return { ...rankPlacement({
+    evidence: report.evidence, now, localHost: LOCAL, pool: HOSTS,
+    manifest: HOSTS.map((hostname) => ({ hostname })),
+    samples: Object.fromEntries(HOSTS.map((host) => [host, {
+      ok: true, probe: 'ssh', cpus: 8, load: [0, 0, 0], memTotalBytes: 32 * 1024 ** 3,
+      memAvailableBytes: 30 * 1024 ** 3, ioPsi: [0, 0, 0], diskIops: 0, sampledAt: now,
+    }])), maxLoad: 0.8, minMemGib: 8,
+  }), localHost: LOCAL, generatedAt: iso(now) };
+}
+
+function activePeer(attempt, at) {
+  const { environmentId, projectId, providerInstanceId, model, runtimeMode, options, projectPath, label }
+    = attempt.target;
+  const { parent } = attempt;
+  const threadId = 'original-peer';
+  const runId = 'original-peer-run';
+  const seen = iso(at);
+  const row = {
+    threadId, projectId, providerInstanceId, model,
+    delegatedFrom: { environmentId: parent.environmentId, threadId: parent.threadId },
+    status: 'running', latestRunId: runId,
+  };
+  const link = `[Scoped probe](t3-thread://v2/${environmentId}/${threadId})`;
+  const source = { environmentId, threadId, runId, attemptId: attempt.attemptId, observedAt: seen };
+  const peer = { environmentId, label, observedAt: seen,
+    pages: [{ afterPosition: -1, read: {
+      thread: { ...row, runtimeMode, link, activeRunId: runId, runCount: 1,
+        itemCount: 1, worktreePath: null },
+      recentRuns: [{ runId, ordinal: 1, status: 'running', providerInstanceId, model,
+        requestedAt: iso(at - 10), startedAt: iso(at - 9), completedAt: null }],
+      items: [{ position: 0, itemId: 'original-prompt', runId, sourceThreadId: threadId,
+        type: 'user_message', visibility: 'local', status: 'completed', textTruncated: false,
+        text: `Placement-Original: ${attempt.marker}` }],
+      nextPosition: 0, hasMore: false,
+    } }] };
+  const witnesses = { inputs: { ...source, source: 'verified-inputs', options,
+    assignment: { ...attempt.inputs, parent, role: attempt.target.role },
+    workspace: { projectId, projectPath, isolation: 'shared', worktreePath: null } } };
+  const page = { cursor: null, nextCursor: null };
+  return { row, evidence: {
+    parentHistory: { ...parent, observedAt: seen, pages: [{ ...page, records: [] }] },
+    peerHistory: { environmentId, projectId, label, observedAt: seen,
+      pages: [{ ...page, records: [{ peer, witnesses }] }] },
+  } };
+}
+
+test('charges an interrupted call until exact peer recovery and never resubmits the save', () => {
+  let current = NOW;
+  const admission = reservations.createPlacementAdmission(() => current);
+  const items = [];
+  const original = fixture(NOW + 100);
+  const reserved = reserve(items, original, 'first', NOW + 80);
+  const check = append(items, original, 'recheck', { reservationId: 'first',
+    reservationItemId: reserved.itemId, outcome: 'pass', expiresAt: NOW + 1_000 }, NOW + 81);
+  current = original.now;
+  const preSave = reservations.derivePlacement(activity(original, items, { forReservation: 'first' }));
+  expect(preSave.hold).toBeNull();
+  expect(admission.prepare(preSave, rankReport(preSave, current - 1))).toBe(false);
+  expect(admission.prepare(preSave, rankReport(preSave, current))).toBe(true);
+  const attempt = save(items, original, 'first', check, NOW + 102);
+  const savedInput = activity(fixture(NOW + 200), items, { forReservation: 'first' });
+  const saved = reservations.derivePlacement(savedInput);
+  expect(saved.hold).toBeNull();
+  const calls = [];
+  let peer;
+  current = savedInput.now;
+  expect(() => admission.submit(saved, rankReport(saved, current), (payload) => {
+    calls.push(payload);
+    peer = activePeer(payload, NOW + 230);
+    throw new Error('interrupted after peer start');
+  })).toThrow('interrupted after peer start');
+
+  current = NOW + 250;
+  const replay = reservations.createPlacementAdmission(() => current);
+  expect(replay.prepare(preSave, rankReport(preSave, current))).toBe(false);
+  expect(replay.prepare(saved, rankReport(saved, current))).toBe(false);
+  expect(replay.submit(saved, null, () => calls.push(attempt))).toEqual({ submitted: false });
+  expect(admission.submit(saved, null, () => calls.push(attempt))).toEqual({ submitted: false });
+
+  const siblingHost = 'iosatellite';
+  const sibling = fixture(NOW + 260, siblingHost);
+  sibling.evidence.work.scope.paths = ['src/second.js'];
+  sibling.evidence.routes[0].fleet.inputs.scope.paths = ['src/second.js'];
+  demand(sibling, PEER, peer.row);
+  activity(sibling, items);
+  const unknownReceipt = reservations.derivePlacement(sibling);
+  expect(unknownReceipt.reservations[0].charged).toBe(true);
+  expect(unknownReceipt.hold).toBeTruthy();
+  expect(unknownReceipt.fleet).toMatchObject({ occupied: 2, free: 0 });
+  const competing = structuredClone(sibling);
+  competing.driver.threadId = 'competing-driver';
+  expect(reservations.derivePlacement(competing).evidence).toBeNull();
+
+  sibling.reconciliations = [{ reservationId: 'first', throughItemId: items.at(-1).itemId,
+    observedAt: NOW + 230, evidence: peer.evidence }];
+  const recovered = reservations.derivePlacement(sibling);
+  expect(recovered.reservations[0]).toMatchObject({ charged: true, receipt: { ok: true, state: 'live' } });
+  expect(recovered.pools.find(({ lab }) => lab === 'openai')).toMatchObject({ occupied: 2, free: 2 });
+  expect(recovered.fleet).toMatchObject({ occupied: 1, free: 1 });
+  expect(rankReport(recovered, sibling.now).placement.routes.map(({ host }) => host))
+    .toEqual([siblingHost]);
+  expect(replay.prepare(reservations.derivePlacement({ ...sibling,
+    evidence: savedInput.evidence, forReservation: 'first' }))).toBe(false);
+
+  const wake = structuredClone(sibling);
+  wake.driver.runId = 'new-driver-run';
+  expect(reservations.derivePlacement(wake).evidence).toBeNull();
+  expect(calls).toEqual([attempt]);
+});
+
+test('a held peer can be followed by one exact local save checked with the existing local procedure', () => {
+  let current = NOW;
+  const admission = reservations.createPlacementAdmission(() => current);
+  const items = [];
+  const first = fixture(NOW + 100);
+  const peer = reserve(items, first, 'peer', NOW + 80);
+  const peerCheck = append(items, first, 'recheck', { reservationId: 'peer',
+    reservationItemId: peer.itemId, outcome: 'pass', expiresAt: NOW + 1_000 }, NOW + 81);
+  save(items, first, 'peer', peerCheck, NOW + 82);
+  const localInput = (now) => {
+    const input = fixture(now, LOCAL);
+    input.evidence.work.scope.paths = ['src/second.js'];
+    input.evidence.routes[0].fleet.inputs.scope.paths = ['src/second.js'];
+    return input;
+  };
+  const local = localInput(NOW + 200);
+  const held = reservations.derivePlacement(activity(local, items));
+  expect(rankReport(held, local.now).placement.routes.map(({ host }) => host)).toEqual([LOCAL]);
+  const reserved = reserve(items, local, 'local', NOW + 150);
+  const check = append(items, local, 'recheck', { reservationId: 'local',
+    reservationItemId: reserved.itemId, outcome: 'pass', expiresAt: NOW + 1_000 }, NOW + 151);
+  current = local.now;
+  const before = reservations.derivePlacement(activity(local, items, { forReservation: 'local' }));
+  expect(admission.prepare(before, rankReport(before, current))).toBe(true);
+  const attempt = save(items, local, 'local', check, NOW + 202);
+  current = NOW + 300;
+  const after = reservations.derivePlacement(activity(localInput(current), items, { forReservation: 'local' }));
+  expect(after.hold).toBeNull();
+  expect(after.reservations.map(({ id, charged }) => [id, charged])).toEqual([['peer', true], ['local', true]]);
+  const calls = [];
+  expect(admission.submit(after, rankReport(after, current), (payload) => calls.push(payload)).submitted)
+    .toBe(true);
+  expect(calls).toEqual([attempt]);
+
+  const { environmentId, projectId, providerInstanceId, model, runtimeMode, options, role, isolation }
+    = attempt.target;
+  const observed = { providerInstanceId, model, executedModel: `${model}-medium`, status: 'running' };
+  const childThreadId = 'local-child';
+  const runId = 'local-child-run';
+  const link = `[Local](t3-thread://v2/${environmentId}/${childThreadId})`;
+  const taskId = 'local-task';
+  const projection = {
+    task: { ...observed, taskId, childThreadId, link, workState: 'working', latestTerminalStatus: null,
+      options: Object.entries(options).map(([id, value]) => ({ id, value })) },
+    thread: { thread: { ...observed, threadId: childThreadId, link, projectId, runtimeMode,
+      activeRunId: runId, latestRunId: runId, runCount: 1, worktreePath: null },
+    recentRuns: [{ ...observed, runId, ordinal: 1 }] },
+  };
+  const request = { taskId, childThreadId, parentWorktreePath: null, environmentId, projectId,
+    runtimeMode, delegateArgs: { role, isolation, target: { providerInstanceId, model, options } } };
+  const file = (name, value) => {
+    const path = `${TEMP}/${name}.json`;
+    writeFileSync(path, JSON.stringify(value), { mode: 0o600 });
+    return path;
+  };
+  const result = Bun.spawnSync([process.execPath, 'skills/axstack/scripts/launch-check.js', 'compare',
+    '--request', file('local-request', request), '--projection', file('local-projection', projection), '--json']);
+  expect(result.exitCode, result.stdout.toString()).toBe(0);
+});
