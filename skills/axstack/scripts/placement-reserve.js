@@ -688,7 +688,7 @@ export function derivePlacement({
     hold, reservations, grantsAuthority: false };
   if (liveMode && !hold && credit && credit.recheck?.record.outcome === 'pass') {
     const expiresAt = Math.min(credit.recheck.record.expiresAt, cutoff + MAX_AGE,
-      capacity.expiresAt, routeEvidenceExpiry(result.evidence, now) ?? now);
+      capacity.expiresAt, routeEvidenceExpiry(result.evidence, now));
     liveRechecks.set(result, {
       reservationId: credit.id,
       reservationItemId: credit.itemId, recheckItemId: credit.recheck.item.itemId,
