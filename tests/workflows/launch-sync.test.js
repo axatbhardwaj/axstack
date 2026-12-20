@@ -7,6 +7,11 @@ const root = `${import.meta.dir}/../..`;
 const scripts = `${root}/skills/axstack/scripts`;
 const runtimePath = `${root}/skills/axstack/references/t3-runtime.md`;
 const MAIN_RUNTIME_BYTES = 5395; // t3-runtime.md on main 81daec77c; the sync adds no net prose.
+// Read-only placement activation adds one pointer line to worker-placement.md.
+const ACTIVATION_RUNTIME_BYTES = MAIN_RUNTIME_BYTES + 80;
+const placementPath = `${root}/skills/axstack/references/worker-placement.md`;
+const ACTIVE_PLACEMENT =
+  "keep writers on their driver's host, because remote writers lack transfer proof.";
 const SYNC = [['launch-check.js', 'compare'], ['launch-check.js', 'verify-cancel'], ['decision-record.js', 'record']];
 
 // Synthetic ids in the captured T3 formats (see launch-check.test.js).
@@ -132,19 +137,67 @@ test('step 4 cancels a failed launch and names the task ID in the open decision'
 });
 
 test('the sync adds no net prose to t3-runtime.md', () => {
-  expect(readFileSync(runtimePath).byteLength).toBeLessThanOrEqual(MAIN_RUNTIME_BYTES);
+  expect(readFileSync(runtimePath).byteLength).toBeLessThanOrEqual(ACTIVATION_RUNTIME_BYTES);
 });
 
-test('runtime guidance keeps colocation and the current driver checks', () => {
+test('runtime guidance activates read-only placement and keeps the driver checks', () => {
   const runtime = readFileSync(runtimePath, 'utf8');
-  expect(runtime).toContain(
-    "Keep workers on their driver's host pending rollout, because routes need proof.",
-  );
+  expect(runtime).toContain('read-only workers by [worker placement](worker-placement.md)');
+  expect(runtime).toContain(ACTIVE_PLACEMENT);
+  expect(runtime).not.toContain('pending rollout');
   expect(runtime).toContain('`axstack load --json`');
   expect(runtime).toContain('project availability');
   expect(runtime).toContain('Follow delegate `next` without polling.');
-  expect(runtime).not.toContain('worker-placement.md');
   expect(cancelsAndNamesTask(stepFour())).toBe(true);
+});
+
+const section = (text, heading) => text.split(`\n## ${heading}\n`)[1]?.split('\n## ')[0] ?? '';
+
+test('placement guide drives activation with shipped scripts and existing T3 tools', () => {
+  const guide = readFileSync(placementPath, 'utf8');
+  expect(guide).toMatch(/^\*\*Active for eligible read-only workers\.\*\*/);
+  expect(guide).not.toMatch(/inactive until rollout|keep unlinked/i);
+  const procedure = section(guide, 'Driver procedure');
+  const steps = ['orchestrator_capabilities', 'axstack dispatch', 't3_environment_links',
+    't3_project_list', 't3_thread_list', 't3_thread_read', 'axstack fleet view --max-age 120',
+    'axstack host check --json', 'axstack quota status --no-cache --json', 'oldestCheckedAt',
+    'placement-session.js', '--cli', '"op":"rank"', '"op":"prepare"', '"op":"consume"',
+    '`delegate_task`', 'launch-check.js compare-initial', 'launch-check.js compare-final'];
+  const missing = [];
+  let at = -1;
+  for (const step of steps) {
+    const next = procedure.indexOf(step, at + 1);
+    if (next < 0) missing.push(step);
+    else at = next;
+  }
+  expect(missing).toEqual([]);
+  for (const phrase of ['remoteWriters: false', 'zero new submissions', 'exits',
+    'mixed', 'Rollback', 'no new telemetry']) expect(guide).toContain(phrase);
+  const named = [...guide.matchAll(/scripts\/([a-z-]+\.js)/g)].map(([, file]) => file);
+  expect(named).toContain('placement-session.js');
+  for (const file of new Set(named)) expect([file, existsSync(`${scripts}/${file}`)]).toEqual([file, true]);
+  expect(guide).not.toMatch(/\/root\/|~\/\.local\/state|activation-driver|\.claude/);
+});
+
+test('week-one evidence example is compact aggregate counts without identities', () => {
+  const week = section(readFileSync(placementPath, 'utf8'), 'Week-one measurement');
+  const example = JSON.parse(week.split('```json\n')[1].split('\n```')[0]);
+  expect(example.schema).toBe('axstack-placement-week/1');
+  for (const key of ['window', 'eligible', 'placed', 'held', 'outcomes', 'duplicates',
+    'clock', 'overlap', 'overheadSeconds', 'remoteWriters']) expect(example).toHaveProperty(key);
+  expect(example.remoteWriters).toBe(0);
+  const keys = [];
+  const strings = [];
+  const walk = (value) => {
+    if (typeof value === 'string') strings.push(value);
+    else if (value && typeof value === 'object') {
+      for (const [key, child] of Object.entries(value)) { keys.push(key); walk(child); }
+    }
+  };
+  walk(example);
+  expect(keys.filter((key) => /environment|thread|project|host|account|email|path|link|url|task|model|repo/i.test(key))).toEqual([]);
+  expect(strings.filter((text) => /:\/\/|^[~/]|\/[\w.-]+\/|@|[0-9a-f]{8}-[0-9a-f]{4}|^[0-9a-f]{40}$/i.test(text))).toEqual([]);
+  for (const phrase of ['t3_thread_read', 'strict', 'unproven', 'no speedup']) expect(week).toContain(phrase);
 });
 
 test('a mismatched launch is cancelled, verified and left as an open decision naming the task', () => {
