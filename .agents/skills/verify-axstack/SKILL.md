@@ -1,6 +1,6 @@
 ---
 name: verify-axstack
-description: When verifying Axstack CLI, workflow helpers or packaging.
+description: Verify Axstack's CLI, workflow helpers or package.
 ---
 
 # Verify axstack
