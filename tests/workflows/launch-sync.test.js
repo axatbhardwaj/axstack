@@ -5,6 +5,7 @@ import { ACTIVE_PLACEMENT_STATUSES } from '../../skills/axstack/scripts/placemen
 import { modelFamily } from '../../skills/axstack/scripts/model-binding.js';
 import { isSavedAttempt } from '../../skills/axstack/scripts/remote-reconcile.js';
 import { assertAllowed } from '../../skills/axstack/scripts/quota-pick.js';
+import { account, agy, catalogs, hub, iso, NOW, scoped, settings, weekly } from './quota-fixtures.js';
 
 // The launch re-check sync: t3-runtime.md step 4 tells a parent to run these, in this order, on every return.
 const root = `${import.meta.dir}/../..`;
@@ -365,27 +366,91 @@ test('input map matches the installed live placement schema', () => {
   expect(JSON.stringify(map)).not.toMatch(/"now"|"slots"|"quotaPools"/);
 });
 
-// Shape of real `axstack dispatch --role axstack-reviewer --json` output (no runtime field).
-const REVIEW_DISPATCH = {
-  role: 'axstack-reviewer', lab: 'openai', isolation: 'shared', launchMode: 'delegate_task',
-  target: { providerInstanceId: 'codex', model: 'gpt-6.3-astra', options: { reasoningEffort: 'high' } },
-  delegateArgs: { role: 'review', isolation: 'shared',
-    target: { providerInstanceId: 'codex', model: 'gpt-6.3-astra', options: { reasoningEffort: 'high' } } },
+// Real dispatch CLI over fixture settings, usage and catalogs with a temporary HOME.
+function dispatchCli() {
+  const dir = tempDir();
+  mkdirSync(`${dir}/caches`);
+  writeFileSync(`${dir}/settings.json`, JSON.stringify(settings()));
+  writeFileSync(`${dir}/usage.json`, JSON.stringify([hub([account('c1', 'claudeAgent', [weekly(30), scoped('Fable', 20)]),
+    account('x1', 'codex', [weekly(20, 84, 'primary')])]), agy({ neonWeekly: 0.7 })]));
+  for (const c of catalogs([])) writeFileSync(`${dir}/caches/${c.instanceId}.json`, JSON.stringify(c));
+  return (...args) => {
+    const result = Bun.spawnSync([process.execPath, `${scripts}/dispatch.js`, ...args, '--settings', `${dir}/settings.json`,
+      '--usage-file', `${dir}/usage.json`, '--catalog-dir', `${dir}/caches`, '--now', iso(NOW), '--json'],
+    { stdout: 'pipe', stderr: 'pipe', env: { PATH: process.env.PATH, HOME: dir, TMPDIR: dir } });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    return JSON.parse(result.stdout.toString());
+  };
+}
+const tableRows = (text, header) => {
+  const lines = text.split('\n');
+  const start = lines.findIndex((line) => line.startsWith(`| ${header} | Field |`));
+  if (start < 0) return [];
+  const rows = [];
+  for (const line of lines.slice(start + 2)) {
+    const row = line.match(/^\| `([\w.]+)` \| `([\w.]+)` \|$/);
+    if (!row) break;
+    rows.push([row[1], row[2]]);
+  }
+  return rows;
 };
+const mapRows = (rows, root, seat) => Object.fromEntries(rows.map(([from, to]) => {
+  const [source, path] = from.startsWith('seat.') ? [seat, from.slice(5)] : [root, from.slice(1)];
+  return [to, path.split('.').reduce((value, key) => value?.[key], source)];
+}));
+const seatAttempt = (mapped, { writerLabs = [], head = 'b'.repeat(40) } = {}) => ({
+  schemaVersion: 1, attemptId: 'attempt-1', clientRequestId: 'client-1', marker: 'marker-1',
+  savedAt: new Date().toISOString(), parent: { environmentId: 'env-io', threadId: 'driver', runId: 'run-1' },
+  target: { environmentId: 'env-peer', projectId: 'project-peer', providerInstanceId: mapped.providerInstanceId,
+    model: mapped.model, options: mapped.options, runtimeMode: 'full-access', isolation: mapped.isolation,
+    role: mapped['attempt.target.role'], label: 'Peer seat', projectPath: '/scratch/peer/axstack' },
+  inputs: { grantId: 'grant-item', briefSha256: 'a'.repeat(64), repository: 'owner/axstack',
+    base: 'b'.repeat(40), head, paths: ['src/first.js'] },
+  writerLabs,
+});
 
-test('binding fields come from the documented dispatch output paths', () => {
+test('flat picks map reviewer, read-only verifier and sweeper from the real dispatch CLI', () => {
   const text = procedure();
-  const rows = [...text.matchAll(/^\| `(\.[\w.]+)` \| `([\w.]+)` \|/gm)].map(([, from, to]) => [from, to]);
-  const read = (path) => path.slice(1).split('.').reduce((value, key) => value?.[key], REVIEW_DISPATCH);
-  const mapped = Object.fromEntries(rows.map(([from, to]) => [to, read(from)]));
-  expect(Object.values(mapped).every((value) => value !== undefined)).toBe(true);
-  expect(mapped).toMatchObject({ role: 'axstack-reviewer', lab: 'openai', quotaPoolId: 'openai',
-    providerInstanceId: 'codex', model: 'gpt-6.3-astra', options: { reasoningEffort: 'high' },
-    isolation: 'shared', 'attempt.target.role': 'review' });
-  expect(() => assertAllowed({ model: mapped.model, options: mapped.options }, mapped.role)).not.toThrow();
-  expect(rows.map(([, to]) => to)).not.toContain('runtimeMode');
+  const flat = tableRows(text, 'Flat pick path');
+  expect(flat.map(([, to]) => to)).not.toContain('runtimeMode');
+  const dispatch = dispatchCli();
+  for (const [args, delegateRole] of [[['--role', 'axstack-reviewer', '--author-lab', 'claude', '--round', '1'], 'review'],
+    [['--role', 'axstack-verifier', '--mode', 'browser'], 'test'], [['--role', 'axstack-sweeper', '--tokens', '5000'], 'general']]) {
+    const out = dispatch(...args);
+    const mapped = mapRows(flat, out);
+    expect([args[1], Object.values(mapped).every((value) => value !== undefined)]).toEqual([args[1], true]);
+    expect(mapped).toMatchObject({ role: out.role, lab: out.lab, quotaPoolId: out.lab, isolation: 'shared',
+      'attempt.target.role': delegateRole });
+    expect(() => assertAllowed({ model: mapped.model, options: mapped.options }, mapped.role)).not.toThrow();
+    const review = delegateRole === 'review' ? { writerLabs: ['claude'], head: 'c'.repeat(40) } : {};
+    expect([args[1], isSavedAttempt(seatAttempt(mapped, review))]).toEqual([args[1], true]);
+  }
+  expect(mapRows(flat, dispatch('--council')).lab).toBeUndefined();
+  for (const phrase of ['axstack-sweeper', 'read-only verifier']) expect([phrase, text.includes(phrase)]).toEqual([phrase, true]);
   expect(text).toMatch(/`runtimeMode`[^.]*approved scope[^.]*current T3 runtime/);
   expect(text).not.toMatch(/runtimeMode`?\s+from the actual `axstack dispatch`/);
+});
+
+test('panel seats map from the root role and each real seat and keep review rules', () => {
+  const text = procedure();
+  const panel = tableRows(text, 'Panel seat path');
+  expect(panel.length).toBeGreaterThan(0);
+  const dispatch = dispatchCli();
+  for (const out of [dispatch('--role', 'axstack-scout', '--tokens', '80000'), dispatch('--council')]) {
+    expect(out).not.toHaveProperty('lab');
+    for (const seat of [...out.proposals, ...out.judges]) {
+      const mapped = mapRows(panel, out, seat);
+      expect(Object.values(mapped).every((value) => value !== undefined)).toBe(true);
+      expect(mapped).toMatchObject({ role: out.role, lab: seat.lab, quotaPoolId: seat.lab, isolation: 'shared',
+        options: seat.delegateArgs.target.options, 'attempt.target.role': seat.delegateArgs.role });
+      // A review seat without writer labs and a distinct head is rejected, so it needs the reviewer rules.
+      expect(isSavedAttempt(seatAttempt(mapped))).toBe(seat.delegateArgs.role !== 'review');
+    }
+  }
+  for (const phrase of ['`proposals[]`', '`judges[]`', 'research only', 'three proposals', 'three fresh judgments',
+    'ordinary local dispatch', 'not the shared local guard']) {
+    expect([phrase, text.includes(phrase)]).toEqual([phrase, true]);
+  }
 });
 
 test('step 8 maps the save attempt from the reservation as the shipped checkers expect', () => {
