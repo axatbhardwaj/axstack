@@ -223,7 +223,7 @@ function hubServer(state) {
     if (req.headers.get('authorization') !== 'Bearer hub-key-sentinel') return new Response('', { status: 401 });
     if (new URL(req.url).pathname.endsWith('auth-files')) return Response.json({ files: [
       { id: 'c1', auth_index: 'c1', provider: 'claude', email: 'seat1@example.test' },
-      { id: 'x1', auth_index: 'x1', provider: 'codex' }] });
+      ...(state.files ?? [{ id: 'x1', auth_index: 'x1', provider: 'codex' }])] });
     const body = await req.json();
     if (state.fail?.includes(body.auth_index)) return Response.json({ status_code: 503, body: '' });
     const reset = new Date(Date.now() + 84 * 3600000).toISOString();
@@ -355,6 +355,49 @@ test.each([
     expect(s.pools.openai).toMatchObject({ knownAccounts: 0, state: 'unknown', oldestCheckedAt: null });
     expect(s.pools.claude).toMatchObject({ knownAccounts: 1, oldestCheckedAt: first.now });
   } finally { server.stop(true); }
+}));
+
+// Same-email Codex files share one identity. The cached seat is 120 s old; pacing keeps the first row per identity.
+const codex = (index, email) => ({ id: index, auth_index: index, provider: 'codex', email });
+test.each([
+  ['fresh first, failed duplicate', [codex('x1', 'd@x.test'), codex('x2', 'd@x.test')], { duplicates: 1, knownAccounts: 1, stale: false }, true],
+  ['failed first, fresh duplicate', [codex('x2', 'd@x.test'), codex('x1', 'd@x.test')], { duplicates: 1, knownAccounts: 1, stale: true }, false],
+  ['distinct failed account', [codex('x1', 'a@x.test'), codex('x2', 'd@x.test')], { duplicates: 0, knownAccounts: 2, stale: true }, false],
+])('status clock follows pacing for %s', (_, files, pool, eligible) => withHome(async ({ dir, cli, put }) => {
+  const state = { calls: 0, files };
+  const server = hubServer(state);
+  try {
+    const args = ['status', '--settings', hubSettings(put, server.port), '--no-cache', '--json'];
+    expect((await cli(...args)).code).toBe(0);
+    const file = `${dir}/.cache/axstack/quota.json`;
+    const cache = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const key = accountKey({ driver: 'codex', email: 'd@x.test' });
+    const old = iso(Date.parse(cache.accounts[key].checkedAt) - 120_000);
+    cache.accounts[key] = { ...cache.accounts[key], checkedAt: old, usageLimits: { ...cache.accounts[key].usageLimits, checkedAt: old } };
+    fs.writeFileSync(file, JSON.stringify(cache));
+    state.fail = ['x2'];
+    const sentAt = Date.now();
+    const status = (await cli(...args)).json();
+    const capture = quotaCapture({ host: 'io', sentAt, receivedAt: Date.now(), status },
+      { local: { host: 'io' }, routes: [{ binding: { lab: 'openai' } }] }, new Map([['io', {}]]), Date.now());
+    expect(status.pools.openai).toMatchObject({ ...pool, oldestCheckedAt: eligible ? status.now : old });
+    expect(capture.eligible.has('openai')).toBe(eligible);
+    expect(capture.eligible.has('claude')).toBe(true);
+    if (eligible) expect(capture.expiry).toBe(Date.parse(status.now) + 90_000);
+  } finally { server.stop(true); }
+}));
+
+const seat = (id, used, email, ms = NOW) => shift([account(id, 'codex', [weekly(used)], { email })], ms)[0];
+test.each([
+  ['an older usable duplicate', [seat('x1', 20, 'd@x.test'), seat('x1b', 30, 'd@x.test', NOW - 60_000)],
+    { knownAccounts: 1, duplicates: 1 }, iso(NOW)],
+  ['an unusable first row before a healthy duplicate', [failed('x1', 'codex', { email: 'd@x.test' }), seat('x1b', 20, 'd@x.test')],
+    { knownAccounts: 0, duplicates: 1 }, null],
+  ['an exhausted known contributor', [seat('x1', 20, 'a@x.test'), seat('x2', 100, 'b@x.test', NOW - 30_000)],
+    { knownAccounts: 2, viableAccounts: 1 }, iso(NOW - 30_000)],
+])('status clock counts the first reading per identity for %s', (_, accounts, pool, clock) => withHome(async ({ cli, put }) => {
+  const s = (await cli('status', '--usage-file', put('u.json', [hub(accounts)]), ...at(NOW), '--json')).json();
+  expect(s.pools.openai).toMatchObject({ ...pool, oldestCheckedAt: clock });
 }));
 
 test('a future reading is never cached as a later fill', () => withHome(async ({ dir, cli, put }) => {
