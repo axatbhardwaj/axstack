@@ -1,6 +1,6 @@
 ---
 name: axstack-council
-description: Search files (axstack-scout). Brainstorm after Research.
+description: Compare proposals. Brainstorm after Research. Search files via axstack-scout.
 ---
 
 # Council
