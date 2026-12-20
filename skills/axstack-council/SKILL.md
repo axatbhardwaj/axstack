@@ -1,6 +1,6 @@
 ---
 name: axstack-council
-description: Use for substantive planning, independent comparisons or automatic review or repair recovery.
+description: Use for substantive planning, blind comparisons or review and repair recovery.
 ---
 
 # Council

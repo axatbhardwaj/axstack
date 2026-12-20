@@ -1,6 +1,6 @@
 ---
 name: verify-axstack
-description: Verify axstack's Bun CLI, packaged helper scripts and npm package contents when changing installation, workflow helpers or packaging in this repository.
+description: When verifying Axstack CLI, workflow helpers or packaging.
 ---
 
 # Verify axstack

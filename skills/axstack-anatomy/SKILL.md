@@ -1,6 +1,6 @@
 ---
 name: axstack-anatomy
-description: When the user explicitly asks for an isometric, physical-object, or anatomy-style figure, use axstack-anatomy to build it with the vendored anatomy kit.
+description: When explicitly asked for an isometric, physical-object or anatomy figure.
 ---
 
 # Anatomy
