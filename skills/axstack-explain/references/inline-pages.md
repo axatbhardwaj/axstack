@@ -10,8 +10,8 @@ At the agreed limit leave a failed check unresolved and give no verdict.
 
 ## Embed fit
 
-Match structure to the question. Use connected stages for flow, a timeline
-for sequence or shared axes for comparison. Follow the live [theme](design.md).
+Use connected stages for flow, timelines for sequence or shared axes
+for comparison. Follow the live [theme](design.md).
 Override the embed background. Keep html, body and outer wrapper transparent,
 fluid, without horizontal padding, borders or banner. Give colored inner panels
 16px padding and theme corners. Use 34% card tint by default with opaque
@@ -20,16 +20,16 @@ frame to the larger preview contentHeight capped at 2000.
 
 ## Page rules
 
-Use one self-contained document with inline styles and scripts, data URI
-images, system fonts and accessible SVG. Follow [Design](design.md). Exclude
-local paths, storage, cookies, modals and popups. Ordinary source links are allowed.
+Use one self-contained page with inline CSS and scripts, data URI images,
+system fonts and accessible SVG. Follow [Design](design.md). Exclude
+local paths, storage, cookies, modals and popups. Allow source links.
 Prefer semantic static content. Count reply and page together under 700 words,
 including collapsed text and SVG labels.
 
 ### Embed Mermaid
 
 Use [checked HTML figures](mermaid.md#html-figures) and text alternatives.
-Keep dense diagrams at intrinsic width inside keyboard-accessible horizontal
+Keep dense diagrams at intrinsic width in keyboard-accessible horizontal
 scrollers with `min-width:0`, `max-width:100%` and `overflow-x:auto`.
 Set SVG `max-width:none !important`. Bind `--pele-bg`, `--pele-fg`,
 `--pele-muted`, `--pele-line`, `--pele-surface`, `--pele-surface-alt`,
@@ -40,15 +40,16 @@ Preserve the scroll frame and Fit checkbox without JavaScript.
 
 ## Check the exact bytes
 
-1. Save final UTF-8 bytes and SHA-256. Inspect loaded resource attributes
-   including srcset, CSS imports and URLs, requests, sockets and meta refresh.
-   Reject external loads. Allow local SVG fragments such as `url(#id)`.
-   The reviewer checks [image evidence](../../axstack/scripts/image-evidence.js) on the
-   exact page with Playwright MCP observations. Verify load and decode,
-   including lazy, CSS and dynamic images. Unknown resources stay unverified.
+1. Save final UTF-8 bytes and SHA-256. Require [glass check](../scripts/inline-glass-check.js)
+   exit 0 on those bytes, because opacity hides the theme. Check resource
+   attributes, srcset, CSS imports and URLs, requests, sockets and meta refresh.
+   Reject external loads. Allow local SVG fragments like `url(#id)`.
+   Reviewers use [image evidence](../../axstack/scripts/image-evidence.js)
+   with Playwright MCP on those bytes. Verify load and decode for all images
+   including lazy, CSS and dynamic. Unknowns stay unverified.
 2. The driver runs `html_preview` at 728px dark and 360px light. Inspect both
-   screenshots, the requested override if any, layout, contrast, overflow,
-   height, word count, absence of network requests and zero console errors.
+   screenshots, any requested override, layout, contrast, overflow,
+   height, word count, zero network requests and zero console errors.
    Apply [visual QA](visual-qa.md).
 3. For scripts, controls or details elements require a real-browser
    `axstack-verifier` pass on those bytes. Test clicks, keyboard, focus,
@@ -57,5 +58,5 @@ Preserve the scroll frame and Fit checkbox without JavaScript.
    360, 390, 728 and 1440px. Plain links alone need no interaction pass.
 4. After [review](delivery.md), only the driver calls `html_render` with
    precisely those bytes, once per answer. Preserve the attachment identity.
-   For an ambiguous response inspect `t3_thread_read` and never retry.
+   On ambiguity inspect `t3_thread_read` and never retry.
    If absent, report the page blocked.

@@ -40,6 +40,8 @@ export function contextFiles(home) {
       if (!stat) return null;
       requireSafe(stat.uid === process.geteuid());
       if (!stat.isSymbolicLink()) requireSafe(!(stat.mode & 0o022));
+      // Check retained directories too, because new children inherit setgid.
+      if (stat.isDirectory()) requireSafe(!(stat.mode & 0o7000));
       if (!current || current !== path) requireSafe(stat.isDirectory());
       if (current === STATE || current.startsWith(`${STATE}/`)) {
         requireSafe((stat.mode & 0o7777) === (stat.isDirectory() ? 0o700 : 0o600));
