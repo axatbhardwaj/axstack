@@ -55,15 +55,11 @@ describe('instruction block upgrade from v0.101.0', () => {
         const before = readFileSync(file, 'utf8');
         const result = runCli(CLI, args, { env });
         expect(result.out).toContain(`instruction updated: ${file}`);
-        expect(readFileSync(file, 'utf8')).toBe(before.replace(OLD, renderInstructionBlock()));
         const installed = readFileSync(file, 'utf8');
-        expect(installed).toMatch(/automatic.*Council/i);
+        expect(installed).toBe(before.replace(OLD, renderInstructionBlock()));
         expect(installed).toContain('--after-council');
-        expect(installed).toMatch(/below staging/i);
-        expect(installed).toMatch(/explicit repository/i);
-        expect(installed).toMatch(/live effects/i);
         expect(installed).toStartWith(BEFORE);
-        expect(readFileSync(file, 'utf8')).toEndWith(AFTER);
+        expect(installed).toEndWith(AFTER);
         expect((await readManifest(skills)).instructions.hash).toBe(hashContent(renderInstructionBlock()));
       });
 

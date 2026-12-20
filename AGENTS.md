@@ -9,8 +9,6 @@
 - Agents merge a PR editing `.axstack/stops.json` after an enhanced
   `--security` independent review and the usual merge checks, because the
   policy sets path restrictions.
-- Agents merge prose-budget PRs after the usual merge checks, because the
-  prose targets are reported by CI.
 - Use T3 Code as the only active runtime.
 - Route every delegated worker, reviewer, or cross-harness dispatch through the
   `t3-code` MCP, never native subagents.
@@ -71,6 +69,14 @@
   because a reason ends at its first comma. Write the reason after the rule as
   `<rule>, because <reason>.` or `<rule>, so that <purpose>.`, so that a reader
   meets the rule first.
+- Write automated tests only for CLI behavior: underlying contracts, valid
+  commands and examples, and side effects, because prose and model behavior
+  are not deterministic. Keep strict TDD for that CLI behavior.
+- Evaluate skill and model behavior with blind LLM outcome evals and user
+  feedback instead of prose assertions or exact sequence or speed gates, so
+  that models can find slower or different valid paths. Keep mandatory safety
+  and freshness checks strict, because they protect live decisions. Axat runs
+  real human testing later.
 - For accepted structure-preserving work, run the same characterization check
   green before and after; do not manufacture a red.
 - Run tests with `bun:test`. Keep installer tests under `tests/installer/` and

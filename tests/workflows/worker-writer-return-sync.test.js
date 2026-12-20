@@ -779,32 +779,7 @@ test('quarantine retains verified objects when original executed effort drifts',
   rejectWrongEffort(fixture());
 });
 
-test('draft guidance follows the shipped command order and retains rollout gates', () => {
-  const read = (file) =>
-    readFileSync(new URL('../../' + file, import.meta.url), 'utf8');
-  const docs = read('docs/workflows.md');
-  const draft = docs.split('### Draft writer return procedure')[1]
-    .split('\n## ')[0];
-  const steps = ['placement-transfer.js inspect',
-    'placement-verify-return.js check-start', 'placement-transfer.js export',
-    'placement-verify-return.js verify', 'final comparison checks'];
-  const offsets = steps.map((step) => draft.indexOf(step));
-  expect(offsets.every((at, i) => at >= 0 && (i === 0 || at > offsets[i - 1])))
-    .toBe(true);
-  expect(draft).toMatch(/Rank[^.]+reserve[^.]+recheck[^.]+sav[^.]+submit/);
-  for (const phrase of ['inert fixtures', 'core.md', 'rollout consent',
-    'distinct-host overlap trial', 'verified capacity source',
-    'stop new remote placement', 'retain receipts and writer objects',
-    'exact file paths', 'both endpoints', 'currently observed default tip']) {
-    expect(draft).toContain(phrase);
-  }
-  for (const guide of [docs, read('docs/host-operations.md')]) {
-    expect(guide).toContain(
-      "keep writers on their driver's host, because remote writers lack transfer proof.",
-    );
-    expect(guide).toContain('skills/axstack/references/worker-placement.md');
-    expect(guide).not.toContain('pending rollout');
-  }
+test('writer commands advertise transfer and verification options', () => {
   const transferHelp = run(scripts + 'placement-transfer.js',
     ['--help'], 'ignore', { PATH: '/usr/bin:/bin' });
   const verifierHelp = run(scripts + 'placement-verify-return.js',
@@ -816,7 +791,6 @@ test('draft guidance follows the shipped command order and retains rollout gates
   }
   for (const mode of ['inspect', 'pull inspect', 'export', 'pull export']) {
     expect(transferHelp.stdout.toString()).toContain(mode);
-    expect(draft).toContain('placement-transfer.js ' + mode);
   }
   for (const option of ['check-start', 'verify', '--request', '--projection',
     '--frame', '--start', '--git-dir', 'Exit 0', 'Exit 2', 'scratch',

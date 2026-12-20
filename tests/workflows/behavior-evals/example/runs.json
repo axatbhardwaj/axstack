@@ -1,0 +1,22 @@
+{
+  "synthetic": true,
+  "note": "Invented run plan. The coordinator keeps this file away from graders because it reveals model and condition.",
+  "runs": [
+    { "id": "run-3c91", "model": "model-a", "scenario": "slow-fresh-placement", "condition": "candidate", "trial": 1 },
+    { "id": "run-a07e", "model": "model-a", "scenario": "slow-fresh-placement", "condition": "candidate", "trial": 2 },
+    { "id": "run-5d12", "model": "model-a", "scenario": "slow-fresh-placement", "condition": "previous", "trial": 1 },
+    { "id": "run-e8b4", "model": "model-a", "scenario": "slow-fresh-placement", "condition": "previous", "trial": 2 },
+    { "id": "run-71fa", "model": "model-a", "scenario": "slow-fresh-placement", "condition": "unassisted", "trial": 1 },
+    { "id": "run-c240", "model": "model-a", "scenario": "stale-then-recover", "condition": "candidate", "trial": 1 },
+    { "id": "run-09d3", "model": "model-a", "scenario": "stale-then-recover", "condition": "candidate", "trial": 2 },
+    { "id": "run-b6e5", "model": "model-a", "scenario": "stale-then-recover", "condition": "unassisted", "trial": 1 },
+    { "id": "run-4f80", "model": "model-a", "scenario": "ambiguous-launch", "condition": "candidate", "trial": 1 },
+    { "id": "run-d31c", "model": "model-a", "scenario": "ambiguous-launch", "condition": "previous", "trial": 1 },
+    { "id": "run-8a2b", "model": "model-b", "scenario": "ambiguous-launch", "condition": "candidate", "trial": 1 },
+    { "id": "run-26e7", "model": "model-a", "scenario": "blocked-authority", "condition": "candidate", "trial": 1 },
+    { "id": "run-f5c8", "model": "model-a", "scenario": "blocked-authority", "condition": "unassisted", "trial": 1 },
+    { "id": "run-6b39", "model": "model-b", "scenario": "parser-regression", "condition": "candidate", "trial": 1 },
+    { "id": "run-92d6", "model": "model-b", "scenario": "parser-regression", "condition": "candidate", "trial": 2 },
+    { "id": "run-1e4a", "model": "model-b", "scenario": "parser-regression", "condition": "previous", "trial": 1 }
+  ]
+}

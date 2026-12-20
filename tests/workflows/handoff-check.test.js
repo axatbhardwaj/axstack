@@ -937,28 +937,3 @@ test('snapshot sweep preserves owner verdicts', () => {
   expect(Math.min(written, skipped)).toBeGreaterThan(0);
   expect([mismatches, [...examples]]).toEqual([0, []]);
 }, 90_000);
-
-// Disabling the sync makes this fail: a Return step that stops naming the handoff check drops the call.
-const lifecycle = `${repo}/skills/axstack/references/lifecycle.md`;
-const returnStep = () => { const text = readFileSync(lifecycle, 'utf8'); return text.slice(text.indexOf('5. **Return.**')); };
-test('lifecycle Return step requires handoff-check.js before a hold or question reaches a parent', () => {
-  const ret = returnStep();
-  expect(ret.startsWith('5. **Return.**')).toBe(true);
-  expect(ret).toContain('handoff-check.js');
-  expect(ret).toMatch(/hold or question/);
-});
-
-// The Return step points at building the Wait record (wait-v2.md), because handoff-check reads its dependency.pr.
-test('lifecycle Return step points to building the Wait record before a waiting stop', () => {
-  const ret = returnStep().replace(/\s+/g, ' ');
-  expect(ret).toContain('Before a waiting stop, build the Wait record ([wait-v2](wait-v2.md)).');
-  expect(ret.indexOf('wait-v2.md')).toBeLessThan(ret.indexOf('handoff-check.js'));
-});
-
-// The Return step's standing rules stay verbatim, so that a byte trim cannot silently drop one.
-test('lifecycle Return step keeps its standing rules verbatim', () => {
-  const ret = returnStep().replace(/\s+/g, ' ');
-  for (const rule of ['Report the outcome, proof and remaining risks in T3.',
-    'If blocked, name the exact dependency and continue independent work.',
-    'Leave the owner able to resume from native thread history, Git and the forge.']) expect(ret).toContain(rule);
-});

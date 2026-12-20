@@ -5,17 +5,4 @@
   // are upstream prose, outside the JavaScript linter. .github is maintained by CI owners.
   // jsconfig.json checks all src/, bin/ and skills/axstack/scripts/ JavaScript:
   // tests (fixture types) and other skills (vendored/browser code) are outside its baseline.
-  "overrides": [
-    {
-      "includes": [
-        "tests/installer/publish-workflow.test.js",
-        "tests/installer/registry-auth-workflow.test.js",
-        "tests/workflows/t3-runtime.test.js"
-      ],
-      "linter": { "rules": { "suspicious": {
-        // noTemplateCurlyInString: tests assert literal GitHub expressions and prompt markers.
-        "noTemplateCurlyInString": "off"
-      } } }
-    }
-  ]
 }

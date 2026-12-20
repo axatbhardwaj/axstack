@@ -22,13 +22,7 @@ test('real install owns runnable pinned routing and uninstall preserves account 
   runCli(cli, ['install', '--preset', 'mixed', '--bundle', repo, ...args], options);
   const installed = readFileSync(instructions, 'utf8');
   const block = locateInstructionBlock(installed).block;
-  expect(Buffer.byteLength(block)).toBeLessThanOrEqual(2805);
   expect(block).toContain('`axstack load --json`');
-  expect(block).toContain('project availability');
-  expect(block).toContain(
-    "keep writers on their driver's host, because remote writers lack transfer proof.",
-  );
-  expect(block).not.toContain('pending rollout');
   for (const reference of ['t3-runtime.md', 'routing.md', 'worker-placement.md']) {
     expect(block).toContain(`references/${reference}`);
     expect(readFileSync(join(skills, 'axstack/references', reference), 'utf8'))

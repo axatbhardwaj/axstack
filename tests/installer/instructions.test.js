@@ -12,37 +12,31 @@ import {
 } from '../../src/instructions.js';
 
 const skillsDir = '/tmp/ax skills';
-const ACTIVE_PLACEMENT =
-  "keep writers on their driver's host, because remote writers lack transfer proof.";
-const COLOCATED = "Keep workers on their driver's host pending rollout, because routes need proof.";
 
 describe('owned instruction block primitives', () => {
-  test('renders deterministic v2 direct phase routing prose', () => {
+  test('renders a deterministic v2 block with a portable runtime reference', () => {
     const block = renderInstructionBlock(skillsDir);
     expect(block).toBe(renderInstructionBlock());
     expect(block).toStartWith('<!-- axstack:begin v2 -->');
     expect(block).toEndWith('<!-- axstack:end -->');
-    expect(block).toContain('installed `axstack` skill');
     expect(block).toContain('`references/t3-runtime.md`');
-    expect(block).toContain('project availability');
-    expect(block).toContain(ACTIVE_PLACEMENT);
     expect(block).toContain('`references/worker-placement.md`');
-    expect(block).not.toContain('pending rollout');
     expect(block).not.toMatch(/\]\([^)]*t3-runtime\.md\)/);
     expect(renderInstructionBlock.length).toBe(0);
     expect(block).not.toMatch(/opus|claude|codex/i);
   });
 
-  test('activation upgrades and rollback restores pristine owned blocks only', () => {
-    const active = renderInstructionBlock();
-    const colocated = active.replace(/Place eligible read-only workers[^\n]+proof\./, COLOCATED);
-    expect(colocated).not.toBe(active);
-    for (const [installed, wanted] of [[colocated, active], [active, colocated]]) {
+  test('upgrades and rolls back pristine owned blocks but keeps edited ones', () => {
+    const current = renderInstructionBlock();
+    const other = current.replace('<!-- axstack:end -->', 'Other release owned line.\n<!-- axstack:end -->');
+    expect(other).not.toBe(current);
+    for (const [installed, wanted] of [[other, current], [current, other]]) {
       const ownership = { hash: hashContent(installed), separation: '' };
       const plan = planInstruction({ text: installed, block: wanted, ownership });
       expect(plan.action).toBe('updated');
       expect(applyInstructionPlan(installed, plan)).toBe(wanted);
-      const edited = installed.replace('Hold unavailable targets.', 'Edited.');
+      const edited = installed.replace('<!-- axstack:end -->', 'Local edit.\n<!-- axstack:end -->');
+      expect(edited).not.toBe(installed);
       expect(planInstruction({ text: edited, block: wanted, ownership }).action)
         .toBe('conflict');
     }
@@ -69,10 +63,8 @@ describe('owned instruction block primitives', () => {
 
   test('upgrades pristine ownership but preserves edited and unowned blocks', () => {
     const current = renderInstructionBlock();
-    const old = current.replace(
-      'Use Axstack for engineering work: invoke the matching `axstack-*` skill directly.',
-      'Use Axstack for engineering work. Load `/tmp/old/axstack/SKILL.md` to route the request.',
-    );
+    const old = current.replace('<!-- axstack:end -->', 'Old owned engineering work line.\n<!-- axstack:end -->');
+    expect(old).not.toBe(current);
     expect(planInstruction({
       text: old,
       block: current,
@@ -115,7 +107,8 @@ describe('owned instruction block primitives', () => {
       hash: hashContent(block),
       separation: '\n\n',
     })).toEqual({ text: original, removed: true, block });
-    const edited = installed.replace('engineering work', 'all work');
+    const edited = installed.replace('<!-- axstack:end -->', 'Local edit.\n<!-- axstack:end -->');
+    expect(edited).not.toBe(installed);
     expect(stripInstructionBlock(edited, {
       hash: hashContent(block),
       separation: '\n\n',

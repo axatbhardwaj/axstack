@@ -1,7 +1,6 @@
 import { expect, test } from 'bun:test';
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { makeTempDir } from '../temp-dir.js';
-import { reasonOf, requires } from './prose-contract.js';
 
 // Synthetic fixtures only, run through the real CLI with one JSON document on stdin.
 const repo = `${import.meta.dir}/../..`;
@@ -193,43 +192,6 @@ test('--help exits 0 and documents stdin, flags, inputs, freshness, side effects
     'author|reviewer|council|sweeper|other', ...ACTIVE, '10 minutes', 'Side effects', 'never grants authority', ...TERMS]) {
     expect([needle, help.includes(needle)]).toEqual([needle, true]);
   }
-});
-
-// Ready work prose: drivers must check capacity, start ready work at once and print the READY-IDLE line.
-const parallelPath = `${repo}/skills/axstack/references/parallel-first.md`;
-const readyWork = (text) => text.split('## Ready work')[1].split('\n## ')[0];
-const startsAll = (text) => requires(readyWork(text), /drivers must check review capacity, CPU, memory, disk and budget/i,
-  /then start every ready ticket, review and Council at once/i, /separate worktrees with disjoint files/i,
-  /serialize only on real dependencies or shared resources/i);
-const printsLine = (text) => requires(readyWork(text), /drivers must print/i, /`ready-idle\.js list`/, /`READY-IDLE` line/,
-  /beside WAIT lines/);
-
-// Remove a phrase even where the prose wraps it across lines.
-const drop = (text, phrase, to = '') => {
-  const pattern = new RegExp(phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+'));
-  expect([phrase, pattern.test(text)]).toEqual([phrase, true]);
-  return text.replace(pattern, to);
-};
-
-test('Ready work makes starting ready work and the READY-IDLE line mandatory', () => {
-  const text = readFileSync(parallelPath, 'utf8');
-  expect(startsAll(text)).toBe(true);
-  expect(printsLine(text)).toBe(true);
-  const reasons = reasonOf(readyWork(text));
-  expect(reasons).toContain('idle ready work wastes wall time');
-  expect(reasons).toContain('the owner sees idle ready work');
-  // Dropping "must" or the READY-IDLE line breaks the rule, so that this test catches the edit.
-  expect(startsAll(drop(text, 'Drivers must check', 'Drivers check'))).toBe(false);
-  // Dropping any capacity check fails too.
-  for (const check of ['review capacity, ', 'CPU, ', 'memory, ', 'disk and budget', 'check review capacity, CPU, memory, disk and budget, then ']) {
-    expect([check, startsAll(drop(text, check))]).toEqual([check, false]);
-  }
-  expect(printsLine(drop(text, 'Drivers must print', 'Drivers print'))).toBe(false);
-  expect(printsLine(drop(text, ' as a `READY-IDLE` line'))).toBe(false);
-});
-
-test('parallel-first.md does not grow past its 1065 bytes on main', () => {
-  expect(statSync(parallelPath).size).toBeLessThanOrEqual(1065);
 });
 
 // Timestamps parse with fleet.js time(): impossible dates, non-ISO text and offsets it rejects are not times.
