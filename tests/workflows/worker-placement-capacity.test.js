@@ -37,7 +37,8 @@ function fixture(now = NOW, destination = PEER) {
   const originThread = {
     threadId: driver.threadId, projectId: driver.projectId,
     latestRunId: driver.runId, status: 'running', archived: false,
-    delegatedFrom: { environmentId: local.environmentId, threadId: owner.parentThreadId },
+    parentThreadId: owner.parentThreadId, relationshipToParent: 'subagent',
+    creationSource: 'mcp', createdBy: 'agent', worktreePath: local.checkoutPath,
     providerInstanceId: 'codex-personal', model: MODEL,
   };
   const origin = {
@@ -183,8 +184,9 @@ full avg10=0 avg60=0 avg300=0 total=0
   });
 }
 
-test('derives a read-only route with real aggregate quota and five-host occupancy', () => {
+test('admits raw local T3 subagent lineage with real quota and five-host occupancy', () => {
   const input = fixture();
+  expect(Object.hasOwn(input.live.origin.thread, 'delegatedFrom')).toBe(false);
   const report = reservations.derivePlacement(input);
   expect(report.hold).toBeNull();
   expect(report.grantsAuthority).toBe(false);
@@ -193,6 +195,21 @@ test('derives a read-only route with real aggregate quota and five-host occupanc
   expect(check.quotaHeadroom).toEqual({ poolId: 'openai', points: 0.9578763227513214, remainingPct: 94 });
   expect(check.slots).toMatchObject({ hostFree: 1, labFree: 3 });
   expect(accountLiveCapacity(advisory(input), NOW).hold).toBeNull();
+});
+
+function useRemoteParent(input) {
+  const { thread } = input.live.origin;
+  const parent = { environmentId: 'env-iobox', threadId: thread.parentThreadId };
+  input.trustedOrigin.parentEnvironmentId = parent.environmentId;
+  Object.assign(thread, { delegatedFrom: parent, parentThreadId: null, relationshipToParent: null });
+  const member = input.live.hosts.find(({ host }) => host === LOCAL);
+  for (const [page] of member.scans) page.result.threads[0] = structuredClone(thread);
+}
+
+test('admits a genuine cross-environment delegated origin with its original active run', () => {
+  const input = fixture();
+  useRemoteParent(input);
+  expect(reservations.derivePlacement(input).hold).toBeNull();
 });
 
 test.each(['bin/axstack-entry.js', 'tools/axnet-load/axnet-load.js'])(
@@ -223,6 +240,30 @@ test.each([
   ['second driver', (f) => { f.driver.threadId = 'competing-driver'; }],
   ['new run after wake', (f) => { f.driver.runId = 'after-wake'; }],
   ['different project', (f) => { f.live.origin.project.id = 'other'; }],
+  ['different origin environment', (f) => { f.live.origin.environmentId = 'env-iobox'; }],
+  ['missing local parent', (f) => { delete f.live.origin.thread.parentThreadId; }],
+  ['different local parent', (f) => { f.live.origin.thread.parentThreadId = 'different'; }],
+  ['fork lineage', (f) => { f.live.origin.thread.relationshipToParent = 'fork'; }],
+  ['user-created apparent subagent', (f) => { f.live.origin.thread.createdBy = 'user'; }],
+  ['non-MCP apparent subagent', (f) => { f.live.origin.thread.creationSource = 'web'; }],
+  ['same-environment remote lineage', (f) => {
+    f.live.origin.thread.delegatedFrom = { environmentId: f.driver.environmentId, threadId: 'owner-thread' };
+  }],
+  ['missing remote parent', (f) => { useRemoteParent(f); delete f.live.origin.thread.delegatedFrom; }],
+  ['different remote parent environment', (f) => {
+    useRemoteParent(f);
+    f.live.origin.thread.delegatedFrom.environmentId = 'env-axat-vps';
+  }],
+  ['conflicting local and remote lineage', (f) => {
+    useRemoteParent(f);
+    Object.assign(f.live.origin.thread, { parentThreadId: 'owner-thread', relationshipToParent: 'subagent' });
+  }],
+  ['conflicting inventory parent', (f) => {
+    useRemoteParent(f);
+    const member = f.live.hosts.find(({ host }) => host === LOCAL);
+    for (const [page] of member.scans) page.result.threads[0].delegatedFrom.threadId = 'somebody-else';
+  }],
+  ['different active run', (f) => { f.live.origin.thread.activeRunId = 'other-run'; }],
   ['unproved original run', (f) => { f.live.origin.run.status = 'waiting'; }],
   ['different grant sender', (f) => { f.live.origin.grant.senderThreadId = 'someone-else'; }],
   ['increased limits', (f) => { f.trustedOrigin.maxTotalActiveRunsPerLab = 5; }],
@@ -367,12 +408,12 @@ function reserve(items, input, reservationId, at) {
     label: 'Scoped probe', writerLabs: [] }, at);
 }
 
-function save(items, input, reservationId, recheck, at) {
+function plannedAttempt(input, reservationId, at) {
   const { binding, fleet } = input.evidence.routes[0];
   const { lab, quotaPoolId, ...target } = binding;
   const { environmentId, threadId, runId } = input.driver;
   const { grantId, briefDigest, base, requiredHead, paths } = input.evidence.work.scope;
-  const attempt = {
+  return {
     schemaVersion: target.environmentId === environmentId ? 2 : 1,
     attemptId: `attempt-${reservationId}`,
     clientRequestId: `key-${reservationId}`, marker: `marker-${reservationId}`,
@@ -382,6 +423,10 @@ function save(items, input, reservationId, recheck, at) {
       base, head: requiredHead, paths },
     writerLabs: [],
   };
+}
+
+function save(items, input, reservationId, recheck, at) {
+  const attempt = plannedAttempt(input, reservationId, at);
   append(items, input, 'save', { reservationId, recheckItemId: recheck.itemId, attempt }, at);
   return attempt;
 }
@@ -443,7 +488,15 @@ function activePeer(attempt, at) {
   } };
 }
 
-test('charges an interrupted call until exact peer recovery and never resubmits the save', () => {
+function directRequest(attempt, reservationId) {
+  const { role, isolation, runtimeMode, environmentId, projectId, providerInstanceId, model, options }
+    = attempt.target;
+  return { role, isolation, runtimeMode, clientRequestId: attempt.clientRequestId,
+    target: { environmentId, projectId, providerInstanceId, model, options },
+    task: `Placement-Original: ${attempt.marker}\nPlacement-Reservation: ${reservationId}` };
+}
+
+function verifyDirectAdmission(scenario) {
   let current = NOW;
   const admission = reservations.createPlacementAdmission(() => current);
   const items = [];
@@ -453,28 +506,53 @@ test('charges an interrupted call until exact peer recovery and never resubmits 
     reservationItemId: reserved.itemId, outcome: 'pass', expiresAt: NOW + 1_000 }, NOW + 81);
   current = original.now;
   const preSave = reservations.derivePlacement(activity(original, items, { forReservation: 'first' }));
+  const planned = directRequest(plannedAttempt(original, 'first', NOW + 102), 'first');
   expect(preSave.hold).toBeNull();
-  expect(admission.prepare(preSave, rankReport(preSave, current - 1))).toBe(false);
-  expect(admission.prepare(preSave, rankReport(preSave, current))).toBe(true);
+  expect(admission.prepare(preSave, rankReport(preSave, current - 1), planned)).toBe(false);
+  expect(admission.prepare(preSave, rankReport(preSave, current), planned)).toBe(true);
   const attempt = save(items, original, 'first', check, NOW + 102);
   const savedInput = activity(fixture(NOW + 200), items, { forReservation: 'first' });
+  if (scenario.startsWith('earlier ')) {
+    const request = directRequest(attempt, 'first');
+    if (scenario === 'earlier key') request.task = request.task.replace(attempt.marker, 'other');
+    else request.clientRequestId = 'other';
+    const call = append(items, original, 'activity', {}, NOW + 150);
+    Object.assign(call, { type: 'dynamic_tool', text: JSON.stringify({ toolName: 'delegate_task', input: request }) });
+    const blocked = reservations.derivePlacement(activity(savedInput, items));
+    expect(blocked.reservations[0]).toMatchObject({ charged: true, submissionCount: 1 });
+    expect(admission.consume(blocked, null, planned)).toBe(false);
+    return;
+  }
+  savedInput.evidence.routes[0].dispatch.expiresAt = savedInput.now + 5;
   const saved = reservations.derivePlacement(savedInput);
   expect(saved.hold).toBeNull();
   const calls = [];
   let peer;
   current = savedInput.now;
-  expect(() => admission.submit(saved, rankReport(saved, current), (payload) => {
-    calls.push(payload);
-    peer = activePeer(payload, NOW + 230);
+  const ranked = rankReport(saved, current);
+  const request = directRequest(attempt, 'first');
+  if (scenario !== 'interrupted receipt') {
+    if (scenario === 'different marker') request.task = request.task.replace(attempt.marker, 'other');
+    else if (scenario === 'changed task') request.task += '\nChanged after prepare';
+    else current += 10;
+    if (admission.consume(saved, ranked, request)) calls.push(request);
+    expect(calls).toEqual([]);
+    expect(admission.consume(saved, ranked, planned)).toBe(false);
+    return;
+  }
+  expect(admission.consume(saved, ranked, request)).toBe(true);
+  expect(() => {
+    calls.push(request);
+    peer = activePeer(attempt, NOW + 230);
     throw new Error('interrupted after peer start');
-  })).toThrow('interrupted after peer start');
+  }).toThrow('interrupted after peer start');
 
   current = NOW + 250;
   const replay = reservations.createPlacementAdmission(() => current);
-  expect(replay.prepare(preSave, rankReport(preSave, current))).toBe(false);
-  expect(replay.prepare(saved, rankReport(saved, current))).toBe(false);
-  expect(replay.submit(saved, null, () => calls.push(attempt))).toEqual({ submitted: false });
-  expect(admission.submit(saved, null, () => calls.push(attempt))).toEqual({ submitted: false });
+  expect(replay.prepare(preSave, rankReport(preSave, current), planned)).toBe(false);
+  expect(replay.prepare(saved, rankReport(saved, current), request)).toBe(false);
+  expect(replay.consume(saved, ranked, request)).toBe(false);
+  expect(admission.consume(saved, ranked, request)).toBe(false);
 
   const siblingHost = 'iosatellite';
   const sibling = fixture(NOW + 260, siblingHost);
@@ -504,8 +582,13 @@ test('charges an interrupted call until exact peer recovery and never resubmits 
   const wake = structuredClone(sibling);
   wake.driver.runId = 'new-driver-run';
   expect(reservations.derivePlacement(wake).evidence).toBeNull();
-  expect(calls).toEqual([attempt]);
-});
+  expect(calls).toEqual([request]);
+}
+
+test.each(['different marker', 'changed task', 'expired dispatch', 'earlier marker',
+  'earlier key', 'interrupted receipt'])(
+  'checks the direct request and preserves charges after %s', verifyDirectAdmission,
+);
 
 test('a held peer can be followed by one exact local save checked with the existing local procedure', () => {
   let current = NOW;
@@ -530,16 +613,14 @@ test('a held peer can be followed by one exact local save checked with the exist
     reservationItemId: reserved.itemId, outcome: 'pass', expiresAt: NOW + 1_000 }, NOW + 151);
   current = local.now;
   const before = reservations.derivePlacement(activity(local, items, { forReservation: 'local' }));
-  expect(admission.prepare(before, rankReport(before, current))).toBe(true);
+  const planned = directRequest(plannedAttempt(local, 'local', NOW + 202), 'local');
+  expect(admission.prepare(before, rankReport(before, current), planned)).toBe(true);
   const attempt = save(items, local, 'local', check, NOW + 202);
   current = NOW + 300;
   const after = reservations.derivePlacement(activity(localInput(current), items, { forReservation: 'local' }));
   expect(after.hold).toBeNull();
   expect(after.reservations.map(({ id, charged }) => [id, charged])).toEqual([['peer', true], ['local', true]]);
-  const calls = [];
-  expect(admission.submit(after, rankReport(after, current), (payload) => calls.push(payload)).submitted)
-    .toBe(true);
-  expect(calls).toEqual([attempt]);
+  expect(admission.consume(after, rankReport(after, current), directRequest(attempt, 'local'))).toBe(true);
 
   const { environmentId, projectId, providerInstanceId, model, runtimeMode, options, role, isolation }
     = attempt.target;
