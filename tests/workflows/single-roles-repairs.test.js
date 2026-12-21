@@ -42,9 +42,9 @@ const even = usage(30, 30, 0.7);
 
 test('lab inputs accept only exact labs or complete recognized model IDs', () => {
   for (const id of ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6.1-luna', 'gpt-6.1-terra']) expect(labOf(id), id).toBe('openai');
-  for (const id of ['claude-opus-5-5', 'claude-fable-5-2', 'claude-haiku-5-5', 'claude-sonnet-5-5']) expect(labOf(id), id).toBe('claude');
+  for (const id of ['claude-opus-5-6', 'claude-fable-5-2', 'claude-haiku-5-5', 'claude-sonnet-5-6']) expect(labOf(id), id).toBe('claude');
   for (const id of ['gemini-4-neon', 'gemini-4-hydrogen']) expect(labOf(id), id).toBe('google');
-  for (const bad of ['gpt-6.2-sol,gemini-4-neon', 'claude-proxy', 'claude-opus', 'claude-opus-5-5-proxy', 'gpt-6',
+  for (const bad of ['gpt-6.2-sol,gemini-4-neon', 'claude-proxy', 'claude-opus', 'claude-opus-5-6-proxy', 'gpt-6',
     'gpt-6.2', 'gpt-6.2-sol-mini', 'gpt-6.2-sol ', 'gpt-4o', 'claude-x-1', 'gemini-4-neon-preview', 'codex', 'garbage',
     'gemini-4-hydrogen-preview', 'gemini-4-hydrogen,gemini-4-neon', 'gemini-4-neonhydrogen', 'gemini-4']) {
     expect(() => labOf(bad), bad).toThrow(/invalid lab/);
@@ -96,7 +96,7 @@ test('a stale or unknown driver preference never beats fresh measured headroom',
   for (const openai of [pool('openai', 'ok', 0, 50, { stale: true }), pool('openai', 'unknown', 0, null)]) {
     for (const purpose of [undefined]) {
       const r = run('axstack-driver', pools({ claude: fresh, openai, google: pool('google', 'exhausted', -50) }), { purpose });
-      expect([r.lab, r.target.model], openai.state).toEqual(['claude', 'claude-opus-5-5']);
+      expect([r.lab, r.target.model], openai.state).toEqual(['claude', 'claude-opus-5-6']);
     }
   }
   // The same yield holds for Neon under performance.
@@ -123,21 +123,30 @@ test('inclusive 3 and 10 point thresholds survive floating point drift', () => {
   expect(run('axstack-owner', edge).lab).toBe('claude');
   const lead = pools({ claude: pool('claude', 'ok', 10), google: pool('google', 'ok', 19.999999999999996),
     openai: pool('openai', 'exhausted', -49) });
-  expect(run('axstack-owner', lead, { current: 'claude-opus-5-5' }).lab).toBe('google');
+  expect(run('axstack-owner', lead, { current: 'claude-opus-5-6' }).lab).toBe('google');
   // CLI with weekly half-window fractions: 68% vs 65% remaining is the band edge.
   const band = quota(['--role', 'axstack-owner'], usage(35, 99, 0.68));
   expect([band.code, band.json.lab]).toEqual([0, 'claude']);
   // 69% vs 65% is outside the band, so that pacing wins.
   expect(quota(['--role', 'axstack-owner'], usage(35, 99, 0.69)).json.lab).toBe('google');
   // 70% vs 60% is exactly the 10-point lead, so that the challenger replaces the incumbent.
-  const moved = quota(['--role', 'axstack-owner', '--current', 'claude-opus-5-5'], usage(40, 99, 0.7));
+  const moved = quota(['--role', 'axstack-owner', '--current', 'claude-opus-5-6'], usage(40, 99, 0.7));
   expect([moved.code, moved.json.lab]).toEqual([0, 'google']);
   // 70% vs 61% is a 9-point lead, so that the incumbent stays.
-  expect(quota(['--role', 'axstack-owner', '--current', 'claude-opus-5-5'], usage(39, 99, 0.7)).json.lab).toBe('claude');
+  expect(quota(['--role', 'axstack-owner', '--current', 'claude-opus-5-6'], usage(39, 99, 0.7)).json.lab).toBe('claude');
   // Reviewer after an OpenAI writer: Neon 3 behind Opus stays preferred; 4 behind does not.
   const review = dispatch(['--role', 'axstack-reviewer', '--author-lab', 'openai'], usage(27, 30, 0.7));
   expect([review.code, review.json.lab]).toEqual([0, 'google']);
   expect(dispatch(['--role', 'axstack-reviewer', '--author-lab', 'openai'], usage(26, 30, 0.7)).json.lab).toBe('claude');
+});
+
+// A saved Opus 5.5 default is still the Opus incumbent, so that the 5.6 upgrade never moves New-chat to another lab.
+test('owner hysteresis counts a retired Opus 5.5 default as the Opus 5.6 incumbent', () => {
+  const kept = quota(['--role', 'axstack-owner', '--current', 'claude-opus-5-5'], usage(39, 99, 0.7));
+  expect([kept.code, kept.json.lab, kept.json.target.model, kept.json.reason])
+    .toEqual([0, 'claude', 'claude-opus-5-6', 'incumbent: no challenger leads by 10 points']);
+  const moved = quota(['--role', 'axstack-owner', '--current', 'claude-opus-5-5'], usage(40, 99, 0.7));
+  expect([moved.code, moved.json.lab]).toEqual([0, 'google']);
 });
 
 test('browser, device and video verifiers hold on every shared blocked state', () => {
