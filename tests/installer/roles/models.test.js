@@ -15,7 +15,7 @@ test('model classes accept v2 Codex and Claude families and reject legacy or mis
     ['astra', 'gpt-6.3-astra', 'codex', 'high'],
     ['sol', 'gpt-6.2-sol', 'codex', 'high'],
     ['fable', 'claude-fable-5-2', 'claude', 'high'],
-    ['opus', 'claude-opus-5-5', 'claude', 'high'],
+    ['opus', 'claude-opus-5-6', 'claude', 'high'],
     ['haiku', 'claude-haiku-5-5', 'claude', 'medium'],
     ['luna', 'gpt-6-luna', 'codex', 'medium'],
     ['terra', 'gpt-6.1-terra', 'codex', 'medium'],
@@ -25,7 +25,7 @@ test('model classes accept v2 Codex and Claude families and reject legacy or mis
     })]), `${modelClass} ${id}`).not.toThrow();
   }
   for (const [modelClass, id, provider] of [
-    ['sonnet', 'claude-sonnet-5-5', 'claude'],
+    ['sonnet', 'claude-sonnet-5-6', 'claude'],
     ['luna', 'claude-haiku-5-5', 'claude'],
     ['terra', 'gpt-6.3-astra', 'codex'],
   ]) {
@@ -41,9 +41,9 @@ test('deriveModelClass maps exact model families and rejects IDs outside them', 
     ['gpt-6.3-astra', 'astra'],
     ['gpt-6.2-sol', 'sol'],
     ['claude-fable-5-2', 'fable'],
-    ['claude-opus-5-5', 'opus'],
+    ['claude-opus-5-6', 'opus'],
     ['claude-haiku-5-5', 'haiku'],
-    ['claude-sonnet-5-5', 'sonnet'],
+    ['claude-sonnet-5-6', 'sonnet'],
     ['gpt-6.1-luna', 'luna'],
     ['gpt-6.1-terra', 'terra'],
     ['gpt-5.5', null],
@@ -66,7 +66,7 @@ test('v2 bundle roles enforce effort ceiling, Haiku medium-only, Sonnet ban, and
     role('axstack-owner', 'gemini-4-neon', { provider: 'antigravity', modeId: 'full-access', thinkingOptionId: 'high' }),
     role('axstack-driver', 'gpt-6.3-astra', { modelClass: 'astra', modeId: 'full-access', thinkingOptionId: 'high' }),
     role('axstack-author', 'gpt-6.3-astra', { modelClass: 'astra', modeId: 'full-access', thinkingOptionId: 'high' }),
-    role('axstack-reviewer', 'claude-opus-5-5', { provider: 'claude', modelClass: 'opus', modeId: 'bypassPermissions', thinkingOptionId: 'high' }),
+    role('axstack-reviewer', 'claude-opus-5-6', { provider: 'claude', modelClass: 'opus', modeId: 'bypassPermissions', thinkingOptionId: 'high' }),
     role('axstack-scout', 'gpt-6-luna', { provider: 'codex', modelClass: 'luna', modeId: 'full-access', thinkingOptionId: 'medium' }),
     role('axstack-verifier', 'gpt-6.3-astra', { modelClass: 'astra', modeId: 'full-access', thinkingOptionId: 'medium' }),
     role('axstack-sweeper', 'gemini-4-neon', { provider: 'antigravity', modeId: 'full-access', thinkingOptionId: 'medium' }),
@@ -75,13 +75,13 @@ test('v2 bundle roles enforce effort ceiling, Haiku medium-only, Sonnet ban, and
   expect(assessRoleReadiness(valid, 'mixed')).toEqual({ ready: true, gaps: [] });
 
   for (const [bad, pattern] of [
-    [role('axstack-diligence', 'claude-opus-5-5', { provider: 'claude' }), /legacy|unknown|v2 role/i],
+    [role('axstack-diligence', 'claude-opus-5-6', { provider: 'claude' }), /legacy|unknown|v2 role/i],
     [role('axstack-reviewer-primary', 'gpt-6.2-sol'), /legacy|unknown|v2 role/i],
     [role('axstack-escalate', 'claude-fable-5-2', { provider: 'claude' }), /legacy|unknown|v2 role/i],
-    [role('axstack-author', 'claude-sonnet-5-5', { provider: 'claude' }), /sonnet/i],
+    [role('axstack-author', 'claude-sonnet-5-6', { provider: 'claude' }), /sonnet/i],
     [role('axstack-author', 'gpt-6.3-astra', { thinkingOptionId: 'low' }), /effort|low/i],
     [role('axstack-author', 'gpt-6.3-astra', { thinkingOptionId: 'xhigh' }), /effort|xhigh/i],
-    [role('axstack-author', 'claude-opus-5-5', { provider: 'claude', thinkingOptionId: 'max' }), /effort|max/i],
+    [role('axstack-author', 'claude-opus-5-6', { provider: 'claude', thinkingOptionId: 'max' }), /effort|max/i],
     [role('axstack-owner', 'gemini-4-neon', { provider: 'antigravity', modeId: 'full-access', thinkingOptionId: 'Ultrafast' }), /effort|thought_level|medium or high/i],
     [role('axstack-scout', 'claude-haiku-5-5', { provider: 'claude', modelClass: 'haiku', thinkingOptionId: 'high' }), /haiku|medium/i],
     [role('axstack-driver', null, { provider: 'claude', modelClass: 'sol' }), /class.*provider/i],
@@ -90,7 +90,7 @@ test('v2 bundle roles enforce effort ceiling, Haiku medium-only, Sonnet ban, and
     [role('axstack-driver', null, { modelClass: ['sol'] }), /modelClass/i],
     [{ id: 'axstack-driver', name: 'Driver', provider: 'codex' }, /model/i],
     [role('axstack-driver', 'gpt-6.3-astra', { failover: 'claude' }), /failover/i],
-    [role('axstack-owner', 'claude-opus-5-5', { provider: 'antigravity', modeId: 'full-access', thinkingOptionId: 'high' }), /gemini-4-neon/],
+    [role('axstack-owner', 'claude-opus-5-6', { provider: 'antigravity', modeId: 'full-access', thinkingOptionId: 'high' }), /gemini-4-neon/],
   ]) {
     expect(() => assertBundleRoles([bad]), JSON.stringify(bad)).toThrow(pattern);
   }
@@ -109,7 +109,7 @@ test('axstack-council validates 3 blind high judges across distinct labs with no
       modes: ['judged'],
       phases: COUNCIL_PHASE_MODELS,
       judges: [
-        { lab: 'claude', provider: 'claude', modelClass: 'fable', model: 'claude-fable-5-2', fallbackModel: 'claude-opus-5-5', modeId: 'bypassPermissions', thinkingOptionId: 'high' },
+        { lab: 'claude', provider: 'claude', modelClass: 'fable', model: 'claude-fable-5-2', fallbackModel: 'claude-opus-5-6', modeId: 'bypassPermissions', thinkingOptionId: 'high' },
         { lab: 'google', provider: 'antigravity', model: 'gemini-4-neon', modeId: 'full-access', thinkingOptionId: 'high' },
         { lab: 'openai', provider: 'codex', modelClass: 'astra', model: 'gpt-6.3-astra', modeId: 'full-access', thinkingOptionId: 'high' },
       ],
