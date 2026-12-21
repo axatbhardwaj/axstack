@@ -162,10 +162,10 @@ backups when recovery calls for reconciliation.
 
 Opt in to the native `axstack-context-sync` workflow on each host to run
 `axstack context sync --apply --json` every five minutes. See
-[Workflow activation](workflow-activation.md#context-sync). Quiet ticks wake
-no agent. A hold that repeats on two consecutive runs wakes the bound owner.
-After the owner acknowledges it, the hold stays quiet until the gaps or
-revision change. A failed wake retries on the next tick.
+[Workflow activation](workflow-activation.md#context-sync). A one-off hold
+completes quietly. The same hold on two consecutive runs pauses the run and
+the `voa` sweep reports it. Reconcile the host, then resume or cancel the run
+as [Workflow health](workflow-health.md#context-sync-pauses) describes.
 
 #### Publishing a convention
 
