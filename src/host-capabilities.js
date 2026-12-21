@@ -9,6 +9,45 @@ export { classify, FACT_TYPES, REQUIRED_FACTS, TASK_CLASSES } from './host-place
 
 const ARDIA_CLI = '$HOME/.local/share/ardia-gpui/ProgramsV3/cli/current/bin/ardia';
 
+// A jq helper that holds when `f` yields exactly one non-empty string.
+const JQ_NAME = 'def s(f): [f | strings | select(length != 0)] | length == 1;';
+// Profiles must be an array of records with non-empty string names and ids.
+// It prints the count of profiles named Personal and only when it is one the
+// id on a second line, which stays in a shell variable and is never printed.
+const JQ_PROFILES = `${JQ_NAME} if ([arrays] | length == 1) and all(.[]; ([objects] | length == 1) and s(.name) and s(.id)) then [.[] | select(.name == env.AXSTACK_PROFILE) | .id] | if length == 1 then 1, .[0] else length end else error end`;
+// The answer must name the same profile and list records with non-empty
+// names and unique non-empty ids. It prints only the count of Work containers.
+const JQ_CONTAINERS = `${JQ_NAME} if ([objects] | length == 1) and .profile == env.AXSTACK_PROFILE_ID and ([.containers | arrays] | length == 1) and all(.containers[]; ([objects] | length == 1) and s(.name) and s(.id)) and ([.containers[].id] | unique | length) == (.containers | length) then [.containers[] | select(.name == env.AXSTACK_CONTAINER)] | length else error end`;
+
+/**
+ * The only probe lines that run the Ardia CLI. A caller that must not run it
+ * swaps ARDIA_EXEC for ARDIA_SKIP, which prints the same records as not run.
+ * - `methods` is asked first. Only when it exits 0 are the read-only
+ *   `profiles.list` and `profiles.containers` asked, each under a five second
+ *   timeout with at most 1 MiB of answer.
+ * - jq reduces each answer on the host to counts, so no profile or container
+ *   name or id reaches the output. The Personal profile id is used only when
+ *   it matches a plain id grammar of at most 128 bytes.
+ * - `ardia.personal.n` and `ardia.work.n` are counts, `skip` when not asked
+ *   and `err` when the call, jq or a check failed.
+ */
+export const ARDIA_EXEC = [
+  `F1="${JQ_PROFILES}"`,
+  `F2="${JQ_CONTAINERS}"`,
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
+  'cread() { pn=err; wn=err; aj=$(timeout -k 1 5 "$A" call profiles.list --json </dev/null 2>/dev/null) || return 0; test "${#aj}" -le 1048576 || return 0; ao=$(printf "%s" "$aj" | AXSTACK_PROFILE=Personal jq -r "$F1" 2>/dev/null) || return 0; case "$ao" in "1$NL"*) ;; 0|[1-9]|[1-9][0-9]*) case "$ao" in *[!0-9]*) return 0;; esac; pn=$ao; wn=skip; return 0;; *) return 0;; esac; pid=${ao#"1$NL"}; case "$pid" in ""|*[!A-Za-z0-9_.:-]*) return 0;; esac; test "${#pid}" -le 128 || return 0; pn=1; aj=$(timeout -k 1 5 "$A" call profiles.containers -p "profile=$pid" --json </dev/null 2>/dev/null) || return 0; test "${#aj}" -le 1048576 || return 0; ao=$(printf "%s" "$aj" | AXSTACK_PROFILE_ID=$pid AXSTACK_CONTAINER=Work jq -r "$F2" 2>/dev/null) || return 0; case "$ao" in ""|*[!0-9]*) return 0;; esac; wn=$ao; }',
+  'ar=skip; pn=skip; wn=skip',
+  'if test -f "$A" && test -x "$A"; then timeout -k 1 5 "$A" methods </dev/null >/dev/null 2>&1; ar=$?; fi',
+  'if test "$ar" = 0; then cread; fi',
+  'o ardia.ready.rc "$ar"; o ardia.personal.n "$pn"; o ardia.work.n "$wn"',
+].join('; ');
+
+// The records ARDIA_EXEC prints when the Ardia CLI must not run. A missing
+// CLI still reads false. For a present CLI status 2 is no answer, so ardia.cli
+// and container-access read unknown.
+export const ARDIA_SKIP =
+  'if test -f "$A" && test -x "$A"; then o ardia.ready.rc 2; else o ardia.ready.rc skip; fi; o ardia.personal.n skip; o ardia.work.n skip';
+
 // The probe script prints raw key=value records in a fixed order and decides
 // nothing, so that every verdict lives in parseObservation. It contains no
 // single quote or backslash, so fish, bash and sh hand /bin/sh identical bytes.
@@ -30,7 +69,8 @@ const ARDIA_CLI = '$HOME/.local/share/ardia-gpui/ProgramsV3/cli/current/bin/ardi
 //   unterminated tail never counts. `frame N` adds a single-line value check,
 //   and `run2` runs a command and the `tr` behind it.
 // - The Ardia CLI is asked only for `methods`, a read-only listing, under a
-//   five second timeout, and only when the file checks pass.
+//   five second timeout, and only when the file checks pass. Profile metadata
+//   follows only after `methods` answers, as ARDIA_EXEC describes.
 // - Only the probing user's runtime dir is searched for sockets, because other
 //   users' dirs are unreadable by design and would fail every search. Each dir
 //   counts only its own family: `wayland-<digits>` in the runtime dir and
@@ -63,7 +103,7 @@ const SCRIPT = [
   'if v=$(one /proc/sys/kernel/hostname); then o hostname "$v"; else o hostname -; fi',
   'pgrep -x ardia >/dev/null 2>&1; o pgrep.rc "$?"',
   `A="${ARDIA_CLI}"; test -f "$A"; o ardia.cli.f "$?"; test -x "$A"; o ardia.cli.x "$?"`,
-  'if test -f "$A" && test -x "$A"; then timeout -k 1 5 "$A" methods </dev/null >/dev/null 2>&1; o ardia.ready.rc "$?"; else o ardia.ready.rc skip; fi',
+  ARDIA_EXEC,
   'u=$(run2 id -u) || u=; case "$u" in ""|*[!0-9]*) u=;; esac',
   // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
   'sock() { n=0; if test -z "$2"; then r=uid; elif ! test -e "$2" && ! test -L "$2"; then r=absent; elif test -d "$2" && test -r "$2" && test -x "$2"; then r=0; set +f; for p in "$2/$3"*; do case "${p##*/}" in "$3"|"$3"*[!0-9]*) ;; *) if test -S "$p"; then n=$((n+1)); fi;; esac; done; set -f; else r=1; fi; o "sock.$1.rc" "$r"; o "sock.$1.n" "$n"; }',
@@ -108,6 +148,8 @@ const SCHEMA = Object.freeze([
   { key: 'ardia.cli.f', value: exact(RC) },
   { key: 'ardia.cli.x', value: exact(RC) },
   { key: 'ardia.ready.rc', value: exact(`${RC}|skip`) },
+  { key: 'ardia.personal.n', value: exact(`${COUNT}|err|skip`) },
+  { key: 'ardia.work.n', value: exact(`${COUNT}|err|skip`) },
   { key: 'sock.run.rc', value: exact(`${RC}|absent|uid`) },
   { key: 'sock.run.n', value: exact(COUNT) },
   { key: 'sock.x11.rc', value: exact(`${RC}|absent`) },
@@ -210,6 +252,23 @@ function deriveArdiaCli(records) {
   return ready === '0' ? true : undefined;
 }
 
+// Personal and Work counts that decide container-access. One Work container
+// in the one Personal profile is true. A valid answer without the Personal
+// profile or without a Work container is false.
+const CONTAINER_ACCESS = new Map([
+  ['1 1', true],
+  ['1 0', false],
+  ['0 skip', false],
+]);
+
+// container-access needs a ready CLI first, so counts never outrank a failed
+// readiness check. Every other pair is unknown, because a ready CLI alone
+// proves no container. A true value proves no sign-in.
+function deriveContainerAccess(records) {
+  if (deriveArdiaCli(records) !== true) return undefined;
+  return CONTAINER_ACCESS.get(`${records.get('ardia.personal.n')} ${records.get('ardia.work.n')}`);
+}
+
 // A directory's socket count. Absent means zero sockets. A failed search or a
 // contradictory pair leaves it undefined.
 function socketCount(records, dir) {
@@ -272,6 +331,7 @@ function deriveAc({ records, supplies }) {
 const DERIVE = Object.freeze({
   'ardia.running': ({ records }) => exitFlag(records.get('pgrep.rc')),
   'ardia.cli': ({ records }) => deriveArdiaCli(records),
+  'container-access': ({ records }) => deriveContainerAccess(records),
   display: ({ records }) => deriveDisplay(records),
   kvm: ({ records }) => allFlags(records, ['kvm.c', 'kvm.r', 'kvm.w']),
   gpu: ({ records }) => exitFlag(records.get('gpu.rc')),
