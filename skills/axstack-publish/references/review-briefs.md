@@ -3,15 +3,19 @@
 Fill from the exact Explain or Publish artifact and research record. Apply
 [design](../../axstack-explain/references/design.md),
 [QA](../../axstack-explain/references/visual-qa.md) and [delivery](../../axstack-explain/references/delivery.md).
+Give both reviewers this same brief and round and collect their receipts
+privately before sharing findings, because each judgment needs the same
+evidence and independence from the other seat.
 
 ## Review brief template
 
 ```text
 Article: <final.html path, byte count, SHA-256>
 Research: <source record path, revision/hash, claim IDs and research labels>
+Round: <shared review round>
 Review: check each claim against its source and label, including headings and tables.
-Return: <finding ID, severity, claim ID, research label, exact location,
-         quoted text, source evidence, proposed correction; or no findings>
+Return: <digest, round, model, lab, verdict and checks; findings with ID, severity,
+         claim ID, label, exact location, quote, evidence and correction>
 ```
 
 Include this rubric and wording rules in every review and repair brief.
