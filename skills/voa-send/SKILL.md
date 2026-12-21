@@ -22,10 +22,12 @@ Teams, Slack, Telegram, email). **Never** use for reports or T3 replies to Axat.
   posts, replies or DMs on Microsoft Teams, so that posting stays single-owner.
   Other agents/threads may read Teams, draft exact copy, verify Axat's approval
   and hand off exact draft plus requesting thread link/ID to VOA via
-  `t3_thread_send`; never send from another browser session.
-- **Executor:** `gpt-6.3-astra` (`reasoningEffort: medium`) on `iobook` only is
-  VOA's sole Teams send-only executor via T3 `preview_*` (never independent
-  authority; never rewrites copy).
+  `t3_thread_send`; never send from any other session.
+- **Executor:** `gpt-6.3-astra` (`reasoningEffort: medium`) is VOA's sole Teams
+  send-only executor. It uses Axat's signed-in Ardia Teams session (Work
+  container) on `io` first, else `iobook`. Acting for VOA there is VOA sending,
+  not another agent's own browser session (never independent authority; never
+  rewrites copy).
 
 ## Flow
 
@@ -41,11 +43,11 @@ Teams, Slack, Telegram, email). **Never** use for reports or T3 replies to Axat.
    ```
    See `--help` for flags, limits, format (`p`, `strong`, `ul`, `li`, `a`, `at`,
    or plain text for `chat`/`dm`) and side effects.
-4. **Deliver (Teams):** VOA dispatches Astra medium on `iobook` to recheck
+4. **Deliver (Teams):** VOA dispatches Astra medium on `io` (else `iobook`) to recheck
    approval, recipient/channel, duplicates, privacy/secrets/PII and native formatting,
    resolve `<at>` draft markers via Teams' native mention picker and verify each
    target (pasting text is not proof; fail closed if unsure), then send verbatim
-   via T3 `preview_*`. Hold duplicates/unknowns. Read back recipient and
+   in that Teams session. Hold duplicates/unknowns. Read back recipient and
    published text. Never resend uncertain delivery.
 
 ## Format
