@@ -8,13 +8,12 @@ function bindingMatches(expected, actual) {
 }
 
 // context-sync.mjs
-import { createHash } from "node:crypto";
 var workflow = "axstack-context-sync";
 var version = 1;
 var identity = workflow + "@" + version;
 var syncTimeoutMs = 120000;
 var syncArgs = ["context", "sync", "--apply", "--json"];
-var pauseMessage = "context sync held twice with the same gaps; run axstack context doctor --json and" + " axstack context sync --json on this host, reconcile, then resume or cancel this run";
+var pauseMessage = "context sync failed on two consecutive runs; run axstack context doctor --json and" + " axstack context sync --json on this host, reconcile, then resume or cancel this run";
 var sha = (value) => typeof value === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
 var hold = (revision, gaps) => ({ status: "hold", revision: sha(revision) ? revision : null, gaps });
 function classify({ exitCode, timedOut, stdout }) {
@@ -36,19 +35,18 @@ function classify({ exitCode, timedOut, stdout }) {
     return hold(result.revision, gaps);
   return hold(result?.revision, ["context sync result was unexpected", ...gaps ?? []]);
 }
-var holdKey = ({ revision, gaps }) => createHash("sha256").update(JSON.stringify([revision, [...gaps].sort()])).digest("hex");
 var summarize = (observation) => ({
   status: observation.status,
   revision: observation.revision,
-  key: observation.status === "ok" ? null : holdKey(observation),
   gapCount: observation.gaps.length
 });
-function nextStep(seen, { status, key }) {
+function nextStep(heldOnce, { status }) {
   if (status === "ok")
-    return { action: seen ? "clear" : "quiet", seen: null };
-  return { action: key === seen ? "pause" : "seen", seen: key };
+    return { action: heldOnce ? "clear" : "quiet", heldOnce: false };
+  return { action: heldOnce ? "pause" : "seen", heldOnce: true };
 }
-var activity = (runs, runId) => runs.some((other) => other.id !== runId && ["running", "waiting", "paused"].includes(other.status));
+var activeQueries = (name) => ["running", "waiting", "paused"].map((status) => ({ workflow: name, status, limit: 2 }));
+var busyRuns = (lists, runId) => lists.some((runs) => runs.some((other) => other.id !== runId));
 
 // context-sync-runtime.mjs
 var environment = ["PATH", "HOME", "TMPDIR", "USER", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "GH_TOKEN", "GITHUB_TOKEN"];
@@ -97,7 +95,7 @@ var base = decodeURIComponent(new URL("../", import.meta.url).pathname).replace(
 
 class Hold extends Error {
 }
-var seenHold = () => store.entry(workflow + ":seen-hold", Schema.NullOr(Schema.String));
+var heldOnce = () => store.entry(workflow + ":held-once", Schema.Boolean);
 var axstack_context_sync_default = T3.workflow(workflow, {
   version,
   payload: T3.Tick,
@@ -106,10 +104,13 @@ var axstack_context_sync_default = T3.workflow(workflow, {
   resumeAfter: []
 }, (_tick, { id: runId }) => Effect.gen(function* () {
   const busy = yield* step("read-active-runs", { returns: Schema.Boolean }, Effect.gen(function* () {
-    return activity(yield* T3.runs({ workflow }), runId);
+    const lists = [];
+    for (const query of activeQueries(workflow))
+      lists.push(yield* T3.runs(query));
+    return busyRuns(lists, runId);
   }));
   if (busy)
-    return { decision: "skipped" };
+    return yield* T3.skip("an earlier context sync run is active");
   return yield* step("sync", { returns: Schema.Json }, Effect.gen(function* () {
     const summary = yield* Effect.tryPromise({
       try: async () => {
@@ -121,18 +122,17 @@ var axstack_context_sync_default = T3.workflow(workflow, {
       catch: (error) => error instanceof Hold ? error : new Hold("context sync evidence is unavailable")
     });
     const action = yield* store.transaction(Effect.gen(function* () {
-      const entry = seenHold();
+      const entry = heldOnce();
       const stored = yield* entry.get;
-      const prior = Option.isSome(stored) ? stored.value : null;
+      const prior = Option.isSome(stored) && stored.value === true;
       const next = nextStep(prior, summary);
-      if (next.seen !== prior)
-        yield* entry.set(next.seen);
+      if (next.heldOnce !== prior)
+        yield* entry.set(next.heldOnce);
       return next.action;
     }));
     if (action === "pause")
       return yield* Effect.fail(new Hold(pauseMessage));
-    const decision = summary.status === "ok" ? "ok" : "seen";
-    return { decision, revision: summary.revision, key: summary.key, gapCount: summary.gapCount };
+    return summary;
   }));
 }));
 export {
