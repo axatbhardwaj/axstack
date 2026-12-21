@@ -64,7 +64,7 @@ function makeFixture({
   }
   if (includeTools.includes('systemctl')) writeBin('systemctl', `${envLog('systemctl')}\nprintf '%s' ${shQuote(systemctlOut)}\nexit ${systemctlExit}`);
   for (const name of extraTools) writeBin(name, 'exit 0');
-  for (const util of ['tr', 'pgrep', 'timeout', 'id', 'nproc', 'ls', 'bash', 'uname', 'mkdir', 'jq']) {
+  for (const util of ['tr', 'pgrep', 'timeout', 'id', 'nproc', 'ls', 'bash', 'uname', 'mkdir']) {
     const resolved = Bun.which(util);
     if (!resolved) continue;
     const log = ['id', 'bash', 'uname'].includes(util) && envLogPath ? `${envLog(util)}\n` : '';
@@ -447,7 +447,7 @@ describe('axstack host check', () => {
         const fix = makeFixture();
         const raw = [
           'hostname=axat-vps', 'pgrep.rc=1', 'ardia.cli.f=1', 'ardia.cli.x=1', 'ardia.ready.rc=skip',
-          'ardia.personal.n=skip', 'ardia.work.n=skip', 'sock.run.rc=absent', 'sock.run.n=0', 'sock.x11.rc=absent', 'sock.x11.n=0',
+          'sock.run.rc=absent', 'sock.run.n=0', 'sock.x11.rc=absent', 'sock.x11.n=0',
           `kvm.c=${order === 0 ? 1 : 2}`, 'kvm.r=1', 'kvm.w=1', `gpu.rc=${order === 0 ? 2 : 0}`,
           'lid=absent', 'chassis=3', 'cpus=4', 'mem.total=MemTotal: 1024 kB', 'mem.available=MemAvailable: 512 kB',
           'ps.ls=0', 'ps.end=ok', '',
@@ -576,9 +576,10 @@ describe('axstack host check', () => {
   // A fixture Ardia CLI that logs its arguments outside HOME and answers the
   // read-only methods. Every name and id carries a canary.
   const ARDIA_CLI = '.local/share/ardia-gpui/ProgramsV3/cli/current/bin/ardia';
-  function writeFixtureArdia(fix, containerNames) {
+  // `profiles` replaces the profiles.list answer with raw text or a shell command.
+  function writeFixtureArdia(fix, containerNames, { profiles: rawProfiles, listCommand } = {}) {
     const log = join(fix.dir, 'ardia-args.log');
-    const profiles = JSON.stringify([
+    const profiles = rawProfiles ?? JSON.stringify([
       { id: 'pid-CANARY-1', name: 'Personal', color: 'blue', icon: null },
       { id: 'pid-CANARY-2', name: 'Other-CANARY', color: 'red', icon: null },
     ]);
@@ -590,7 +591,7 @@ describe('axstack host check', () => {
       '#!/bin/sh',
       `printf "%s|" "$@" >> "${log}"`,
       'if [ "$1" = methods ]; then exit 0; fi',
-      `if [ "$1 $2" = "call profiles.list" ]; then printf "%s" '${profiles}'; exit 0; fi`,
+      `if [ "$1 $2" = "call profiles.list" ]; then ${listCommand ?? `printf "%s" '${profiles}'`}; exit 0; fi`,
       `if [ "$1 $2" = "call profiles.containers" ] && [ "$4" = profile=pid-CANARY-1 ]; then printf "%s" '${containers}'; exit 0; fi`,
       'exit 3', '',
     ].join('\n'), 0o755);
@@ -602,7 +603,8 @@ describe('axstack host check', () => {
     const res = runHost(['check', '--help'], makeFixture().env);
     expect(res.exitCode, res.stderr).toBe(0);
     expect(res.stdout).toContain('axstack host check [--require <tool>]... [--probe-ardia] [--json]');
-    for (const needle of ['--probe-ardia', 'profiles.list', 'profiles.containers', 'jq', 'container-access']) expect(res.stdout).toContain(needle);
+    for (const needle of ['--probe-ardia', 'profiles.list', 'profiles.containers', '1 MiB', 'container-access']) expect(res.stdout).toContain(needle);
+    expect(res.stdout).not.toContain('jq');
     expect(res.stdout).toMatch(/never opens tabs/i);
     expect(res.stdout).toMatch(/proves no sign-in/i);
   });
@@ -642,6 +644,30 @@ describe('axstack host check', () => {
         expect(cap.observation.facts['container-access']).toMatchObject({ state: 'observed', value });
       }
       expect(snapshotTree(fix.home)).toEqual(before);
+    }
+  });
+
+  test('--probe-ardia never passes a malformed, duplicate or unbounded profile answer to a second call', () => {
+    const list = 'methods|call|profiles.list|--json|';
+    const personal = (id) => JSON.stringify([{ id, name: 'Personal' }, { id: 'pid-CANARY-2', name: 'Other-CANARY' }]);
+    const doc = personal('pid-CANARY-1');
+    for (const options of [
+      { profiles: personal('pid-CANARY-1\n') },
+      { profiles: personal('pid-CANARY-1\u0000') },
+      { profiles: JSON.stringify([{ id: 'pid-CANARY-1', name: 'Personal' }, { id: 'pid-CANARY-1', name: 'Other-CANARY' }]) },
+      { profiles: `${doc} ${doc}` },
+      { listCommand: `printf "%s" '${doc}'; exit 1` },
+      { listCommand: `exec "${BUN_BIN}" -e "process.stdout.write(JSON.stringify([{id:'pid-CANARY-1',name:'Personal'}]).padEnd(1048577, ' '))"` },
+    ]) {
+      const fix = makeFixture();
+      const log = writeFixtureArdia(fix, ['Work'], options);
+      const res = runHost(['check', '--probe-ardia', '--json'], fix.env);
+      expect(res.exitCode, res.stderr).toBe(0);
+      expect(readFileSync(log, 'utf8'), JSON.stringify(options).slice(0, 60)).toBe(list);
+      const cap = JSON.parse(res.stdout).groups.capability;
+      expect(factOf(cap, 'probe.ardia.cli')).toMatchObject({ status: 'pass', value: true });
+      expect(factOf(cap, 'probe.container-access')).toMatchObject({ status: 'unknown', value: null });
+      expect(`${res.stdout}\n${res.stderr}`).not.toContain('CANARY');
     }
   });
 
