@@ -78,7 +78,7 @@ test('only challengers meeting the idle threshold compete for a role preference'
     const driver = { ...idle, role: 'axstack-driver' };
     expect(plan([driver], usage(20, 17)).switches[0]?.to.lab).toBe('claude');
     expect(plan([driver], usage(15, 14), '--threshold', '15').switches[0]?.to.lab).toBe('claude');
-    const opus = { ...idle, providerInstanceId: 'claudeAgent', model: 'claude-opus-5-5' };
+    const opus = { ...idle, providerInstanceId: 'claudeAgent', model: 'claude-opus-5-6' };
     expect(plan([opus], usage(0, 0), '--threshold', '0').skipped[0]?.reason).toBe('same-lab');
   }));
 
@@ -198,16 +198,16 @@ test('only caller-identified owners and drivers with matching native models qual
     const cases = [
       { role: undefined }, { role: undefined, title: 'Driver: Ordinary chat' },
       { role: 'axstack-reviewer', title: 'Driver: work' }, { role: 'axstack-author' }, { role: 'other' },
-      { model: 'claude-opus-5-5' }, { model: 'custom' }, { providerInstanceId: 'unknown' },
+      { model: 'claude-opus-5-6' }, { model: 'custom' }, { providerInstanceId: 'unknown' },
       ...['Worker', 'Reviewer', 'Researcher', 'Subagent', 'Needs you'].map((name) => ({ title: name + ': work' })),
     ];
     const result = plan([idle, ...cases.map((fields, i) => ({ ...idle, threadId: String(i), ...fields }))]);
     expect(result.switches.map((s) => s.threadId)).toEqual(['owner']);
-    const models = ['claude-opus-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'];
+    const models = ['claude-opus-5-6', 'claude-haiku-5-5', 'claude-fable-5-2'];
     const spent = hub([account('c', 'claudeAgent', [weekly(100)]), account('x', 'codex', [weekly(5)])]);
     const claude = plan(models.map((model) => ({ ...idle, model, threadId: model, providerInstanceId: 'claudeAgent' })),
       [spent, usage()[1]]);
-    expect(claude.switches.map((s) => s.threadId)).toEqual(['claude-opus-5-5']);
+    expect(claude.switches.map((s) => s.threadId)).toEqual(['claude-opus-5-6']);
   }));
 
 test('duplicate IDs cannot schedule two switches or hide a later busy read', () =>
