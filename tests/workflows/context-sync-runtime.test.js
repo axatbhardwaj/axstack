@@ -53,8 +53,7 @@ function fixture(fields = {}, { mode = 0o600, link = false, digest } = {}) {
   created.push(base);
   chmodSync(base, 0o700);
   const config = typeof fields === 'string' ? null : {
-    project: 'project-1', bun: '/opt/bun', axstack: '/opt/axstack/bin/axstack-entry.js',
-    roles: '/opt/axstack/roles.json', registryTokenFile: '/private/token', ...fields,
+    bun: '/opt/bun', axstack: '/opt/axstack/bin/axstack-entry.js', registryTokenFile: '/private/token', ...fields,
   };
   const bytes = config ? JSON.stringify(config) : fields;
   const file = join(base, 'binding.json');
@@ -69,7 +68,7 @@ function fixture(fields = {}, { mode = 0o600, link = false, digest } = {}) {
   return { base, config };
 }
 
-test('a private digest-pinned binding with a project ID and absolute paths loads', async () => {
+test('a private digest-pinned binding with absolute Bun and CLI paths loads', async () => {
   const { base, config } = fixture();
   expect(await syncBinding(base)).toEqual(config);
 });
@@ -81,9 +80,8 @@ test('unsafe, drifted or malformed bindings never load', async () => {
     fixture({}, { digest: 'b'.repeat(64) }),
     fixture({ bun: undefined }),
     fixture({ axstack: 'bin/axstack-entry.js' }),
-    fixture({ roles: '/opt/axstack/../roles.json' }),
-    fixture({ project: '/home/user/project' }),
-    fixture({ project: '' }),
+    fixture({ axstack: '/opt/axstack/../bin/axstack-entry.js' }),
+    fixture({ bun: '' }),
     fixture({ pad: 'x'.repeat(8 * 1024 * 1024) }),
   ];
   for (const { base } of cases) expect(await syncBinding(base)).toBeNull();
