@@ -15,7 +15,9 @@ const axstack = (env, args, stdin) => Bun.spawnSync([process.execPath, join(root
 if (!t3) console.log('Context sync native check skipped: no t3 binary on PATH.');
 
 test.skipIf(!t3)('context sync pauses on two failures, skips natively behind 500 newer rows and surfaces in health', async () => {
-  await usingIsolatedT3({ t3, defaultLocation: true }, async (server) => {
+  // Install the fixture before T3 starts, because a running server can answer before it loads a new workflow file.
+  const fixture = {};
+  const beforeStart = (server) => {
     const dir = join(server.root, 'private');
     mkdirSync(dir, { mode: 0o700 });
     const mode = join(dir, 'mode');
@@ -39,6 +41,10 @@ else { console.log(JSON.stringify({ action: 'held', revision, gaps: [${JSON.stri
     }), { mode: 0o600 });
     manifest('b'.repeat(64));
     copyFileSync(bundle, join(server.workflows, `${name}-v1.mjs`));
+    Object.assign(fixture, { dir, mode, invocations, bytes, manifest });
+  };
+  await usingIsolatedT3({ t3, defaultLocation: true, beforeStart }, async (server) => {
+    const { dir, mode, invocations, bytes, manifest } = fixture;
     const database = (work) => {
       const db = new Database(join(server.base, 'userdata/statev2.sqlite'));
       try {
