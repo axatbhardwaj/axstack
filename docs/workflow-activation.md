@@ -74,8 +74,8 @@ The mode-`0600` binding supplies `mode` (`shadow` or `active`), local `project` 
 ## Context sync
 
 `axstack-context-sync@1` runs the installed `axstack context sync --apply --json`
-on its own host every five minutes. Its mode-`0600` binding names absolute
-paths for the T3 `project`, `bun`, the installed `axstack` entry
+on its own host every five minutes. Its mode-`0600` binding names the T3
+`project` ID and absolute paths for `bun`, the installed `axstack` entry
 (`bin/axstack-entry.js`), installed `roles` (`axstack-owner` seat) and an
 `orchestration:read` `registryTokenFile`.
 
@@ -84,11 +84,21 @@ paths for the T3 `project`, `bun`, the installed `axstack` entry
 - A hold, timeout, unexpected exit or non-JSON result wakes the owner only
   when the same revision and gap set repeats on the next run, because a
   transient network failure usually clears by then.
-- A reported hold stays quiet until it changes or sync passes, because a
-  persistent hold would otherwise wake every five minutes.
-- The workflow never edits sources and never runs `recover`, `restore`,
-  `install`, `bind` or `git push`, because the CLI already refuses local edits.
-- A tick skips while an earlier run is running or waiting.
+- A hold counts as reported only after the owner returns `AXSTACK-REPORTED`
+  and its thread's effective model and runtime mode match the bound seat.
+  It then stays quiet until it changes or sync passes, because a persistent
+  hold would otherwise wake every five minutes.
+- A failed wake completes without recording the hold, so that the next tick
+  retries. A binding mismatch or unreadable readback pauses the run.
+- A tick skips while an earlier run is running. A paused or waiting run
+  defers new wakes but sync still runs and clears on success.
+- The workflow never writes to the bound GitHub repository, never overwrites
+  local edits and never runs `recover`, `restore`, `install` or `bind`.
+  The CLI transactionally updates unmodified local sources and rendered
+  instructions.
+- Run results keep only the action, revision, a hash of the gaps and their
+  count. The wake carries the count and asks the owner to run
+  `axstack context doctor --json` and `axstack context sync --json` locally.
 
 ```sh
 axstack workflow opt-in --name axstack-context-sync --binding /absolute/private/context-sync.json --yes
