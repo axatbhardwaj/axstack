@@ -124,3 +124,13 @@ test('external evidence must identify a separate path or link', () => {
       .includes(ref) ? 'proceed' : 'hold');
   }
 });
+
+// The Claude seat votes with Sonnet 5.6, so that a retired Sonnet 5.5 vote holds like any wrong binding.
+test('the Claude scope-audit seat requires Sonnet 5.6', () => {
+  const input = proof();
+  const claude = input.votes.find(vote => vote.provider === 'claudeAgent');
+  claude.model = 'claude-sonnet-5-6';
+  expect(verdict(input)).toBe('proceed');
+  claude.model = 'claude-sonnet-5-5';
+  expect(evaluateScopeAudit(input)).toEqual({ verdict: 'hold', reason: 'invalid seat or run for claudeAgent' });
+});
