@@ -33,14 +33,14 @@ test('installer Antigravity and effort bindings mirror the packaged helper', () 
 
 test('packaged helper enforces high effort ceiling, Haiku medium-only, and Sonnet ban', () => {
   expect(packaged.allowedEfforts('gpt-6.3-astra')).toEqual(['medium', 'high']);
-  expect(packaged.allowedEfforts('claude-opus-5-5')).toEqual(['medium', 'high']);
+  expect(packaged.allowedEfforts('claude-opus-5-6')).toEqual(['medium', 'high']);
   expect(packaged.allowedEfforts('claude-fable-5-2')).toEqual(['medium', 'high']);
   expect(packaged.allowedEfforts('gemini-4-neon')).toEqual(['medium', 'high']);
   expect(packaged.allowedEfforts('claude-haiku-5-5')).toEqual(['medium']);
-  expect(packaged.allowedEfforts('claude-sonnet-5-5')).toBeNull();
+  expect(packaged.allowedEfforts('claude-sonnet-5-6')).toBeNull();
   for (const [model, effort] of [
     ['gpt-6.3-astra', 'high'],
-    ['claude-opus-5-5', 'medium'],
+    ['claude-opus-5-6', 'medium'],
     ['claude-haiku-5-5', 'medium'],
     ['gemini-4-neon', 'high'],
   ]) {
@@ -49,11 +49,11 @@ test('packaged helper enforces high effort ceiling, Haiku medium-only, and Sonne
   for (const [model, effort] of [
     ['gpt-6.3-astra', 'xhigh'],
     ['gpt-6.3-astra', 'low'],
-    ['claude-opus-5-5', 'max'],
+    ['claude-opus-5-6', 'max'],
     ['gemini-4-neon', 'Ultrafast'],
     ['claude-haiku-5-5', 'high'],
-    ['claude-sonnet-5-5', 'medium'],
-    ['claude-sonnet-5-5', 'high'],
+    ['claude-sonnet-5-6', 'medium'],
+    ['claude-sonnet-5-6', 'high'],
   ]) {
     expect(() => packaged.assertAllowedEffort(model, effort), `${model} ${effort}`).toThrow();
   }
@@ -62,7 +62,7 @@ test('packaged helper enforces high effort ceiling, Haiku medium-only, and Sonne
 test('installer model and role families match the packaged helper', () => {
   const models = [
     'gemini-4-neon', 'gemini-4-neon-high', 'gemini-pro-orchestrator-neon',
-    'claude-opus-5-5', 'claude-fable-5-2', 'claude-haiku-5-5', 'claude-sonnet-5-5',
+    'claude-opus-5-6', 'claude-fable-5-2', 'claude-haiku-5-5', 'claude-sonnet-5-6',
     'gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6-luna', 'grok-5', 'unknown', '', null, undefined, 42,
   ];
   for (const model of models) {
