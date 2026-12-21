@@ -552,7 +552,7 @@ test('incompatible panel flags fail before quota probes or cache writes', () => 
     '--cache-file', cache, ...at(NOW), '--json'];
   for (const panel of [['--council'], ['--role', 'axstack-scout', '--tokens', '100']]) {
     for (const flags of [['--lab', 'claude'], ['--exclude', 'google'], ['--author-lab', 'openai'],
-      ['--mode', 'video'], ['--current', 'claude-opus-5-5'], ['--apply'], ['--dry-run'], ['--until', iso(NOW)]]) {
+      ['--mode', 'video'], ['--current', 'claude-opus-5-6'], ['--apply'], ['--dry-run'], ['--until', iso(NOW)]]) {
       const result = await cli('pick', ...panel, ...flags, ...inputs);
       expect([result.code, result.out, fs.existsSync(cache)], flags.join(' ')).toEqual([1, '', false]);
       expect(result.err).toContain(flags[0]);
