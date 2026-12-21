@@ -3,11 +3,11 @@
 ## Operating rules
 
 - Agents merge a PR editing `skills/axstack/sandbox/` or `tests/workflows/sandbox-*`
-  after an enhanced `--security` independent review, because the sandbox keeps
+  after enhanced `--security` paired review, because the sandbox keeps
   untrusted PR code off the hosts.
 
 - Agents merge a PR editing `.axstack/stops.json` after an enhanced
-  `--security` independent review and the usual merge checks, because the
+  `--security` paired review and the usual merge checks, because the
   policy sets path restrictions.
 - Use T3 Code as the only active runtime.
 - Route every delegated worker, reviewer, or cross-harness dispatch through the
@@ -17,8 +17,14 @@
   runs. Workflows must not launch threads across hosts.
 - Keep the current T3 thread responsible for scope and integration,
   because the driver owns the resulting PR. Run independent authors in
-  separate worktrees with disjoint files. Give the exact integrated head
-  to one reviewer outside every author lab.
+  separate worktrees with disjoint files. Prefer one writing lab per PR,
+  because each writing lab reduces review capacity.
+- Run two fresh high-effort reviewers blind and in parallel on the exact
+  base, head, digest and round, because reviewers from different labs can
+  catch different defects. Use different models and labs outside all author,
+  integration and repair labs including race writers. Neither model may match
+  the coordinator's. Hold if either seat is unavailable, because a single
+  receipt cannot complete the pair.
 - Use the phase skills under `skills/axstack*/SKILL.md`; keep shared references
   under `skills/axstack/references/`.
 - Use `axstack dispatch` with the live provider catalog for v2 roles,
@@ -42,7 +48,8 @@
   The timer has no workflow state. Its script launches no agent.
 - Follow [implementation](skills/axstack-implement/SKILL.md) for PRs and
   CI through merge, because the driver owns forge changes and cleanup.
-  Merge green own PRs bottom-up at the reviewed SHA once findings are resolved.
+  Merge green own PRs bottom-up after verifying both exact-revision approvals
+  and resolving findings, because CI cannot substitute for either verdict.
   Honor protected paths and user holds. Workers never push or merge.
 - In this repository, an agent driver may merge a Dependabot GitHub Actions PR only when all hold:
   author is `dependabot[bot]`, branch is `dependabot/github_actions/*`, and only `.github/workflows/` files change (including old and new rename paths);
