@@ -38,9 +38,22 @@ t3 workflow start axstack-load-probe --base-dir "$T3_BASE" --key "$PROBE_SLOT_KE
   - `axstack-watch-backstops@2`: on-demand on opted-in hosts (`progressTimeoutMs: 14400000`); do not bind a due-slot trigger.
 - **Scheduled (`"kind": "scheduled"`):** Supply `intervalMs`, stable `firstDueAt`, and exact native `triggerId` (without version).
   - `axstack-fleet-cleanup@10`: `intervalMs: 1800000`, `triggerId: "axstack-fleet-cleanup/every:1800000"`.
+  - `axstack-context-sync@1`: `intervalMs: 300000`, `triggerId: "axstack-context-sync/every:300000"`.
   - `axstack-pr-triage@2`: `intervalMs: 86400000` (fixed UTC offset), `triggerId: "axstack-pr-triage/daily:02:00:all"`, `firstDueAt` at the first eligible `02:00` in server timezone.
 - Allow the first two intervals after activation before flagging a miss. Scheduled active runs are stale after four slot intervals; a confirmed `wedged` agent is stale regardless of age.
 
 ## Status sweep
 
 On every `voa` status sweep, collect `axstack workflow observe` across opted-in hosts and pipe the JSON into `axstack workflow health --input -` following [watchdog-prompt.md](../skills/axstack/workflows/watchdog-prompt.md). No separate watchdog schedule is needed.
+
+## Context sync pauses
+
+A paused `axstack-context-sync@1` run fails the `pausedRuns` check for its
+host, because sync failed on two consecutive runs or its binding is missing
+or changed. Later ticks end `skipped` while it stays paused, so that one run
+carries the alert.
+
+1. On that host run `axstack context doctor --json` and `axstack context sync --json`.
+2. Reconcile: publish wanted local edits to `main` of the bound repository or drop them, or fix the binding.
+3. Run `t3 workflow resume <run-id>`. The resumed run syncs again and completes once the hold is gone.
+4. Or run `t3 workflow cancel <run-id>`. The next tick pauses again if sync still fails.

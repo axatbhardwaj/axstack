@@ -71,6 +71,44 @@ The mode-`0600` binding supplies `mode` (`shadow` or `active`), local `project` 
 - Active cleanup turns run only after positive five-host inventory, exclusive operation claims, effective binding readback, and clean/pushed worktree checks. Unknown coverage pauses or emits a report-only hold instead of mutating threads.
 - Keep one active owner: disable any predecessor schedule and read back its disabled state before opting in with `mode: "active"`, and bind `axstack-fleet-cleanup@10` in [Workflow health](workflow-health.md#trigger-bindings).
 
+## Context sync
+
+`axstack-context-sync@1` runs the installed `axstack context sync --apply --json`
+on its own host every five minutes. Its mode-`0600` binding names absolute
+paths for `bun`, the installed `axstack` entry (`bin/axstack-entry.js`) and
+the `orchestration:read` `registryTokenFile` that opt-in uses to confirm
+registration.
+
+- Bind the context repository first with `axstack bind --context <owner/name> --apply`.
+- `applied` and `unchanged` complete quietly and clear any stored failure.
+- A hold, timeout, unexpected exit or non-JSON result first completes and
+  records one failure, because a transient network failure usually clears
+  by the next run.
+- A second consecutive failure pauses the run with a fixed message whatever
+  its gaps. A missing, invalid or changed binding pauses at once.
+- A tick ends natively `skipped` while an earlier run is running, waiting or
+  paused, so that one paused run stands as the alert instead of a pause
+  every five minutes. Skips leave the stored failure untouched.
+- The active check queries each of those statuses separately, because an
+  unfiltered run list holds only the newest 500 runs.
+- A run resumed while a tick is between its active check and its sync can
+  sync at the same time. The CLI writer lock serializes their writes.
+- The workflow wakes no agent. The `voa` sweep reports the paused run as a
+  `pausedRuns` failure through [Workflow health](workflow-health.md#context-sync-pauses).
+- The workflow never writes to the bound GitHub repository, never overwrites
+  local edits and never runs `recover`, `restore`, `install` or `bind`.
+  The CLI transactionally updates unmodified local sources and rendered
+  instructions.
+- Run results keep only the status, revision and gap count. Run `axstack context doctor --json` and `axstack context sync --json`
+  on that host for details.
+
+```sh
+axstack workflow opt-in --name axstack-context-sync --binding /absolute/private/context-sync.json --yes
+```
+
+Expect `axstack-context-sync@1 registered` and bind its trigger in
+[Workflow health](workflow-health.md#trigger-bindings).
+
 ## Watch backstops
 
 `axstack-watch-backstops@2` accepts `io`, `iobook`, `iobox`,
