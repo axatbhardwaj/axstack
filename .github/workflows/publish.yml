@@ -14,9 +14,9 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    # bun publish falls back to interactive web auth when the token is missing
-    # or invalid: in CI that prints a login URL and hangs. Bound the job.
-    timeout-minutes: 10
+    # Bound the whole job so a hang cannot run forever. The complete suite
+    # takes over 11 minutes on the pinned Bun, so leave room for it to finish.
+    timeout-minutes: 25
     steps:
       # actions/checkout is pinned to the full commit SHA of a release tag;
       # Dependabot updates it. This job holds a registry token, so a moving
@@ -90,5 +90,7 @@ jobs:
 
       # The direct-publish token allows this tag-triggered job to publish.
       # Run the pinned, prefetched npm without another download after auth.
+      # Bound this step separately, because a stalled upload should fail fast.
       - name: Publish release
+        timeout-minutes: 5
         run: bunx --no-install npm@12.0.2 publish . --access public
