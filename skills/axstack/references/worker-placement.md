@@ -157,9 +157,19 @@ directory, because the CLI rejects files with group or other access.
 
 **Restrictions.** Place only read-only roles (reviewer, read-only verifier,
 `axstack-sweeper`, scout and Council seats) with `isolation:"shared"`. Authors and writers stay local
-with `remoteWriters: false`. Run tests only on `io`. Browser tests use Ardia on
-`io` and overflow only to fleet-ready `iosatellite`. Keep native and
-target-specific checks on their required runtime. The VOA sweep stays on `io` and only VOA
+with `remoteWriters: false`. Run general tests on `io`. Browser tests use the
+Ardia CLI on ready `iosatellite`. Use `io` only if `iosatellite` is
+unavailable, because `iosatellite` spares the `io` desktop. Ready means an `eligible`
+`browser-test` row from a [fleet snapshot](#fleet-snapshot) built from a fresh
+per-host `axstack host check --probe-ardia --json`, because the default check
+never runs Ardia. With neither ready report a gap. Android app tests prefer
+`iobox` through the native T3 Device panel only when its card accepts
+`android-emulator`, a fresh observation makes it `eligible` and `device_list`
+discovers its device, because all three must agree. Otherwise report the
+missing prerequisite until all three checks pass, because virtualization alone
+cannot fix a missing device or policy denial. Never fail over implicitly or change
+permissions or BIOS. Keep native and target-specific checks on their required
+runtime. Teams reads use `io` first. The VOA sweep stays on `io` and only VOA
 sends Teams messages. `iobox` and `iosatellite` originate only locally. Each
 worker verifies the parent grant and brief digest in parent history and its
 immutable inputs before work, because a remote checkout can drift.
@@ -365,7 +375,10 @@ source value as returned.
 ### Fleet snapshot
 
 Wrap each host's `groups.capability.card` and `groups.capability.observation`
-from `axstack host check --json`:
+from a fresh `axstack host check --json` on that host. Add `--probe-ardia` for
+`browser-test` and `teams-read`, because Ardia facts stay unknown without it.
+Never pass a raw host report as the snapshot, because `fleet view` reads only
+the wrapped form:
 
 ```json
 {"hosts":[{"card":{"host":"io","accepts":["heavy-cpu"],"denies":[]},"observation":{"host":"io","observedAt":1766275200000,"facts":{"cpus":{"value":16,"state":"observed","observedAt":1766275200000},"mem.available.kib":{"value":8000000,"state":"observed","observedAt":1766275200000}}}}],"rows":[],"threads":[],"prs":[],"watches":[],"events":[]}
