@@ -45,6 +45,26 @@ native agents or provider CLIs.
    `verify-cancel` and `decision-record.js record` open by task ID, because
    bindings drift. Plans neither launch nor authorize.
 
+### Paired review
+
+1. Plan both `axstack-reviewer` bindings before either launch, because a single
+   eligible seat cannot complete a review round. Repeat `--author-lab` for
+   every author, integration and repair lab, including discarded race writers.
+   Use `--purpose peer` for peer reviews. Put the same actual `--round` and
+   applicable `--security` and `--after-council` flags on both commands, because
+   the pair shares a single round and budget.
+2. Plan the second dispatch with `--exclude` for the first reviewer's lab.
+   Verify distinct labs and distinct model IDs at high effort and exclude the
+   coordinator's model from both plans, because new sessions do not create
+   independence. If a binding matches the coordinator, replan for an eligible
+   binding or report the gap. Hold the round if either seat is unavailable,
+   because dispatch selects one binding per call.
+3. Launch both fresh read-only delegates in parallel on the same immutable
+   review packet and round. Give each a private result path and withhold the
+   other result, because seeing another verdict can bias the review. Verify
+   both actual T3 bindings and distinct completed run IDs against their
+   receipts before sharing findings, because a plan cannot prove execution.
+
 ## Roles
 
 | Binding | Use |
@@ -52,7 +72,7 @@ native agents or provider CLIs.
 | `axstack-owner` | Interactive session and final trade-offs. No child args. |
 | `axstack-driver` | Own an assigned stream in a worktree. Require grants for children. |
 | `axstack-author` | One scoped candidate with `isolation:"worktree"`. Pin labs via `--lab`. |
-| `axstack-reviewer` | Review independently at high effort. Pass `--author-lab` per writer and repair lab. |
+| `axstack-reviewer` | One high-effort seat in the [review pair](#paired-review). |
 | `axstack-scout` | Read-only maps as the Council scouting panel. Pass `--tokens`. Hold when unavailable. |
 | `axstack-verifier` | Browser and device use Astra medium. Video uses Astra high. Supply `--mode browser`, `device` or `video`. |
 | `axstack-sweeper` | Scheduled collection and triage within job grants at medium effort. |
