@@ -29,7 +29,7 @@ export function capabilities({ ready = {}, models = {}, efforts = {} } = {}) {
     models: (models[id] ?? ids).map((m) => ({ id: m, options: [{ id: option, values: efforts[id] ?? ['medium', 'high'] }] })) });
   return { providers: [
     row('codex', 'reasoningEffort', ['gpt-6.3-astra', 'gpt-6.2-sol']),
-    row('claudeAgent', 'effort', ['claude-opus-5-5', 'claude-fable-5-2']),
+    row('claudeAgent', 'effort', ['claude-opus-5-6', 'claude-fable-5-2']),
     row('antigravity', 'thought_level', ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-helium']),
   ] };
 }
