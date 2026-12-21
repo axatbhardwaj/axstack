@@ -10,7 +10,7 @@ const profile = (id, provider = 'codex', extra = {}) => ({
   id,
   name: id,
   provider,
-  model: provider === 'claude' ? 'claude-opus-5-5' : 'gpt-6.3-astra',
+  model: provider === 'claude' ? 'claude-opus-5-6' : 'gpt-6.3-astra',
   thinkingOptionId: 'high',
   ...extra,
 });
@@ -20,7 +20,7 @@ describe('v2 preset bundle validation', () => {
     for (const [row, pattern] of [
       [{ ...profile('axstack-driver'), modelClass: 'opus' }, /model class.*provider/i],
       [{ ...profile('axstack-driver'), model: 'gpt-6.3-astra', modelClass: 'sol' }, /model pin.*class/i],
-      [profile('axstack-author', 'claude', { model: 'claude-sonnet-5-5' }), /sonnet/i],
+      [profile('axstack-author', 'claude', { model: 'claude-sonnet-5-6' }), /sonnet/i],
       [profile('axstack-author', 'codex', { thinkingOptionId: 'xhigh' }), /effort|ceiling/i],
       [profile('axstack-diligence', 'claude'), /legacy|v2 role/i],
     ]) {
@@ -78,7 +78,7 @@ describe('v2 preset bundle validation', () => {
       ? { ...r, council: { ...r.council, judges: r.council.judges.map((s) => (s.lab === lab ? { ...s, ...change } : s)) } }
       : r));
     const opusAuthor = (roles) => roles.map((r) => (r.id === 'axstack-author'
-      ? { ...r, provider: 'claude', model: 'claude-opus-5-5', modelClass: 'opus', modeId: 'bypassPermissions' } : r));
+      ? { ...r, provider: 'claude', model: 'claude-opus-5-6', modelClass: 'opus', modeId: 'bypassPermissions' } : r));
     for (const [name, roles] of [
       ['unknown-owner', pin('axstack-owner', 'codex', 'unknown', 'high')],
       ['unknown-driver', pin('axstack-driver', 'codex', 'original', 'high')],
@@ -112,7 +112,7 @@ describe('v2 preset bundle validation', () => {
     const skillsDir = join(root, 'installed');
     const ok = runCli([
       'install', '--preset', 'mixed', '--bundle',
-      writeFixtureBundle(root, { presets: { mixed: pin('axstack-reviewer', 'claude', 'claude-opus-5-5', 'high') } }),
+      writeFixtureBundle(root, { presets: { mixed: pin('axstack-reviewer', 'claude', 'claude-opus-5-6', 'high') } }),
       '--skills-dir', skillsDir, '--no-claude-settings', '--yes',
     ], { env: { HOME: root } });
     expect(ok.out).toContain('preset mixed: ready');
@@ -174,7 +174,7 @@ describe('v2 preset bundle validation', () => {
     const mixedPath = join(bundle, 'profiles', 'presets', 'mixed.json');
     for (const [bad, pattern] of [
       [{ ...owner, modeId: 'default' }, /full-access/],
-      [{ ...owner, model: 'claude-opus-5-5' }, /gemini-4-neon/],
+      [{ ...owner, model: 'claude-opus-5-6' }, /gemini-4-neon/],
       [{ ...owner, failover: 'claude' }, /failover/],
     ]) {
       writeFileSync(mixedPath, JSON.stringify({ version: 1, roles: [shared, bad] }));
