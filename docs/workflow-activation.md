@@ -74,31 +74,30 @@ The mode-`0600` binding supplies `mode` (`shadow` or `active`), local `project` 
 ## Context sync
 
 `axstack-context-sync@1` runs the installed `axstack context sync --apply --json`
-on its own host every five minutes. Its mode-`0600` binding names the T3
-`project` ID and absolute paths for `bun`, the installed `axstack` entry
-(`bin/axstack-entry.js`), installed `roles` (`axstack-owner` seat) and an
-`orchestration:read` `registryTokenFile`.
+on its own host every five minutes. Its mode-`0600` binding names absolute
+paths for `bun`, the installed `axstack` entry (`bin/axstack-entry.js`) and
+the `orchestration:read` `registryTokenFile` that opt-in uses to confirm
+registration.
 
 - Bind the context repository first with `axstack bind --context <owner/name> --apply`.
-- `applied` and `unchanged` stay quiet and clear any recorded hold.
-- A hold, timeout, unexpected exit or non-JSON result wakes the owner only
-  when the same revision and gap set repeats on the next run, because a
-  transient network failure usually clears by then.
-- A hold counts as reported only after the owner returns `AXSTACK-REPORTED`
-  and its thread's effective model and runtime mode match the bound seat.
-  It then stays quiet until it changes or sync passes, because a persistent
-  hold would otherwise wake every five minutes.
-- A failed wake completes without recording the hold, so that the next tick
-  retries. A binding mismatch or unreadable readback pauses the run.
-- A tick skips while an earlier run is running. A paused or waiting run
-  defers new wakes but sync still runs and clears on success.
+- `applied` and `unchanged` complete quietly and clear any stored hold.
+- A hold, timeout, unexpected exit or non-JSON result first completes and
+  stores its key, because a transient network failure usually clears by
+  the next run.
+- The same revision and gap set on the next run pauses the run with a fixed
+  message. A missing, invalid or changed binding also pauses.
+- Later ticks skip while an earlier run is running, waiting or paused, so
+  that one paused run stands as the alert instead of a pause every five
+  minutes.
+- The workflow wakes no agent. The `voa` sweep reports the paused run as a
+  `pausedRuns` failure through [Workflow health](workflow-health.md#context-sync-pauses).
 - The workflow never writes to the bound GitHub repository, never overwrites
   local edits and never runs `recover`, `restore`, `install` or `bind`.
   The CLI transactionally updates unmodified local sources and rendered
   instructions.
-- Run results keep only the action, revision, a hash of the gaps and their
-  count. The wake carries the count and asks the owner to run
-  `axstack context doctor --json` and `axstack context sync --json` locally.
+- Run results keep only the status, revision, a hash of the gaps and their
+  count. Run `axstack context doctor --json` and `axstack context sync --json`
+  on that host for details.
 
 ```sh
 axstack workflow opt-in --name axstack-context-sync --binding /absolute/private/context-sync.json --yes
