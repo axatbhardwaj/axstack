@@ -43,7 +43,7 @@ test('a standard race plans six slots with per-slot delegate args and fixed reas
   expect(Object.fromEntries(Object.entries(s).map(([k, v]) => [k, bind(v)]))).toEqual({
     'author-openai': ['gpt-6.3-astra', 'medium'], 'author-google': ['gemini-4-neon', 'medium'],
     'challenge-google': ['gpt-6.3-astra', 'high'], 'challenge-openai': ['gemini-4-neon', 'high'],
-    verifier: ['gpt-6.3-astra', 'medium'], 'formal-review': ['claude-opus-5-5', 'high'] });
+    verifier: ['gpt-6.3-astra', 'medium'], 'formal-review': ['claude-opus-5-6', 'high'] });
   for (const slot of Object.values(s)) {
     const author = slot.role === 'axstack-author';
     expect(slot.delegateArgs).toEqual({ role: { 'axstack-author': 'implementation', 'axstack-reviewer': 'review',
@@ -65,7 +65,7 @@ test('a budget race binds Sol high and Helium medium authors', () => {
   const s = bySlot(race('budget'));
   expect(bind(s['author-openai'])).toEqual(['gpt-6.2-sol', 'high']);
   expect(bind(s['author-google'])).toEqual(['gemini-helium', 'medium']);
-  expect(bind(s['formal-review'])).toEqual(['claude-opus-5-5', 'high']);
+  expect(bind(s['formal-review'])).toEqual(['claude-opus-5-6', 'high']);
 });
 
 test('any blocked model, effort, provider, capability, instance or quota holds every slot', () => {
