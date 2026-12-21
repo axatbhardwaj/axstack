@@ -8,7 +8,7 @@ import { account, agy, catalogs, hub, iso, NOW, scoped, settings, weekly } from 
 const SCRIPT = join(import.meta.dir, '../../skills/axstack/scripts/dispatch.js');
 const ASTRA = 'gpt-6.3-astra';
 const FABLE = 'claude-fable-5-2';
-const OPUS = 'claude-opus-5-5';
+const OPUS = 'claude-opus-5-6';
 const NEXT = 'Re-read the same host\'s capabilities at least 30 s later and rerun with --capabilities-reread FILE.';
 
 function run(args) {
@@ -356,14 +356,15 @@ describe('generic: single-mutation matrix with a raw-JSON oracle', () => {
 
 // Captured at 216fe799 before the planner extraction, so that pick() and bare CLI output stay byte-identical.
 // The reread action digest was re-pinned once when its next string stopped naming the removed linked flag.
+// The Fable and Opus fallback digests were re-pinned for Opus 5.6 after proving only the model version changed.
 describe('characterisation: pick() and bare Council output', () => {
   const sha = (text) => new Bun.CryptoHasher('sha256').update(text).digest('hex');
   const exhausted = { openai: { lab: 'openai', state: 'exhausted', headroom: 0 } };
   const PICKS = {
     'catalog gap': [{ phase: 'recovery', catalogs: catalogs([ASTRA]) }, '42ad0e85d65833f771b3457a9b0d071770c04ab925334bbebfa793c6888369aa'],
-    'fable catalog fallback': [{ phase: 'recovery', catalogs: catalogs(['claude-fable-5-2']) }, '4af9eacb90dd1115745ad84394bded02499b818f456b13d4722c73433609d563'],
+    'fable catalog fallback': [{ phase: 'recovery', catalogs: catalogs(['claude-fable-5-2']) }, 'b48100b750f0c1d8ee0d36f626eb8fd6e4a2d39c9479c17cc385e1ff258a34ac'],
     'fable gate fallback': [{ phase: 'spec', catalogs: catalogs(), pools: { claude: { lab: 'claude', state: 'ok', headroom: 5,
-      fable: { councilOk: false } } } }, '8e05284e8b9855d8f75225131f584462c6295746bc23fae22a48e3d352fc3551'],
+      fable: { councilOk: false } } } }, 'f030b6147edd99bd1085814e8fa1047a525641dbd5dc062d9c93cabd4df24e73'],
     'exhausted pool': [{ phase: 'recovery', catalogs: catalogs(), pools: exhausted }, '4bc5757f5fae92e765de78ba883b61a2ae10433d90b1b228965db0d25f80765b'],
     'exhausted pool and gap': [{ phase: 'recovery', catalogs: catalogs([ASTRA]), pools: exhausted }, 'a937d9f549a832a207ee67cd3d0e97253a9e16aad79db83b7a03a59793be3c75'],
     'haiku ceiling': [{ phase: 'research', budget: true, tokens: 90000, catalogs: catalogs() }, '6ceaac044c6813afe8a5571bc8fee3bdad5d57f8b87818ea0c20497ea52aacbb'],
@@ -378,7 +379,7 @@ describe('characterisation: pick() and bare Council output', () => {
   const cache = (fx) => fx.write('cache.json', { version: 1, fetchedAt: iso(NOW), accounts: {}, holds: { openai: iso(NOW + 3600_000) } });
   const CLI = {
     'served panel': [() => fixture(caps()).bare(), 'ac67a7168bba6ba8e1939029014a0062fa3788479103a7458600e4f253c13bb1'],
-    'opus fallback': [() => fixture(caps({ claudeModels: ['claude-opus-5-5'] })).bare(), '59df297b84749c572d733dbf44be42e2cb7489f844641a55cf7da154b19e689e'],
+    'opus fallback': [() => fixture(caps({ claudeModels: ['claude-opus-5-6'] })).bare(), '8d5410cf94755fb23114283b9da36eb24789e685ac2713448f46f6ff220ef0e6'],
     'reread action': [() => fixture().bare(), '0a4302d2c37152609235ad0c439740b752b49bdee9e915c208c3fae2c13735b1'],
     'quota hold': [() => { const fx = fixture(caps()); return fx.bare('--cache-file', cache(fx)); }, '40164b99d5417f8dcc65374ae289ffab149a2fd6240fc8da092840861e43a733'],
     'author role': [() => { const fx = fixture(caps()); return run(['--role', 'axstack-author', ...fx.base.slice(3)]); },
@@ -399,7 +400,7 @@ const REAL = { inheritedProviderInstanceId: 'claudeAgent', providers: [
         { id: 'serviceTier', values: ['default', 'priority'], default: 'default' },
         { id: 'cyberAccessProgram', values: ['standard'], default: 'standard' }] })) },
   { providerInstanceId: 'claudeAgent', driverKind: 'claudeAgent', displayName: 'Claude Pool', canRunChildTask: true,
-    canRunCrossProviderChildTask: true, constraints: [], models: ['claude-opus-5-5', 'claude-fable-5-2', 'claude-sonnet-5-5',
+    canRunCrossProviderChildTask: true, constraints: [], models: ['claude-opus-5-6', 'claude-fable-5-2', 'claude-sonnet-5-6',
       'claude-haiku-5-5'].map((id) => ({ id, options: [{ id: 'effort', values: ['low', 'medium', 'high', 'xhigh', 'max'],
       default: 'medium' }, { id: 'ultracode', values: [false, true] }] })) },
   { providerInstanceId: 'cursor', driverKind: 'cursor', displayName: 'Grok Build', models: [], canRunChildTask: false,
