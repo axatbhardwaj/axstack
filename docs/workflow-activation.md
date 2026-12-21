@@ -71,6 +71,32 @@ The mode-`0600` binding supplies `mode` (`shadow` or `active`), local `project` 
 - Active cleanup turns run only after positive five-host inventory, exclusive operation claims, effective binding readback, and clean/pushed worktree checks. Unknown coverage pauses or emits a report-only hold instead of mutating threads.
 - Keep one active owner: disable any predecessor schedule and read back its disabled state before opting in with `mode: "active"`, and bind `axstack-fleet-cleanup@10` in [Workflow health](workflow-health.md#trigger-bindings).
 
+## Context sync
+
+`axstack-context-sync@1` runs the installed `axstack context sync --apply --json`
+on its own host every five minutes. Its mode-`0600` binding names absolute
+paths for the T3 `project`, `bun`, the installed `axstack` entry
+(`bin/axstack-entry.js`), installed `roles` (`axstack-owner` seat) and an
+`orchestration:read` `registryTokenFile`.
+
+- Bind the context repository first with `axstack bind --context <owner/name> --apply`.
+- `applied` and `unchanged` stay quiet and clear any recorded hold.
+- A hold, timeout, unexpected exit or non-JSON result wakes the owner only
+  when the same revision and gap set repeats on the next run, because a
+  transient network failure usually clears by then.
+- A reported hold stays quiet until it changes or sync passes, because a
+  persistent hold would otherwise wake every five minutes.
+- The workflow never edits sources and never runs `recover`, `restore`,
+  `install`, `bind` or `git push`, because the CLI already refuses local edits.
+- A tick skips while an earlier run is running or waiting.
+
+```sh
+axstack workflow opt-in --name axstack-context-sync --binding /absolute/private/context-sync.json --yes
+```
+
+Expect `axstack-context-sync@1 registered` and bind its trigger in
+[Workflow health](workflow-health.md#trigger-bindings).
+
 ## Watch backstops
 
 `axstack-watch-backstops@2` accepts `io`, `iobook`, `iobox`,
