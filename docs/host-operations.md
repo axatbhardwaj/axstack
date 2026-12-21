@@ -116,7 +116,7 @@ Run PR previews only on `axat-vps` behind a private tailnet endpoint backed by a
 
 ## Optional native automations
 
-Native T3 workflows (`axstack-load-probe`, `axstack-pr-triage`, `axstack-dependabot-merge`, `axstack-fleet-cleanup`, `axstack-release-reinstall`, `axstack-review-manager`, `axstack-watch-backstops`) remain disabled until explicitly opted in. See [Workflow activation](workflow-activation.md) and [Workflow health](workflow-health.md).
+Native T3 workflows (`axstack-load-probe`, `axstack-pr-triage`, `axstack-dependabot-merge`, `axstack-fleet-cleanup`, `axstack-context-sync`, `axstack-release-reinstall`, `axstack-review-manager`, `axstack-watch-backstops`) remain disabled until explicitly opted in. See [Workflow activation](workflow-activation.md) and [Workflow health](workflow-health.md).
 
 When rendering any host schedule prompt checked by `schedule-drift.js`, substitute every `{{HOST_*}}` token from the private host binding; never deploy a prompt with an unfilled placeholder.
 
