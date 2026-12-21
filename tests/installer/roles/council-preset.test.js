@@ -18,7 +18,7 @@ test('the shipped Council role is always judged with three high judges and the p
   expect(council.judges.map((s) => [s.lab, s.model, s.thinkingOptionId])).toEqual([
     ['claude', MODEL_IDS[JUDGES.claude], 'high'], ['google', MODEL_IDS[JUDGES.google], 'high'],
     ['openai', MODEL_IDS[JUDGES.openai], 'high']]);
-  expect(council.judges[0].fallbackModel).toBe('claude-opus-5-5');
+  expect(council.judges[0].fallbackModel).toBe('claude-opus-5-6');
   const picker = Object.fromEntries(Object.entries(COUNCIL_PHASES).map(([phase, { effort, seats }]) => [phase,
     { effort, models: Object.fromEntries(Object.entries(seats).map(([lab, key]) => [lab, MODEL_IDS[key]])) }]));
   expect(council.phases).toEqual(picker);
@@ -34,7 +34,7 @@ test('preset validation rejects unjudged modes, legacy seats and drifted phases'
   expect(bad({ judges: good.council.judges.slice(0, 2) })).toThrow(/3 blind high judges/);
   expect(bad({ judges: undefined, seats: good.council.judges })).toThrow(/3 blind high judges/);
   const phases = structuredClone(good.council.phases);
-  phases.spec.models.claude = 'claude-sonnet-5-5';
+  phases.spec.models.claude = 'claude-sonnet-5-6';
   expect(bad({ phases })).toThrow(/phase table/);
   const medium = structuredClone(good.council.phases);
   medium.recovery.effort = 'medium';
