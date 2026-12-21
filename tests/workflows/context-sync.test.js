@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import {
-  activity, classify, holdKey, nextStep, pauseMessage, summarize,
+  activeQueries, busyRuns, classify, nextStep, pauseMessage, summarize,
 } from '../../skills/axstack/workflows/context-sync.mjs';
 
 const sha = 'a'.repeat(40);
@@ -29,56 +29,65 @@ test('applied and unchanged syncs are ok and every other result holds', () => {
   }
 });
 
-test('the durable summary keeps only status, revision, key and a gap count', () => {
+test('the durable summary keeps only status, revision and a gap count', () => {
   const summary = summarize(classify(held(['Differs from target: secret/path.md', 'a gap'])));
-  expect(summary).toEqual({ status: 'hold', revision: sha, key: holdKey(classify(held(['a gap', 'Differs from target: secret/path.md']))), gapCount: 2 });
-  expect(JSON.stringify(summary)).not.toContain('secret/path.md');
-  expect(summarize(classify(ok('applied')))).toEqual({ status: 'ok', revision: sha, key: null, gapCount: 0 });
+  expect(summary).toEqual({ status: 'hold', revision: sha, gapCount: 2 });
+  expect(summarize(classify(ok('applied')))).toEqual({ status: 'ok', revision: sha, gapCount: 0 });
 });
 
-test('the hold key covers revision and sorted gaps only', () => {
-  const key = holdKey(classify(held(['b gap', 'a gap'])));
-  expect(key).toMatch(/^[a-f0-9]{64}$/);
-  expect(holdKey(classify(held(['a gap', 'b gap'], 'b'.repeat(40))))).not.toBe(key);
-  expect(holdKey(classify(held(['a gap', 'c gap'])))).not.toBe(key);
-});
-
-// Thread the stored key through consecutive runs as the workflow store does.
+// Thread the stored flag through consecutive runs as the workflow store does.
 const replay = (...results) => {
-  let seen = null;
+  let heldOnce = false;
   return results.map((result) => {
-    const next = nextStep(seen, summarize(classify(result)));
-    seen = next.seen;
+    const next = nextStep(heldOnce, summarize(classify(result)));
+    heldOnce = next.heldOnce;
     return next.action;
   });
 };
 const hold = held(['Local sources differ from the last sync and target']);
+const timeout = { exitCode: null, timedOut: true, stdout: '' };
+const ghFailure = held(['Cannot resolve the bound context repository and revision'], null);
 
-test('a one-off hold followed by ok never pauses', () => {
+test('a one-off failure followed by ok never pauses', () => {
   expect(replay(hold, ok('applied'), hold, ok('unchanged'), ok('applied'))).toEqual(['seen', 'clear', 'seen', 'clear', 'quiet']);
-  expect(replay(hold, held(['other gap']), hold)).toEqual(['seen', 'seen', 'seen']);
 });
 
-test('the same hold key on two runs pauses and keeps pausing until sync passes', () => {
-  // A cancelled pause leaves the key stored, so the next tick with the same key pauses again.
-  expect(replay(hold, hold, hold)).toEqual(['seen', 'pause', 'pause']);
-  const timeout = { exitCode: null, timedOut: true, stdout: '' };
-  expect(replay(timeout, timeout)).toEqual(['seen', 'pause']);
+test('any two consecutive failures pause whatever their gaps and a cancel without a fix pauses again', () => {
+  expect(replay(timeout, hold, timeout)).toEqual(['seen', 'pause', 'pause']);
+  expect(replay(hold, held(['other gap']))).toEqual(['seen', 'pause']);
+  expect(replay(held(['g']), held(['g'], 'b'.repeat(40)))).toEqual(['seen', 'pause']);
+  expect(replay(timeout, ghFailure)).toEqual(['seen', 'pause']);
 });
 
-test('a resumed run that now passes clears the stored key', () => {
+test('a resumed run that now passes clears the stored flag', () => {
   expect(replay(hold, hold, ok('applied'), hold)).toEqual(['seen', 'pause', 'clear', 'seen']);
-  expect(nextStep(summarize(classify(hold)).key, summarize(classify(ok('applied'))))).toEqual({ action: 'clear', seen: null });
+  expect(nextStep(true, summarize(classify(ok('applied'))))).toEqual({ action: 'clear', heldOnce: false });
 });
 
-test('any running, waiting or paused earlier run makes the tick skip', () => {
-  const me = { id: 'me', status: 'running' };
-  expect(activity([me], 'me')).toBe(false);
-  expect(activity([me, { id: 'old', status: 'completed' }, { id: 'gone', status: 'cancelled' }], 'me')).toBe(false);
-  for (const status of ['running', 'waiting', 'paused']) expect(activity([me, { id: 'old', status }], 'me')).toBe(true);
+// T3 applies filters before capping a run list at its newest 500 rows.
+function fakeRuns(rows) {
+  return ({ workflow, status, limit = 500 }) => rows
+    .filter((row) => row.workflow === workflow && (!status || row.status === status))
+    .slice(0, Math.min(limit, 500));
+}
+
+test('an old active run hidden behind 500 newer rows still makes the tick busy', () => {
+  const workflow = 'axstack-context-sync';
+  const self = { id: 'self', workflow, status: 'running' };
+  const newer = Array.from({ length: 501 }, (_, index) => ({ id: 'done-' + index, workflow, status: 'completed' }));
+  for (const status of ['running', 'waiting', 'paused']) {
+    const runs = fakeRuns([self, ...newer, { id: 'old', workflow, status }]);
+    expect(runs({ workflow }).some((row) => row.id === 'old')).toBe(false);
+    expect(busyRuns(activeQueries(workflow).map(runs), 'self')).toBe(true);
+  }
+  expect(activeQueries(workflow)).toEqual(['running', 'waiting', 'paused'].map((status) => ({ workflow, status, limit: 2 })));
+  const quiet = fakeRuns([self, ...newer]);
+  expect(busyRuns(activeQueries(workflow).map(quiet), 'self')).toBe(false);
 });
 
 test('the pause message is fixed and names only the local commands', () => {
+  expect(pauseMessage).toContain('two consecutive runs');
+  expect(pauseMessage).not.toContain('same gaps');
   expect(pauseMessage).toContain('axstack context doctor --json');
   expect(pauseMessage).toContain('axstack context sync --json');
   expect(pauseMessage).toMatch(/resume or cancel/);
