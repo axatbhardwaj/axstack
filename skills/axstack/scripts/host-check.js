@@ -5,7 +5,7 @@
 import { accessSync, constants, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { contextFiles } from '../../../src/context-files.js';
 import { localHostname, readHosts } from '../../../src/context-hosts.js';
-import { ARDIA_EXEC, ARDIA_SKIP, parseObservation, PROBE } from '../../../src/host-capabilities.js';
+import { ARDIA_ANSWER_MAX_BYTES, parseObservation, PROBE, personalProfile } from '../../../src/host-capabilities.js';
 import { classify, TASK_CLASSES } from '../../../src/host-placement.js';
 import { harnessLocations } from '../../../src/locations.js';
 import { join, resolve } from '../../../src/posixpath.js';
@@ -29,6 +29,8 @@ const TIMER_DUR_PART = String.raw`(?:\d+(?:y|yr|w|d|h|hr|min|s|ms|us)|\d+\s+(?:y
 const TIMER_LEFT = String.raw`(?:n/a|-|${TIMER_DUR_PART}(?:\s+${TIMER_DUR_PART})*(?:\s+left)?)`;
 const TIMER_PASSED = String.raw`(?:n/a|-|${TIMER_DUR_PART}(?:\s+${TIMER_DUR_PART})*\s+ago)`;
 const TIMER_LINE_RE = new RegExp(`^\\s*(${TIMER_DATE})\\s+${TIMER_LEFT}\\s+(${TIMER_DATE})\\s+${TIMER_PASSED}\\s+([A-Za-z0-9_.@-]+\\.timer)\\s+([A-Za-z0-9_.@-]+\\.service)\\s*$`);
+const ARDIA_METHODS_CMD = 'timeout -k 1 5 "$A" methods </dev/null >/dev/null 2>&1; o ardia.ready.rc "$?"';
+const ARDIA_CLI_PATH = '.local/share/ardia-gpui/ProgramsV3/cli/current/bin/ardia';
 
 // Non-secret base allowlist for every child command.
 export const BASE_ENV_ALLOW = Object.freeze(['PATH', 'HOME', 'LANG']);
@@ -68,10 +70,10 @@ Side effects & isolation:
   --probe-ardia runs the installed Ardia CLI with \`methods\` and, once that
   answers, \`call profiles.list\` and \`call profiles.containers\` for the
   Personal profile. Each is a read-only method under a five second timeout.
-  jq on this host reduces their JSON to counts (no jq reads unknown), so output
-  carries no profile or container names or ids. It never opens tabs, signs in,
-  sends or changes permissions. The Ardia CLI may write its own usage and
-  telemetry files under HOME. container-access=true means the Personal profile
+  Each answer must be at most 1 MiB of strict UTF-8 holding one JSON document
+  (a larger answer stops the call), and output carries no profile or container
+  names or ids. It never opens tabs, signs in, sends or changes permissions.
+  The Ardia CLI may write its own usage and telemetry files under HOME. container-access=true means the Personal profile
   has exactly one Work container and proves no sign-in, so verify the account
   in an owned Work tab before Teams work.
   Credential exception: GH_TOKEN, GITHUB_TOKEN, GH_HOST, GH_CONFIG_DIR,
@@ -507,13 +509,35 @@ function loadLocalCard(home, host) {
   } catch { return { state: 'unreadable', card: null }; }
 }
 
-// Swaps every Ardia CLI run for its skip records. Any other use of the CLI
-// path beyond file tests fails closed, because an altered probe could run it.
 function buildReadOnlyProbe(probeText = PROBE) {
-  if (!probeText.includes(ARDIA_EXEC)) return null;
-  const safe = probeText.replaceAll(ARDIA_EXEC, ARDIA_SKIP);
-  const rest = safe.replaceAll('test -f "$A"', '').replaceAll('test -x "$A"', '');
-  return rest.includes('$A') ? null : safe;
+  if (!probeText.includes(ARDIA_METHODS_CMD)) return null;
+  const safe = probeText.replaceAll(ARDIA_METHODS_CMD, 'o ardia.ready.rc 2');
+  return safe.includes('"$A" methods') ? null : safe;
+}
+
+// One read-only Ardia call as { ok, stdout }. Output past the byte bound stops
+// the call, so capture stays bounded, and stderr is never read.
+function callArdia(cli, args, env) {
+  try {
+    const r = Bun.spawnSync([cli, 'call', ...args, '--json'], {
+      env: childEnv(env, PROBE_ENV_ALLOW), stdin: 'ignore', stdout: 'pipe', stderr: 'ignore',
+      timeout: 5000, maxBuffer: ARDIA_ANSWER_MAX_BYTES,
+    });
+    const ok = r.exitCode === 0 && !r.signalCode && !r.exitedDueToTimeout && !r.exitedDueToMaxBuffer;
+    return { ok, stdout: ok ? r.stdout : new Uint8Array() };
+  } catch {
+    return { ok: false, stdout: new Uint8Array() };
+  }
+}
+
+// Reads Personal profile metadata. The containers call runs only for one
+// Personal profile whose id passed the plain id grammar.
+function readArdiaMetadata(env, home) {
+  const cli = join(home, ARDIA_CLI_PATH);
+  const profiles = callArdia(cli, ['profiles.list'], env);
+  const profile = personalProfile(profiles);
+  const containers = profile?.count === 1 ? callArdia(cli, ['profiles.containers', '-p', `profile=${profile.id}`], env) : undefined;
+  return { profiles, containers };
 }
 
 function deriveArdiaDataDir(env, home) {
@@ -538,16 +562,21 @@ function probeArdiaSocket(env, home, getUid = () => process.getuid?.()) {
 }
 
 function checkCapability({ home, env, host, runProbe, probeText, probeArdia, getUid, now }) {
-  // Three Ardia calls of up to six seconds each need a longer bound than the read-only probe.
   const script = runProbe ? null : probeArdia ? probeText : buildReadOnlyProbe(probeText);
   const probeRes = runProbe
     ? runProbe()
     : script
-      ? runCmd(['/bin/sh', '-c', script], env, { allow: PROBE_ENV_ALLOW, timeout: probeArdia ? 25000 : 10000 })
+      ? runCmd(['/bin/sh', '-c', script], env, { allow: PROBE_ENV_ALLOW, timeout: 10000 })
       : { ok: false, exitCode: null, stdout: '', stderr: '' };
   const skipped = !runProbe && !probeArdia;
-  const receivedAtMs = now();
-  const observation = parseObservation(probeRes?.ok && probeRes.exitCode === 0 ? probeRes.stdout : '', { receivedAtMs });
+  const probeOut = probeRes?.ok && probeRes.exitCode === 0 ? probeRes.stdout : '';
+  let observation = parseObservation(probeOut, { receivedAtMs: now() });
+  // Metadata is read only after methods answered, and the sample is re-read at its receive time.
+  if (probeArdia && home?.startsWith('/') && observation.facts['ardia.cli'].value === true) {
+    const ardia = readArdiaMetadata(env, home);
+    observation = parseObservation(probeOut, { receivedAtMs: now(), ardia });
+  }
+  const receivedAtMs = observation.observedAt;
   const localCard = loadLocalCard(home, host);
   const facts = PROBE_FACT_ORDER.map((name) => {
     const fact = observation.facts[name];
