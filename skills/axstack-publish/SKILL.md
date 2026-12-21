@@ -49,6 +49,10 @@ Never infer membership. Declining does not revoke access. Silence grants nothing
 
 ## 2. Prepare the final artifact
 
+Before assigning the author, plan both [review dispatches](../axstack/references/t3-runtime.md#paired-review)
+with the proposed writing lab and actual coordinator model, because the
+author assignment must leave both reviewers eligible.
+
 Give one `axstack-author` the [article brief](references/review-briefs.md),
 sources, [article design and theme](../axstack-explain/references/design.md)
 and [Neon](../axstack-explain/references/neon.md). Use standalone HTML. No word cap.
