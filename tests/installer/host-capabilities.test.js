@@ -188,7 +188,6 @@ describe('parseObservation on valid samples', () => {
 
   test('container-access needs a ready CLI and one Work container in the one Personal profile', () => {
     const access = (ardia, overrides = {}) => verdict(parse(overrides, AT, ardia).facts['container-access']);
-    const withProfiles = (profiles) => ({ ...ARDIA, profiles: answer(profiles) });
     const withContainers = (containers) => ({ ...ARDIA, containers: answer(containers) });
     expect(access(ARDIA)).toBe(true);
     expect(access(withContainers(containersOf(['Shop-CANARY'])))).toBe(false);
