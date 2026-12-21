@@ -34,13 +34,12 @@ function makeHomeWithCard(host, { accepts, denies }) {
 }
 
 function sampleProbeOutput({
-  host = 'axat-vps', ardiaRunning = true, ardiaCli = true, display = true, workContainers = 1,
+  host = 'axat-vps', ardiaRunning = true, ardiaCli = true, display = true,
   kvm = false, gpu = false, cpus = 12, memTotal = 32000000, memAvailable = 16000000, chassis = '3',
 } = {}) {
   return [
     `hostname=${host}`, `pgrep.rc=${ardiaRunning ? 0 : 1}`,
     `ardia.cli.f=${ardiaCli ? 0 : 1}`, `ardia.cli.x=${ardiaCli ? 0 : 1}`, `ardia.ready.rc=${ardiaCli ? 0 : 'skip'}`,
-    `ardia.personal.n=${ardiaCli ? 1 : 'skip'}`, `ardia.work.n=${ardiaCli ? workContainers : 'skip'}`,
     'sock.run.rc=0', `sock.run.n=${display ? 1 : 0}`, 'sock.x11.rc=absent', 'sock.x11.n=0',
     `kvm.c=${kvm ? 0 : 1}`, `kvm.r=${kvm ? 0 : 1}`, `kvm.w=${kvm ? 0 : 1}`, `gpu.rc=${gpu ? 0 : 1}`,
     'lid=absent', `chassis=${chassis}`, `cpus=${cpus}`,
@@ -89,22 +88,38 @@ describe('host check sync with host-capabilities, context-hosts and host-placeme
     const host = 'io';
     const { home, cardText } = makeHomeWithCard(host, { accepts: ['teams-read'], denies: ['gpu'] });
     const parsedCard = parseHostCard(`${host}.md`, cardText);
+    const cli = join(home, '.local/share/ardia-gpui/ProgramsV3/cli/current/bin/ardia');
+    mkdirSync(join(cli, '..'), { recursive: true, mode: 0o700 });
+    const profiles = JSON.stringify([{ id: 'pid-1', name: 'Personal' }]);
     const nowMs = 1_797_590_000_000;
-    for (const [workContainers, expected] of [
-      [1, { state: 'eligible', reason: 'required facts observed' }],
-      [0, { state: 'excluded', reason: 'container-access is false' }],
-      [2, { state: 'unknown', reason: 'container-access is unknown' }],
+    const rawProbe = sampleProbeOutput({ host });
+    for (const [names, expected] of [
+      [['Work'], { state: 'eligible', reason: 'required facts observed' }],
+      [['Shop'], { state: 'excluded', reason: 'container-access is false' }],
+      [['Work', 'Work'], { state: 'unknown', reason: 'container-access is unknown' }],
     ]) {
-      const rawProbe = sampleProbeOutput({ host, workContainers });
+      const containers = JSON.stringify({ profile: 'pid-1', containers: names.map((name, i) => ({ id: `c${i}`, name })) });
+      writeFileSync(cli, [
+        '#!/bin/sh',
+        `if [ "$2" = profiles.list ]; then printf "%s" '${profiles}'; exit 0; fi`,
+        `if [ "$2" = profiles.containers ]; then printf "%s" '${containers}'; exit 0; fi`,
+        'exit 3', '',
+      ].join('\n'), { mode: 0o755 });
+      chmodSync(cli, 0o755);
       const report = runHostCheck({
-        home, env: { HOME: home, PATH: '' }, hostname: host, now: () => nowMs,
+        home, env: { HOME: home, PATH: '' }, hostname: host, now: () => nowMs, probeArdia: true,
         runProbe: () => ({ ok: true, exitCode: 0, stdout: rawProbe }),
       });
       const cap = report.groups.capability;
-      const observation = parseObservation(rawProbe, { receivedAtMs: nowMs });
       expect(cap.placement['teams-read']).toEqual(expected);
-      expect(classify(JSON.stringify({ card: parsedCard, observation, task: 'teams-read', nowMs }))).toEqual(expected);
+      expect(classify(JSON.stringify({ card: parsedCard, observation: cap.observation, task: 'teams-read', nowMs }))).toEqual(expected);
     }
+    // Without the flag the same fixture is never read.
+    const skipped = runHostCheck({
+      home, env: { HOME: home, PATH: '' }, hostname: host, now: () => nowMs,
+      runProbe: () => ({ ok: true, exitCode: 0, stdout: rawProbe }),
+    });
+    expect(skipped.groups.capability.placement['teams-read']).toEqual({ state: 'unknown', reason: 'container-access is unknown' });
   });
 
   test('damaged probe output degrades every probe fact to unknown while card denies still apply', () => {
