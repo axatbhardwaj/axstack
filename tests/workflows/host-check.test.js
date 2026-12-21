@@ -607,6 +607,68 @@ describe('axstack host check', () => {
     expect(res.stdout).not.toContain('jq');
     expect(res.stdout).toMatch(/never opens tabs/i);
     expect(res.stdout).toMatch(/proves no sign-in/i);
+    // Only the default promises no HOME writes, and the byte bound covers only the two metadata answers.
+    expect(res.stdout).toMatch(/Without --probe-ardia the installed `axstack host` command writes nothing to HOME/);
+    expect(res.stdout).toMatch(/two metadata answers must be at most 1 MiB/);
+    expect(res.stdout).toMatch(/telemetry files\s+under that data directory/);
+  });
+
+  // A fixture Ardia CLI with one session per data directory. It logs the
+  // directory each call saw and lists a Work container only for `workIn`
+  // sessions, where `unset` stands for the installed default.
+  function writeSessionArdia(fix, workIn) {
+    const log = join(fix.dir, 'ardia-dirs.log');
+    const profiles = JSON.stringify([{ id: 'pid-CANARY-1', name: 'Personal' }]);
+    const containers = (names) => JSON.stringify({ profile: 'pid-CANARY-1', containers: names.map((name, i) => ({ id: `cid-CANARY-${i}`, name })) });
+    const work = workIn.map((dir) => `"${dir}"`).join('|');
+    writeTreeFile(fix.home, ARDIA_CLI, [
+      '#!/bin/sh',
+      `printf "%s %s|" "\${ARDIA_DATA_DIR-unset}" "$2" >> "${log}"`,
+      'if [ "$1" = methods ]; then exit 0; fi',
+      `if [ "$2" = profiles.list ]; then printf "%s" '${profiles}'; exit 0; fi`,
+      `case "\${ARDIA_DATA_DIR-unset}" in ${work}) printf "%s" '${containers(['Work'])}';; *) printf "%s" '${containers(['Shop-CANARY'])}';; esac`,
+      'exit 0', '',
+    ].join('\n'), 0o755);
+    return log;
+  }
+
+  test('--probe-ardia reads every Ardia call from the one selected data directory', () => {
+    const fix = makeFixture();
+    const defaultDir = join(fix.home, '.local/share/ardia-gpui');
+    const [selected, xdg] = ['selected-ardia', 'selected-xdg'].map((d) => join(fix.dir, d));
+    const xdgDir = join(xdg, 'ardia-gpui');
+    for (const [extra, workIn, dir, value] of [
+      [{ ARDIA_DATA_DIR: selected }, ['unset', defaultDir], selected, false],
+      [{ ARDIA_DATA_DIR: selected }, [selected], selected, true],
+      [{ ARDIA_DATA_DIR: selected, XDG_DATA_HOME: xdg }, [xdgDir], selected, false],
+      [{ XDG_DATA_HOME: xdg }, ['unset', defaultDir], xdgDir, false],
+      [{ XDG_DATA_HOME: xdg }, [xdgDir], xdgDir, true],
+      [{}, [defaultDir], defaultDir, true],
+      [{}, ['unset'], defaultDir, false],
+    ]) {
+      const log = writeSessionArdia(fix, workIn);
+      rmSync(log, { force: true });
+      const res = runHost(['check', '--probe-ardia', '--json'], { ...fix.env, ...extra });
+      expect(res.exitCode, res.stderr).toBe(0);
+      expect(readFileSync(log, 'utf8'), JSON.stringify(extra)).toBe(`${dir} |${dir} profiles.list|${dir} profiles.containers|`);
+      const cap = JSON.parse(res.stdout).groups.capability;
+      expect(factOf(cap, 'probe.container-access'), JSON.stringify(extra)).toMatchObject({ status: 'pass', value });
+      expect(`${res.stdout}\n${res.stderr}`).not.toContain('CANARY');
+    }
+  });
+
+  test('--probe-ardia runs no Ardia call for an invalid data directory selection', () => {
+    const fix = makeFixture();
+    const log = writeSessionArdia(fix, ['unset']);
+    for (const extra of [{ ARDIA_DATA_DIR: 'relative/ardia' }, { XDG_DATA_HOME: 'relative/xdg' }, { ARDIA_DATA_DIR: 'relative/ardia', XDG_DATA_HOME: join(fix.dir, 'xdg') }]) {
+      const res = runHost(['check', '--probe-ardia', '--json'], { ...fix.env, ...extra });
+      expect(res.exitCode, res.stderr).toBe(0);
+      expect(existsSync(log), JSON.stringify(extra)).toBe(false);
+      const cap = JSON.parse(res.stdout).groups.capability;
+      expect(factOf(cap, 'probe.ardia.cli')).toMatchObject({ status: 'unknown', value: null });
+      expect(factOf(cap, 'probe.container-access')).toMatchObject({ status: 'unknown', value: null });
+      expect(factOf(cap, 'probe.container-access').detail).toContain('data directory');
+    }
   });
 
   test('without --probe-ardia the Ardia CLI never runs and container-access stays unknown', () => {
