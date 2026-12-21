@@ -45,3 +45,14 @@ t3 workflow start axstack-load-probe --base-dir "$T3_BASE" --key "$PROBE_SLOT_KE
 ## Status sweep
 
 On every `voa` status sweep, collect `axstack workflow observe` across opted-in hosts and pipe the JSON into `axstack workflow health --input -` following [watchdog-prompt.md](../skills/axstack/workflows/watchdog-prompt.md). No separate watchdog schedule is needed.
+
+## Context sync pauses
+
+A paused `axstack-context-sync@1` run fails the `pausedRuns` check for its
+host, because the same sync hold repeated or its binding is missing or
+changed. Ticks skip while it stays paused, so that one run carries the alert.
+
+1. On that host run `axstack context doctor --json` and `axstack context sync --json`.
+2. Reconcile: publish wanted local edits to `main` of the bound repository or drop them, or fix the binding.
+3. Run `t3 workflow resume <run-id>`. The resumed run syncs again and completes once the hold is gone.
+4. Or run `t3 workflow cancel <run-id>`. The next tick pauses again if the same hold remains.
