@@ -183,7 +183,7 @@ Explicit stops apply even below staging and take precedence over the policy opt-
 
 ## Optional native automations
 
-Native T3 workflows (`axstack-load-probe`, `axstack-pr-triage`, `axstack-dependabot-merge`, `axstack-fleet-cleanup`, `axstack-release-reinstall`, `axstack-review-manager`, `axstack-watch-backstops`) remain inactive until explicitly registered with `axstack workflow opt-in` using a private binding. See [Workflow activation](workflow-activation.md) and [Workflow health](workflow-health.md).
+Native T3 workflows (`axstack-load-probe`, `axstack-pr-triage`, `axstack-dependabot-merge`, `axstack-fleet-cleanup`, `axstack-context-sync`, `axstack-release-reinstall`, `axstack-review-manager`, `axstack-watch-backstops`) remain inactive until explicitly registered with `axstack workflow opt-in` using a private binding. See [Workflow activation](workflow-activation.md) and [Workflow health](workflow-health.md).
 
 ## Release and host rollout
 
