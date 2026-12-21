@@ -23,8 +23,10 @@ verified local delivery.
 Follow [parallel delivery](../axstack/references/parallel-first.md) and
 [T3 dispatch](../axstack/references/t3-runtime.md). Prefer one theme per PR
 and one writing lab across authorship, integration and repairs, because each
-writing lab reduces review capacity. Before assigning authors, reserve two
-eligible review labs, because the planned writing labs constrain both seats.
+writing lab reduces review capacity. Before assigning authors, run both
+[review dispatch plans](../axstack/references/t3-runtime.md#paired-review) with
+the proposed writing labs and actual coordinator model, because a feasible
+writing assignment must leave both reviewers eligible.
 Race authors only when one check separates plausible alternatives and both
 review labs can still qualify, because even discarded race writers count.
 Give each `axstack-author` an isolated worktree, exclusive files and an
