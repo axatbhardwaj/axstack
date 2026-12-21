@@ -47,19 +47,31 @@ native agents or provider CLIs.
 
 ### Paired review
 
-1. Plan both `axstack-reviewer` bindings before either launch, because a single
-   eligible seat cannot complete a review round. Repeat `--author-lab` for
-   every author, integration and repair lab, including discarded race writers.
-   Use `--purpose peer` for peer reviews. Put the same actual `--round` and
-   applicable `--security` and `--after-council` flags on both commands, because
-   the pair shares a single round and budget.
-2. Plan the second dispatch with `--exclude` for the first reviewer's lab.
-   Verify distinct labs and distinct model IDs at high effort and exclude the
-   coordinator's model from both plans, because new sessions do not create
-   independence. If a binding matches the coordinator, replan for an eligible
-   binding or report the gap. Hold the round if either seat is unavailable,
-   because dispatch selects one binding per call.
-3. Launch both fresh read-only delegates in parallel on the same immutable
+1. Before assigning authors for an implementation or artifact that requires
+   paired review, run both dispatch plans below with the planned writing labs
+   and actual coordinator model, because the writing labs constrain both seats.
+   Prefer `--lab` on author dispatch when the purpose allows it. Honor pinned
+   purposes such as `complex`. If either seat is unavailable, replan the author
+   binding or hold and report the gap before work begins. Keep running turns on
+   their current binding, because eligibility must be settled before delegation.
+2. On both reviewer dispatches repeat `--author-lab` for every author,
+   integration and repair lab, including discarded race writers. Use
+   `--purpose peer` for peer reviews. Pass the same actual `--round` and applicable
+   `--security` and `--after-council` flags, because the pair shares one budget.
+   If the coordinator model is a reviewer model (Neon, Opus or Astra), add
+   `--exclude <coordinator-model>` with its full model ID to both commands.
+   The flag excludes the whole lab. With the current three-lab reviewer pool,
+   authored work then needs a single writing lab matching the coordinator's lab,
+   because excluding a second lab leaves only one reviewer. If the coordinator
+   model is outside the pool, verify the exact model differs on both plans
+   without excluding its lab, because that lab can still supply a different model.
+3. Add `--exclude <first-review-lab>` to the second dispatch, because each seat
+   needs a distinct lab. At review time rerun both plans with actual writing
+   labs and current capabilities and quota, because eligibility can change.
+   Before launching either, verify two available high-effort bindings with
+   distinct models and labs. Hold and report a gap if either is unavailable,
+   because one review cannot complete the pair.
+4. Launch both fresh read-only delegates in parallel on the same immutable
    review packet and round. Give each a private result path and withhold the
    other result, because seeing another verdict can bias the review. Verify
    both actual T3 bindings and distinct completed run IDs against their
