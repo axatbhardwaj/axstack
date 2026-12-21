@@ -158,6 +158,26 @@ rolls a partial transaction back to its saved images. An active writer, a
 recent ownerless lock or any foreign change holds. Preserve the journal and
 backups when recovery calls for reconciliation.
 
+#### Automatic sync
+
+Opt in to the native `axstack-context-sync` workflow on each host to run
+`axstack context sync --apply --json` every five minutes. See
+[Workflow activation](workflow-activation.md#context-sync). Quiet ticks wake
+no agent. A hold that repeats on two consecutive runs wakes the bound owner
+once until the gaps or revision change.
+
+#### Publishing a convention
+
+1. Edit a clone of the bound repository.
+2. Commit and push to `main`.
+3. Each opted-in host applies the change within about five minutes.
+
+Edit the bound repository instead of a host's local profile, because a direct
+local edit makes that host hold until you reconcile it with
+`axstack context doctor --json` and `axstack context sync --apply`. Put
+host-specific text in the `hosts/<host>.md` card body, because only that host
+renders it.
+
 #### On-demand context modules
 
 Keep authority, consent, messaging, independent review and delegation in
