@@ -90,9 +90,7 @@ jobs:
 
       # The direct-publish token allows this tag-triggered job to publish.
       # Run the pinned, prefetched npm without another download after auth.
-      # npm publish falls back to interactive web auth when the token is
-      # missing or invalid: in CI that prints a login URL and hangs. Bound
-      # this step tightly so a hang fails fast.
+      # Bound this step separately, because a stalled upload should fail fast.
       - name: Publish release
         timeout-minutes: 5
         run: bunx --no-install npm@12.0.2 publish . --access public
