@@ -13,7 +13,7 @@ const p = (id, provider, model, effort = 'high') => ({
 });
 const V2_ROLES = [
   p('axstack-author', 'codex', 'gpt-6.3-astra', 'high'),
-  p('axstack-reviewer', 'claude', 'claude-opus-5-5', 'high'),
+  p('axstack-reviewer', 'claude', 'claude-opus-5-6', 'high'),
   p('axstack-scout', 'codex', 'gpt-6-luna', 'medium'),
 ];
 
@@ -40,7 +40,7 @@ test('pristine owned legacy single-provider snapshot upgrades to v2 mixed and re
   const legacyBytes = Buffer.from(JSON.stringify({
     version: 1,
     preset: 'claude-only',
-    roles: [p('axstack-reviewer-secondary', 'claude', 'claude-sonnet-5-5', 'medium')],
+    roles: [p('axstack-reviewer-secondary', 'claude', 'claude-sonnet-5-6', 'medium')],
   }, null, 2) + '\n');
   writeFileSync(rolePath(f), legacyBytes);
   await writeManifest(f.skillsDir, {
@@ -66,16 +66,16 @@ test('a user-edited role snapshot survives reinstall, fails readiness, and survi
   const f = fixture();
   install(f);
   const edited = snapshot(f);
-  edited.roles.find((role) => role.id === 'axstack-reviewer').model = 'claude-sonnet-5-5';
+  edited.roles.find((role) => role.id === 'axstack-reviewer').model = 'claude-sonnet-5-6';
   writeFileSync(rolePath(f), JSON.stringify(edited, null, 2) + '\n');
 
   const reinstalled = install(f, { expectFail: true });
-  expect(snapshot(f).roles.find((role) => role.id === 'axstack-reviewer').model).toBe('claude-sonnet-5-5');
+  expect(snapshot(f).roles.find((role) => role.id === 'axstack-reviewer').model).toBe('claude-sonnet-5-6');
   expect(reinstalled.out).toMatch(/preset mixed: NOT ready/i);
 
   runCli(['uninstall', '--skills-dir', f.skillsDir]);
   expect(existsSync(rolePath(f))).toBe(true);
-  expect(snapshot(f).roles.find((role) => role.id === 'axstack-reviewer').model).toBe('claude-sonnet-5-5');
+  expect(snapshot(f).roles.find((role) => role.id === 'axstack-reviewer').model).toBe('claude-sonnet-5-6');
 });
 
 test('an edited role snapshot missing selected bundle roles is preserved and reports every gap', () => {
