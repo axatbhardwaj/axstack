@@ -78,7 +78,7 @@ test('report equals the committed Python vectors exactly, including exact ties',
   expect([vector('cached 1, 14, 17').floatBaseline.Status, vector('cached 1, 14, 17').expect.work[0]]).toEqual([56.3, ['Status', 56.2]]);
 
   // agg-v2's w() by hand: uncached 1000-600-100=300, plus 1.25*100, 0.1*600 and 5*50, totals 735.
-  const one = put('one.json', exportDoc('io', [row('x', 'claude-opus-5-5', 1000, 600, 100, 50)]));
+  const one = put('one.json', exportDoc('io', [row('x', 'claude-opus-5-6', 1000, 600, 100, 50)]));
   expect(cli('report', '--input', one, '--json').json().weighted).toBe(735);
   // Cache reads and writes above input floor the uncached part at zero: 125 + 60 + 0.
   const floor = put('floor.json', exportDoc('io', [row('x', 'gpt-6', 500, 600, 100, 0)]));
@@ -253,7 +253,7 @@ const HOSTILE = [['title', { title: 7 }], ['model', { model: 42 }], ['inp', { in
   ['created', { created: 2 ** 60 }], ['outp', { outp: 1.5 }], ['tid', { tid: { LEAKME: 1 } }]];
 
 test('clean documents pass report and each malformed row fails it with one field path and no echo', () => withDir(({ cli, put }) => {
-  const clean = exportDoc('io', [row('LEAKME thread', 'claude-opus-5-5', 9, 0, 0, 2, 'th1'), row(null, null, 0, 0, 0, 0, null)]);
+  const clean = exportDoc('io', [row('LEAKME thread', 'claude-opus-5-6', 9, 0, 0, 2, 'th1'), row(null, null, 0, 0, 0, 0, null)]);
   const ok = cli('report', '--input', put('clean.json', clean), '--json');
   expect([ok.code, ok.json().terms.map((t) => t.state), `${ok.out}${ok.err}`.includes('LEAKME')]).toEqual([0, ['pass', 'pass', 'pass'], false]);
   for (const [field, value] of HOSTILE) {
