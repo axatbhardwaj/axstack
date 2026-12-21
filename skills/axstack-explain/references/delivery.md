@@ -1,8 +1,11 @@
 # Delivery
 
-Keep the requested format. Plan and launch the blind
-[review pair](../../axstack/references/t3-runtime.md#paired-review) on the same
-exact bytes, SHA-256, source map, limitations, observations and fresh
+Keep the requested format. Before assigning authors, plan both
+[review dispatches](../../axstack/references/t3-runtime.md#paired-review) with
+the proposed writing labs and actual coordinator model, because the assignment
+must leave both reviewers eligible. Recheck eligibility at review time and
+launch the blind pair on the same exact bytes, SHA-256, source map,
+limitations, observations and fresh
 [QA evidence](visual-qa.md), because each seat needs the same proof.
 For articles use [Publish briefs](../../axstack-publish/references/review-briefs.md).
 
