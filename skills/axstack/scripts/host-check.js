@@ -57,8 +57,8 @@ Flags:
   --help            Print this help and exit 0.
 
 Side effects & isolation:
-  The installed \`axstack host\` command writes nothing to HOME (re-executes with
-  --config=/dev/null, --no-env-file, cwd '/', and BUN_RUNTIME_TRANSPILER_CACHE_PATH=0
+  Without --probe-ardia the installed \`axstack host\` command writes nothing to HOME
+  (re-executes with --config=/dev/null, --no-env-file, cwd '/', and BUN_RUNTIME_TRANSPILER_CACHE_PATH=0
   for itself and every child), performs no network mutations, never refreshes sudo
   credentials (uses sudo -Nnv), ignores relative PATH entries (reporting
   path.relative as unknown), and never runs git. Checkout drift is not checked yet.
@@ -70,10 +70,15 @@ Side effects & isolation:
   --probe-ardia runs the installed Ardia CLI with \`methods\` and, once that
   answers, \`call profiles.list\` and \`call profiles.containers\` for the
   Personal profile. Each is a read-only method under a five second timeout.
-  Each answer must be at most 1 MiB of strict UTF-8 holding one JSON document
-  (a larger answer stops the call), and output carries no profile or container
-  names or ids. It never opens tabs, signs in, sends or changes permissions.
-  The Ardia CLI may write its own usage and telemetry files under HOME. container-access=true means the Personal profile
+  All three use one Ardia data directory: ARDIA_DATA_DIR when set, else
+  $XDG_DATA_HOME/ardia-gpui when set, else ~/.local/share/ardia-gpui. A
+  relative selection runs no Ardia call and reads unknown.
+  The two metadata answers must be at most 1 MiB of strict UTF-8 holding one
+  JSON document (a larger answer stops the call).
+  Output carries no profile or container names or ids. It never opens tabs,
+  signs in, sends or changes permissions. The Ardia CLI may write its own usage
+  and telemetry files under that data directory and the XDG data home
+  (default ~/.local/share). container-access=true means the Personal profile
   has exactly one Work container and proves no sign-in, so verify the account
   in an owned Work tab before Teams work.
   Credential exception: GH_TOKEN, GITHUB_TOKEN, GH_HOST, GH_CONFIG_DIR,
@@ -517,10 +522,10 @@ function buildReadOnlyProbe(probeText = PROBE) {
 
 // One read-only Ardia call as { ok, stdout }. Output past the byte bound stops
 // the call, so capture stays bounded, and stderr is never read.
-function callArdia(cli, args, env) {
+function callArdia(cli, args, env, ardiaEnv) {
   try {
     const r = Bun.spawnSync([cli, 'call', ...args, '--json'], {
-      env: childEnv(env, PROBE_ENV_ALLOW), stdin: 'ignore', stdout: 'pipe', stderr: 'ignore',
+      env: childEnv(env, PROBE_ENV_ALLOW, ardiaEnv), stdin: 'ignore', stdout: 'pipe', stderr: 'ignore',
       timeout: 5000, maxBuffer: ARDIA_ANSWER_MAX_BYTES,
     });
     const ok = r.exitCode === 0 && !r.signalCode && !r.exitedDueToTimeout && !r.exitedDueToMaxBuffer;
@@ -532,21 +537,32 @@ function callArdia(cli, args, env) {
 
 // Reads Personal profile metadata. The containers call runs only for one
 // Personal profile whose id passed the plain id grammar.
-function readArdiaMetadata(env, home) {
+function readArdiaMetadata(env, home, ardiaEnv) {
   const cli = join(home, ARDIA_CLI_PATH);
-  const profiles = callArdia(cli, ['profiles.list'], env);
+  const profiles = callArdia(cli, ['profiles.list'], env, ardiaEnv);
   const profile = personalProfile(profiles);
-  const containers = profile?.count === 1 ? callArdia(cli, ['profiles.containers', '-p', `profile=${profile.id}`], env) : undefined;
+  const containers = profile?.count === 1
+    ? callArdia(cli, ['profiles.containers', '-p', `profile=${profile.id}`], env, ardiaEnv) : undefined;
   return { profiles, containers };
 }
 
+const selected = (env, key) => typeof env?.[key] === 'string' && env[key] !== '';
+
+// The one Ardia data directory the socket check and every Ardia call use, or
+// null for a relative selection, because a fallback could read another session.
 function deriveArdiaDataDir(env, home) {
-  if (typeof env?.ARDIA_DATA_DIR === 'string' && env.ARDIA_DATA_DIR) {
-    return env.ARDIA_DATA_DIR.startsWith('/') ? env.ARDIA_DATA_DIR : null;
-  }
-  const dataHome = typeof env?.XDG_DATA_HOME === 'string' && env.XDG_DATA_HOME.startsWith('/')
-    ? env.XDG_DATA_HOME : home?.startsWith('/') ? join(home, '.local/share') : null;
-  return dataHome ? join(dataHome, 'ardia-gpui') : null;
+  if (selected(env, 'ARDIA_DATA_DIR')) return env.ARDIA_DATA_DIR.startsWith('/') ? env.ARDIA_DATA_DIR : null;
+  if (selected(env, 'XDG_DATA_HOME')) return env.XDG_DATA_HOME.startsWith('/') ? join(env.XDG_DATA_HOME, 'ardia-gpui') : null;
+  return home?.startsWith('/') ? join(home, '.local/share/ardia-gpui') : null;
+}
+
+// The environment that pins every Ardia call to one data directory, or null
+// when the selection is invalid and Ardia must not run.
+function ardiaCallEnv(env, home) {
+  const dir = deriveArdiaDataDir(env, home);
+  if (!dir) return null;
+  const xdg = selected(env, 'XDG_DATA_HOME') && env.XDG_DATA_HOME.startsWith('/') ? { XDG_DATA_HOME: env.XDG_DATA_HOME } : {};
+  return { ARDIA_DATA_DIR: dir, ...xdg };
 }
 
 function probeArdiaSocket(env, home, getUid = () => process.getuid?.()) {
@@ -562,18 +578,20 @@ function probeArdiaSocket(env, home, getUid = () => process.getuid?.()) {
 }
 
 function checkCapability({ home, env, host, runProbe, probeText, probeArdia, getUid, now }) {
-  const script = runProbe ? null : probeArdia ? probeText : buildReadOnlyProbe(probeText);
+  const ardiaEnv = probeArdia ? ardiaCallEnv(env, home) : null;
+  const script = runProbe ? null : ardiaEnv ? probeText : buildReadOnlyProbe(probeText);
   const probeRes = runProbe
     ? runProbe()
     : script
-      ? runCmd(['/bin/sh', '-c', script], env, { allow: PROBE_ENV_ALLOW, timeout: 10000 })
+      ? runCmd(['/bin/sh', '-c', script], env, { allow: PROBE_ENV_ALLOW, fixed: ardiaEnv ?? {}, timeout: 10000 })
       : { ok: false, exitCode: null, stdout: '', stderr: '' };
-  const skipped = !runProbe && !probeArdia;
+  const skipped = !runProbe && !ardiaEnv;
+  const skipReason = probeArdia ? 'Ardia data directory selection is invalid' : 'read-only check skips Ardia; pass --probe-ardia';
   const probeOut = probeRes?.ok && probeRes.exitCode === 0 ? probeRes.stdout : '';
   let observation = parseObservation(probeOut, { receivedAtMs: now() });
   // Metadata is read only after methods answered, and the sample is re-read at its receive time.
-  if (probeArdia && home?.startsWith('/') && observation.facts['ardia.cli'].value === true) {
-    const ardia = readArdiaMetadata(env, home);
+  if (ardiaEnv && home?.startsWith('/') && observation.facts['ardia.cli'].value === true) {
+    const ardia = readArdiaMetadata(env, home, ardiaEnv);
     observation = parseObservation(probeOut, { receivedAtMs: now(), ardia });
   }
   const receivedAtMs = observation.observedAt;
@@ -585,7 +603,7 @@ function checkCapability({ home, env, host, runProbe, probeText, probeArdia, get
       return makeFact('probe.ardia.cli', 'unknown', `ardia.cli is unknown (read-only check skips ardia methods; control socket ${sock})`, { value: null });
     }
     if (name === 'container-access' && skipped && fact?.state !== 'observed') {
-      return makeFact('probe.container-access', 'unknown', 'container-access is unknown (read-only check skips Ardia; pass --probe-ardia)', { value: null });
+      return makeFact('probe.container-access', 'unknown', `container-access is unknown (${skipReason})`, { value: null });
     }
     return fact?.state === 'observed'
       ? makeFact(`probe.${name}`, 'pass', `${name}=${String(fact.value)}`, { value: fact.value })
