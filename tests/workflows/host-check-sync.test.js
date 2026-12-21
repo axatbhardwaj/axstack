@@ -34,12 +34,13 @@ function makeHomeWithCard(host, { accepts, denies }) {
 }
 
 function sampleProbeOutput({
-  host = 'axat-vps', ardiaRunning = true, ardiaCli = true, display = true,
+  host = 'axat-vps', ardiaRunning = true, ardiaCli = true, display = true, workContainers = 1,
   kvm = false, gpu = false, cpus = 12, memTotal = 32000000, memAvailable = 16000000, chassis = '3',
 } = {}) {
   return [
     `hostname=${host}`, `pgrep.rc=${ardiaRunning ? 0 : 1}`,
     `ardia.cli.f=${ardiaCli ? 0 : 1}`, `ardia.cli.x=${ardiaCli ? 0 : 1}`, `ardia.ready.rc=${ardiaCli ? 0 : 'skip'}`,
+    `ardia.personal.n=${ardiaCli ? 1 : 'skip'}`, `ardia.work.n=${ardiaCli ? workContainers : 'skip'}`,
     'sock.run.rc=0', `sock.run.n=${display ? 1 : 0}`, 'sock.x11.rc=absent', 'sock.x11.n=0',
     `kvm.c=${kvm ? 0 : 1}`, `kvm.r=${kvm ? 0 : 1}`, `kvm.w=${kvm ? 0 : 1}`, `gpu.rc=${gpu ? 0 : 1}`,
     'lid=absent', `chassis=${chassis}`, `cpus=${cpus}`,
@@ -82,6 +83,28 @@ describe('host check sync with host-capabilities, context-hosts and host-placeme
     expect(cap.placement['heavy-cpu']).toEqual({ state: 'eligible', reason: 'required facts observed' });
     expect(cap.placement.unattended).toEqual({ state: 'eligible', reason: 'required facts observed' });
     expect(cap.placement['android-emulator']).toEqual({ state: 'excluded', reason: 'not accepted by host card' });
+  });
+
+  test('host check and classify agree on teams-read for observed Work container counts', () => {
+    const host = 'io';
+    const { home, cardText } = makeHomeWithCard(host, { accepts: ['teams-read'], denies: ['gpu'] });
+    const parsedCard = parseHostCard(`${host}.md`, cardText);
+    const nowMs = 1_797_590_000_000;
+    for (const [workContainers, expected] of [
+      [1, { state: 'eligible', reason: 'required facts observed' }],
+      [0, { state: 'excluded', reason: 'container-access is false' }],
+      [2, { state: 'unknown', reason: 'container-access is unknown' }],
+    ]) {
+      const rawProbe = sampleProbeOutput({ host, workContainers });
+      const report = runHostCheck({
+        home, env: { HOME: home, PATH: '' }, hostname: host, now: () => nowMs,
+        runProbe: () => ({ ok: true, exitCode: 0, stdout: rawProbe }),
+      });
+      const cap = report.groups.capability;
+      const observation = parseObservation(rawProbe, { receivedAtMs: nowMs });
+      expect(cap.placement['teams-read']).toEqual(expected);
+      expect(classify(JSON.stringify({ card: parsedCard, observation, task: 'teams-read', nowMs }))).toEqual(expected);
+    }
   });
 
   test('damaged probe output degrades every probe fact to unknown while card denies still apply', () => {
@@ -147,7 +170,9 @@ describe('host check sync with host-capabilities, context-hosts and host-placeme
       cwd: ROOT, env: { HOME: home, PATH: `${bin}:${process.env.PATH}`, LC_ALL: 'C' }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: 15000,
     });
     expect(withArdia.exitCode, withArdia.stderr.toString()).toBe(0);
-    expect(JSON.parse(withArdia.stdout.toString()).groups.capability.facts.find((f) => f.name === 'probe.ardia.cli')).toMatchObject({ status: 'unknown', value: null });
+    const withArdiaFacts = JSON.parse(withArdia.stdout.toString()).groups.capability.facts;
+    expect(withArdiaFacts.find((f) => f.name === 'probe.ardia.cli')).toMatchObject({ status: 'unknown', value: null });
+    expect(withArdiaFacts.find((f) => f.name === 'probe.container-access')).toMatchObject({ status: 'unknown', value: null });
     expect(() => readFileSync(join(home, 'sync-ardia-ran'))).toThrow();
   });
 });
