@@ -30,11 +30,14 @@ served SHA, target, allowed actions, cleanup bounds and private output path.
 
 1. For browser checks use the Ardia CLI on `io` and close owned tabs, because
    `io` hosts the test browser. Use Playwright only for anonymous checks,
-   because it lacks sign-ins. Unavailable `io` or container tabs are a gap,
-   because the CLI cannot reach them. Where relevant check desktop and narrow
-   mobile layouts, keyboard, focus, accessible names, contrast, reduced motion,
-   loading, empty, error, retry and rollback. Check external requests and console
-   errors without leaking private payloads.
+   because it lacks sign-ins. Unavailable `io` is a gap. The CLI can open
+   Work-container tabs, so verify the tab's container and signed-in account
+   before acting, because container access proves no sign-in. Build a
+   `teams-read` snapshot from `axstack host check --probe-ardia --json`,
+   because the default check never runs Ardia. Where relevant check desktop
+   and narrow mobile layouts, keyboard, focus, accessible names, contrast,
+   reduced motion, loading, empty, error, retry and rollback. Check external
+   requests and console errors without leaking private payloads.
 2. For native devices obtain `hostId` and `deviceId` with `device_list`,
    use `device_open`, then its returned `agent-device` command for every
    app launch, interaction and recording. Open the app before input.
