@@ -75,9 +75,6 @@ and required CI at head, resolved feedback, repository approvals and
 protections with zero holds or vetoes, because facts cannot waive protections.
 Missing, skipped required or stale checks block.
 
-Apply the existing Low-only exception solely to arming Merge Queue under its
-human approval gate, because queue arming grants no agent merge authority.
-
 - **Direct merge.** Verify the expected head atomically with the supported
   operation and required merge method. Confirm target ancestry.
 - **Merge queue.** Use the supported queue operation without
