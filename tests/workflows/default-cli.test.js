@@ -14,7 +14,7 @@ test('--help keeps the timer-compatible flags and discloses writes', () => {
   for (const flag of ['--settings', '--dry-run', '--apply', '--usage-file', '--catalog-dir', '--cache-file', '--now',
     'defaultModelSelection']) expect(r.stdout.toString()).toContain(flag);
   // Opus is a normal owner candidate with the same -20 floor, so that help never promises overflow-only Opus.
-  expect(r.stdout.toString()).toContain('gemini-4-neon high, gpt-6.3-astra high and claude-opus-5-5 medium at or above -20 headroom');
+  expect(r.stdout.toString()).toContain('gemini-4-neon high, gpt-6.3-astra high and claude-opus-5-6 medium at or above -20 headroom');
   expect(r.stdout.toString()).not.toContain('only when both are blocked');
   // The mixed owner prefers Opus inside the band, so that help names the actual near-tie winner.
   expect(r.stdout.toString()).toContain('Opus first inside 3 points');
@@ -52,7 +52,7 @@ test('real CLI: relative settings, dry-run writes nothing, apply preserves overr
 }));
 
 test('real CLI: apply migrates an eligible Opus high incumbent to medium in saved T3 settings', () => withDir((dir) => {
-  const selection = (value) => ({ instanceId: 'claudeAgent', model: 'claude-opus-5-5', options: [{ id: 'effort', value }] });
+  const selection = (value) => ({ instanceId: 'claudeAgent', model: 'claude-opus-5-6', options: [{ id: 'effort', value }] });
   const initial = { ...settings(), defaultModelSelection: selection('high') };
   const path = `${dir}/settings.json`;
   const usage = `${dir}/usage.json`;
@@ -87,4 +87,36 @@ test('apply with every pool unknown exits 2 and leaves settings byte-identical',
   expect(r.exitCode).toBe(2);
   expect(JSON.parse(r.stdout.toString())).toMatchObject({ action: 'held', reason: expect.stringMatching(/all pools unknown/) });
   expect(fs.readFileSync(path, 'utf8')).toBe(JSON.stringify(s));
+}));
+
+// An Opus 5.5 default from the old registry moves to Opus 5.6, so that New-chat never keeps a retired pin.
+test('real CLI: apply replaces a stale Opus 5.5 default with Opus 5.6 and changes nothing else', () => withDir((dir) => {
+  const selection = (model) => ({ instanceId: 'claudeAgent', model, options: [{ id: 'effort', value: 'medium' }] });
+  const initial = { ...settings(), defaultModelSelection: selection('claude-opus-5-5') };
+  const path = `${dir}/settings.json`;
+  const usage = `${dir}/usage.json`;
+  const catalogDir = `${dir}/caches`;
+  fs.mkdirSync(catalogDir);
+  // The host still lists Opus 5.5 beside Opus 5.6, so that only the policy pin decides the write.
+  for (const c of catalogs()) {
+    if (c.instanceId === 'claudeAgent') {
+      const descriptor = c.models[0].capabilities;
+      for (const slug of ['claude-opus-5-5', 'claude-opus-5-6']) {
+        if (!c.models.some((m) => m.slug === slug)) c.models.push({ slug, capabilities: descriptor });
+      }
+    }
+    fs.writeFileSync(`${catalogDir}/${c.instanceId}.json`, JSON.stringify(c));
+  }
+  fs.writeFileSync(path, JSON.stringify(initial), { mode: 0o600 });
+  // Claude leads outright, so that the write follows the policy pin rather than incumbency.
+  const accounts = liveIo().filter((a) => a.id !== 'x2');
+  accounts.find((a) => a.id === 'x1').usageLimits.windows[0].usedPercent = 70;
+  fs.writeFileSync(usage, JSON.stringify([hub(accounts), agy()]));
+  const invoke = (...flags) => Bun.spawnSync([process.execPath, script, '--settings', path, '--usage-file', usage,
+    '--catalog-dir', catalogDir, '--now', new Date(NOW).toISOString(), ...flags], { stdout: 'pipe', stderr: 'pipe' });
+  const applied = invoke('--apply');
+  expect(applied.exitCode).toBe(0);
+  expect(JSON.parse(applied.stdout.toString())).toMatchObject({ action: 'updated', selection: selection('claude-opus-5-6') });
+  expect(JSON.parse(fs.readFileSync(path, 'utf8'))).toEqual({ ...initial, defaultModelSelection: selection('claude-opus-5-6') });
+  expect(JSON.parse(invoke('--apply').stdout.toString()).action).toBe('unchanged');
 }));
