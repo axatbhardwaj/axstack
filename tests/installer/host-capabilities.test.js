@@ -65,7 +65,22 @@ const GOOD = {
   cpus: 8,
   'mem.total.kib': 16000000,
   'mem.available.kib': 8000000,
+  'container-access': true,
 };
+
+// Ardia answers as the host check hands them over: a bounded call result with
+// raw stdout bytes. Every name and id carries a canary.
+const encode = (value) => new TextEncoder().encode(typeof value === 'string' ? value : JSON.stringify(value));
+const answer = (value, ok = true) => ({ ok, stdout: value instanceof Uint8Array ? value : encode(value) });
+const PROFILES = [
+  { id: 'pid-CANARY-1', name: 'Personal', color: 'blue', icon: null },
+  { id: 'pid-CANARY-2', name: 'Other-CANARY', color: 'red', icon: null },
+];
+const containersOf = (names, profile = 'pid-CANARY-1') => ({
+  profile,
+  containers: names.map((name, i) => ({ id: `cid-CANARY-${i}`, name, color: 'red', icon: 'briefcase' })),
+});
+const ARDIA = { profiles: answer(PROFILES), containers: answer(containersOf(['Work', 'Shop-CANARY'])) };
 
 // Renders records in RAW order with the probe's trailing newline; an array
 // value repeats its key and undefined drops it.
@@ -79,7 +94,7 @@ function rawLines(overrides = {}) {
 }
 const raw = (overrides) => `${rawLines(overrides).join('\n')}\n`;
 
-const parse = (overrides, at = AT) => parseObservation(raw(overrides), { receivedAtMs: at });
+const parse = (overrides, at = AT, ardia = ARDIA) => parseObservation(raw(overrides), { receivedAtMs: at, ardia });
 const verdict = (fact) => (fact.state === 'observed' ? fact.value : 'unknown');
 const fact = (overrides, name) => verdict(parse(overrides).facts[name]);
 
@@ -169,6 +184,79 @@ describe('parseObservation on valid samples', () => {
     for (const rc of ['124', '127', '137', '1', 'skip']) expect(cli({ 'ardia.ready.rc': rc })).toBe('unknown');
     expect(cli({ 'ardia.cli.f': '1', 'ardia.ready.rc': '0' })).toBe('unknown');
     expect(cli({ 'ardia.cli.x': '1', 'ardia.ready.rc': '124' })).toBe('unknown');
+  });
+
+  test('container-access needs a ready CLI and one Work container in the one Personal profile', () => {
+    const access = (ardia, overrides = {}) => verdict(parse(overrides, AT, ardia).facts['container-access']);
+    const withContainers = (containers) => ({ ...ARDIA, containers: answer(containers) });
+    expect(access(ARDIA)).toBe(true);
+    expect(access(withContainers(containersOf(['Shop-CANARY'])))).toBe(false);
+    expect(access(withContainers(containersOf([])))).toBe(false);
+    expect(access({ profiles: answer([PROFILES[1]]) })).toBe(false);
+    // A ready CLI alone, a failed readiness check or a missing CLI never stands in for container evidence.
+    expect(access(null)).toBe('unknown');
+    expect(access({})).toBe('unknown');
+    expect(access(ARDIA, { 'ardia.ready.rc': '1' })).toBe('unknown');
+    expect(access(ARDIA, { 'ardia.ready.rc': '124' })).toBe('unknown');
+    expect(access(ARDIA, { 'ardia.cli.x': '1', 'ardia.ready.rc': 'skip' })).toBe('unknown');
+    expect(access({ profiles: ARDIA.profiles })).toBe('unknown');
+    expect(access({ ...ARDIA, containers: answer(containersOf(['Work']), false) })).toBe('unknown');
+    expect(access({ ...ARDIA, profiles: answer(PROFILES, false) })).toBe('unknown');
+  });
+
+  test('profile ids must be distinct and plain before any use, with no normalization', () => {
+    const access = (profiles, containers = containersOf(['Work'])) =>
+      verdict(parse({}, AT, { profiles: answer(profiles), containers: answer(containers) }).facts['container-access']);
+    const personal = (id) => [{ ...PROFILES[0], id }, PROFILES[1]];
+    for (const id of ['pid-CANARY-1\n', 'pid-CANARY-1\n\n', '\npid-CANARY-1', 'pid-CANARY-1\u0000', 'pid CANARY-1', 'pid;CANARY', '', 'p'.repeat(129), 'pïd', 7, null]) {
+      expect(access(personal(id), containersOf(['Work'], 'pid-CANARY-1')), JSON.stringify(id)).toBe('unknown');
+    }
+    expect(access(personal('p'.repeat(128)), containersOf(['Work'], 'p'.repeat(128)))).toBe(true);
+    // One Personal profile sharing its id with another profile is ambiguous.
+    expect(access([PROFILES[0], { ...PROFILES[1], id: 'pid-CANARY-1' }])).toBe('unknown');
+    expect(access([PROFILES[0], { ...PROFILES[1], name: 'Personal' }], containersOf(['Work'], 'pid-CANARY-2'))).toBe('unknown');
+    expect(access([PROFILES[0], { ...PROFILES[1], id: 'odd id' }])).toBe('unknown');
+    expect(access([PROFILES[0], { ...PROFILES[1], name: '' }])).toBe('unknown');
+    expect(access([PROFILES[0], { ...PROFILES[1], name: 3 }])).toBe('unknown');
+    expect(access([PROFILES[0], 'CANARY'])).toBe('unknown');
+    expect(access({ profiles: PROFILES })).toBe('unknown');
+  });
+
+  test('each answer is exactly one complete JSON document of at most 1 MiB strict UTF-8', () => {
+    const access = (profiles, containers = answer(containersOf(['Work']))) =>
+      verdict(parse({}, AT, { profiles, containers }).facts['container-access']);
+    const text = JSON.stringify(PROFILES);
+    expect(access(answer(`${text}\n`))).toBe(true);
+    for (const bad of [`${text} ${text}`, `${text}\n${text}\n`, `${text}x`, text.slice(0, -1), '', '\uFEFF' + text, `${text}\u0000`]) {
+      expect(access(answer(bad)), JSON.stringify(bad.slice(-12))).toBe('unknown');
+    }
+    expect(access(answer(new Uint8Array([...encode(text.slice(0, -2)), 0xff, 0x7d, 0x5d])))).toBe('unknown');
+    const MIB = 1024 * 1024;
+    expect(access(answer(text.padEnd(MIB, ' ')))).toBe(true);
+    expect(access(answer(text.padEnd(MIB + 1, ' ')))).toBe('unknown');
+    expect(access({ ok: true, stdout: text })).toBe('unknown');
+    expect(access({ ok: 'yes', stdout: encode(text) })).toBe('unknown');
+  });
+
+  test('the containers answer must name the same profile with distinct non-empty ids and names', () => {
+    const access = (containers) => verdict(parse({}, AT, { ...ARDIA, containers: answer(containers) }).facts['container-access']);
+    const base = containersOf(['Work', 'Shop-CANARY']);
+    expect(access(base)).toBe(true);
+    for (const bad of [
+      containersOf(['Work'], 'pid-CANARY-2'),
+      containersOf(['Work'], 'pid-CANARY-1\n'),
+      { containers: base.containers },
+      containersOf(['Work', 'Work']),
+      { ...base, containers: [...base.containers, { ...base.containers[1], name: 'Spare-CANARY' }] },
+      { ...base, containers: [{ ...base.containers[0], id: '' }] },
+      { ...base, containers: [{ ...base.containers[0], id: 4 }] },
+      { ...base, containers: [{ ...base.containers[0], name: '' }] },
+      { ...base, containers: [{ name: 'Work' }] },
+      { ...base, containers: 'CANARY' },
+      [base],
+    ]) {
+      expect(access(bad), JSON.stringify(bad).slice(0, 80)).toBe('unknown');
+    }
   });
 
   test('kvm must be a readable and writable character device', () => {

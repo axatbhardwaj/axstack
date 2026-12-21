@@ -103,7 +103,6 @@ function observedValue(observation, key) {
 
 function eligibleFact(observation, key) {
   const value = observedValue(observation, key);
-  if (key === 'container-access') return false;
   if (key === 'cpus') return Number.isSafeInteger(value) && value > 0;
   if (key === 'mem.available.kib') return Number.isSafeInteger(value) && value >= 0;
   return value === true;

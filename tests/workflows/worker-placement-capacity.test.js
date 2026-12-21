@@ -240,6 +240,26 @@ test.each(TASK_CLASSES)('uses the installed fleet fact semantics for %s', (task)
   }
 });
 
+test('admits teams-read only on fresh observed Work container access', () => {
+  const input = fixture(NOW, LOCAL);
+  const [route] = input.evidence.routes;
+  const { work } = input.evidence;
+  work.additionalClasses = ['teams-read'];
+  route.fleet.policy.accepts = ['teams-read'];
+  const facts = { 'ardia.cli': true, display: true, 'container-access': true };
+  const reasons = (values, at = NOW - 50) =>
+    checkLiveTaskClasses(route, work, LOCAL, [classRead(route, LOCAL, at, values)], NOW).reasons;
+  expect(reasons(facts)).toEqual([]);
+  for (const value of [false, null, 'true', 1]) {
+    expect(reasons({ ...facts, 'container-access': value })).not.toEqual([]);
+  }
+  const { 'container-access': _omitted, ...withoutAccess } = facts;
+  expect(reasons(withoutAccess)).not.toEqual([]);
+  expect(reasons(facts, NOW - 120_000)).not.toEqual([]);
+  route.fleet.policy.denies = ['teams-read'];
+  expect(reasons(facts)).not.toEqual([]);
+});
+
 test.each([
   ['absent capture', (f) => { f.classObservations = []; }],
   ['stale capture', (f) => { f.classObservations[0].observation.observedAt = NOW - 120_000; }],

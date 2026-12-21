@@ -4,6 +4,7 @@ import {
   readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { localHostname } from '../../src/context-hosts.js';
+import { PROBE } from '../../src/host-capabilities.js';
 import { join } from '../../src/posixpath.js';
 import * as hostCheck from '../../skills/axstack/scripts/host-check.js';
 
@@ -129,7 +130,7 @@ describe('axstack host check', () => {
 
   test('exits 1 for bad arguments and unknown subcommands', () => {
     const fix = makeFixture();
-    for (const args of [[], ['bogus'], ['check', '--unknown'], ['check', '--require'], ['check', '--require', '--json'], ['check', '--require', '../escape'], ['check', '--json', '--json'], ['check', 'extra-positional']]) {
+    for (const args of [[], ['bogus'], ['check', '--unknown'], ['check', '--probe-ardia', '--probe-ardia'], ['--probe-ardia'], ['check', '--require'], ['check', '--require', '--json'], ['check', '--require', '../escape'], ['check', '--json', '--json'], ['check', 'extra-positional']]) {
       const res = runHost(args, fix.env);
       expect(res.exitCode, `args=${JSON.stringify(args)}`).toBe(1);
       expect(res.stderr, `args=${JSON.stringify(args)}`).toContain('host:');
@@ -570,5 +571,191 @@ describe('axstack host check', () => {
     expect(factOf(cap, 'card.denies')).toMatchObject({ status: 'pass', value: ['browser-test', 'teams-read'] });
     expect(cap.placement['browser-test']).toEqual({ state: 'excluded', reason: 'denied by host card' });
     expect(cap.placement['teams-read']).toEqual({ state: 'excluded', reason: 'denied by host card' });
+  });
+
+  // A fixture Ardia CLI that logs its arguments outside HOME and answers the
+  // read-only methods. Every name and id carries a canary.
+  const ARDIA_CLI = '.local/share/ardia-gpui/ProgramsV3/cli/current/bin/ardia';
+  // `profiles` replaces the profiles.list answer with raw text or a shell command.
+  function writeFixtureArdia(fix, containerNames, { profiles: rawProfiles, listCommand } = {}) {
+    const log = join(fix.dir, 'ardia-args.log');
+    const profiles = rawProfiles ?? JSON.stringify([
+      { id: 'pid-CANARY-1', name: 'Personal', color: 'blue', icon: null },
+      { id: 'pid-CANARY-2', name: 'Other-CANARY', color: 'red', icon: null },
+    ]);
+    const containers = JSON.stringify({
+      profile: 'pid-CANARY-1',
+      containers: containerNames.map((name, i) => ({ id: `cid-CANARY-${i}`, name, color: 'red', icon: 'briefcase' })),
+    });
+    writeTreeFile(fix.home, ARDIA_CLI, [
+      '#!/bin/sh',
+      `printf "%s|" "$@" >> "${log}"`,
+      'if [ "$1" = methods ]; then exit 0; fi',
+      `if [ "$1 $2" = "call profiles.list" ]; then ${listCommand ?? `printf "%s" '${profiles}'`}; exit 0; fi`,
+      `if [ "$1 $2" = "call profiles.containers" ] && [ "$4" = profile=pid-CANARY-1 ]; then printf "%s" '${containers}'; exit 0; fi`,
+      'exit 3', '',
+    ].join('\n'), 0o755);
+    return log;
+  }
+  const READ_ARGS = 'methods|call|profiles.list|--json|call|profiles.containers|-p|profile=pid-CANARY-1|--json|';
+
+  test('--help documents --probe-ardia as the only path that runs the Ardia CLI', () => {
+    const res = runHost(['check', '--help'], makeFixture().env);
+    expect(res.exitCode, res.stderr).toBe(0);
+    expect(res.stdout).toContain('axstack host check [--require <tool>]... [--probe-ardia] [--json]');
+    for (const needle of ['--probe-ardia', 'profiles.list', 'profiles.containers', '1 MiB', 'container-access']) expect(res.stdout).toContain(needle);
+    expect(res.stdout).not.toContain('jq');
+    expect(res.stdout).toMatch(/never opens tabs/i);
+    expect(res.stdout).toMatch(/proves no sign-in/i);
+    // Only the default promises no HOME writes, and the byte bound covers only the two metadata answers.
+    expect(res.stdout).toMatch(/Without --probe-ardia the installed `axstack host` command writes nothing to HOME/);
+    expect(res.stdout).toMatch(/two metadata answers must be at most 1 MiB/);
+    expect(res.stdout).toMatch(/telemetry files\s+under that data directory/);
+  });
+
+  // A fixture Ardia CLI with one session per data directory. It logs the
+  // directory each call saw and lists a Work container only for `workIn`
+  // sessions, where `unset` stands for the installed default.
+  function writeSessionArdia(fix, workIn) {
+    const log = join(fix.dir, 'ardia-dirs.log');
+    const profiles = JSON.stringify([{ id: 'pid-CANARY-1', name: 'Personal' }]);
+    const containers = (names) => JSON.stringify({ profile: 'pid-CANARY-1', containers: names.map((name, i) => ({ id: `cid-CANARY-${i}`, name })) });
+    const work = workIn.map((dir) => `"${dir}"`).join('|');
+    writeTreeFile(fix.home, ARDIA_CLI, [
+      '#!/bin/sh',
+      `printf "%s %s|" "\${ARDIA_DATA_DIR-unset}" "$2" >> "${log}"`,
+      'if [ "$1" = methods ]; then exit 0; fi',
+      `if [ "$2" = profiles.list ]; then printf "%s" '${profiles}'; exit 0; fi`,
+      `case "\${ARDIA_DATA_DIR-unset}" in ${work}) printf "%s" '${containers(['Work'])}';; *) printf "%s" '${containers(['Shop-CANARY'])}';; esac`,
+      'exit 0', '',
+    ].join('\n'), 0o755);
+    return log;
+  }
+
+  test('--probe-ardia reads every Ardia call from the one selected data directory', () => {
+    const fix = makeFixture();
+    const defaultDir = join(fix.home, '.local/share/ardia-gpui');
+    const [selected, xdg] = ['selected-ardia', 'selected-xdg'].map((d) => join(fix.dir, d));
+    const xdgDir = join(xdg, 'ardia-gpui');
+    for (const [extra, workIn, dir, value] of [
+      [{ ARDIA_DATA_DIR: selected }, ['unset', defaultDir], selected, false],
+      [{ ARDIA_DATA_DIR: selected }, [selected], selected, true],
+      [{ ARDIA_DATA_DIR: selected, XDG_DATA_HOME: xdg }, [xdgDir], selected, false],
+      [{ XDG_DATA_HOME: xdg }, ['unset', defaultDir], xdgDir, false],
+      [{ XDG_DATA_HOME: xdg }, [xdgDir], xdgDir, true],
+      [{}, [defaultDir], defaultDir, true],
+      [{}, ['unset'], defaultDir, false],
+    ]) {
+      const log = writeSessionArdia(fix, workIn);
+      rmSync(log, { force: true });
+      const res = runHost(['check', '--probe-ardia', '--json'], { ...fix.env, ...extra });
+      expect(res.exitCode, res.stderr).toBe(0);
+      expect(readFileSync(log, 'utf8'), JSON.stringify(extra)).toBe(`${dir} |${dir} profiles.list|${dir} profiles.containers|`);
+      const cap = JSON.parse(res.stdout).groups.capability;
+      expect(factOf(cap, 'probe.container-access'), JSON.stringify(extra)).toMatchObject({ status: 'pass', value });
+      expect(`${res.stdout}\n${res.stderr}`).not.toContain('CANARY');
+    }
+  });
+
+  test('--probe-ardia runs no Ardia call for an invalid data directory selection', () => {
+    const fix = makeFixture();
+    const log = writeSessionArdia(fix, ['unset']);
+    for (const extra of [{ ARDIA_DATA_DIR: 'relative/ardia' }, { XDG_DATA_HOME: 'relative/xdg' }, { ARDIA_DATA_DIR: 'relative/ardia', XDG_DATA_HOME: join(fix.dir, 'xdg') }]) {
+      const res = runHost(['check', '--probe-ardia', '--json'], { ...fix.env, ...extra });
+      expect(res.exitCode, res.stderr).toBe(0);
+      expect(existsSync(log), JSON.stringify(extra)).toBe(false);
+      const cap = JSON.parse(res.stdout).groups.capability;
+      expect(factOf(cap, 'probe.ardia.cli')).toMatchObject({ status: 'unknown', value: null });
+      expect(factOf(cap, 'probe.container-access')).toMatchObject({ status: 'unknown', value: null });
+      expect(factOf(cap, 'probe.container-access').detail).toContain('data directory');
+    }
+  });
+
+  test('without --probe-ardia the Ardia CLI never runs and container-access stays unknown', () => {
+    const fix = makeFixture();
+    const log = writeFixtureArdia(fix, ['Work']);
+    const res = runHost(['check', '--json'], fix.env);
+    expect(res.exitCode, res.stderr).toBe(0);
+    expect(existsSync(log)).toBe(false);
+    const cap = JSON.parse(res.stdout).groups.capability;
+    expect(factOf(cap, 'probe.container-access')).toMatchObject({ status: 'unknown', value: null });
+    expect(factOf(cap, 'probe.container-access').detail).toContain('--probe-ardia');
+    expect(cap.observation.facts['container-access'].state).toBe('unknown');
+    expect(factOf(cap, 'probe.ardia.cli')).toMatchObject({ status: 'unknown', value: null });
+  });
+
+  test('--probe-ardia observes the Work container through read-only methods and prints no names or ids', () => {
+    for (const [names, value] of [[['Work', 'Shop-CANARY'], true], [['Shop-CANARY'], false]]) {
+      const fix = makeFixture();
+      const log = writeFixtureArdia(fix, names);
+      const before = snapshotTree(fix.home);
+      for (const args of [['check', '--probe-ardia', '--json'], ['check', '--json', '--probe-ardia'], ['check', '--probe-ardia']]) {
+        rmSync(log, { force: true });
+        const res = runHost(args, fix.env);
+        expect(res.exitCode, res.stderr).toBe(0);
+        expect(readFileSync(log, 'utf8')).toBe(READ_ARGS);
+        expect(`${res.stdout}\n${res.stderr}`).not.toContain('CANARY');
+        expect(`${res.stdout}\n${res.stderr}`).not.toContain('Personal');
+        if (!args.includes('--json')) {
+          expect(res.stdout).toContain(`[pass] probe.container-access: container-access=${value}`);
+          continue;
+        }
+        const cap = JSON.parse(res.stdout).groups.capability;
+        expect(factOf(cap, 'probe.ardia.cli')).toMatchObject({ status: 'pass', value: true });
+        expect(factOf(cap, 'probe.container-access')).toMatchObject({ status: 'pass', value });
+        expect(cap.observation.facts['container-access']).toMatchObject({ state: 'observed', value });
+      }
+      expect(snapshotTree(fix.home)).toEqual(before);
+    }
+  });
+
+  test('--probe-ardia never passes a malformed, duplicate or unbounded profile answer to a second call', () => {
+    const list = 'methods|call|profiles.list|--json|';
+    const personal = (id) => JSON.stringify([{ id, name: 'Personal' }, { id: 'pid-CANARY-2', name: 'Other-CANARY' }]);
+    const doc = personal('pid-CANARY-1');
+    for (const options of [
+      { profiles: personal('pid-CANARY-1\n') },
+      { profiles: personal('pid-CANARY-1\u0000') },
+      { profiles: JSON.stringify([{ id: 'pid-CANARY-1', name: 'Personal' }, { id: 'pid-CANARY-1', name: 'Other-CANARY' }]) },
+      { profiles: `${doc} ${doc}` },
+      { listCommand: `printf "%s" '${doc}'; exit 1` },
+      { listCommand: `exec "${BUN_BIN}" -e "process.stdout.write(JSON.stringify([{id:'pid-CANARY-1',name:'Personal'}]).padEnd(1048577, ' '))"` },
+    ]) {
+      const fix = makeFixture();
+      const log = writeFixtureArdia(fix, ['Work'], options);
+      const res = runHost(['check', '--probe-ardia', '--json'], fix.env);
+      expect(res.exitCode, res.stderr).toBe(0);
+      expect(readFileSync(log, 'utf8'), JSON.stringify(options).slice(0, 60)).toBe(list);
+      const cap = JSON.parse(res.stdout).groups.capability;
+      expect(factOf(cap, 'probe.ardia.cli')).toMatchObject({ status: 'pass', value: true });
+      expect(factOf(cap, 'probe.container-access')).toMatchObject({ status: 'unknown', value: null });
+      expect(`${res.stdout}\n${res.stderr}`).not.toContain('CANARY');
+    }
+  });
+
+  test('--probe-ardia places teams-read only on fresh Work container evidence and keeps card denies', () => {
+    const host = localHostname();
+    expect(host).toBeTruthy();
+    const x11 = mkdtempSync(join(SCRATCH, 'x11-'));
+    const server = Bun.listen({ unix: join(x11, 'X0'), socket: { data() {} } });
+    const probeText = PROBE.replaceAll('/tmp/.X11-unix', x11);
+    try {
+      const place = (names, card, extra = {}) => {
+        const fix = makeFixture();
+        if (card) writeHostCard(fix.home, host, card);
+        writeFixtureArdia(fix, names);
+        return runHostCheck({ home: fix.home, env: fix.env, hostname: host, probeArdia: true, probeText, ...extra }).groups.capability.placement['teams-read'];
+      };
+      const accepts = { accepts: ['teams-read'], denies: ['gpu'] };
+      expect(place(['Work'], accepts)).toEqual({ state: 'eligible', reason: 'required facts observed' });
+      expect(place(['Shop-CANARY'], accepts)).toEqual({ state: 'excluded', reason: 'container-access is false' });
+      expect(place(['Work', 'Work'], accepts)).toEqual({ state: 'unknown', reason: 'container-access is unknown' });
+      expect(place(['Work'], { accepts: ['heavy-cpu'], denies: ['teams-read'] })).toEqual({ state: 'excluded', reason: 'denied by host card' });
+      expect(place(['Work'], null)).toMatchObject({ state: 'unknown' });
+      // Without the flag the same fixture never reads the container.
+      expect(place(['Work'], accepts, { probeArdia: false })).toEqual({ state: 'unknown', reason: 'ardia.cli is unknown' });
+    } finally {
+      server.stop(true);
+    }
   });
 });

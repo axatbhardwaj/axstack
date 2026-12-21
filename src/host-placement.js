@@ -15,7 +15,8 @@ export const TASK_CLASSES = Object.freeze([
   'unattended',
 ]);
 
-// Observed facts each task class needs. container-access is never observable today.
+// Observed facts each task class needs. container-access is observed only
+// when the caller opts into reading Ardia profile metadata.
 export const REQUIRED_FACTS = Object.freeze({
   'browser-test': Object.freeze(['ardia.running', 'ardia.cli', 'display']),
   'teams-read': Object.freeze(['ardia.cli', 'display', 'container-access']),
@@ -29,8 +30,7 @@ const isBoolean = (value) => value === true || value === false;
 const isCount = (min) => (value) => Number.isSafeInteger(value) && value >= min;
 const isTime = isCount(0);
 
-// Every observable fact with the type its value must hold. container-access
-// is absent on purpose because nothing can observe it today.
+// Every observable fact with the type its value must hold.
 export const FACT_TYPES = Object.freeze({
   'ardia.running': isBoolean,
   'ardia.cli': isBoolean,
@@ -42,6 +42,8 @@ export const FACT_TYPES = Object.freeze({
   cpus: isCount(1),
   'mem.total.kib': isCount(0),
   'mem.available.kib': isCount(0),
+  // The Personal profile has exactly one Work container. It proves no sign-in.
+  'container-access': isBoolean,
 });
 
 const isName = (value) => typeof value === 'string' && value !== '';
@@ -65,7 +67,7 @@ function readCard(card) {
 }
 
 // A fact's value when it is an observed fact, typed and from this exact
-// sample. Untyped facts such as container-access are never read.
+// sample. Untyped facts are never read.
 function readFact(facts, name, observedAt) {
   const valid = FACT_TYPES[name];
   const fact = field(facts, name);
@@ -95,13 +97,6 @@ function observationProblem(card, observation, nowMs, maxAgeMs) {
   const age = nowMs - observation.observedAt;
   if (age >= 0 && age <= maxAgeMs) return null;
   return age < 0 ? 'observation is from the future' : `observation is older than ${maxAgeMs} ms`;
-}
-
-function unknownReason(name) {
-  if (name === 'container-access') {
-    return 'container-access is unknown because the Ardia CLI cannot reach the Work container';
-  }
-  return `${name} is unknown`;
 }
 
 const MALFORMED_INPUT = Object.freeze({ state: 'unknown', reason: 'malformed input' });
@@ -147,6 +142,6 @@ export function classify(text) {
   const falseFact = observation.values.find(([, value]) => value === false);
   if (falseFact) return { state: 'excluded', reason: `${falseFact[0]} is false` };
   const unknownFact = observation.values.find(([, value]) => value === undefined);
-  if (unknownFact) return { state: 'unknown', reason: unknownReason(unknownFact[0]) };
+  if (unknownFact) return { state: 'unknown', reason: `${unknownFact[0]} is unknown` };
   return { state: 'eligible', reason: 'required facts observed' };
 }

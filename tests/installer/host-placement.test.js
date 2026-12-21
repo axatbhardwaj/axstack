@@ -20,6 +20,7 @@ const GOOD = {
   cpus: 8,
   'mem.total.kib': 16000000,
   'mem.available.kib': 8000000,
+  'container-access': true,
 };
 
 // An observation where every fact shares the envelope time unless a full fact object is given.
@@ -52,10 +53,11 @@ describe('task classes and fact types', () => {
     });
   });
 
-  test('type every observable fact and leave container-access untyped', () => {
+  test('type every observable fact including container-access as a boolean', () => {
     expect(Object.keys(FACT_TYPES).sort()).toEqual(Object.keys(GOOD).sort());
     for (const [name, value] of Object.entries(GOOD)) expect(FACT_TYPES[name](value)).toBe(true);
-    expect(FACT_TYPES['container-access']).toBeUndefined();
+    expect(FACT_TYPES['container-access'](false)).toBe(true);
+    for (const value of ['true', 1, null, {}]) expect(FACT_TYPES['container-access'](value)).toBe(false);
     expect(FACT_TYPES.display('yes')).toBe(false);
     expect(FACT_TYPES.lid('ajar')).toBe(false);
     expect(FACT_TYPES.cpus(0)).toBe(false);
@@ -167,21 +169,39 @@ describe('classify', () => {
     });
   });
 
-  test('teams-read excludes on a false prerequisite and is otherwise unknown', () => {
+  test('teams-read needs fresh typed container-access and excludes on any false prerequisite', () => {
+    expect(place('teams-read')).toEqual({ state: 'eligible', reason: 'required facts observed' });
     expect(place('teams-read', envelope('io', { display: false }))).toEqual({ state: 'excluded', reason: 'display is false' });
     expect(place('teams-read', envelope('io', { 'ardia.cli': false }))).toEqual({
       state: 'excluded',
       reason: 'ardia.cli is false',
     });
-    for (const value of [true, false, undefined]) {
-      const result = place('teams-read', envelope('io', { 'container-access': value }));
-      expect(result.state).toBe('unknown');
-      expect(result.reason).toContain('Ardia CLI cannot reach the Work container');
+    expect(place('teams-read', envelope('io', { 'container-access': false }))).toEqual({
+      state: 'excluded',
+      reason: 'container-access is false',
+    });
+    // A ready CLI with a display never stands in for container evidence.
+    const unknown = { state: 'unknown', reason: 'container-access is unknown' };
+    for (const fact of [
+      undefined,
+      'true',
+      1,
+      { value: true, state: 'observed', observedAt: AT - 1 },
+      { value: true, state: 'unknown', observedAt: AT },
+      { value: null, state: 'unknown', observedAt: AT },
+      { state: 'observed', observedAt: AT },
+    ]) {
+      expect(place('teams-read', envelope('io', { 'container-access': fact }))).toEqual(unknown);
     }
+    expect(place('teams-read', envelope('io', {}, NOW - 60_001)).state).toBe('unknown');
+    expect(place('teams-read', envelope('io'), { card: card('io', TASK_CLASSES, ['teams-read']) })).toEqual({
+      state: 'excluded',
+      reason: 'denied by host card',
+    });
   });
 
   test('all required facts true on an accepting card is eligible', () => {
-    for (const task of ['browser-test', 'android-emulator', 'heavy-cpu', 'gpu', 'unattended']) {
+    for (const task of TASK_CLASSES) {
       expect(place(task)).toEqual({ state: 'eligible', reason: 'required facts observed' });
     }
   });
@@ -203,7 +223,6 @@ const PLACEMENT_ROWS = [
   [(c) => c.envelope !== 'fresh', 'unknown'],
   [(c) => Object.values(c.facts).includes('false'), 'excluded'],
   [(c) => Object.values(c.facts).some((s) => s !== 'true'), 'unknown'],
-  [(c) => c.task === 'teams-read', 'unknown'],
   [() => true, 'eligible'],
 ];
 const oracle = (c) => PLACEMENT_ROWS.find(([match]) => match(c))[1];
@@ -244,7 +263,7 @@ describe('generated placement matrix', () => {
     let expectedCount = 0;
     const mismatches = [];
     for (const task of TASK_CLASSES) {
-      const observable = REQUIRED_FACTS[task].filter((name) => name !== 'container-access');
+      const observable = REQUIRED_FACTS[task];
       expectedCount +=
         observable.reduce((product, name) => product * factStates(name).length, 1) * CARD_STATES.length * ENVELOPE_STATES.length;
       for (const facts of combos(observable)) {
@@ -259,9 +278,9 @@ describe('generated placement matrix', () => {
       }
     }
     expect(mismatches.slice(0, 5)).toEqual([]);
-    // (125 + 25 + 5 + 16 + 5 + 5) fact combinations x 4 card states x 8 envelope states.
-    expect(expectedCount).toBe(5792);
-    expect(checked).toBe(5792);
+    // (125 + 125 + 5 + 16 + 5 + 5) fact combinations x 4 card states x 8 envelope states.
+    expect(expectedCount).toBe(8992);
+    expect(checked).toBe(8992);
   });
 });
 

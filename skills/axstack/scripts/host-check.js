@@ -5,7 +5,7 @@
 import { accessSync, constants, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { contextFiles } from '../../../src/context-files.js';
 import { localHostname, readHosts } from '../../../src/context-hosts.js';
-import { parseObservation, PROBE } from '../../../src/host-capabilities.js';
+import { ARDIA_ANSWER_MAX_BYTES, parseObservation, PROBE, personalProfile } from '../../../src/host-capabilities.js';
 import { classify, TASK_CLASSES } from '../../../src/host-placement.js';
 import { harnessLocations } from '../../../src/locations.js';
 import { join, resolve } from '../../../src/posixpath.js';
@@ -16,7 +16,7 @@ export const READERS = Object.freeze([
   'tools', 'identity', 'envFiles', 'mcpServers', 'limits', 't3Settings', 'timers', 'capability', 'runtimeMode',
 ]);
 const PROBE_FACT_ORDER = Object.freeze([
-  'display', 'ardia.running', 'ardia.cli', 'kvm', 'gpu', 'ac', 'lid', 'cpus', 'mem.total.kib', 'mem.available.kib',
+  'display', 'ardia.running', 'ardia.cli', 'container-access', 'kvm', 'gpu', 'ac', 'lid', 'cpus', 'mem.total.kib', 'mem.available.kib',
 ]);
 const TOOL_NAME = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/;
 const GH_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
@@ -30,6 +30,7 @@ const TIMER_LEFT = String.raw`(?:n/a|-|${TIMER_DUR_PART}(?:\s+${TIMER_DUR_PART})
 const TIMER_PASSED = String.raw`(?:n/a|-|${TIMER_DUR_PART}(?:\s+${TIMER_DUR_PART})*\s+ago)`;
 const TIMER_LINE_RE = new RegExp(`^\\s*(${TIMER_DATE})\\s+${TIMER_LEFT}\\s+(${TIMER_DATE})\\s+${TIMER_PASSED}\\s+([A-Za-z0-9_.@-]+\\.timer)\\s+([A-Za-z0-9_.@-]+\\.service)\\s*$`);
 const ARDIA_METHODS_CMD = 'timeout -k 1 5 "$A" methods </dev/null >/dev/null 2>&1; o ardia.ready.rc "$?"';
+const ARDIA_CLI_PATH = '.local/share/ardia-gpui/ProgramsV3/cli/current/bin/ardia';
 
 // Non-secret base allowlist for every child command.
 export const BASE_ENV_ALLOW = Object.freeze(['PATH', 'HOME', 'LANG']);
@@ -43,26 +44,43 @@ const SYSTEMCTL_ENV_ALLOW = Object.freeze(['XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_
 const PROBE_ENV_ALLOW = Object.freeze(['XDG_RUNTIME_DIR']);
 
 export const HELP = `Usage:
-  axstack host check [--require <tool>]... [--json]
+  axstack host check [--require <tool>]... [--probe-ardia] [--json]
   axstack host --help
 
 Read-only local host preflight reporting every fact as pass, fail or unknown.
 
 Flags:
   --require <tool>  Require an additional executable on PATH (repeatable).
+  --probe-ardia     Also run the Ardia CLI to observe ardia.cli and
+                    container-access (see below).
   --json            Print structured JSON instead of plain text.
   --help            Print this help and exit 0.
 
 Side effects & isolation:
-  The installed \`axstack host\` command writes nothing to HOME (re-executes with
-  --config=/dev/null, --no-env-file, cwd '/', and BUN_RUNTIME_TRANSPILER_CACHE_PATH=0
+  Without --probe-ardia the installed \`axstack host\` command writes nothing to HOME
+  (re-executes with --config=/dev/null, --no-env-file, cwd '/', and BUN_RUNTIME_TRANSPILER_CACHE_PATH=0
   for itself and every child), performs no network mutations, never refreshes sudo
   credentials (uses sudo -Nnv), ignores relative PATH entries (reporting
   path.relative as unknown), and never runs git. Checkout drift is not checked yet.
   The caller's environment is trusted input (BUN_OPTIONS is excluded from the
-  restart allowlist). Never executes the Ardia CLI (reports ardia.cli as unknown
-  when installed using non-mutating control-socket lstat only), creates no
-  temporary files, and reports relative CODEX_HOME/CLAUDE_CONFIG_DIR as unknown.
+  restart allowlist). Never executes the Ardia CLI without --probe-ardia (reports
+  ardia.cli as unknown when installed using non-mutating control-socket lstat
+  only, and container-access as unknown), creates no temporary files, and
+  reports relative CODEX_HOME/CLAUDE_CONFIG_DIR as unknown.
+  --probe-ardia runs the installed Ardia CLI with \`methods\` and, once that
+  answers, \`call profiles.list\` and \`call profiles.containers\` for the
+  Personal profile. Each is a read-only method under a five second timeout.
+  All three use one Ardia data directory: ARDIA_DATA_DIR when set, else
+  $XDG_DATA_HOME/ardia-gpui when set, else ~/.local/share/ardia-gpui. A
+  relative selection runs no Ardia call and reads unknown.
+  The two metadata answers must be at most 1 MiB of strict UTF-8 holding one
+  JSON document (a larger answer stops the call).
+  Output carries no profile or container names or ids. It never opens tabs,
+  signs in, sends or changes permissions. The Ardia CLI may write its own usage
+  and telemetry files under that data directory and the XDG data home
+  (default ~/.local/share). container-access=true means the Personal profile
+  has exactly one Work container and proves no sign-in, so verify the account
+  in an owned Work tab before Teams work.
   Credential exception: GH_TOKEN, GITHUB_TOKEN, GH_HOST, GH_CONFIG_DIR,
   XDG_CONFIG_HOME, proxy and SSL cert variables pass through the launcher to
   \`gh\` children only (with GH_NO_UPDATE_NOTIFIER=1), never to other children or output.
@@ -502,13 +520,49 @@ function buildReadOnlyProbe(probeText = PROBE) {
   return safe.includes('"$A" methods') ? null : safe;
 }
 
-function deriveArdiaDataDir(env, home) {
-  if (typeof env?.ARDIA_DATA_DIR === 'string' && env.ARDIA_DATA_DIR) {
-    return env.ARDIA_DATA_DIR.startsWith('/') ? env.ARDIA_DATA_DIR : null;
+// One read-only Ardia call as { ok, stdout }. Output past the byte bound stops
+// the call, so capture stays bounded, and stderr is never read.
+function callArdia(cli, args, env, ardiaEnv) {
+  try {
+    const r = Bun.spawnSync([cli, 'call', ...args, '--json'], {
+      env: childEnv(env, PROBE_ENV_ALLOW, ardiaEnv), stdin: 'ignore', stdout: 'pipe', stderr: 'ignore',
+      timeout: 5000, maxBuffer: ARDIA_ANSWER_MAX_BYTES,
+    });
+    const ok = r.exitCode === 0 && !r.signalCode && !r.exitedDueToTimeout && !r.exitedDueToMaxBuffer;
+    return { ok, stdout: ok ? r.stdout : new Uint8Array() };
+  } catch {
+    return { ok: false, stdout: new Uint8Array() };
   }
-  const dataHome = typeof env?.XDG_DATA_HOME === 'string' && env.XDG_DATA_HOME.startsWith('/')
-    ? env.XDG_DATA_HOME : home?.startsWith('/') ? join(home, '.local/share') : null;
-  return dataHome ? join(dataHome, 'ardia-gpui') : null;
+}
+
+// Reads Personal profile metadata. The containers call runs only for one
+// Personal profile whose id passed the plain id grammar.
+function readArdiaMetadata(env, home, ardiaEnv) {
+  const cli = join(home, ARDIA_CLI_PATH);
+  const profiles = callArdia(cli, ['profiles.list'], env, ardiaEnv);
+  const profile = personalProfile(profiles);
+  const containers = profile?.count === 1
+    ? callArdia(cli, ['profiles.containers', '-p', `profile=${profile.id}`], env, ardiaEnv) : undefined;
+  return { profiles, containers };
+}
+
+const selected = (env, key) => typeof env?.[key] === 'string' && env[key] !== '';
+
+// The one Ardia data directory the socket check and every Ardia call use, or
+// null for a relative selection, because a fallback could read another session.
+function deriveArdiaDataDir(env, home) {
+  if (selected(env, 'ARDIA_DATA_DIR')) return env.ARDIA_DATA_DIR.startsWith('/') ? env.ARDIA_DATA_DIR : null;
+  if (selected(env, 'XDG_DATA_HOME')) return env.XDG_DATA_HOME.startsWith('/') ? join(env.XDG_DATA_HOME, 'ardia-gpui') : null;
+  return home?.startsWith('/') ? join(home, '.local/share/ardia-gpui') : null;
+}
+
+// The environment that pins every Ardia call to one data directory, or null
+// when the selection is invalid and Ardia must not run.
+function ardiaCallEnv(env, home) {
+  const dir = deriveArdiaDataDir(env, home);
+  if (!dir) return null;
+  const xdg = selected(env, 'XDG_DATA_HOME') && env.XDG_DATA_HOME.startsWith('/') ? { XDG_DATA_HOME: env.XDG_DATA_HOME } : {};
+  return { ARDIA_DATA_DIR: dir, ...xdg };
 }
 
 function probeArdiaSocket(env, home, getUid = () => process.getuid?.()) {
@@ -523,21 +577,33 @@ function probeArdiaSocket(env, home, getUid = () => process.getuid?.()) {
   }
 }
 
-function checkCapability({ home, env, host, runProbe, probeText, getUid, now }) {
-  const safeProbe = runProbe ? null : buildReadOnlyProbe(probeText);
+function checkCapability({ home, env, host, runProbe, probeText, probeArdia, getUid, now }) {
+  const ardiaEnv = probeArdia ? ardiaCallEnv(env, home) : null;
+  const script = runProbe ? null : ardiaEnv ? probeText : buildReadOnlyProbe(probeText);
   const probeRes = runProbe
     ? runProbe()
-    : safeProbe
-      ? runCmd(['/bin/sh', '-c', safeProbe], env, { allow: PROBE_ENV_ALLOW, timeout: 10000 })
+    : script
+      ? runCmd(['/bin/sh', '-c', script], env, { allow: PROBE_ENV_ALLOW, fixed: ardiaEnv ?? {}, timeout: 10000 })
       : { ok: false, exitCode: null, stdout: '', stderr: '' };
-  const receivedAtMs = now();
-  const observation = parseObservation(probeRes?.ok && probeRes.exitCode === 0 ? probeRes.stdout : '', { receivedAtMs });
+  const skipped = !runProbe && !ardiaEnv;
+  const skipReason = probeArdia ? 'Ardia data directory selection is invalid' : 'read-only check skips Ardia; pass --probe-ardia';
+  const probeOut = probeRes?.ok && probeRes.exitCode === 0 ? probeRes.stdout : '';
+  let observation = parseObservation(probeOut, { receivedAtMs: now() });
+  // Metadata is read only after methods answered, and the sample is re-read at its receive time.
+  if (ardiaEnv && home?.startsWith('/') && observation.facts['ardia.cli'].value === true) {
+    const ardia = readArdiaMetadata(env, home, ardiaEnv);
+    observation = parseObservation(probeOut, { receivedAtMs: now(), ardia });
+  }
+  const receivedAtMs = observation.observedAt;
   const localCard = loadLocalCard(home, host);
   const facts = PROBE_FACT_ORDER.map((name) => {
     const fact = observation.facts[name];
-    if (name === 'ardia.cli' && !runProbe && fact?.state !== 'observed') {
+    if (name === 'ardia.cli' && skipped && fact?.state !== 'observed') {
       const sock = probeArdiaSocket(env, home, getUid);
       return makeFact('probe.ardia.cli', 'unknown', `ardia.cli is unknown (read-only check skips ardia methods; control socket ${sock})`, { value: null });
+    }
+    if (name === 'container-access' && skipped && fact?.state !== 'observed') {
+      return makeFact('probe.container-access', 'unknown', `container-access is unknown (${skipReason})`, { value: null });
     }
     return fact?.state === 'observed'
       ? makeFact(`probe.${name}`, 'pass', `${name}=${String(fact.value)}`, { value: fact.value })
@@ -585,7 +651,7 @@ function resolveLocalHost(env, { readKernelHostname, hostnameTimeoutMs }) {
  * @param {{
  *   requireTools?: string[], env?: Record<string, string | undefined>, home?: string,
  *   hostname?: string | (() => string | null), readKernelHostname?: () => string,
- *   hostnameTimeoutMs?: number, procLimitsPath?: string, probeText?: string,
+ *   hostnameTimeoutMs?: number, procLimitsPath?: string, probeText?: string, probeArdia?: boolean,
  *   getUid?: () => number | undefined,
  *   runProbe?: () => { ok: boolean, exitCode: number | null, stdout: string, stderr?: string },
  *   now?: () => number,
@@ -594,7 +660,7 @@ function resolveLocalHost(env, { readKernelHostname, hostnameTimeoutMs }) {
 export function runHostCheck({
   requireTools = [], env = process.env, home = env.HOME, hostname = undefined,
   readKernelHostname = undefined, hostnameTimeoutMs = 5000, procLimitsPath = '/proc/self/limits',
-  probeText = PROBE, getUid = undefined, runProbe = undefined, now = () => Date.now(),
+  probeText = PROBE, probeArdia = false, getUid = undefined, runProbe = undefined, now = () => Date.now(),
 } = {}) {
   const { path: safePath, dropped: droppedRelativePath } = sanitizePath(env.PATH, env.AXSTACK_RELATIVE_PATH_DROPPED === '1');
   const cleanEnv = { ...env, PATH: safePath };
@@ -608,7 +674,7 @@ export function runHostCheck({
     limits: checkLimits(home, cleanEnv, procLimitsPath),
     t3Settings: checkT3Settings(home),
     timers: checkTimers(cleanEnv),
-    capability: checkCapability({ home, env: cleanEnv, host, runProbe, probeText, getUid, now }),
+    capability: checkCapability({ home, env: cleanEnv, host, runProbe, probeText, probeArdia: probeArdia === true, getUid, now }),
     runtimeMode: checkRuntimeMode(),
   };
   const summary = { pass: 0, fail: 0, unknown: 0, requiredFail: 0 };
@@ -630,18 +696,22 @@ export function parseArgs(argv) {
   if (command !== 'check') throw new Error('expected check or --help');
   const requireTools = [];
   let json = false;
+  let probeArdia = false;
   for (let i = 0; i < rest.length; i += 1) {
     const token = rest[i];
     if (token === '--json') {
       if (json) throw new Error('duplicate --json');
       json = true;
+    } else if (token === '--probe-ardia') {
+      if (probeArdia) throw new Error('duplicate --probe-ardia');
+      probeArdia = true;
     } else if (token === '--require') {
       const tool = rest[++i];
       if (!tool || !TOOL_NAME.test(tool)) throw new Error('invalid --require tool name');
       if (!requireTools.includes(tool)) requireTools.push(tool);
     } else throw new Error(`unexpected argument: ${token}`);
   }
-  return { help: false, json, requireTools };
+  return { help: false, json, probeArdia, requireTools };
 }
 
 function formatText(report) {
@@ -663,7 +733,7 @@ export function main(argv) {
     console.log(HELP);
     return 0;
   }
-  const report = runHostCheck({ requireTools: opts.requireTools });
+  const report = runHostCheck({ requireTools: opts.requireTools, probeArdia: opts.probeArdia });
   console.log(opts.json ? JSON.stringify(report, null, 2) : formatText(report));
   return report.summary.requiredFail > 0 ? 2 : 0;
 }

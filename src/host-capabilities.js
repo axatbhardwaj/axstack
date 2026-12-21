@@ -30,7 +30,8 @@ const ARDIA_CLI = '$HOME/.local/share/ardia-gpui/ProgramsV3/cli/current/bin/ardi
 //   unterminated tail never counts. `frame N` adds a single-line value check,
 //   and `run2` runs a command and the `tr` behind it.
 // - The Ardia CLI is asked only for `methods`, a read-only listing, under a
-//   five second timeout, and only when the file checks pass.
+//   five second timeout, and only when the file checks pass. Profile metadata
+//   is read by the caller and passed to parseObservation as answers.
 // - Only the probing user's runtime dir is searched for sockets, because other
 //   users' dirs are unreadable by design and would fail every search. Each dir
 //   counts only its own family: `wayland-<digits>` in the runtime dir and
@@ -178,6 +179,65 @@ function readStrict(text) {
   return { records, supplies };
 }
 
+// ---------- Ardia profile metadata ----------
+
+// The host check hands over each read-only Ardia call as `{ ok, stdout }`,
+// where ok means exit 0 within its time and byte bounds. Names and ids stay in
+// memory and never reach a fact, so output carries only the verdict.
+export const ARDIA_ANSWER_MAX_BYTES = 1024 * 1024;
+// The Personal profile id is passed back to the CLI, so it must match a plain grammar as sent.
+const PROFILE_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+const isRecord = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+const own = (record, key) => (isRecord(record) && Object.hasOwn(record, key) ? record[key] : undefined);
+const isText = (value) => typeof value === 'string' && value !== '';
+const isProfileId = (value) => typeof value === 'string' && PROFILE_ID.test(value);
+
+// One answer as its single JSON document, or undefined. Decoding is strict
+// UTF-8 and JSON.parse rejects trailing values, so nothing is normalized.
+function readAnswer(answer) {
+  const bytes = own(answer, 'stdout');
+  if (own(answer, 'ok') !== true || !(bytes instanceof Uint8Array) || bytes.length > ARDIA_ANSWER_MAX_BYTES) return undefined;
+  try {
+    return JSON.parse(UTF8.decode(bytes));
+  } catch {
+    return undefined;
+  }
+}
+
+// A list of records with non-empty names and distinct valid ids, or undefined.
+function namedList(list, validId) {
+  if (!Array.isArray(list)) return undefined;
+  const ids = new Set();
+  for (const item of list) {
+    const id = own(item, 'id');
+    if (!isText(own(item, 'name')) || !validId(id) || ids.has(id)) return undefined;
+    ids.add(id);
+  }
+  return list;
+}
+
+/**
+ * Reads a `profiles.list` answer. Returns `{ count, id }` with the id only
+ * when exactly one profile is named Personal, or undefined when the answer is
+ * malformed. Every profile id must be plain and distinct before any is used.
+ */
+export function personalProfile(answer) {
+  const profiles = namedList(readAnswer(answer), isProfileId);
+  if (!profiles) return undefined;
+  const personal = profiles.filter((profile) => profile.name === 'Personal');
+  return personal.length === 1 ? { count: 1, id: personal[0].id } : { count: personal.length };
+}
+
+// Counts Work containers in a `profiles.containers` answer for exactly this
+// profile, or undefined when malformed. Container ids must be distinct.
+function workContainerCount(answer, profileId) {
+  const data = readAnswer(answer);
+  if (!isProfileId(profileId) || !isRecord(data) || own(data, 'profile') !== profileId) return undefined;
+  return namedList(own(data, 'containers'), isText)?.filter((container) => container.name === 'Work').length;
+}
+
 // ---------- derived facts ----------
 
 const exitFlag = (raw) => (raw === '0' ? true : raw === '1' ? false : undefined);
@@ -269,9 +329,23 @@ function deriveAc({ records, supplies }) {
   return undefined;
 }
 
+// One Work container in the one Personal profile is true. A valid answer
+// without a Personal profile or without a Work container is false. It needs
+// a ready CLI first and anything else is unknown, because a ready CLI alone
+// proves no container. A true value proves no sign-in.
+function deriveContainerAccess(records, ardia) {
+  if (deriveArdiaCli(records) !== true) return undefined;
+  const profile = personalProfile(own(ardia, 'profiles'));
+  if (profile?.count === 0) return false;
+  if (profile?.count !== 1) return undefined;
+  const work = workContainerCount(own(ardia, 'containers'), profile.id);
+  return work === 0 ? false : work === 1 ? true : undefined;
+}
+
 const DERIVE = Object.freeze({
   'ardia.running': ({ records }) => exitFlag(records.get('pgrep.rc')),
   'ardia.cli': ({ records }) => deriveArdiaCli(records),
+  'container-access': ({ records }, ardia) => deriveContainerAccess(records, ardia),
   display: ({ records }) => deriveDisplay(records),
   kvm: ({ records }) => allFlags(records, ['kvm.c', 'kvm.r', 'kvm.w']),
   gpu: ({ records }) => exitFlag(records.get('gpu.rc')),
@@ -292,14 +366,16 @@ function makeFact(value, observedAt) {
  * grammar the whole observation is unknown: every fact is unknown and the host
  * is null, because a damaged sample cannot vouch for any of its lines.
  * `receivedAtMs` is the collector clock, because remote clocks are not
- * trusted. It may be passed bare or as `{ receivedAtMs }`.
+ * trusted. It may be passed bare or as `{ receivedAtMs, ardia }`, where
+ * `ardia` holds the `profiles` and `containers` answers for container-access.
  */
 export function parseObservation(text, options) {
   const receivedAtMs = typeof options === 'number' ? options : options?.receivedAtMs;
+  const ardia = typeof options === 'number' ? undefined : options?.ardia;
   const parsed = readStrict(text);
   const facts = {};
   for (const [name, derive] of Object.entries(DERIVE)) {
-    const value = parsed ? derive(parsed) : undefined;
+    const value = parsed ? derive(parsed, ardia) : undefined;
     facts[name] = makeFact(FACT_TYPES[name](value) ? value : undefined, receivedAtMs);
   }
   // The host must also pass the card name grammar, so that only a name a card can carry is ever matched.
