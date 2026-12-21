@@ -31,7 +31,7 @@ test('Sol stays high for writers and medium for research proposals', () => {
 
 test('race-author admits no other scoped model', () => {
   for (const [model, option] of [['claude-haiku-5-5', 'effort'], ['gpt-6-luna', 'reasoningEffort'],
-    ['gpt-6.1-terra', 'reasoningEffort'], ['claude-sonnet-5-5', 'effort']]) no(t(model, option, 'medium'), 'race-author');
+    ['gpt-6.1-terra', 'reasoningEffort'], ['claude-sonnet-5-6', 'effort']]) no(t(model, option, 'medium'), 'race-author');
 });
 
 test('modelSpec exposes the shared table read-only and rejects unknown keys', () => {
@@ -61,7 +61,7 @@ test('bindPinned binds the exact key and effort or holds with a fixed code', () 
     .toEqual({ action: 'held', reason: 'instance' });
   // A blocked pool is returned for the caller to hold, never swapped for another model.
   expect(held({ key: 'opus', effort: 'high', scope: 'axstack-reviewer',
-    pools: pools({ claude: { lab: 'claude', state: 'reserve' } }) })).toMatchObject({ model: 'claude-opus-5-5',
+    pools: pools({ claude: { lab: 'claude', state: 'reserve' } }) })).toMatchObject({ model: 'claude-opus-5-6',
     pool: { state: 'reserve' } });
 });
 
