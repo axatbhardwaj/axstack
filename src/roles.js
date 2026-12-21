@@ -19,11 +19,11 @@ export const COUNCIL_MODES = Object.freeze(['judged']);
 const phase = (effort, claude, openai, google) => Object.freeze({ effort, models: Object.freeze({ claude, openai, google }) });
 export const COUNCIL_PHASE_MODELS = Object.freeze({
   scout: phase('medium', 'claude-haiku-5-5', 'gpt-6-luna', 'gemini-helium'),
-  research: phase('medium', 'claude-sonnet-5-5', 'gpt-6.2-sol', 'gemini-helium'),
+  research: phase('medium', 'claude-sonnet-5-6', 'gpt-6.2-sol', 'gemini-helium'),
   'budget-research': phase('medium', 'claude-haiku-5-5', 'gpt-6.1-terra', 'gemini-helium'),
-  alignment: phase('high', 'claude-opus-5-5', 'gpt-6.3-astra', 'gemini-4-neon'),
+  alignment: phase('high', 'claude-opus-5-6', 'gpt-6.3-astra', 'gemini-4-neon'),
   spec: phase('high', 'claude-fable-5-2', 'gpt-6.3-astra', 'gemini-4-neon'),
-  tickets: phase('high', 'claude-opus-5-5', 'gpt-6.3-astra', 'gemini-4-neon'),
+  tickets: phase('high', 'claude-opus-5-6', 'gpt-6.3-astra', 'gemini-4-neon'),
   recovery: phase('high', 'claude-fable-5-2', 'gpt-6.3-astra', 'gemini-4-neon'),
 });
 
@@ -51,7 +51,7 @@ export const BINDINGS = Object.freeze({
   neon: Object.freeze({ provider: 'antigravity', model: 'gemini-4-neon' }),
   astra: Object.freeze({ provider: 'codex', model: 'gpt-6.3-astra', modelClass: 'astra' }),
   sol: Object.freeze({ provider: 'codex', model: 'gpt-6.2-sol', modelClass: 'sol' }), // axstack-author only
-  opus: Object.freeze({ provider: 'claude', model: 'claude-opus-5-5', modelClass: 'opus' }),
+  opus: Object.freeze({ provider: 'claude', model: 'claude-opus-5-6', modelClass: 'opus' }),
   fable: Object.freeze({ provider: 'claude', model: 'claude-fable-5-2', modelClass: 'fable' }),
   haiku: Object.freeze({ provider: 'claude', model: 'claude-haiku-5-5', modelClass: 'haiku' }),
   luna: Object.freeze({ provider: 'codex', model: 'gpt-6-luna', modelClass: 'luna' }), // axstack-scout only
