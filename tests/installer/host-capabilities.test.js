@@ -36,8 +36,6 @@ const RAW = {
   'ardia.cli.f': '0',
   'ardia.cli.x': '0',
   'ardia.ready.rc': '0',
-  'ardia.personal.n': '1',
-  'ardia.work.n': '1',
   'sock.run.rc': '0',
   'sock.run.n': '1',
   'sock.x11.rc': 'absent',
@@ -70,6 +68,20 @@ const GOOD = {
   'container-access': true,
 };
 
+// Ardia answers as the host check hands them over: a bounded call result with
+// raw stdout bytes. Every name and id carries a canary.
+const encode = (value) => new TextEncoder().encode(typeof value === 'string' ? value : JSON.stringify(value));
+const answer = (value, ok = true) => ({ ok, stdout: value instanceof Uint8Array ? value : encode(value) });
+const PROFILES = [
+  { id: 'pid-CANARY-1', name: 'Personal', color: 'blue', icon: null },
+  { id: 'pid-CANARY-2', name: 'Other-CANARY', color: 'red', icon: null },
+];
+const containersOf = (names, profile = 'pid-CANARY-1') => ({
+  profile,
+  containers: names.map((name, i) => ({ id: `cid-CANARY-${i}`, name, color: 'red', icon: 'briefcase' })),
+});
+const ARDIA = { profiles: answer(PROFILES), containers: answer(containersOf(['Work', 'Shop-CANARY'])) };
+
 // Renders records in RAW order with the probe's trailing newline; an array
 // value repeats its key and undefined drops it.
 function rawLines(overrides = {}) {
@@ -82,7 +94,7 @@ function rawLines(overrides = {}) {
 }
 const raw = (overrides) => `${rawLines(overrides).join('\n')}\n`;
 
-const parse = (overrides, at = AT) => parseObservation(raw(overrides), { receivedAtMs: at });
+const parse = (overrides, at = AT, ardia = ARDIA) => parseObservation(raw(overrides), { receivedAtMs: at, ardia });
 const verdict = (fact) => (fact.state === 'observed' ? fact.value : 'unknown');
 const fact = (overrides, name) => verdict(parse(overrides).facts[name]);
 
@@ -174,31 +186,78 @@ describe('parseObservation on valid samples', () => {
     expect(cli({ 'ardia.cli.x': '1', 'ardia.ready.rc': '124' })).toBe('unknown');
   });
 
-  test('container-access needs a ready CLI and exactly one Work container in exactly one Personal profile', () => {
-    const access = (o) => fact(o, 'container-access');
-    expect(access({})).toBe(true);
-    expect(access({ 'ardia.work.n': '0' })).toBe(false);
-    expect(access({ 'ardia.personal.n': '0', 'ardia.work.n': 'skip' })).toBe(false);
-    for (const o of [
-      { 'ardia.work.n': '2' },
-      { 'ardia.work.n': 'err' },
-      { 'ardia.work.n': 'skip' },
-      { 'ardia.personal.n': '2', 'ardia.work.n': 'skip' },
-      { 'ardia.personal.n': 'err', 'ardia.work.n': 'skip' },
-      { 'ardia.personal.n': 'skip', 'ardia.work.n': 'skip' },
-      { 'ardia.personal.n': '0', 'ardia.work.n': '1' },
-      { 'ardia.personal.n': '2', 'ardia.work.n': '1' },
-      // The CLI must answer methods too, so container counts never outrank a failed or skipped readiness check.
-      { 'ardia.ready.rc': '1' },
-      { 'ardia.ready.rc': '124' },
-      { 'ardia.ready.rc': 'skip' },
-      { 'ardia.cli.x': '1' },
-    ]) {
-      expect(access(o)).toBe('unknown');
+  test('container-access needs a ready CLI and one Work container in the one Personal profile', () => {
+    const access = (ardia, overrides = {}) => verdict(parse(overrides, AT, ardia).facts['container-access']);
+    const withProfiles = (profiles) => ({ ...ARDIA, profiles: answer(profiles) });
+    const withContainers = (containers) => ({ ...ARDIA, containers: answer(containers) });
+    expect(access(ARDIA)).toBe(true);
+    expect(access(withContainers(containersOf(['Shop-CANARY'])))).toBe(false);
+    expect(access(withContainers(containersOf([])))).toBe(false);
+    expect(access({ profiles: answer([PROFILES[1]]) })).toBe(false);
+    // A ready CLI alone, a failed readiness check or a missing CLI never stands in for container evidence.
+    expect(access(null)).toBe('unknown');
+    expect(access({})).toBe('unknown');
+    expect(access(ARDIA, { 'ardia.ready.rc': '1' })).toBe('unknown');
+    expect(access(ARDIA, { 'ardia.ready.rc': '124' })).toBe('unknown');
+    expect(access(ARDIA, { 'ardia.cli.x': '1', 'ardia.ready.rc': 'skip' })).toBe('unknown');
+    expect(access({ profiles: ARDIA.profiles })).toBe('unknown');
+    expect(access({ ...ARDIA, containers: answer(containersOf(['Work']), false) })).toBe('unknown');
+    expect(access({ ...ARDIA, profiles: answer(PROFILES, false) })).toBe('unknown');
+  });
+
+  test('profile ids must be distinct and plain before any use, with no normalization', () => {
+    const access = (profiles, containers = containersOf(['Work'])) =>
+      verdict(parse({}, AT, { profiles: answer(profiles), containers: answer(containers) }).facts['container-access']);
+    const personal = (id) => [{ ...PROFILES[0], id }, PROFILES[1]];
+    for (const id of ['pid-CANARY-1\n', 'pid-CANARY-1\n\n', '\npid-CANARY-1', 'pid-CANARY-1\u0000', 'pid CANARY-1', 'pid;CANARY', '', 'p'.repeat(129), 'pïd', 7, null]) {
+      expect(access(personal(id), containersOf(['Work'], 'pid-CANARY-1')), JSON.stringify(id)).toBe('unknown');
     }
-    // A ready CLI alone is no evidence of the Work container.
-    expect(access({ 'ardia.personal.n': 'skip', 'ardia.work.n': 'skip' })).toBe('unknown');
-    expect(fact({ 'ardia.personal.n': 'skip', 'ardia.work.n': 'skip' }, 'ardia.cli')).toBe(true);
+    expect(access(personal('p'.repeat(128)), containersOf(['Work'], 'p'.repeat(128)))).toBe(true);
+    // One Personal profile sharing its id with another profile is ambiguous.
+    expect(access([PROFILES[0], { ...PROFILES[1], id: 'pid-CANARY-1' }])).toBe('unknown');
+    expect(access([PROFILES[0], { ...PROFILES[1], name: 'Personal' }], containersOf(['Work'], 'pid-CANARY-2'))).toBe('unknown');
+    expect(access([PROFILES[0], { ...PROFILES[1], id: 'odd id' }])).toBe('unknown');
+    expect(access([PROFILES[0], { ...PROFILES[1], name: '' }])).toBe('unknown');
+    expect(access([PROFILES[0], { ...PROFILES[1], name: 3 }])).toBe('unknown');
+    expect(access([PROFILES[0], 'CANARY'])).toBe('unknown');
+    expect(access({ profiles: PROFILES })).toBe('unknown');
+  });
+
+  test('each answer is exactly one complete JSON document of at most 1 MiB strict UTF-8', () => {
+    const access = (profiles, containers = answer(containersOf(['Work']))) =>
+      verdict(parse({}, AT, { profiles, containers }).facts['container-access']);
+    const text = JSON.stringify(PROFILES);
+    expect(access(answer(`${text}\n`))).toBe(true);
+    for (const bad of [`${text} ${text}`, `${text}\n${text}\n`, `${text}x`, text.slice(0, -1), '', '\uFEFF' + text, `${text}\u0000`]) {
+      expect(access(answer(bad)), JSON.stringify(bad.slice(-12))).toBe('unknown');
+    }
+    expect(access(answer(new Uint8Array([...encode(text.slice(0, -2)), 0xff, 0x7d, 0x5d])))).toBe('unknown');
+    const MIB = 1024 * 1024;
+    expect(access(answer(text.padEnd(MIB, ' ')))).toBe(true);
+    expect(access(answer(text.padEnd(MIB + 1, ' ')))).toBe('unknown');
+    expect(access({ ok: true, stdout: text })).toBe('unknown');
+    expect(access({ ok: 'yes', stdout: encode(text) })).toBe('unknown');
+  });
+
+  test('the containers answer must name the same profile with distinct non-empty ids and names', () => {
+    const access = (containers) => verdict(parse({}, AT, { ...ARDIA, containers: answer(containers) }).facts['container-access']);
+    const base = containersOf(['Work', 'Shop-CANARY']);
+    expect(access(base)).toBe(true);
+    for (const bad of [
+      containersOf(['Work'], 'pid-CANARY-2'),
+      containersOf(['Work'], 'pid-CANARY-1\n'),
+      { containers: base.containers },
+      containersOf(['Work', 'Work']),
+      { ...base, containers: [...base.containers, { ...base.containers[1], name: 'Spare-CANARY' }] },
+      { ...base, containers: [{ ...base.containers[0], id: '' }] },
+      { ...base, containers: [{ ...base.containers[0], id: 4 }] },
+      { ...base, containers: [{ ...base.containers[0], name: '' }] },
+      { ...base, containers: [{ name: 'Work' }] },
+      { ...base, containers: 'CANARY' },
+      [base],
+    ]) {
+      expect(access(bad), JSON.stringify(bad).slice(0, 80)).toBe('unknown');
+    }
   });
 
   test('kvm must be a readable and writable character device', () => {
@@ -322,14 +381,6 @@ describe('the strict grammar rejects the whole observation', () => {
       { 'pgrep.rc': ' 0' },
       { 'gpu.rc': '1000' },
       { 'ardia.ready.rc': 'later' },
-      { 'ardia.personal.n': 'yes' },
-      { 'ardia.personal.n': '01' },
-      { 'ardia.personal.n': '-1' },
-      { 'ardia.work.n': 'true' },
-      { 'ardia.work.n': '1 ' },
-      { 'ardia.work.n': 'Work' },
-      { 'ardia.work.n': undefined },
-      { 'ardia.personal.n': undefined },
       { 'sock.run.rc': '00' },
       { 'sock.run.n': '01' },
       { 'sock.run.n': 'many' },
@@ -564,7 +615,7 @@ describe('classify through the single entry point', () => {
 // ---------- the probe under real shells ----------
 
 const SHELLS = ['sh', 'bash', 'fish'].filter((shell) => Bun.which(shell));
-const PROBE_TOOLS = ['id', 'jq', 'ls', 'nproc', 'pgrep', 'sleep', 'timeout', 'tr'];
+const PROBE_TOOLS = ['id', 'ls', 'nproc', 'pgrep', 'sleep', 'timeout', 'tr'];
 const SCRIPT_PREFIX = "/bin/sh -c '";
 const UID = String(process.getuid());
 const CLI = '.local/share/ardia-gpui/ProgramsV3/cli/current/bin/ardia';
@@ -760,15 +811,11 @@ describe('PROBE', () => {
     expect(script.startsWith('set -f; LC_ALL=C; export LC_ALL; ')).toBe(true);
     expect(script).toContain('for p in "$2/$3"*;');
     expect(script).toContain('test -d "$P" && ls -1A "$P"');
-    // The CLI path is only ever file-tested or asked for `methods` and the two read-only profile methods.
-    expect(script).toContain('timeout -k 1 5 "$A" call profiles.list --json </dev/null');
-    expect(script).toContain('timeout -k 1 5 "$A" call profiles.containers -p "profile=$pid" --json </dev/null');
+    // The CLI path is only ever file-tested or asked for `methods`.
     const otherUses = script
       .replaceAll('test -f "$A"', '')
       .replaceAll('test -x "$A"', '')
-      .replaceAll('timeout -k 1 5 "$A" methods', '')
-      .replaceAll('timeout -k 1 5 "$A" call profiles.list --json', '')
-      .replaceAll('timeout -k 1 5 "$A" call profiles.containers -p "profile=$pid" --json', '');
+      .replaceAll('timeout -k 1 5 "$A" methods', '');
     expect(otherUses).not.toContain('"$A"');
     // A redirect target ends at whitespace, `;`, `)` or a closing quote.
     const writes = script.match(/>+\s*[^&\s;)"]+/g) ?? [];
@@ -919,101 +966,8 @@ describe('PROBE', () => {
       return { cli: verdict(parseObservation(out.text, AT).facts['ardia.cli']), args: out.inspected };
     };
 
-    // A fake CLI that logs its arguments outside HOME, answers methods with
-    // `ready` and the two profile methods with fixture JSON. Every name and id
-    // carries a canary, so a test can prove none reaches probe output.
-    const PROFILES = [
-      { id: 'pid-CANARY-1', name: 'Personal', color: 'blue', icon: null, theme: {}, default: true },
-      { id: 'pid-CANARY-2', name: 'Other-CANARY', color: 'red', icon: null, theme: {}, default: false },
-    ];
-    const containersOf = (profile, names) => ({
-      profile,
-      containers: names.map((name, i) => ({ id: `cid-CANARY-${i}`, name, color: 'red', icon: 'briefcase' })),
-    });
-    const CONTAINERS = containersOf('pid-CANARY-1', ['Work', 'Shop-CANARY', 'Bank-CANARY']);
-    const cliJson = (value) => (typeof value === 'string' ? value : JSON.stringify(value));
-    function containerProbe({ ready = 'exit 0', profiles = PROFILES, containers = CONTAINERS, listExit = 0, hide = [] } = {}) {
-      let args = null;
-      const setup = (root, home) => {
-        const path = join(home, CLI);
-        mkdirSync(join(path, '..'), { recursive: true });
-        args = join(root, 'cli-args');
-        const body = [
-          `printf "%s|" "$@" >> ${args}`,
-          `if [ "$1" = methods ]; then ${ready}; fi`,
-          `if [ "$1 $2" = "call profiles.list" ]; then printf "%s" '${cliJson(profiles)}'; exit ${listExit}; fi`,
-          `if [ "$1 $2" = "call profiles.containers" ]; then printf "%s" '${cliJson(containers)}'; exit 0; fi`,
-          'exit 3',
-        ].join('\n');
-        writeFileSync(path, `#!/bin/sh\n${body}\n`);
-        chmodSync(path, 0o755);
-        return {};
-      };
-      const out = runProbe({ shell, setup, hide, inspect: () => readArgs(args) });
-      const obs = parseObservation(out.text, AT);
-      return { text: out.text, access: verdict(obs.facts['container-access']), args: out.inspected };
-    }
-    const LIST_ARGS = 'methods|call|profiles.list|--json|';
-    const ALL_ARGS = `${LIST_ARGS}call|profiles.containers|-p|profile=pid-CANARY-1|--json|`;
-
-    test(`container-access reads the Personal profile Work container and prints no names or ids under ${shell}`, () => {
-      const run = containerProbe();
-      expect(run.access).toBe(true);
-      expect(run.args).toBe(ALL_ARGS);
-      expect(run.text).toContain('ardia.personal.n=1\nardia.work.n=1\n');
-      expect(run.text).not.toContain('CANARY');
-      expect(run.text).not.toContain('Personal');
-      expect(run.text).not.toMatch(/Work/);
-    });
-
-    test(`container-access is false only on a valid answer without the Work container under ${shell}`, () => {
-      expect(containerProbe({ containers: containersOf('pid-CANARY-1', ['Shop-CANARY']) })).toMatchObject({ access: false, args: ALL_ARGS });
-      expect(containerProbe({ containers: containersOf('pid-CANARY-1', []) }).access).toBe(false);
-      const noPersonal = containerProbe({ profiles: [PROFILES[1]] });
-      expect(noPersonal).toMatchObject({ access: false, args: LIST_ARGS });
-      expect(noPersonal.text).not.toContain('CANARY');
-    });
-
-    test(`ambiguous, malformed or failed profile reads leave container-access unknown under ${shell}`, () => {
-      const unknown = (options, args = ALL_ARGS) => {
-        const run = containerProbe(options);
-        expect(run.access).toBe('unknown');
-        expect(run.args).toBe(args);
-        expect(run.text).not.toContain('CANARY');
-      };
-      // The containers call never runs without exactly one Personal profile with a plain id.
-      unknown({ profiles: [PROFILES[0], { ...PROFILES[1], name: 'Personal' }] }, LIST_ARGS);
-      unknown({ profiles: [{ ...PROFILES[0], id: 'pid CANARY;x' }] }, LIST_ARGS);
-      unknown({ profiles: [{ ...PROFILES[0], id: '' }] }, LIST_ARGS);
-      unknown({ profiles: [{ ...PROFILES[0], id: 'p'.repeat(129) }] }, LIST_ARGS);
-      unknown({ profiles: [{ ...PROFILES[0], id: 7 }] }, LIST_ARGS);
-      unknown({ profiles: [PROFILES[0], { ...PROFILES[1], name: 3 }] }, LIST_ARGS);
-      unknown({ profiles: [PROFILES[0], 'CANARY'] }, LIST_ARGS);
-      unknown({ profiles: { CANARY: PROFILES } }, LIST_ARGS);
-      unknown({ profiles: '[{"id":"pid-CANARY-1","name":"Personal"' }, LIST_ARGS);
-      unknown({ listExit: 1 }, LIST_ARGS);
-      unknown({ profiles: [{ ...PROFILES[0], id: `pid-CANARY-1\nmore` }] }, LIST_ARGS);
-      // The containers answer must name the same profile and carry unique non-empty ids and names.
-      unknown({ containers: containersOf('pid-CANARY-2', ['Work']) });
-      unknown({ containers: { containers: CONTAINERS.containers } });
-      unknown({ containers: containersOf('pid-CANARY-1', ['Work', 'Work']) });
-      unknown({ containers: { ...CONTAINERS, containers: [...CONTAINERS.containers, { ...CONTAINERS.containers[1], name: 'Spare-CANARY' }] } });
-      unknown({ containers: { ...CONTAINERS, containers: [{ ...CONTAINERS.containers[0], id: '' }] } });
-      unknown({ containers: { ...CONTAINERS, containers: [{ ...CONTAINERS.containers[0], name: '' }] } });
-      unknown({ containers: { ...CONTAINERS, containers: [{ name: 'Work' }] } });
-      unknown({ containers: { ...CONTAINERS, containers: 'CANARY' } });
-      unknown({ containers: 'not json CANARY' });
-      // Without jq nothing is reduced, so nothing is observed.
-      unknown({ hide: ['jq'] }, LIST_ARGS);
-    });
-
-    test(`container profiles are never read unless methods answers under ${shell}`, () => {
-      expect(containerProbe({ ready: 'exit 1' })).toMatchObject({ access: 'unknown', args: 'methods|' });
-      expect(containerProbe({ ready: 'exit 0', hide: ['timeout'] })).toMatchObject({ access: 'unknown' });
-    });
-
     test(`ardia.cli needs methods to answer before it reads true under ${shell}`, () => {
-      expect(readiness('exit 0')).toEqual({ cli: true, args: LIST_ARGS });
+      expect(readiness('exit 0')).toEqual({ cli: true, args: 'methods|' });
       expect(readiness('exit 1')).toEqual({ cli: 'unknown', args: 'methods|' });
       expect(readiness('exit 0', ['timeout']).cli).toBe('unknown');
       expect(probeFact('ardia.cli', { shell })).toBe(false);
