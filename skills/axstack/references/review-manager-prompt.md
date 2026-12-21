@@ -56,6 +56,10 @@ Settle descendants and end the finite turn. Stay quiet when unchanged.
 Never check out a PR branch here.
 Follow [Peer execution](../sandbox/host-execution.md) in every peer-review brief
 and reviewing seat; attach the sandbox receipt and inspector report.
+For each eligible PR, admit the blind pair only when both seats fit the
+authorized limits, because this pass cannot expand capacity or replace a missing
+seat. The authorized owner reconciles both receipts and submits at most one
+peer verdict, because each seat returns private evidence.
 
 At pass end an unbound pass calls `t3_thread_organize` with `action: settle` on its
 own thread only, only when it owns no PR watch, has zero unsettled descendants,

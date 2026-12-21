@@ -49,6 +49,10 @@ Never infer membership. Declining does not revoke access. Silence grants nothing
 
 ## 2. Prepare the final artifact
 
+Before assigning the author, plan both [review dispatches](../axstack/references/t3-runtime.md#paired-review)
+with the proposed writing lab and actual coordinator model, because the
+author assignment must leave both reviewers eligible.
+
 Give one `axstack-author` the [article brief](references/review-briefs.md),
 sources, [article design and theme](../axstack-explain/references/design.md)
 and [Neon](../axstack-explain/references/neon.md). Use standalone HTML. No word cap.
@@ -62,8 +66,10 @@ muted lines, surface and accent to the article palette. Never include a
 Mermaid or Pele runtime.
 
 Save `final.html`, byte count and SHA-256. Follow [visual QA](../axstack-explain/references/visual-qa.md)
-and [delivery gates](../axstack-explain/references/delivery.md). Give the
-reviewer the final bytes. Missing evidence or failed checks hold publication.
+and [delivery gates](../axstack-explain/references/delivery.md). Give both
+blind reviewers the same final bytes and require both verified approvals
+before publishing, because the two verdicts must cover the artifact sent.
+Missing evidence or failed checks hold publication.
 
 ## 3. Publish and verify
 

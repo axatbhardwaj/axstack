@@ -22,9 +22,15 @@ verified local delivery.
 
 Follow [parallel delivery](../axstack/references/parallel-first.md) and
 [T3 dispatch](../axstack/references/t3-runtime.md). Prefer one theme per PR
-and one author lab across its changes. Race authors only when one check
-separates plausible alternatives. Give each `axstack-author` an isolated
-worktree, exclusive files and an acceptance test. Identify the integration
+and one writing lab across authorship, integration and repairs, because each
+writing lab reduces review capacity. Before assigning authors, run both
+[review dispatch plans](../axstack/references/t3-runtime.md#paired-review) with
+the proposed writing labs and actual coordinator model, because a feasible
+writing assignment must leave both reviewers eligible.
+Race authors only when one check separates plausible alternatives and both
+review labs can still qualify, because even discarded race writers count.
+Give each `axstack-author` an isolated worktree, exclusive files and an
+acceptance test. Identify the integration
 writer and agree on interfaces before dependent edits. Use real disk under
 `~/.cache/axstack-worktrees/` for large scratch builds and disposable Git
 workspaces, because tmpfs can exhaust memory. Let T3 create child worktrees.
@@ -58,18 +64,20 @@ before pushing. Never push into a queue entry. Read back the remote SHA,
 PR URL, target and check state. Link the PR in T3 immediately on creation,
 adoption or push. Investigate an ambiguous write before retrying.
 
-Run one independent [Review](../axstack-review/SKILL.md#candidate-review)
-per round at the verified head and base alongside CI. Race judging
-and evidence never replace it. Include local work and
-weekly test audits before publication when review is required. Route findings
-to the writer and refresh proof, review and facts on changed inputs.
+Run the blind [review pair](../axstack-review/SKILL.md#candidate-review) in
+parallel at the verified base and head alongside CI, because race judging is
+pre-review evidence. Include local work and weekly test audits before
+publication when review is required. Route reconciled findings to the writer
+and refresh proof, both reviewers and facts on changed inputs, because prior
+approvals apply only to the reviewed revision.
 
 Automatically run [Council](../axstack-council/SKILL.md) at an unresolved cap,
 stalled review or repair, early High stop or adoption of such work, because
-repeating a failed approach wastes rounds. Count every attempted round
-including exceptions across repairs, restarts and replacement PRs, because
-history follows the work. Only after completed Council and a changed
-approach with regression proof, extend the cap of 2 rounds (3 for security
+repeating a failed approach wastes rounds. Count each attempted pair as one
+round even when incomplete, because the budget follows the round across both
+seats. Include exceptions across repairs, restarts and replacement PRs,
+because history follows the work. Only after completed Council and a
+changed approach with regression proof, extend the cap of 2 rounds (3 for security
 or sensitive paths) by one non-renewable +2 window up to 4 ordinary or 5
 security total, so that recovery stays bounded. A spent fourth security
 round leaves one.

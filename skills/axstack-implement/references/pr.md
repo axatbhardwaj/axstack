@@ -30,11 +30,17 @@ Compare both rename paths and the actual diff to the accepted scope.
 
 For `ci-fresh` collect `baseTipOid` and `ciRuns` with `forge-collect collect --ci-runs`, because a re-run reuses the old event's merge commit.
 Collect complete paginated JSON per `axstack pr facts --help`, because
-partial evidence cannot prove green. Validate the marker against the T3
-review, exact base, head and lab before accepting it. The marker carries
-base, `scope=full` and digest from `axstack pr review`. Before Ready, record
-the `axstack-sweeper` verdict as `logicalScope` evidence, because one PR
-ships one deliverable.
+partial evidence cannot prove green. For own PRs, the driver verifies two
+actual `APPROVE` receipts against two distinct completed T3 review runs and
+matches each to its own forge marker, because markers can be copied. Each
+marker must be in the same highest round and match the exact base, head,
+reviewer lab, `scope=full` and digest from `axstack pr review`. Check both
+actual high-effort bindings against the coordinator model and all writing
+labs, because duplicate sessions cannot establish independence. A passing
+`pr facts` term may accept one marker or patch equivalence. Verify the pair
+separately, because only approvals at the exact current revision count.
+Before Ready, record the `axstack-sweeper` verdict as `logicalScope` evidence,
+because one PR ships one deliverable.
 For either snapshot, use the verified forge `url` and private
 `scopeAudit` evidence from one admitted ticket, because a body is copyable.
 Copy the ticket, spec, approvalRef and its three votes with the exact URL
@@ -64,10 +70,10 @@ Report `staging-or-higher` or `live` accordingly. Investigate unknown effects
 and use Council if stuck, because missing facts are technical holds.
 
 Require open, non-draft, mergeable status, current base in head history,
-accepted scope, independent exact approval, passing acceptance and required
-CI at head, resolved feedback, repository approvals and protections with
-zero holds or vetoes, because facts cannot waive protections. Missing,
-skipped required or stale checks block.
+accepted scope, both verified exact-revision approvals, passing acceptance
+and required CI at head, resolved feedback, repository approvals and
+protections with zero holds or vetoes, because facts cannot waive protections.
+Missing, skipped required or stale checks block.
 
 - **Direct merge.** Verify the expected head atomically with the supported
   operation and required merge method. Confirm target ancestry.
