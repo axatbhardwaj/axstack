@@ -20,9 +20,9 @@ const withoutEffort = (slug, value) => catalogs().map((c) => ({ ...c, models: c.
 test('owner prefers Opus medium inside the 3-point band only', () => {
   // Opus trails by 2 with the least remaining, so that only the Opus preference can pick it.
   const band = pools({ claude: pool('claude', 'ok', 10, 10), openai: pool('openai', 'ok', 12, 90), google: pool('google', 'ok', 11, 90) });
-  expect(bind(run('axstack-owner', band))).toEqual(['claude-opus-5-5', 'medium']);
+  expect(bind(run('axstack-owner', band))).toEqual(['claude-opus-5-6', 'medium']);
   const outside = pools({ claude: pool('claude', 'ok', 8, 90), openai: pool('openai', 'ok', 12, 10), google: pool('google', 'ok', 11, 90) });
-  expect(model(run('axstack-owner', outside))).not.toBe('claude-opus-5-5');
+  expect(model(run('axstack-owner', outside))).not.toBe('claude-opus-5-6');
   // A stale Opus reading earns no preference over fresh measured data.
   const stale = pools({ claude: { ...pool('claude', 'ok', 2, 10), stale: true }, openai: pool('openai', 'exhausted'),
     google: pool('google', 'ok', 1, 90) });
@@ -33,15 +33,15 @@ test('owner Opus bias keeps the 10-point incumbent lead and the -20 floor', () =
   const p = (claude, google, openai) => pools({ claude: pool('claude', 'ok', claude), google: pool('google', 'ok', google),
     openai: pool('openai', 'ok', openai) });
   expect(model(run('axstack-owner', p(9, 0, 0), { current: 'gemini-4-neon' }))).toBe('gemini-4-neon');
-  expect(model(run('axstack-owner', p(10, 0, 0), { current: 'gemini-4-neon' }))).toBe('claude-opus-5-5');
+  expect(model(run('axstack-owner', p(10, 0, 0), { current: 'gemini-4-neon' }))).toBe('claude-opus-5-6');
   // Opus sits inside the band but only 7 ahead, so that the preference cannot claim the switch.
   expect(model(run('axstack-owner', p(7, 0, 10), { current: 'gemini-4-neon' }))).toBe('gpt-6.3-astra');
   // Once both lead by 10 the band preference applies.
-  expect(model(run('axstack-owner', p(10, 0, 12), { current: 'gemini-4-neon' }))).toBe('claude-opus-5-5');
+  expect(model(run('axstack-owner', p(10, 0, 12), { current: 'gemini-4-neon' }))).toBe('claude-opus-5-6');
   expect(model(run('axstack-owner', p(13, 0, 4), { current: 'gpt-6.3-astra' }))).toBe('gpt-6.3-astra');
   const floor = (h) => run('axstack-owner', pools({ claude: pool('claude', 'behind', h),
     google: pool('google', 'behind', -21), openai: pool('openai', 'behind', -21) }));
-  expect(model(floor(-20))).toBe('claude-opus-5-5');
+  expect(model(floor(-20))).toBe('claude-opus-5-6');
   expect(floor(-21).action).toBe('held');
 });
 
@@ -61,7 +61,7 @@ test('routine author prefers Sol high inside the band and paces outside it', () 
   const band = pools({ openai: pool('openai', 'ok', 10, 10), claude: pool('claude', 'ok', 12, 90), google: pool('google', 'ok', 11, 90) });
   expect(bind(run('axstack-author', band))).toEqual(['gpt-6.2-sol', 'high']);
   const outside = pools({ openai: pool('openai', 'ok', 10, 90), claude: pool('claude', 'ok', 14, 90), google: pool('google', 'ok', 0) });
-  expect(bind(run('axstack-author', outside))).toEqual(['claude-opus-5-5', 'high']);
+  expect(bind(run('axstack-author', outside))).toEqual(['claude-opus-5-6', 'high']);
   // A depleted OpenAI pool paces the routine author to another lab and never to Astra.
   const depleted = run('axstack-author', pools({ openai: pool('openai', 'exhausted') }));
   expect(depleted.lab).not.toBe('openai');
@@ -70,7 +70,7 @@ test('routine author prefers Sol high inside the band and paces outside it', () 
 
 test('author lab pins never substitute', () => {
   expect(bind(run('axstack-author', pools(), { lab: 'openai' }))).toEqual(['gpt-6.2-sol', 'high']);
-  expect(bind(run('axstack-author', pools(), { lab: 'claude' }))).toEqual(['claude-opus-5-5', 'high']);
+  expect(bind(run('axstack-author', pools(), { lab: 'claude' }))).toEqual(['claude-opus-5-6', 'high']);
   expect(bind(run('axstack-author', pools(), { lab: 'google' }))).toEqual(['gemini-4-neon', 'high']);
   const gone = run('axstack-author', pools(), { lab: 'openai', catalogs: catalogs(['gpt-6.2-sol']) });
   expect(gone.action).toBe('held');
@@ -89,7 +89,7 @@ test('--purpose complex pins one Astra medium author and holds instead of substi
   const noMedium = run('axstack-author', pools(), { purpose: 'complex', catalogs: withoutEffort('gpt-6.3-astra', 'medium') });
   for (const held of [noAstra, noMedium]) {
     expect(held.action).toBe('held');
-    expect(JSON.stringify(held)).not.toMatch(/"model":"(gpt-6\.2-sol|claude-opus-5-5|gemini-4-neon)"/);
+    expect(JSON.stringify(held)).not.toMatch(/"model":"(gpt-6\.2-sol|claude-opus-5-6|gemini-4-neon)"/);
   }
   for (const lab of ['claude', 'google']) {
     expect(() => run('axstack-author', pools(), { purpose: 'complex', lab })).toThrow(/complex/);
@@ -139,8 +139,8 @@ test('reviewer preference follows the writer labs', () => {
   expect(model(run('axstack-reviewer', near('google'), { authorLabs: ['claude'], exclude: ['openai'] }))).toBe('gemini-4-neon');
   // Opus stays eligible for an OpenAI writer once it leads outside the band.
   const opusAhead = pools({ claude: pool('claude', 'ok', 16), google: pool('google', 'ok', 12), openai: pool('openai', 'ok', 30) });
-  expect(model(run('axstack-reviewer', opusAhead, { authorLabs: ['openai'] }))).toBe('claude-opus-5-5');
-  expect(bind(run('axstack-reviewer', pools(), { authorLabs: ['openai', 'google'] }))).toEqual(['claude-opus-5-5', 'high']);
+  expect(model(run('axstack-reviewer', opusAhead, { authorLabs: ['openai'] }))).toBe('claude-opus-5-6');
+  expect(bind(run('axstack-reviewer', pools(), { authorLabs: ['openai', 'google'] }))).toEqual(['claude-opus-5-6', 'high']);
   expect(run('axstack-reviewer', pools(), { authorLabs: ['openai', 'google', 'claude'] }).action).toBe('held');
   expect(run('axstack-reviewer', pools({ claude: pool('claude', 'exhausted') }), { authorLabs: ['openai', 'google'] }).action)
     .toBe('held');
@@ -149,7 +149,7 @@ test('reviewer preference follows the writer labs', () => {
 
 test('lab aliases resolve by model family or fail, so that no alias evades an exclusion', () => {
   expect(LABS.map(labOf)).toEqual(LABS);
-  expect(['gpt-6.2-sol', 'gpt-6.3-astra', 'claude-opus-5-5', 'claude-haiku-5-5', 'gemini-4-neon'].map(labOf))
+  expect(['gpt-6.2-sol', 'gpt-6.3-astra', 'claude-opus-5-6', 'claude-haiku-5-5', 'gemini-4-neon'].map(labOf))
     .toEqual(['openai', 'openai', 'claude', 'claude', 'google']);
   for (const alias of ['codex', 'claudeAgent', 'antigravity', 'anthropic', 'gemini', 'gpt', 'OpenAI', 'Claude', ' openai', '',
     'neon', 'sol', undefined, null, 42]) {
@@ -192,8 +192,8 @@ test('Sol is scoped to the author role and Sonnet to the research proposal', () 
     expect(() => assertAllowed(sol, role), String(role)).toThrow(/gpt-6\.2-sol targets are limited to/);
   }
   for (const role of [...ROLES, undefined]) {
-    expect(() => assertAllowed({ providerInstanceId: 'claudeAgent', model: 'claude-sonnet-5-5', options: { effort: 'high' } },
-      role)).toThrow(/claude-sonnet-5-5 targets are limited to proposal:research/);
+    expect(() => assertAllowed({ providerInstanceId: 'claudeAgent', model: 'claude-sonnet-5-6', options: { effort: 'high' } },
+      role)).toThrow(/claude-sonnet-5-6 targets are limited to proposal:research/);
   }
   // Video and UI verification stay on Astra.
   expect(bind(run('axstack-verifier', pools(), { mode: 'video' }))).toEqual(['gpt-6.3-astra', 'high']);
