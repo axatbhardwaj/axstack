@@ -739,3 +739,16 @@ test('spec mode explains unsupported file extensions', () => {
     exitCode: 2, err: expect.stringContaining('--spec requires a .md or .markdown file'),
   });
 });
+
+// Help names the Sonnet 5.6 seat and the CLI rejects a Sonnet 5.5 vote, so that a retired pin never admits work.
+test('ticket-check requires the Sonnet 5.6 Claude seat', () => {
+  expect(invoke('--help').out).toContain('claudeAgent claude-sonnet-5-6 effort');
+  const plan = audited({ ...draft(), designDiagram: diagram });
+  const claudeVotes = Object.values(plan.scopeAudit.votes).flat().filter(vote => vote.provider === 'claudeAgent');
+  for (const vote of claudeVotes) vote.model = 'claude-sonnet-5-6';
+  expect(check(plan).exitCode).toBe(0);
+  for (const vote of claudeVotes) vote.model = 'claude-sonnet-5-5';
+  const stale = check(plan);
+  expect([stale.exitCode, stale.out]).toEqual([1, '']);
+  expect(stale.err).toContain('scope audit "T1": invalid seat or run for claudeAgent');
+});
