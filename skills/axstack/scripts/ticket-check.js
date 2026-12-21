@@ -26,7 +26,7 @@ prs, lines, reviewRounds), verdict (proceed, ask-axat or drop).
 Use approvalRef only for quoted planned work. External references must differ.
 Use https:// or t3-thread:// links or slash-separated paths.
 Seats (each option medium): antigravity gemini-helium thought_level,
-claudeAgent claude-sonnet-5-5 effort, codex gpt-6.2-sol reasoningEffort.
+claudeAgent claude-sonnet-5-6 effort, codex gpt-6.2-sol reasoningEffort.
 Any valid ask-axat vote yields escalate to Council after all votes validate.
 Normal and changed-path checks require every ticket to proceed.
 
