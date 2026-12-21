@@ -57,7 +57,7 @@ test('timer path: masked hub key, live seats, unknown Neon yields to Astra, lega
     expect(cache).not.toContain(sentinel);
     expect(cache).not.toContain('@example.test');
 
-    s.defaultModelSelection = { instanceId: 'claudeAgent', model: 'claude-opus-5-5', options: [{ id: 'effort', value: 'medium' }] };
+    s.defaultModelSelection = { instanceId: 'claudeAgent', model: 'claude-opus-5-6', options: [{ id: 'effort', value: 'medium' }] };
     fs.writeFileSync(path, JSON.stringify(s), { mode: 0o600 });
     const migrated = await invoke('--apply', '--no-cache');
     expect(migrated).toMatchObject({ code: 0, action: 'updated' });
