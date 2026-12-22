@@ -18,7 +18,7 @@ skill bodies and references on demand.
 | Build, repair, adopt or watch an own PR | [Implement](../../axstack-implement/SKILL.md) |
 | Explicitly publish one authorized Explain article | [Publish](../../axstack-publish/SKILL.md) |
 | Fleet status or a read-only sweep | [VOA](../../voa/SKILL.md) |
-| Outbound messages to people on Axat's behalf per [contracts](contracts.md#standing-contracts) | [VOA Send](../../voa-send/SKILL.md) |
+| Outbound messages to people on Axat's behalf | Messaging instructions in the user's active context per [contracts](contracts.md#standing-contracts) |
 | Retire owned, settled resources | [Cleanup](../../axstack-cleanup/SKILL.md) |
 
 Use the request or chosen issue directly for a bounded change with clear
