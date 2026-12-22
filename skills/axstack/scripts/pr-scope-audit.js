@@ -18,6 +18,9 @@ function laterTarget(value) {
   return ticketName(value)?.toLowerCase() ?? null;
 }
 
+// A ticket may also be named OWNER/REPO#N, which is how a link target is written here.
+const shortLink = value => typeof value === 'string' && /^[^/\s]+\/[^/\s]+#[1-9]\d*$/.test(value) ? value.toLowerCase() : null;
+
 function entryIssues(entry, ticketId) {
   const issues = Object.keys(entry).filter(key => !proofFields.includes(key))
     .map(key => `unknown field ${JSON.stringify(key)}`);
@@ -25,9 +28,10 @@ function entryIssues(entry, ticketId) {
     if (!text(entry[key])) issues.push(`${key} must be nonempty text`);
   }
   if (Object.hasOwn(entry, 'laterPr')) {
-    const later = laterTarget(entry.laterPr);
+    const later = laterTarget(entry.laterPr), own = laterTarget(ticketId) ?? shortLink(ticketId);
     if (!later) issues.push('laterPr must be a ticket id or a plain GitHub PR or issue link');
-    else if (later === String(ticketId).toLowerCase()) issues.push('laterPr must name another ticket');
+    else if (!own) issues.push('laterPr needs a ticket whose own id is a ticket id, OWNER/REPO#N or a plain GitHub link');
+    else if (later === own) issues.push('laterPr must name another ticket');
   }
   const { kinds } = entry;
   if (!list(kinds, kind => PROOF_KINDS.includes(kind)) || new Set(kinds).size !== kinds.length) {
