@@ -8,7 +8,7 @@ import { ticketDigest } from '../../skills/axstack/scripts/scope-audit.js';
 
 const scratch = mkdtempSync(`${process.env.TMPDIR || '/tmp'}/proof-record-`);
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
-const env = { ...gitEnv(), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+const env = { ...gitEnv(), GIT_CONFIG_GLOBAL: `${scratch}/.gitconfig`, GIT_CONFIG_NOSYSTEM: '1' };
 const BASE = 'a'.repeat(40), HEAD = 'b'.repeat(40), OTHER = 'c'.repeat(40), HASH = 'd'.repeat(64);
 const link = 'https://github.com/user-attachments/assets/one';
 
