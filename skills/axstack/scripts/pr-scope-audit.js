@@ -11,13 +11,16 @@ export const PROOF_KINDS = Object.freeze(['ui', 'ui-motion', 'web3', 'endpoint',
   'provider', 'infra', 'no-visible-change']);
 // At least one visible letter or digit, because many other characters can look blank.
 const readable = value => text(value) && /(?!\p{Default_Ignorable_Code_Point})[\p{L}\p{N}]/u.test(value);
-const proofFields = ['requirement', 'name', 'kinds', 'expected', 'reason'];
+const proofFields = ['requirement', 'name', 'kinds', 'expected', 'reason', 'laterPr'];
 
-function entryIssues(entry) {
+function entryIssues(entry, ticketId) {
   const issues = Object.keys(entry).filter(key => !proofFields.includes(key))
     .map(key => `unknown field ${JSON.stringify(key)}`);
   for (const key of ['name', 'expected']) {
     if (!readable(entry[key])) issues.push(`${key} must be readable text`);
+  }
+  if (Object.hasOwn(entry, 'laterPr') && (!text(entry.laterPr) || entry.laterPr === ticketId)) {
+    issues.push('laterPr must be the id of another ticket');
   }
   const { kinds } = entry;
   if (!list(kinds, kind => PROOF_KINDS.includes(kind)) || new Set(kinds).size !== kinds.length) {
@@ -52,7 +55,7 @@ export function validateProof(ticket) {
     if (!required.includes(requirement)) issues.push(`${label} is not in requirementIds`);
     if (seen.has(requirement)) issues.push(`${label} has more than one proof entry`);
     seen.add(requirement);
-    issues.push(...entryIssues(entry).map(issue => `${label}: ${issue}`));
+    issues.push(...entryIssues(entry, ticket.id).map(issue => `${label}: ${issue}`));
   }
   for (const [index, id] of required.entries()) {
     if (!text(id)) issues.push(`requirementIds[${index}] must be nonempty text`);
@@ -60,6 +63,23 @@ export function validateProof(ticket) {
     else if (!seen.has(id)) issues.push(`requirement ${JSON.stringify(id)} has no proof entry`);
   }
   return issues;
+}
+
+const proofOf = (ticket, requirement) => Array.isArray(ticket?.proof)
+  ? ticket.proof.find(entry => entry?.requirement === requirement) : undefined;
+
+/** Returns the requirements in a map that are left to a ticket which does not prove them itself. */
+export function laterIssues(tickets) {
+  const all = Array.isArray(tickets) ? tickets : [];
+  return all.flatMap((ticket, index) => (Array.isArray(ticket?.proof) ? ticket.proof : []).flatMap(entry => {
+    if (!text(entry?.laterPr)) return [];
+    const at = `tickets[${index}]: requirement ${JSON.stringify(entry.requirement)}`;
+    const target = all.find(other => other !== ticket && other?.id === entry.laterPr);
+    if (!target) return [`${at}: laterPr must be the exact id of another ticket in this map`];
+    const delivered = proofOf(target, entry.requirement);
+    return delivered && !Object.hasOwn(delivered, 'laterPr') ? []
+      : [`${at}: ticket ${JSON.stringify(target.id)} must prove it itself`];
+  }));
 }
 
 // Map-wide requirements and dependencies are checked before authoring by ticket-check.
