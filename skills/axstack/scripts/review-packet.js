@@ -163,11 +163,13 @@ function signalsFor(repo, files) {
 const text = value => typeof value === 'string' && value.trim().length > 0;
 const token = value => text(value) && !/[\s\p{Cc}\p{Cf}]/u.test(value);
 
-function validateReceipt(receipt, packet) {
+// Strict checks also refuse malformed Unicode. Plain mode stays lenient, because its output must not change.
+function validateReceipt(receipt, packet, strict = false) {
+  const readable = value => text(value) && (!strict || value.isWellFormed());
   const errors = [];
   if (!token(receipt?.digest) || receipt.digest !== packet.digest) errors.push('digest mismatch');
   if (!Number.isSafeInteger(receipt?.round) || receipt.round < 1) errors.push('invalid round');
-  for (const key of ['lab', 'run']) if (!token(receipt?.[key])) errors.push('invalid ' + key);
+  for (const key of ['lab', 'run']) if (!token(receipt?.[key]) || !readable(receipt[key])) errors.push('invalid ' + key);
 
   function coverage(field, keys, valid) {
     const entries = receipt?.[field];
@@ -181,9 +183,9 @@ function validateReceipt(receipt, packet) {
     }
     for (const key of Object.keys(entries)) if (!expected.has(key)) errors.push(`unexpected ${field}: ${key}`);
   }
-  coverage('angles', Object.keys(packet.rubric), text);
-  coverage('paths', packet.paths, text);
-  coverage('signals', packet.signals.map(s => s.id), value => text(value?.disposition) && text(value?.evidence));
+  coverage('angles', Object.keys(packet.rubric), readable);
+  coverage('paths', packet.paths, readable);
+  coverage('signals', packet.signals.map(s => s.id), value => readable(value?.disposition) && readable(value?.evidence));
   return term(errors.length ? 'fail' : 'pass', { errors, digest: packet.digest });
 }
 
@@ -285,9 +287,10 @@ function packetFor(repo, baseRef, headRef) {
 
 /** Check receipts against the packet built from these revisions. Every problem is a failed term, never a throw. */
 export function checkReceipts(repo, base, head, receipts) {
+  if (!Array.isArray(receipts)) return [term('fail', { errors: ['receipts must be an array'] })];
   try {
     const packet = packetFor(repo, base, head);
-    if ('mergeBase' in packet) return receipts.map(receipt => validateReceipt(receipt, packet));
+    if ('mergeBase' in packet) return receipts.map(receipt => validateReceipt(receipt, packet, true));
     return receipts.map(() => term('fail', { errors: ['no unique merge-base'], bases: packet.bases }));
   } catch (error) {
     return receipts.map(() => term('fail', { errors: [error.message] }));
@@ -319,7 +322,7 @@ export function main(argv) {
     if (args['--receipt']) {
       // Plain receipts keep lenient decoding, because their output must not change.
       const receipt = requirements ? readStrict(args['--receipt']) : JSON.parse(readFileSync(args['--receipt'], 'utf8'));
-      terms.receipt = validateReceipt(receipt, packet);
+      terms.receipt = validateReceipt(receipt, packet, requirements !== null);
       if (requirements) {
         const comparison = validateResults({ ...requirements, receipt });
         terms.comparison = term(comparison.errors.length ? 'fail' : 'pass', comparison);
