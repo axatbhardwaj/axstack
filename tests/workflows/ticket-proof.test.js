@@ -69,8 +69,8 @@ test('every kind is accepted, and one later PR may deliver a requirement', () =>
 });
 
 for (const [label, proof, message] of [
-  ['not an array', {}, 'proof must be a nonempty array'],
-  ['empty', [], 'proof must be a nonempty array'],
+  ['not an array', {}, 'requirements "expired-invite", "refusal-logged": proof must be a nonempty array'],
+  ['empty', [], 'requirements "expired-invite", "refusal-logged": proof must be a nonempty array'],
   ['null entry', [refused, logged, null], 'proof[2] must be an object'],
   ['unnamed requirement', [refused, logged, { ...logged, requirement: 1 }], 'proof[2].requirement must be'],
   ['unknown requirement', [refused, logged, { ...logged, requirement: 'other' }], '"other" is not in requirementIds'],
@@ -85,7 +85,9 @@ for (const [label, proof, message] of [
   ['blank reason', [{ ...quiet, reason: ' ' }, logged], 'no-visible-change needs a reason'],
   ['stray reason', [refused, { ...logged, reason: 'None' }], '"refusal-logged": reason is only for no-visible-change'],
   ['blank later PR', [refused, { ...logged, laterPr: '' }], '"refusal-logged": laterPr must be'],
-  ['everything later', [refused, logged].map(entry => ({ ...entry, laterPr: 'later' })), 'at least one requirement'],
+  ['everything later', [refused, logged].map(entry => ({ ...entry, laterPr: 'later' })),
+    'requirements "expired-invite", "refusal-logged": at least one must be proven here'],
+  ['this ticket as the later PR', [refused, { ...logged, laterPr: ` ${ticket.id} ` }], '"refusal-logged": laterPr must name another'],
   ['typo', [refused, { ...logged, laterPR: 'later' }], '"refusal-logged": unknown field "laterPR"'],
 ]) {
   test(`reject proof with ${label}`, () => {
@@ -115,6 +117,17 @@ test('the PR check holds invalid proof and leaves tickets without it unchanged',
     const { status, evidence } = facts({ ...ticket, proof });
     expect(status).toBe('unknown');
     expect(evidence.reason).toContain('requirement "refusal-logged" has no proof entry');
+  }
+});
+
+test('the PR check holds a requirement deferred to the PR under review', () => {
+  for (const laterPr of [url, `${url}/files`, `${url}#discussion`, 'See HTTPS://github.com/Example/repo/pull/7']) {
+    const { status, evidence } = facts(withProof(refused, { ...logged, laterPr }));
+    expect(status, laterPr).toBe('unknown');
+    expect(evidence.reason).toContain('requirement "refusal-logged": laterPr must name another PR');
+  }
+  for (const laterPr of [`${url}1`, 'https://github.com/example/repo/pull/8', 'log-refusals']) {
+    expect(facts(withProof(refused, { ...logged, laterPr })).status, laterPr).toBe('pass');
   }
 });
 
