@@ -101,7 +101,7 @@ test('attachments need a fingerprint and exactly one way to inspect them', () =>
   refused(shot({ sha256: undefined }), 'sha256');
   refused(shot({ url: undefined }), 'url or private');
   refused(shot({ private: true }), 'url or private');
-  for (const url of ['http://github.com/a', 'https://user@github.com/a', 'https://github.com/a) | x', 'https://github.com/a|b', 'https://github.com/a[1]', 'https://github.com/a"b', 'https://github.com/<a>', 'https://github.com/a\\b', 'https://github.com/`a`', 'https://github.com/a\n'])
+  for (const url of ['http://github.com/a', 'https://user@github.com/a', 'https://', 'https:///a', 'https://a b/', 'https://example.org:x/', 'https://example.org:99999/', 'https://github.com/a) | x', 'https://github.com/a|b', 'https://github.com/a[1]', 'https://github.com/a"b', 'https://github.com/<a>', 'https://github.com/a\\b', 'https://github.com/`a`', 'https://github.com/a\n'])
     refused(shot({ url }), 'url');
   refused(shot({ sha256: HASH.toUpperCase() }), 'sha256');
   refused(shot({ caption: 'typo' }), 'caption');
@@ -125,6 +125,25 @@ test('records cover exactly the approved requirements and never throw on bad inp
   for (const bad of [null, 1, [], {}, { requirements: [null] }]) {
     expect(check({ ticket, record: bad }).errors).not.toEqual([]);
     expect(check({ ticket: bad, record }).errors).not.toEqual([]);
+  }
+});
+
+test('a list with a hole is refused everywhere', () => {
+  const holes = {
+    requirements: ({ record }) => { record.requirements = Array(1); },
+    'one of the requirements': ({ record }) => { record.requirements.length = 2; },
+    builtIn: ({ record }) => { record.requirements[0].builtIn = Array(1); },
+    'proof items': ({ record }) => { record.requirements[0].proof.length = 2; },
+    kinds: ({ ticket }) => { ticket.proof[0].kinds.length = 2; },
+    'ticket proof': ({ ticket }) => { ticket.proof = Array(1); },
+    requirementIds: ({ ticket }) => { ticket.requirementIds = Array(1); },
+  };
+  for (const [name, cut] of Object.entries(holes)) {
+    const value = fixture();
+    cut(value);
+    value.record.ticketDigest = ticketDigest(value.ticket);
+    expect(check(value).errors.join(), name).toMatch(/missing or invalid/);
+    expect(() => writeTable(value), name).toThrow(/missing or invalid/);
   }
 });
 
@@ -244,7 +263,8 @@ test('ordinary requirement names and paths never break their own table', () => {
 test('links open exactly the recorded address', () => {
   refused(fixture(['ui'], { proof: [{ ...item('screenshot'), url: 'https://example.org:90000/proof' }] }), 'url');
   for (const url of ['https://example.org/a!b?x=1&#65;&copy=2&y=~~z~~!', 'https://ci.example.org/runs?$top=1&$skip=2', 'https://example.org/proof/v1(2).png',
-    "https://example.org/a_b_c*d*'e';f=1&g=@(h", 'https://example.org/x?y=)z']) {
+    "https://example.org/a_b_c*d*'e';f=1&g=@(h", 'https://example.org/x?y=)z',
+    'https://ci/build/42', 'https://ci:8443/build/42', 'https://example.org./a', 'HTTPS://Example.org/A', 'https://10.0.0.1/a', 'https://a_b.example.org/', 'https://example.org']) {
     const value = fixture(['ui', 'web3'], {
       proof: [{ ...item('screenshot'), url }, item('verification')],
       web3: { ...extras.web3.web3, mode: 'live', transaction: url },
