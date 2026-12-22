@@ -702,9 +702,9 @@ function workflowInputs(snapshot, providers, role, cachePath) {
     if (!p?.instanceId || ids.has(p.instanceId))
       return null;
     ids.add(p.instanceId);
-    if (!p.enabled || !p.installed || !["available", "ready"].includes(p.status) || p.availability === "unavailable" || p.supportsTextGeneration === false || p.supportedRuntimeModes && !p.supportedRuntimeModes.includes("full-access") || !Array.isArray(p.models))
+    if (!p.enabled || !p.installed || !["available", "ready"].includes(p.status) || p.availability === "unavailable" || p.auth?.status === "unauthenticated" || p.supportedRuntimeModes && !p.supportedRuntimeModes.includes("full-access") || !Array.isArray(p.models))
       continue;
-    catalogs.push({ ...p, status: "ready", models: p.models.filter((m) => m?.supportsTextGeneration !== false) });
+    catalogs.push({ ...p, status: "ready" });
   }
   const providerInstances = Object.fromEntries(catalogs.map((p) => [p.instanceId, p]));
   const cache = readCache(cachePath);
@@ -748,7 +748,7 @@ async function workflowBinding(base, binding, role, cachePath = undefined) {
 
 // fleet-cleanup.mjs
 var workflow = "axstack-fleet-cleanup";
-var version = 11;
+var version = 12;
 var identity2 = workflow + "@" + version;
 var hosts = ["io", "iobook", "iobox", "iosatellite", "axat-vps"];
 var localHost = "axat-vps";
