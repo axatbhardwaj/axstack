@@ -1,4 +1,4 @@
-import { githubPrUrl } from './lib/strict-input.js';
+import { githubPrUrl, repoSlug, ticketId as ticketName } from './lib/strict-input.js';
 import { evaluateScopeAudit } from './scope-audit.js';
 
 const unknown = reason => ({ status: 'unknown', evidence: { reason } });
@@ -11,13 +11,24 @@ export const PROOF_KINDS = Object.freeze(['ui', 'ui-motion', 'web3', 'endpoint',
   'provider', 'infra', 'no-visible-change']);
 const proofFields = ['requirement', 'name', 'kinds', 'expected', 'reason', 'laterPr'];
 
+// One closed grammar and one spelling per target, so that no alias of the current work can pass as another.
+function laterTarget(value) {
+  const link = typeof value === 'string' && /^https:\/\/github\.com\/([^/]+\/[^/]+)\/(?:pull|issues)\/([1-9]\d{0,14})$/i.exec(value);
+  if (link) return repoSlug(link[1]) && `${link[1]}#${link[2]}`.toLowerCase();
+  return ticketName(value)?.toLowerCase() ?? null;
+}
+
 function entryIssues(entry, ticketId) {
   const issues = Object.keys(entry).filter(key => !proofFields.includes(key))
     .map(key => `unknown field ${JSON.stringify(key)}`);
-  for (const key of ['name', 'expected', ...(Object.hasOwn(entry, 'laterPr') ? ['laterPr'] : [])]) {
+  for (const key of ['name', 'expected']) {
     if (!text(entry[key])) issues.push(`${key} must be nonempty text`);
   }
-  if (text(entry.laterPr) && entry.laterPr.trim() === ticketId) issues.push('laterPr must name another ticket or PR');
+  if (Object.hasOwn(entry, 'laterPr')) {
+    const later = laterTarget(entry.laterPr);
+    if (!later) issues.push('laterPr must be a ticket id or a plain GitHub PR or issue link');
+    else if (later === String(ticketId).toLowerCase()) issues.push('laterPr must name another ticket');
+  }
   const { kinds } = entry;
   if (!list(kinds, kind => PROOF_KINDS.includes(kind)) || new Set(kinds).size !== kinds.length) {
     issues.push(`kinds must be a nonempty array of unique values from ${PROOF_KINDS.join(', ')}`);
@@ -63,12 +74,9 @@ export function validateProof(ticket) {
   return issues;
 }
 
-// The PR number must end there, so that pull/7 never matches pull/71.
-function deferredHere({ proof = [] }, url) {
-  const here = new RegExp(`${RegExp.escape(url)}(?!\\d)`, 'i');
-  return proof.filter(({ laterPr }) => laterPr && here.test(laterPr))
-    .map(({ requirement }) => `requirement ${JSON.stringify(requirement)}: laterPr must name another PR`);
-}
+// GitHub gives a PR and an issue one shared number, so both links name the same work.
+const deferredHere = ({ proof = [] }, url) => proof.filter(({ laterPr }) => laterPr && laterTarget(laterPr) === laterTarget(url))
+  .map(({ requirement }) => `requirement ${JSON.stringify(requirement)}: laterPr must name another PR`);
 
 // Map-wide requirements and dependencies are checked before authoring by ticket-check.
 function ticketGlobs(ticket) {
