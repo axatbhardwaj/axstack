@@ -93,6 +93,26 @@ test('receipt needs the current digest, reviewer identity and complete evidence'
   expect(review(base, head, receipt).terms.receipt.status).toBe('pass');
 });
 
+test('without --requirements the exact output and exit codes ignore comparison fields', () => {
+  const p = review();
+  const { terms, ...packet } = p;
+  const script = `${import.meta.dir}/../../skills/axstack/scripts/review-packet.js`;
+  const file = `${repo}/plain-receipt.json`;
+  const errors = ['digest mismatch', 'invalid round', 'invalid lab', 'invalid run',
+    'angles must be an object', 'paths must be an object', 'signals must be an object'];
+  const failed = { status: 'fail', evidence: { errors, digest: p.digest } };
+  writeFileSync(file, JSON.stringify({ verdict: 'APPROVE', results: {}, unrequested: [], proof: null }));
+  for (const [extra, code, receipt] of [
+    [[], 0, { status: 'n/a', evidence: { reason: 'no --receipt supplied' } }],
+    [['--receipt', file], 2, failed],
+  ]) {
+    const r = Bun.spawnSync([process.execPath, script, '--repo', repo, '--base', base, '--head', head, ...extra]);
+    expect(r.exitCode).toBe(code);
+    expect(r.stdout.toString()).toBe(JSON.stringify({ ...packet, terms: { ancestry: terms.ancestry, receipt } }, null, 2) + '\n');
+  }
+  expect(Object.keys(packet)).toEqual(['version', 'base', 'mergeBase', 'head', 'paths', 'digest', 'rubric', 'signals']);
+});
+
 test('running the script directly holds an incomplete receipt', () => {
   const file = `${repo}/empty-receipt.json`;
   writeFileSync(file, '{}');
