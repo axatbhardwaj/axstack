@@ -43,14 +43,14 @@ bun skills/axstack/scripts/ticket-check.js tickets.json
     "approvalRef": "records/approval.md",
     "votes": {
       "alias-paths": [
-        {"id":"alias-paths","revision":"spec-v1","ticketDigest":"8cc52fdc75fdbc0a7d8cd6298a999e72cac7931921bc778c06930da3fac71cee","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"antigravity","model":"gemini-helium","options":{"thought_level":"medium"},"run":"run-antigravity","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"},
-        {"id":"alias-paths","revision":"spec-v1","ticketDigest":"8cc52fdc75fdbc0a7d8cd6298a999e72cac7931921bc778c06930da3fac71cee","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"claudeAgent","model":"claude-sonnet-5-6","options":{"effort":"medium"},"run":"run-claudeAgent","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"},
-        {"id":"alias-paths","revision":"spec-v1","ticketDigest":"8cc52fdc75fdbc0a7d8cd6298a999e72cac7931921bc778c06930da3fac71cee","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"codex","model":"gpt-6.2-sol","options":{"reasoningEffort":"medium"},"run":"run-codex","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"}
+        {"id":"alias-paths","revision":"spec-v1","ticketDigest":"05b2619b4a845d889558b222ca87e28e643bc71c072a08cf45d9648ab06e7423","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"antigravity","model":"gemini-helium","options":{"thought_level":"medium"},"run":"run-antigravity","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"},
+        {"id":"alias-paths","revision":"spec-v1","ticketDigest":"05b2619b4a845d889558b222ca87e28e643bc71c072a08cf45d9648ab06e7423","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"claudeAgent","model":"claude-sonnet-5-6","options":{"effort":"medium"},"run":"run-claudeAgent","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"},
+        {"id":"alias-paths","revision":"spec-v1","ticketDigest":"05b2619b4a845d889558b222ca87e28e643bc71c072a08cf45d9648ab06e7423","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"codex","model":"gpt-6.2-sol","options":{"reasoningEffort":"medium"},"run":"run-codex","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"}
       ],
       "shared-file": [
-        {"id":"shared-file","revision":"spec-v1","ticketDigest":"e411b140b0d49571d295c6fd7f53564c40a3eb84c54790ca167c77911ee22c75","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"antigravity","model":"gemini-helium","options":{"thought_level":"medium"},"run":"run-antigravity","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"},
-        {"id":"shared-file","revision":"spec-v1","ticketDigest":"e411b140b0d49571d295c6fd7f53564c40a3eb84c54790ca167c77911ee22c75","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"claudeAgent","model":"claude-sonnet-5-6","options":{"effort":"medium"},"run":"run-claudeAgent","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"},
-        {"id":"shared-file","revision":"spec-v1","ticketDigest":"e411b140b0d49571d295c6fd7f53564c40a3eb84c54790ca167c77911ee22c75","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"codex","model":"gpt-6.2-sol","options":{"reasoningEffort":"medium"},"run":"run-codex","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"}
+        {"id":"shared-file","revision":"spec-v1","ticketDigest":"856fee7986eaa3c6d883367d045fd418ec6289edccf8b015a91c1e1636d24792","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"antigravity","model":"gemini-helium","options":{"thought_level":"medium"},"run":"run-antigravity","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"},
+        {"id":"shared-file","revision":"spec-v1","ticketDigest":"856fee7986eaa3c6d883367d045fd418ec6289edccf8b015a91c1e1636d24792","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"claudeAgent","model":"claude-sonnet-5-6","options":{"effort":"medium"},"run":"run-claudeAgent","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"},
+        {"id":"shared-file","revision":"spec-v1","ticketDigest":"856fee7986eaa3c6d883367d045fd418ec6289edccf8b015a91c1e1636d24792","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"codex","model":"gpt-6.2-sol","options":{"reasoningEffort":"medium"},"run":"run-codex","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"}
       ]
     }
   },
@@ -70,7 +70,11 @@ bun skills/axstack/scripts/ticket-check.js tickets.json
       "actions": ["list", "resolve"],
       "acceptanceChecks": ["List both configured alias paths"],
       "falseSuccess": "A single path is shown after resolving both aliases",
-      "evidence": ["Command output showing both configured alias paths"]
+      "evidence": ["Command output showing both configured alias paths"],
+      "proof": [
+        {"requirement": "aliases-resolve", "name": "Both alias paths are listed", "kinds": ["background"],
+         "expected": "The log lists both configured alias paths"}
+      ]
     },
     {
       "id": "shared-file",
@@ -89,7 +93,11 @@ bun skills/axstack/scripts/ticket-check.js tickets.json
       "then": ["alias-paths.resolve"],
       "acceptanceChecks": ["Resolve both aliases to one underlying file"],
       "falseSuccess": "Both aliases exist but resolve to different files",
-      "evidence": ["Command output showing the same resolved file for both"]
+      "evidence": ["Command output showing the same resolved file for both"],
+      "proof": [
+        {"requirement": "aliases-resolve", "name": "Both aliases reach one file", "kinds": ["background"],
+         "expected": "The log shows the same resolved file for both"}
+      ]
     }
   ]
 }
@@ -101,6 +109,14 @@ With more than one ticket, each names its `kind`. A `concept` owns `actions`
 and depends on no ticket. A `sync` runs `then` actions `when` a concept
 action happens and depends on each concept it names. Both kinds need `paths`
 and `testPaths` inside them. Run `ticket-check.js --help` for every field.
+
+Each ticket also needs a `proof` list with one entry per requirement: a
+readable `name`, the `kinds` of proof the PR must show and the `expected`
+result. Use `no-visible-change` alone and with a `reason` when nobody could
+notice the change. Add `laterPr` when a named later PR delivers that
+requirement. Settle proof before the votes, because changing it afterwards
+makes every vote stale.
+
 Use empty arrays for no dependencies, exclusions, glossary entries or
 proposed terms. IDs and revisions are case-sensitive tokens without spaces.
 Use `{ "term": "...", "definition": "..." }` objects for both term lists.
