@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { gitArgv, gitEnv } from '../../skills/axstack/scripts/git-argv.js';
-import { packetFor, validateReceipt, validateResults } from '../../skills/axstack/scripts/review-packet.js';
+import * as review from '../../skills/axstack/scripts/review-packet.js';
+
+const { checkReceipts, validateResults } = review;
 
 const repo = mkdtempSync(`${process.env.TMPDIR || '/tmp'}/comparison-`);
 const script = `${import.meta.dir}/../../skills/axstack/scripts/review-packet.js`;
@@ -172,10 +174,33 @@ test('a receipt or requirements file with invalid UTF-8 is an input error', () =
   }
 });
 
-test('callers can check one receipt against the packet for a revision', () => {
-  const packet = packetFor(repo, 'HEAD', 'HEAD');
-  expect(packet).toEqual({ ...run().packet, terms: undefined });
-  expect(validateReceipt(receiptBase, packet).status).toBe('pass');
-  expect(validateReceipt({ ...receiptBase, angles: {} }, packet).status).toBe('fail');
-  expect(validateReceipt(null, packet).status).toBe('fail');
+test('callers can only check receipts against a packet built from the real revisions', () => {
+  const check = (receipts, base = 'HEAD', head = 'HEAD') => checkReceipts(repo, base, head, receipts);
+  expect(check([receiptBase, { ...receiptBase, angles: {} }]).map(({ status }) => status)).toEqual(['pass', 'fail']);
+  const { digest: _, ...undigested } = receiptBase;
+  for (const receipt of [null, undefined, 1, {}, undigested, { ...receiptBase, digest: 'a'.repeat(64) }]) {
+    expect(check([receipt])).toEqual([{ status: 'fail', evidence: expect.objectContaining({ errors: expect.arrayContaining(['digest mismatch']) }) }]);
+  }
+  // A prepared packet can never replace the revisions.
+  expect(Object.keys(review).sort()).toEqual(['checkReceipts', 'main', 'packetScope', 'validateResults']);
+});
+
+test('receipts for histories without one merge base fail with the reason', () => {
+  const commit = (...parents) => {
+    const r = Bun.spawnSync(gitArgv('-C', repo, '-c', 'user.name=Tester', '-c', 'user.email=test@example.test', 'commit-tree', 'HEAD^{tree}',
+      ...parents.flatMap(parent => ['-p', parent]), '-m', `fixture ${parents.length} ${parents.at(-1) ?? ''}`), { env });
+    expect(r.exitCode, r.stderr.toString()).toBe(0);
+    return r.stdout.toString().trim();
+  };
+  const orphan = commit(), left = commit('HEAD', orphan), right = commit(orphan, 'HEAD');
+  const two = [commit(left, right), commit(right, left)];
+  for (const [base, head] of [['HEAD', orphan], two]) {
+    for (const { status, evidence } of checkReceipts(repo, base, head, [receiptBase, null])) {
+      expect(status).toBe('fail');
+      expect(evidence.errors).toEqual(['no unique merge-base']);
+      expect(Array.isArray(evidence.bases)).toBe(true);
+    }
+  }
+  expect(checkReceipts(repo, 'missing-ref', 'HEAD', [receiptBase])).toEqual([{ status: 'fail',
+    evidence: { errors: [expect.stringContaining('rev-parse')] } }]);
 });
