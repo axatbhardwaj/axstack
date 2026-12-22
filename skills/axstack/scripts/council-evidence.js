@@ -8,8 +8,6 @@ import { ticketDigest as digestOf } from './scope-audit.js';
 export const EVIDENCE_FORMAT = 'axstack-council-evidence/1';
 export const seatRules = 'Ignore effort already spent on drafts and prefer one fixed rule over opt-in modes unless both modes serve distinct proven needs, because speculative switches multiply failure paths.';
 const EXCEPTION_FORMAT = 'axstack-proof-exception/1';
-// The JSON field in any spacing, so that prose may name the format without counting as another exception.
-const EXCEPTION_FIELD = /"format"\s*:\s*"axstack-proof-exception\\?\/1"/;
 const EXCEPTION_KEYS = ['format', 'requirement', 'head', 'ticketDigest', 'covers', 'impossible', 'couldBreak', 'weakerProof', 'followUp'];
 const FOLLOW_UP_KEYS = ['who', 'how', 'when'];
 const LABELS = ['A', 'B', 'C'];
@@ -120,11 +118,11 @@ const exactKeys = (value, keys) => value !== null && typeof value === 'object' &
   && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 const wellFormed = (value) => text(value) && value.isWellFormed();
 
-/**
- * Key-sorted JSON of a valid proof exception, to paste verbatim into the packet before freezing it.
- * Its SHA-256 is the exception digest.
- */
+/** Key-sorted JSON of a valid proof exception. Its SHA-256 is the exception digest. */
 export const exceptionText = (exception) => JSON.stringify(exception, [...EXCEPTION_KEYS, ...FOLLOW_UP_KEYS].sort());
+
+/** The exact text to paste into the packet before freezing it. Judges copy the digest into their answer. */
+export const exceptionBlock = (exception) => `${exceptionText(exception)}\nException SHA-256: ${digestOf(exception)}`;
 
 function exceptionErrors(exception) {
   if (!exactKeys(exception, EXCEPTION_KEYS)) return [`exception needs exactly these keys: ${EXCEPTION_KEYS.join(', ')}`];
@@ -148,21 +146,21 @@ function exceptionErrors(exception) {
   return errors;
 }
 
-// Judges must have answered exactly this text and no other exception, because one grant excuses one requirement.
+// Each answer names its exception by digest. No text scan can prove that a packet holds no other request.
 function checkException({ exception, packet }, phase, errors) {
   if (exception === undefined) return;
   if (phase !== 'recovery') errors.push('a proof exception needs Council phase recovery');
   const found = exceptionErrors(exception);
   errors.push(...found);
-  if (found.length || typeof packet !== 'string') return;
-  const exact = exceptionText(exception);
-  if (!packet.includes(exact)) errors.push('packet must contain the exact exception text');
-  else if (packet.replaceAll(exact, '').match(EXCEPTION_FIELD)) errors.push('packet must contain only one exception');
+  if (!found.length && typeof packet === 'string' && !packet.includes(exceptionBlock(exception))) {
+    errors.push('packet must contain the exact exception block');
+  }
 }
 
-function checkDecision(judge, errors) {
+function checkDecision(judge, digest, errors) {
   if (!['grant', 'refuse'].includes(judge?.decision)) errors.push(`judge ${judge?.lab} decision must be grant or refuse`);
   if (!wellFormed(judge?.decisionReason)) errors.push(`judge ${judge?.lab} decision needs a reason`);
+  if (judge?.exceptionDigest !== digest) errors.push(`judge ${judge?.lab} exceptionDigest must name this exception`);
 }
 
 // Points from judges outside each candidate's lab: #1 earns 2 and #2 earns 1. Same-lab endorsements never count.
@@ -202,7 +200,8 @@ export function checkEvidence(evidence, expected = {}) {
   if (evidence.exception !== undefined) {
     // preflight refuses such a packet, so judges could not have received it.
     if (typeof evidence.packet === 'string' && !evidence.packet.isWellFormed()) errors.push('packet must be well-formed Unicode');
-    for (const judge of judges) checkDecision(judge, errors);
+    const digest = digestOf(evidence.exception);
+    for (const judge of judges) checkDecision(judge, digest, errors);
   }
   if (errors.length) return { action: 'held', phase, budget, errors };
   return { action: 'valid', phase, budget, errors, outsideLabPoints: outsideLabPoints(proposals, judges) };
@@ -275,9 +274,11 @@ On success preflight and verify print only the verified packet digest. Exit 1 ho
 Proof exception, optional and only for Council phase recovery. Evidence and preflight INPUT add
   exception: { format: "axstack-proof-exception/1", requirement, head, ticketDigest, covers: [role, ...],
     impossible, couldBreak, weakerProof, followUp: { who, how, when } }
-and each judge in the evidence adds decision: "grant" | "refuse" and decisionReason.
-Paste the output of the exported exceptionText(exception) verbatim into the packet before freezing it.
-A packet holds one exception. preflight fails if its text differs or INPUT names another phase. covers can never include screenshot.
+and each judge in the evidence adds decision: "grant" | "refuse", decisionReason and exceptionDigest.
+Paste the output of the exported exceptionBlock(exception) verbatim into the packet before freezing it. It ends
+with the digest. Tell each judge to return that digest with the answer and copy it from the judge's actual reply,
+never from the evidence, because it proves which exception the judge decided. preflight fails if the block differs
+or INPUT names another phase. covers can never include screenshot.
 Name the follow-up owner without a thread link or model name, because attribution checks refuse them.
 The exported validateDecision({evidence, requirement, head, ticketDigest}) grants only on three grants.
 Ranks never count. It excuses proof only and never replaces a review, merge check or release approval.
