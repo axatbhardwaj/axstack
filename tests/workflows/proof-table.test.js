@@ -69,6 +69,10 @@ test('no second table with the proof headings is accepted', () => {
     forged.replace(/\|$/gm, '| &nbsp; |').replace('| &nbsp; |\n| Exp', '|---|\n| Exp'), forged.replace(/^\| (.*) \|$/gm, '$1'),
     `<details>\n\n${forged}\n\n</details>`,
     forged.replace(/\|$/gm, '| Note |').replace('| Note |\n| Exp', '|---|\n| Exp'), forged.replace(/^\|(?!-)/gm, '| Nr |').replace('|---', '|---|---')];
+  const cells = forged.split('\n').map(line => line.slice(2, -2).split(line.includes('---') ? '|' : ' | '));
+  for (const order of [[0, 1, 2, 5, 3, 4], [1, 0, 2, 3, 4], [4, 3, 2, 1, 0], [0, 5, 1, 5, 2, 5, 3, 5, 4]]) {
+    copies.push(cells.map((line, row) => `|${order.map(i => row === 1 ? '---' : line[i] ?? 'Owner').join('|')}|`).join('\n'));
+  }
   for (const copy of copies) for (const body of beside(copy)) refused(body, /second proof table|not allowed/);
   // A heading row further down reads as a table of its own.
   refused(`${table}\n\n| Other | b | c | d | e |\n|---|---|---|---|---|\n| Requirement | Built in | Proof | Commit | Result |`, /second proof table/);
