@@ -65,7 +65,8 @@ test('no second table with the proof headings is accepted', () => {
   const copies = [...names.map(name => forged.replace('Requirement', name)), forged.replace('Built in', 'Built&nbsp;in'), forged.replace('Built in', 'Built\u2800in'),
     forged.replace(/^/gm, '> '), forged.replace(/^/gm, '  ').replace('  ', '- '), forged.replace(/^\|(?!-)/gm, '| |').replace('|---', '|---|---'),
     forged.replace(/\|$/gm, '| &nbsp; |').replace('| &nbsp; |\n| Exp', '|---|\n| Exp'), forged.replace(/^\| (.*) \|$/gm, '$1'),
-    `<details>\n\n${forged}\n\n</details>`];
+    `<details>\n\n${forged}\n\n</details>`,
+    forged.replace(/\|$/gm, '| Note |').replace('| Note |\n| Exp', '|---|\n| Exp'), forged.replace(/^\|(?!-)/gm, '| Nr |').replace('|---', '|---|---')];
   for (const copy of copies) for (const body of beside(copy)) refused(body, /second proof table|not allowed/);
   // A heading row further down reads as a table of its own.
   refused(`${table}\n\n| Other | b | c | d | e |\n|---|---|---|---|---|\n| Requirement | Built in | Proof | Commit | Result |`, /second proof table/);
