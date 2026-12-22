@@ -1,0 +1,104 @@
+import { afterAll, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { writeTable } from '../../skills/axstack/scripts/proof-record.js';
+import { compareTable } from '../../skills/axstack/scripts/proof-table.js';
+import { ticketDigest } from '../../skills/axstack/scripts/scope-audit.js';
+
+const scratch = mkdtempSync(`${process.env.TMPDIR || '/tmp'}/proof-table-`);
+afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+const [base, head] = ['a', 'b'].map(char => char.repeat(40));
+const link = 'https://github.com/user-attachments/assets/one';
+const ticket = { requirementIds: ['expired-invite'], proof: [{ requirement: 'expired-invite', name: 'Expired invite is refused', kinds: ['ui'] }] };
+const record = {
+  format: 'axstack-proof/1', base, head, ticketDigest: ticketDigest(ticket),
+  requirements: [{ requirement: 'expired-invite', builtIn: ['src/invites.ts'], commit: head, result: '410, as expected',
+    proof: [{ role: 'screenshot', summary: 'Refusal page', url: link, sha256: 'd'.repeat(64) }] }],
+};
+const table = writeTable({ ticket, record });
+const rows = table.split('\n').slice(2, 5).join('\n');
+const forged = rows.replace('410', '200');
+const compare = body => compareTable({ ticket, record, body });
+const beside = copy => [`${copy}\n\n${table}`, `${table}\n\n${copy}`];
+const refused = (body, reason) => expect(compare(body) ?? 'accepted', body).toMatch(reason);
+
+test('the exact table passes and any edit to it fails', () => {
+  for (const body of [table, `${table}\n`, `Text\n\n${table}\n\nMore`, table.replaceAll('\n', '\r\n'), table.replaceAll('\n', '\r')]) expect(compare(body), body).toBeNull();
+  for (const body of ['', rows, table.replace('410', '200'), table.replace('Expired', 'Old'), table.replace(link, `${link}2`),
+    table.replace(/fingerprint=\w+/, `fingerprint=${'e'.repeat(64)}`), table.replace(' as ', '  as '), table.replace('<!-- /axstack-proof -->', '')]) {
+    refused(body, /differs from the proof record/);
+  }
+  for (const copy of [table, '<!-- axstack-proof -->', '<!--/AXSTACK-PROOF -->']) for (const body of beside(copy)) refused(body, /exactly one/);
+  const replaced = structuredClone(record);
+  replaced.requirements[0].proof[0].sha256 = 'e'.repeat(64);
+  expect(compareTable({ ticket, record: replaced, body: table })).toMatch(/differs/);
+});
+
+test('only listed HTML may stand beside the table', () => {
+  // The first group once hid a forged table from this check while GitHub showed it.
+  const tags = ['iframe', 'title', 'textarea', 'noembed', 'noframes', 'noscript', 'xmp', 'plaintext', 'style', 'script', 'template', 'svg', 'math', 'select',
+    'object', 'applet', 'marquee', 'button', 'div', 'span', 'b', 'sub', 'kbd', 'constructor', 'x-y'];
+  for (const tag of tags) {
+    for (const copy of [`<${tag}>\n\n${forged}\n\n</${tag}>`, `<${tag.toUpperCase()} x="1">`, `text <${tag}>`]) for (const body of beside(copy)) refused(body, /HTML that is not allowed/);
+  }
+  for (const attribute of ['hidden', 'style="display:none"', 'onerror="x"', 'class="x"']) {
+    for (const tag of ['p', 'em', 'details', 'img', 'table', 'h1']) refused(`${table}\n\n<${tag} ${attribute}>`, /HTML that is not allowed/);
+  }
+});
+
+test('the table must be visible outside every other element', () => {
+  const [shown] = /<table>[\s\S]*<\/table>/.exec(Bun.markdown.html(table));
+  for (const body of [`~~~\n${table}\n~~~`, `\`\`\`md\n${table}\n\`\`\``, `~~~\n\n${table}`, `<pre>\n\n${table}\n\n</pre>`, `<pre>\n${table}\n</pre>`,
+    ...['details', 'blockquote', 'ul', 'p', 'em', 'table'].flatMap(tag => [`<${tag}>\n\n${table}`, `<${tag}>\n\n${table}\n\n</${tag}>`]),
+    `<details><summary>x</summary>\n\n${table}\n\n</details>`, `<details open="\n\n${table}`]) {
+    for (const extra of ['', `\n\n<!--\n${shown}\n-->`]) refused(`${body}${extra}`, /hides or changes|not allowed/);
+  }
+});
+
+test('no second table with the proof headings is accepted', () => {
+  const names = ['Requirement', '&#82;equirement', 'REQUIREMENT', '**Require**ment', '`Requirement`', '[Requirement](https://example.org)', '\uff32equirement',
+    'Requirement:', '~~Requirement~~', '![Requirement](https://example.org/a.png)', 'Requirement<!-- </tr> -->', 'Require<!-->ment<!-- end -->',
+    'Require<!--->ment<!-- end -->', 'Require<!-- a --!>ment<!-- b -->', 'Require<?a?>ment', 'Require<br>ment',
+    ...['200b', 'ad', '34f', 'fe0f', '2800', '3164', '1d159', '2060'].map(code => `Require${String.fromCodePoint(parseInt(code, 16))}ment`), 'Require&#8203;ment'];
+  const copies = [...names.map(name => forged.replace('Requirement', name)), forged.replace('Built in', 'Built&nbsp;in'), forged.replace('Built in', 'Built\u2800in'),
+    forged.replace(/^/gm, '> '), forged.replace(/^/gm, '  ').replace('  ', '- '), forged.replace(/^\|(?!-)/gm, '| |').replace('|---', '|---|---'),
+    forged.replace(/\|$/gm, '| &nbsp; |').replace('| &nbsp; |\n| Exp', '|---|\n| Exp'), forged.replace(/^\| (.*) \|$/gm, '$1'),
+    `<details>\n\n${forged}\n\n</details>`, Bun.markdown.html(forged), Bun.markdown.html(forged).replace(/<\/?t(head|body)>/g, '').replaceAll('th>', 'td>')];
+  for (const copy of copies) for (const body of beside(copy)) refused(body, /second proof table/);
+  // A heading row further down reads as a table of its own.
+  refused(`${table}\n\n| Other | b | c | d | e |\n|---|---|---|---|---|\n| Requirement | Built in | Proof | Commit | Result |`, /second proof table/);
+});
+
+test('ordinary PR text is accepted', () => {
+  const before = `## Problem\n\nAn expired invite works. See [it](https://example.org/1 "t"), <https://example.org/2>, \`<iframe>\` and a < b.\n\n1. one\n2. two\n\n- [x] done\n\n${''
+    }| Requirement | Built in |\n|:-:|--:|\n| **Other** \`x\` | [table](https://example.org)<br>~~a~~ |\n\n<details open>\n<summary>More</summary>\n\nText\n\n</details>\n`;
+  const after = `### Limits\n\n> Quoted\n\n| One cell |\n|---|\n| Requirement \\| Built in \\| Proof \\| Commit \\| Result |\n\n${''
+    }<img width="400" height="200" alt="Screen" src="${link}" />\n![Screen](${link})\n\n~~~html\n<table><iframe>\n~~~\n\n---\n\n${''
+    }<!-- axstack-author labs=claude -->\n<!-- axstack-scope: src/** -->\n\nAdded by a bot\n`;
+  for (const body of [`${before}\n${table}`, `${table}\n\n${after}`, `${before}\n${table}\n\n${after}`,
+    // Markdown shows an unfinished tag as text, and a stray comment ends at the block's own marker.
+    `<img alt="\n\n${table}`, `<!--\n\n${table}`]) expect(compare(body), body).toBeNull();
+});
+
+test('bad input returns a reason instead of throwing', () => {
+  for (const input of [undefined, null, 1, {}, { ticket, record }, { ticket, record, body: 1 }]) expect(compareTable(input)).toBe('PR body is missing');
+  for (const change of [{ ticket: null }, { record: null }, { record: { ...record, head: base } }, { ticket: { ...ticket, outcome: 'changed' } }]) {
+    expect(compareTable({ ticket, record, body: table, ...change })).toMatch(/^no table can be written: /);
+  }
+});
+
+test('the command line prints a match or the reason', () => {
+  const save = (name, value) => {
+    writeFileSync(`${scratch}/${name}`, typeof value === 'object' && !(value instanceof Uint8Array) ? JSON.stringify(value) : value);
+    return `${scratch}/${name}`;
+  };
+  const run = (...args) => {
+    const r = Bun.spawnSync([process.execPath, '--no-env-file', `${import.meta.dir}/../../skills/axstack/scripts/proof-table.js`, ...args]);
+    return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
+  };
+  const files = ['--ticket', save('ticket', ticket), '--record', save('record', record)];
+  expect(run(...files, '--body', save('body', `Text\n\n${table}\n`))).toEqual({ code: 0, out: 'match\n', err: '' });
+  expect(run(...files, '--body', save('edited', table.replace('410', '200')))).toEqual({ code: 2, out: 'PR table differs from the proof record\n', err: '' });
+  expect(run('--help')).toMatchObject({ code: 0, out: expect.stringContaining('details') });
+  for (const args of [[], files, [...files, '--body'], [...files, '--body', `${scratch}/absent`], [...files, '--body', save('latin', Uint8Array.of(0xff))],
+    [...files, '--body', files[1], '--body', files[1]], ['--typo', files[1]]]) expect(run(...args), args.join(' ')).toMatchObject({ code: 1, out: '', err: expect.stringMatching(/^proof table: /) });
+});
