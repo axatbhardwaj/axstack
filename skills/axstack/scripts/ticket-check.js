@@ -14,11 +14,12 @@ and evidence (only exclusions may be empty). requirementIds is a nonempty
 unique subset of requirements. Cover every requirement at this revision.
 dependencies is an array of unique ticket ids and must be acyclic.
 proof is a nonempty array with exactly one entry per requirementIds item:
-{requirement, name, kinds, expected, reason?}. name is readable text
+{requirement, name, kinds, expected, reason?, laterPr?}. name is readable text
 and expected is the expected result. kinds is a nonempty unique array from ui,
 ui-motion, web3, endpoint, bug-fix, background, migration, provider, infra and
 no-visible-change. Only no-visible-change takes a reason. It needs one and
-must be the only kind. Unknown fields fail.
+must be the only kind. laterPr leaves the requirement to another ticket: the
+exact id of a ticket in this map that proves it itself. Unknown fields fail.
 Only --mermaid ignores proof. Votes bind to it, so that changing it after the
 vote makes every vote stale.
 
@@ -493,8 +494,9 @@ flowchart TB
 }
 
 async function proofIssues(tickets) {
-  const { validateProof } = await import('./pr-scope-audit.js');
-  return tickets.flatMap((ticket, index) => validateProof(ticket).map(issue => `tickets[${index}]: ${issue}`));
+  const { laterIssues, validateProof } = await import('./pr-scope-audit.js');
+  return [...tickets.flatMap((ticket, index) => validateProof(ticket).map(issue => `tickets[${index}]: ${issue}`)),
+    ...laterIssues(tickets)];
 }
 
 async function checkChanged(draft, id, file) {
