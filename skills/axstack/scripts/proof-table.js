@@ -29,8 +29,9 @@ function rawTags(markdown, html) {
   return Object.keys(all).filter(key => all[key] > (shown[key] ?? 0)).map(key => key.slice(1));
 }
 
-// A raw image label can still hold character references, which Markdown decodes.
-const decoded = label => Bun.markdown.html(label, { noHtmlBlocks: true, noHtmlSpans: true }).replace(/<[^>]*>/g, '');
+// A raw image label can still hold character references. Only those go through Markdown, one at a time.
+const decoded = label => label.replace(/&(#\d+|#x[\da-f]+|\w+);?/gi,
+  (_, name) => Bun.markdown.html(`&${name};`).replace(/<[^>]*>|&\w+;/g, ''));
 
 /** Reads rendered HTML that holds only Markdown's own tags and the allowed ones. */
 function read(html) {
