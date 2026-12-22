@@ -9,13 +9,15 @@ const list = (items, valid) => Array.isArray(items) && items.length > 0 && items
 
 export const PROOF_KINDS = Object.freeze(['ui', 'ui-motion', 'web3', 'endpoint', 'bug-fix', 'background', 'migration',
   'provider', 'infra', 'no-visible-change']);
+// At least one visible letter or digit, because many other characters can look blank.
+const readable = value => text(value) && /(?!\p{Default_Ignorable_Code_Point})[\p{L}\p{N}]/u.test(value);
 const proofFields = ['requirement', 'name', 'kinds', 'expected', 'reason'];
 
 function entryIssues(entry) {
   const issues = Object.keys(entry).filter(key => !proofFields.includes(key))
     .map(key => `unknown field ${JSON.stringify(key)}`);
   for (const key of ['name', 'expected']) {
-    if (!text(entry[key])) issues.push(`${key} must be nonempty text`);
+    if (!readable(entry[key])) issues.push(`${key} must be readable text`);
   }
   const { kinds } = entry;
   if (!list(kinds, kind => PROOF_KINDS.includes(kind)) || new Set(kinds).size !== kinds.length) {
@@ -24,7 +26,7 @@ function entryIssues(entry) {
     if (Object.hasOwn(entry, 'reason')) issues.push('reason is only for no-visible-change');
   } else {
     if (kinds.length > 1) issues.push('no-visible-change must be the only kind');
-    if (!text(entry.reason)) issues.push('no-visible-change needs a reason');
+    if (!readable(entry.reason)) issues.push('no-visible-change needs a reason');
   }
   return issues;
 }
