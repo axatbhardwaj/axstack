@@ -6,7 +6,7 @@ import { writeTable } from './proof-record.js';
 // script could disagree about what it hides.
 const RAW = new Set(['br', 'details', 'summary', 'img']);
 const ATTRIBUTES = { img: ['src', 'alt', 'title', 'width', 'height'], details: ['open'] };
-const HEADINGS = 'requirement|builtin|proof|commit|result';
+const HEADINGS = ['requirement', 'builtin', 'proof', 'commit', 'result'];
 // Letters and digits only, so that spacing, blank characters, punctuation and case cannot disguise a heading.
 const letters = content => content.normalize('NFKC')
   .replace(/[^\p{L}\p{N}]|\p{Default_Ignorable_Code_Point}/gu, '').toLowerCase();
@@ -56,8 +56,8 @@ function read(html) {
   return found;
 }
 
-// Other columns beside the five make the copy no less convincing.
-const isProofHeading = row => `|${row.map(letters).filter(Boolean).join('|')}|`.includes(`|${HEADINGS}|`);
+// Another order or more columns make a copy no less convincing.
+const isProofHeading = row => HEADINGS.every(name => row.some(cell => letters(cell) === name));
 
 /** Returns null only when readers of the PR body see exactly the table written from this record, else the reason. */
 export function compareTable(input) {
@@ -100,7 +100,7 @@ blank line before and after it.
 The rest of the body may use Markdown, comments and only this HTML: br, details,
 summary and img with src, alt, title, width and height. Any other HTML outside
 code is refused, also inside a comment, and so is a second table with the five
-proof headings. Close every element that opens before the block with its own end tag.
+proof headings in any order. Close every element that opens before the block with its own end tag.
 
 --ticket: approved ticket JSON with proof. --record: axstack-proof/1 JSON.
 --body: PR body text. All files are strict UTF-8 without BOM.
