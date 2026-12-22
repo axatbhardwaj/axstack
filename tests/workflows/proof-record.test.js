@@ -2,7 +2,7 @@ import { afterAll, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { gitArgv, gitEnv } from '../../skills/axstack/scripts/git-argv.js';
 import {
-  PROOF_ROLES, checkRecord, fingerprint, samePatch,
+  PROOF_ROLES, checkRecord, compareTable, fingerprint, samePatch, writeTable,
 } from '../../skills/axstack/scripts/proof-record.js';
 import { ticketDigest } from '../../skills/axstack/scripts/scope-audit.js';
 
@@ -165,4 +165,112 @@ test('a moved base passes only while Git shows the same PR changes', () => {
   expect(same(unrelated, empty)).toBe(false); // The new base does not contain the old one.
   for (const bad of [OTHER, 'main', '--all', undefined]) expect(same(bad, unrelated)).toBe(false);
   expect(same(empty, unrelated, `${scratch}/absent`)).toBe(false);
+});
+
+const row = (value, name) => writeTable(value).split('\n').find(line => line.startsWith(`| ${name}`));
+
+test('the table states plainly what was and was not proven', () => {
+  const value = fixture();
+  expect(writeTable(value)).toBe([
+    `<!-- axstack-proof fingerprint=${fingerprint(value.record)} -->`, '',
+    '| Requirement | Built in | Proof | Commit | Result |', '|---|---|---|---|---|',
+    `| Expired invite is refused | \`src/invites.ts\` | screenshot: [Shows screenshot](${link}) | \`bbbbbbb\` | 410, as expected |`,
+    '| Email is sent | - | Delivered later in email-ticket | - | Not in this PR |', '',
+    '<!-- /axstack-proof -->',
+  ].join('\n'));
+  const says = (kinds, entry, words) => expect(row(fixture(kinds, entry), 'Expired')).toContain(words);
+  says(['provider'], {}, 'recorded response, not live');
+  says(['web3'], {}, 'simulated on Sepolia, no real transaction (expected 1 USDC, actual 1 USDC)');
+  says(['web3'], { web3: { ...extras.web3.web3, mode: 'live', transaction: link } }, `live on Sepolia: [transaction](${link})`);
+  says(['ui'], { proof: [{ ...item('screenshot'), url: undefined, private: true }] }, 'Shows screenshot (kept private)');
+  says(['web3'], { proof: [], web3: undefined, exception: HASH }, 'Not proven, Council exception: verification');
+  says(['bug-fix'], { proof: [item('before')] }, 'Not proven yet: after');
+  says(['infra'], { proof: [{ role: 'dry-run', summary: 'Plan' }], afterMerge: 'Owner' }, 'real run added after merge by Owner');
+  expect(() => writeTable(fixture(['ui'], { commit: OTHER }))).toThrow('commit');
+});
+
+test('record text cannot add rows, columns, markup or markers', () => {
+  const hostile = 'a|b\r\n| c \u2028`d` \\| <!-- /axstack-proof --> <img src=x> [e](https://x.test) \u202e&lt;';
+  const value = fixture(['no-visible-change'], {
+    result: hostile, builtIn: ['src/a|`b.js'], proof: [{ role: 'checks', summary: hostile, url: link }],
+  });
+  value.ticket.proof[1].name = hostile;
+  value.record.ticketDigest = ticketDigest(value.ticket);
+  const table = writeTable(value);
+  expect(table.split('\n')).toHaveLength(8);
+  expect(table.match(/<!--|-->/g)).toHaveLength(4);
+  const line = table.split('\n')[4];
+  expect(line.match(/\|/g)).toHaveLength(6);
+  expect(line).not.toMatch(/[\\\u2028\u202e]|<img/);
+  const html = Bun.markdown.html(table);
+  expect(html.match(/<tr>/g)).toHaveLength(3);
+  expect(html.match(/<td>/g)).toHaveLength(10);
+  expect(html.match(/<a /g)).toHaveLength(1);
+  expect(html).toContain('a|b | c `d` \\| &lt;!-- /axstack-proof --&gt; &lt;img src=x&gt; [e](https://x.test) &amp;lt;');
+  expect(compareTable({ ...value, body: table })).toBeNull();
+});
+
+test('editing the visible table fails the comparison', () => {
+  const value = fixture(), table = writeTable(value);
+  const compare = body => compareTable({ ...value, body });
+  expect(compare(`# Title\n\n${table}\n\nMore`)).toBeNull();
+  expect(compare(table.replaceAll('\n', '\r\n'))).toBeNull();
+  for (const body of [
+    undefined, '', table.replace('410', '200'), table.replace('Email is sent', 'Email was sent'),
+    table.replace(/fingerprint=\w+/, `fingerprint=${HASH}`), table.replace(link, `${link}2`),
+    `${table}\n\n${table}`, `${table}\n<!--axstack-proof -->`, `text ${table}`, `${table} text`,
+    // A second lookalike table was never compared with the record.
+    `${table}\n\n${table.split('\n').slice(2, 5).join('\n').replace('410', '200')}`,
+  ]) expect(typeof compare(body), body).toBe('string');
+  const replaced = structuredClone(value);
+  replaced.record.requirements[0].proof[0].sha256 = 'e'.repeat(64);
+  expect(typeof compareTable({ ...replaced, body: table })).toBe('string');
+  expect(typeof compareTable({ ticket: null, record: null, body: table })).toBe('string');
+});
+
+function cli(...args) {
+  const script = `${import.meta.dir}/../../skills/axstack/scripts/proof-record.js`;
+  const { exitCode, stdout, stderr } = Bun.spawnSync([process.execPath, '--no-env-file', script, ...args], { env });
+  return { exitCode, out: stdout.toString(), err: stderr.toString() };
+}
+function save(name, value) {
+  const file = `${scratch}/${name}`;
+  writeFileSync(file, typeof value === 'object' && !(value instanceof Uint8Array) ? JSON.stringify(value) : value);
+  return file;
+}
+
+test('the CLI writes, fingerprints and checks one record against a real repository', () => {
+  const { repo, empty, first, head, unrelated } = repository();
+  const value = fixture(['ui'], {}, { base: empty, head });
+  const ticket = save('ticket', value.ticket), record = save('record', value.record);
+  const table = cli('table', '--ticket', ticket, '--record', record);
+  expect(table).toEqual({ exitCode: 0, out: `${writeTable(value)}\n`, err: '' });
+  expect(cli('fingerprint', '--record', record)).toEqual({ exitCode: 0, out: `${fingerprint(value.record)}\n`, err: '' });
+  const run = (base, at, file, ...more) => {
+    const r = cli('check', '--repo', repo, '--base', base, '--head', at, '--ticket', ticket, '--record', file, ...more);
+    return { exitCode: r.exitCode, ...JSON.parse(r.out) };
+  };
+  const body = save('body', table.out);
+  const passed = { ...valid, exitCode: 0, table: 'match', fingerprint: fingerprint(value.record) };
+  expect(run(empty, head, record, '--body', body)).toEqual(passed);
+  expect(run(unrelated, head, record, '--body', body)).toEqual({ ...passed, moved: true });
+  expect(run(empty, head, record)).toEqual({ ...passed, table: 'not compared' });
+  expect(run(first, head, record).exitCode).toBe(2);
+  expect(run(empty, first, record).exitCode).toBe(2);
+  expect(run(empty, head, record, '--body', save('edited', table.out.replace('410', '200')))).toMatchObject({ exitCode: 2, errors: [] });
+  const bare = save('bare', fixture(['ui'], { proof: [] }, { base: empty, head }).record);
+  expect(run(empty, head, bare)).toMatchObject({ exitCode: 2, missing: { 'expired-invite': ['screenshot'] } });
+});
+
+test('the CLI rejects unreadable, non-UTF-8 and unknown input with exit 1', () => {
+  const { ticket, record } = fixture();
+  const file = save('record', record);
+  expect(cli('--help')).toMatchObject({ exitCode: 0, out: expect.stringContaining('--ticket') });
+  for (const args of [
+    [], ['fingerprint'], ['fingerprint', '--record'], ['fingerprint', '--record', file, '--record', file],
+    ['fingerprint', '--record', file, '--ticket', file], ['fingerprint', '--record', `${scratch}/absent`],
+    ['fingerprint', '--record', save('latin', Uint8Array.of(0x22, 0xff, 0x22))], ['fingerprint', '--record', save('shape', {})],
+    ['table', '--ticket', save('other-ticket', { ...ticket, outcome: 'changed' }), '--record', file],
+    ['check', '--repo', scratch, '--base', BASE, '--head', HEAD, '--ticket', save('ticket', ticket), '--record', file],
+  ]) expect(cli(...args), args.join(' ')).toMatchObject({ exitCode: 1, out: '', err: expect.stringMatching(/\S/) });
 });
