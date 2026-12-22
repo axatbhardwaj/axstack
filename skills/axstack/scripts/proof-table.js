@@ -55,7 +55,8 @@ function read(html) {
   return found;
 }
 
-const isProofHeading = row => row.map(letters).filter(Boolean).join('|') === HEADINGS;
+// Other columns beside the five make the copy no less convincing.
+const isProofHeading = row => `|${row.map(letters).filter(Boolean).join('|')}|`.includes(`|${HEADINGS}|`);
 
 /** Returns null only when readers of the PR body see exactly the table written from this record, else the reason. */
 export function compareTable(input) {
