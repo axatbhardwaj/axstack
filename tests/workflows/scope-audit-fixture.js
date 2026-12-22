@@ -6,7 +6,15 @@ const seats = [
   ['codex', 'gpt-6.2-sol', 'reasoningEffort'],
 ];
 
-export function audited(plan) {
+const defaultProof = ({ requirementIds }) => requirementIds.map(requirement => ({
+  requirement, name: `Requirement ${requirement}`, kinds: ['bug-fix'], expected: 'The fixture passes',
+}));
+
+// Complete maps need proof on every ticket. Bare tickets keep their exact shape, because callers submit that same
+// ticket as PR evidence.
+export function audited(input) {
+  const plan = input.acceptedRevision === undefined ? input
+    : { ...input, tickets: input.tickets.map(ticket => ({ proof: defaultProof(ticket), ...ticket })) };
   const spec = 'Check the fixture.\r\nKeep its aliases intact.\n';
   const approvalRef = 'records/approval.md';
   const { proposals } = blindPacket({ tickets: plan.tickets, scopeAudit: { spec, approvalRef } });
