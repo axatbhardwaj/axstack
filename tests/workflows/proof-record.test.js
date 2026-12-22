@@ -102,7 +102,8 @@ test('records cover exactly the approved requirements and never throw on bad inp
   ]) refused({ ticket, record: { ...record, requirements } }, message);
   refused({ ticket, record: { ...record, extra: 1 } }, 'extra');
   for (const builtIn of [[], ['../x'], ['/etc/x'], ['a', 'a']]) refused(fixture(['ui'], { builtIn }), 'builtIn');
-  for (const result of [' ', '\u200b', '\ud800']) refused(fixture(['ui'], { result }), 'result');
+  for (const result of [' ', '\u200b', '\u034f', '\ufe0f', '\u3164', '\ud800']) refused(fixture(['ui'], { result }), 'result');
+  expect(check(fixture(['ui'], { result: 'A\ufe0f' }))).toEqual(valid);
   for (const bad of [null, 1, [], {}, { requirements: [null] }]) {
     expect(check({ ticket, record: bad }).errors).not.toEqual([]);
     expect(check({ ticket: bad, record }).errors).not.toEqual([]);
@@ -234,7 +235,9 @@ test('only a table that readers see can match the record', () => {
   const edited = table.split('\n').slice(2, 6).join('\n').replace('410', '200');
   const hidden = [`~~~\n${table}\n~~~`, `\`\`\`md\n${table}\n\`\`\``, `~~~\n\n${table}`, `<pre>\n${table}\n</pre>`, `<style>\n${table}\n</style>`,
     `<script>\n${table}\n</script>`,
-    `<div title="\n\n${table}`, `<div title='\n\n${table}`, `<textarea>\n\n${table}`, `<title>\n\n${table}`];
+    `<div title="\n\n${table}`, `<div title='\n\n${table}`, `<textarea>\n\n${table}`, `<title>\n\n${table}`,
+    ...['<template>', '<div hidden>', '<div>', '<details>', '<svg>', '<noscript>', '<select>', '<section style="display:none">', '<iframe>'].flatMap(open =>
+      [`${open}\n\n${table}`, `${open}\n\n${table}\n\n</${/\w+/.exec(open)[0]}>`])];
   for (const body of hidden) {
     // The rendered copy in a comment once stood in for the hidden table.
     for (const extra of ['', `\n\n<!--\n${shown}\n-->`, `\n\n${edited}`, `\n\n<!--\n${shown}\n-->\n\n${edited.replace('Requirement', 'Requirement<!-- </tr> -->')}`]) {
@@ -250,15 +253,20 @@ test('no second table with the proof headings is accepted', () => {
   const compare = body => compareTable({ ...value, body });
   const edited = table.split('\n').slice(2, 6).join('\n').replace('410', '200');
   const names = ['&#82;equirement', 'REQUIREMENT', '**Require**ment', '`Requirement`', '[Requirement](https://example.org)', 'Require\u200bment',
-    'Require\u00adment', 'Require\u034fment', 'Require\ufe0fment', 'Require&#8203;ment', '\uff32equirement', 'Requirement<!-- </tr> -->', '<b title="a>b">Requirement</b>'];
+    'Require\u00adment', 'Require\u034fment', 'Require\ufe0fment', 'Require&#8203;ment', '\uff32equirement', 'Requirement<!-- </tr> -->', '<b title="a>b">Requirement</b>',
+    'Require<!-->ment<!-- end -->', 'Require<!--->ment<!-- end -->', 'Require<!-- a --!>ment<!-- b -->', 'Require<?a?>ment', 'Require<![CDATA[x]]>ment',
+    'Requirement<span hidden>x</span>', 'Requirement<i style="display:none">x</i>', '<em hidden>x</em>Requirement', '<sub></sub>Requirement'];
   const copies = [edited, ...names.map(name => edited.replace('Requirement', name)), edited.replace('Built in', 'Built&nbsp;in'),
-    edited.replace('Built in', 'Built<br>in'), edited.replace(/^/gm, '> '), edited.replace(/^/gm, '  ').replace('  ', '- '),
+    edited.replace('Built in', 'Built<br>in'), edited.replace(/^\|/gm, '| |').replace('| |---', '|---|---'), edited.replace(/\|$/gm, '| &nbsp; |').replace('| &nbsp; |\n| Exp', '|---|\n| Exp'), edited.replace(/^/gm, '> '), edited.replace(/^/gm, '  ').replace('  ', '- '),
     edited.replace('| Requirement', '| Other | b | c | d | e |\n|---|---|---|---|---|\n| Requirement').replace(/\n\|---.*(?=\n\| Exp)/, '')];
-  for (const copy of copies) for (const body of [`${copy}\n\n${table}`, `${table}\n\n${copy}`]) expect(compare(body), body).toMatch(/second proof table|HTML table/);
+  for (const copy of copies) for (const body of [`${copy}\n\n${table}`, `${table}\n\n${copy}`]) expect(compare(body), body).toMatch(/second proof table|HTML table|HTML in a table cell/);
   const html = Bun.markdown.html(edited);
   for (const copy of [html, html.replace(/<\/?t(head|body)>/g, '').replaceAll('th>', 'td>'),
     '<table><tr><th>Requirement<th>Built in<th>Proof<th>Commit<th>Result<tr><td>x<td>x<td>x<td>x<td>200</table>', '<TABLE\n><tr><td>x</td></tr></TABLE>']) {
     expect(compare(`${table}\n\n${copy}`), copy).toMatch(/HTML table/);
+  }
+  for (const copy of ['<style>table{display:none}</style>', '<script>x</script>', '<LINK rel=stylesheet href=x>']) {
+    for (const body of [`${copy}\n\n${table}`, `${table}\n\n${copy}`]) expect(compare(body), body).toMatch(/style or script/);
   }
   for (const copy of [table, '<!-- axstack-proof -->', '<!--/AXSTACK-PROOF -->']) expect(compare(`${table}\n\n${copy}`)).toMatch(/exactly one/);
 });
@@ -266,7 +274,7 @@ test('no second table with the proof headings is accepted', () => {
 test('ordinary PR text around the table is accepted', () => {
   const value = fixture(), table = writeTable(value);
   const before = `## Problem\n\nAn expired invite still works. See [the ticket](https://example.org/1) and \`a | b\`.\n\n- one\n- two\n\n${''
-    }| Requirement | Built in |\n|:-:|--:|\n| Other | table |\n\n<details>\n<summary>More</summary>\n\nText\n\n</details>\n`;
+    }| Requirement | Built in |\n|:-:|--:|\n| **Other** \`x\` | [table](https://example.org "t")<br>![i](https://example.org/i.png "t") ~~a~~ _b_ |\n\n<details>\n<summary>More</summary>\n\nText\n\n</details>\n`;
   const after = `### Limits\n\n> Quoted\n\n| One cell |\n|---|\n| Requirement \\| Built in \\| Proof \\| Commit \\| Result |\n\n${''
     }<img width="400" alt="Screen" src="https://github.com/user-attachments/assets/one">\n![Screen](https://github.com/user-attachments/assets/two)\n\n${''
     }~~~js\nconst a = 1;\n~~~\n\n<!-- axstack-author labs=claude -->\n<!-- axstack-scope: src/** -->\n\nAdded by a bot\n`;
