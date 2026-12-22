@@ -211,7 +211,7 @@ function requirementErrors({ ticket, proof, excused }) {
   if (!(ticket === null && proof === null) && !(typeof proof === 'string' && /^[0-9a-f]{64}$/.test(proof))) {
     errors.push('proof must be a SHA-256 fingerprint');
   }
-  if (!Array.isArray(excused) || !excused.every(id => ticket?.requirementIds.includes(id))) {
+  if (!Array.isArray(excused) || ![...excused].every(id => ticket?.requirementIds.includes(id))) {
     errors.push('excused must list requirements of the ticket');
   }
   return errors;
@@ -259,7 +259,7 @@ export function validateResults(input) {
     }
   }
   if (Array.isArray(unrequested)
-    && unrequested.every(item => exact(item, 'change', 'note') && clean(item.change) && clean(item.note))) {
+    && [...unrequested].every(item => exact(item, 'change', 'note') && clean(item.change) && clean(item.note))) {
     flags.push(...unrequested.map(item => `unrequested change: ${item.change}`));
   } else errors.push('unrequested must list {change, note} entries');
   return { errors, approves: errors.length === 0 && verdict === 'APPROVE', flags };
@@ -288,12 +288,16 @@ function packetFor(repo, baseRef, headRef) {
 /** Check receipts against the packet built from these revisions. Every problem is a failed term, never a throw. */
 export function checkReceipts(repo, base, head, receipts) {
   if (!Array.isArray(receipts)) return [term('fail', { errors: ['receipts must be an array'] })];
+  // Copying turns holes into missing receipts, so that none is skipped.
+  const all = [...receipts];
   try {
+    // Git reads an empty path as the current directory, and a missing revision would become a branch name.
+    if (![repo, base, head].every(text)) throw Error('repository, base and head must be nonblank text');
     const packet = packetFor(repo, base, head);
-    if ('mergeBase' in packet) return receipts.map(receipt => validateReceipt(receipt, packet, true));
-    return receipts.map(() => term('fail', { errors: ['no unique merge-base'], bases: packet.bases }));
+    if ('mergeBase' in packet) return all.map(receipt => validateReceipt(receipt, packet, true));
+    return all.map(() => term('fail', { errors: ['no unique merge-base'], bases: packet.bases }));
   } catch (error) {
-    return receipts.map(() => term('fail', { errors: [error.message] }));
+    return all.map(() => term('fail', { errors: [error.message] }));
   }
 }
 
