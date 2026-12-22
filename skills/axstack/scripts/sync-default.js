@@ -4,7 +4,7 @@ import { main } from './quota.js';
 const help = `Usage: bun sync-default.js [--settings FILE] [--dry-run | --apply] [--usage-file FILE]
   [--catalog-dir DIR] [--cache-file FILE] [--no-cache] [--now ISO]
 Runs axstack quota default, pacing axstack-owner across
-gemini-4-neon high, gpt-6.3-astra high and claude-opus-5-5 medium at or above -20 headroom.
+gemini-4-neon high, gpt-6.3-astra high and claude-opus-5-6 medium at or above -20 headroom.
 Opus first inside 3 points.
 Any eligible incumbent stays until another leads by 10.
   --settings FILE    T3 settings (default ~/.t3/userdata/settings.json)

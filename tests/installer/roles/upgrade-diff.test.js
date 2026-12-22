@@ -28,7 +28,7 @@ const driver = {
 test('upgrade reports provider, class and model changes', () => {
   // Every supported model has one provider, so that a provider change always moves a class or model too.
   const { model: _, ...astra } = { ...driver, modelClass: 'astra' };
-  const opus = { ...driver, provider: 'claude', modelClass: 'opus', model: 'claude-opus-5-5', modeId: 'bypassPermissions' };
+  const opus = { ...driver, provider: 'claude', modelClass: 'opus', model: 'claude-opus-5-6', modeId: 'bypassPermissions' };
   const out = upgrade('axstack-upgrade-provider-', [astra], [opus]);
   expect(out).toContain('changed role models: axstack-driver (provider, modelClass, model)');
 });

@@ -63,7 +63,7 @@ test('wrong or duplicate labs and models hold', () => {
 });
 
 test('Opus replaces Fable only with a disclosed fallback', () => {
-  const opus = (e) => { e.judges[1].model = 'claude-opus-5-5'; };
+  const opus = (e) => { e.judges[1].model = 'claude-opus-5-6'; };
   expect(errors(opus)).toMatch(/judge claude.*fallback/);
   const e = valid();
   opus(e);
@@ -261,7 +261,7 @@ for (const model of ['gemini-4-hydrogen', 'gemini-helium']) {
   test(`research accepts recorded ${model} only in its medium proposal seat`, () => {
     const e = valid();
     e.phase = 'research';
-    const models = ['gpt-6.2-sol', 'claude-sonnet-5-5', model];
+    const models = ['gpt-6.2-sol', 'claude-sonnet-5-6', model];
     e.proposals.forEach((s, i) => { Object.assign(s, { effort: 'medium', model: models[i] }); });
     expect(check(e, { phase: 'research' }).errors).toEqual([]);
     e.proposals[2].effort = 'high';

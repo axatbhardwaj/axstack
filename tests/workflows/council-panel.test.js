@@ -13,11 +13,11 @@ const JUDGES = { claude: ['claude-fable-5-2', 'high'], openai: ['gpt-6.3-astra',
 
 const PANELS = [
   ['scout', false, 'medium', { openai: 'gpt-6-luna', claude: 'claude-haiku-5-5', google: 'gemini-helium' }],
-  ['research', false, 'medium', { openai: 'gpt-6.2-sol', claude: 'claude-sonnet-5-5', google: 'gemini-helium' }],
+  ['research', false, 'medium', { openai: 'gpt-6.2-sol', claude: 'claude-sonnet-5-6', google: 'gemini-helium' }],
   ['research', true, 'medium', { openai: 'gpt-6.1-terra', claude: 'claude-haiku-5-5', google: 'gemini-helium' }],
-  ['alignment', false, 'high', { openai: 'gpt-6.3-astra', claude: 'claude-opus-5-5', google: 'gemini-4-neon' }],
+  ['alignment', false, 'high', { openai: 'gpt-6.3-astra', claude: 'claude-opus-5-6', google: 'gemini-4-neon' }],
   ['spec', false, 'high', { openai: 'gpt-6.3-astra', claude: 'claude-fable-5-2', google: 'gemini-4-neon' }],
-  ['tickets', false, 'high', { openai: 'gpt-6.3-astra', claude: 'claude-opus-5-5', google: 'gemini-4-neon' }],
+  ['tickets', false, 'high', { openai: 'gpt-6.3-astra', claude: 'claude-opus-5-6', google: 'gemini-4-neon' }],
   ['recovery', false, 'high', { openai: 'gpt-6.3-astra', claude: 'claude-fable-5-2', google: 'gemini-4-neon' }],
 ];
 
@@ -53,7 +53,7 @@ test('scout role dispatch is the scouting panel', () => {
 test('a closed Fable gate or catalog gap substitutes Opus high and discloses it', () => {
   const gated = council({}, pools({ claude: pool('claude', 'ok', 0, { used: 96, autoOk: false, councilOk: false }) }));
   for (const seat of [gated.proposals, gated.judges].map((s) => s.find((x) => x.lab === 'claude'))) {
-    expect(seat.target.model).toBe('claude-opus-5-5');
+    expect(seat.target.model).toBe('claude-opus-5-6');
     expect(seat.fallback).toEqual({ from: 'claude-fable-5-2', reason: 'Fable council gate closed' });
   }
   const gap = council({ catalogs: catalogs(['claude-fable-5-2']) });
@@ -75,7 +75,7 @@ test('an incomplete proposal or judging phase holds instead of shrinking the pan
   const noJudge = council({ phase: 'scout', tokens: 10, catalogs: catalogs(['gpt-6.3-astra']) });
   expect(noJudge.action).toBe('held');
   expect(noJudge.reason).toMatch(/judge openai/);
-  const neither = council({ catalogs: catalogs(['claude-fable-5-2', 'claude-opus-5-5']) });
+  const neither = council({ catalogs: catalogs(['claude-fable-5-2', 'claude-opus-5-6']) });
   expect(neither.action).toBe('held');
 });
 
@@ -100,7 +100,7 @@ test('malformed council requests fail before any usage probe', () => {
 test('scoped models are allowed only in their designated seats', () => {
   const t = (model, option, value = 'medium') => ({ providerInstanceId: 'x', model, options: { [option]: value } });
   const cases = [
-    [t('claude-sonnet-5-5', 'effort'), ['proposal:research']],
+    [t('claude-sonnet-5-6', 'effort'), ['proposal:research']],
     // Sol writes at high and proposes research at medium.
     [t('gpt-6.2-sol', 'reasoningEffort'), ['proposal:research']],
     [t('gpt-6.2-sol', 'reasoningEffort', 'high'), ['axstack-author']],
@@ -126,7 +126,7 @@ test('scoped models are allowed only in their designated seats', () => {
 });
 
 test('new model IDs resolve to their lab and unknown Google IDs still fail closed', () => {
-  expect(['gpt-6-luna', 'gpt-6.1-terra', 'claude-sonnet-5-5', 'gemini-4-hydrogen'].map(labOf))
+  expect(['gpt-6-luna', 'gpt-6.1-terra', 'claude-sonnet-5-6', 'gemini-4-hydrogen'].map(labOf))
     .toEqual(['openai', 'openai', 'claude', 'google']);
   expect(labOf('gemini-helium')).toBe('google');
   expect(() => labOf('gemini-helium-preview')).toThrow(/invalid lab/);
@@ -136,7 +136,7 @@ test('new model IDs resolve to their lab and unknown Google IDs still fail close
 test('both panel routes reject single-role filters in shared request validation', () => {
   for (const role of ['axstack-council', 'axstack-scout']) {
     for (const filter of [{ lab: 'claude' }, { authorLabs: ['openai'] }, { exclude: ['google'] },
-      { current: 'claude-opus-5-5' }, { mode: 'video' }]) {
+      { current: 'claude-opus-5-6' }, { mode: 'video' }]) {
       const request = { role, tokens: 100, ...filter };
       expect(() => checkRequest(request)).toThrow(/does not apply to a Council panel/);
       expect(() => pick(request)).toThrow(/does not apply to a Council panel/);

@@ -20,9 +20,9 @@ test('targets are ready-to-pass T3 shapes bound to discovered instances', () => 
 for (const bad of [
   { model: 'gpt-6.3-astra', options: { reasoningEffort: 'xhigh' } },
   { model: 'gpt-6.3-astra', options: { reasoningEffort: 'low' } },
-  { model: 'claude-opus-5-5', options: { effort: 'max' } },
+  { model: 'claude-opus-5-6', options: { effort: 'max' } },
   { model: 'gemini-4-neon', options: { thought_level: 'Ultrafast' } },
-  { model: 'claude-sonnet-5-5', options: { effort: 'medium' } },
+  { model: 'claude-sonnet-5-6', options: { effort: 'medium' } },
   { model: 'claude-haiku-5-5', options: { effort: 'high' } },
   { model: 'gpt-6.3-astra', options: { reasoningEffort: 'high', effort: 'max' } },
   { model: 'gpt-6.3-astra', options: [{ id: 'reasoningEffort', value: 'high' }] },
@@ -65,9 +65,9 @@ test('owner hysteresis holds every eligible incumbent, unknown included, until a
 });
 
 for (const [name, google, openai, expected] of [
-  ['both blocked', pool('google', 'exhausted'), pool('openai', 'reserve', -5, 5), 'claude-opus-5-5'],
-  ['deeply behind and throttled', pool('google', 'behind', -25), pool('openai', 'throttled'), 'claude-opus-5-5'],
-  ['one lab out and Opus ahead', pool('google', 'exhausted'), pool('openai', 'behind', -15), 'claude-opus-5-5'],
+  ['both blocked', pool('google', 'exhausted'), pool('openai', 'reserve', -5, 5), 'claude-opus-5-6'],
+  ['deeply behind and throttled', pool('google', 'behind', -25), pool('openai', 'throttled'), 'claude-opus-5-6'],
+  ['one lab out and Opus ahead', pool('google', 'exhausted'), pool('openai', 'behind', -15), 'claude-opus-5-6'],
 ]) test(`owner Opus is a normal candidate: ${name}`, () => {
   const r = run('axstack-owner', pools({ google, openai }));
   expect(model(r)).toBe(expected);
@@ -77,10 +77,10 @@ for (const [name, google, openai, expected] of [
 test('owner paces Opus medium beside Neon and Astra under one -20 threshold', () => {
   const p = (claude, google, openai) => pools({ claude, google, openai });
   expect(model(run('axstack-owner', p(pool('claude', 'ok', 20), pool('google', 'ok', 5), pool('openai', 'ok', 4)))))
-    .toBe('claude-opus-5-5');
+    .toBe('claude-opus-5-6');
   // -20 is inclusive for every lab; below it Opus is excluded like Neon and Astra.
   const low = (h) => run('axstack-owner', p(pool('claude', 'behind', h), pool('google', 'behind', -21), pool('openai', 'behind', -21)));
-  expect(model(low(-20))).toBe('claude-opus-5-5');
+  expect(model(low(-20))).toBe('claude-opus-5-6');
   const none = low(-21);
   expect(none.action).toBe('held');
   expect(none.excluded).toEqual(expect.arrayContaining(['claude', 'google', 'openai']
@@ -88,34 +88,34 @@ test('owner paces Opus medium beside Neon and Astra under one -20 threshold', ()
   // A catalog gap no longer holds the owner while Opus is eligible.
   const gap = run('axstack-owner', p(pool('claude'), pool('google'), pool('openai', 'behind', -25)),
     { catalogs: catalogs(['gemini-4-neon']) });
-  expect(model(gap)).toBe('claude-opus-5-5');
-  expect(run('axstack-owner', pools(), { catalogs: catalogs(['gemini-4-neon', 'gpt-6.3-astra', 'claude-opus-5-5']) }).action)
+  expect(model(gap)).toBe('claude-opus-5-6');
+  expect(run('axstack-owner', pools(), { catalogs: catalogs(['gemini-4-neon', 'gpt-6.3-astra', 'claude-opus-5-6']) }).action)
     .toBe('held');
 });
 
 test('owner keeps any eligible incumbent, Opus included, until a 10-point lead', () => {
   const p = (claude, google, openai) => pools({ claude: pool('claude', 'ok', claude), google: pool('google', 'ok', google),
     openai: pool('openai', 'ok', openai) });
-  expect(model(run('axstack-owner', p(5, 0, 14), { current: 'claude-opus-5-5' }))).toBe('claude-opus-5-5');
-  expect(model(run('axstack-owner', p(5, 0, 15), { current: 'claude-opus-5-5' }))).toBe('gpt-6.3-astra');
+  expect(model(run('axstack-owner', p(5, 0, 14), { current: 'claude-opus-5-6' }))).toBe('claude-opus-5-6');
+  expect(model(run('axstack-owner', p(5, 0, 15), { current: 'claude-opus-5-6' }))).toBe('gpt-6.3-astra');
   expect(model(run('axstack-owner', p(9, 0, 0), { current: 'gemini-4-neon' }))).toBe('gemini-4-neon');
-  expect(model(run('axstack-owner', p(10, 0, 0), { current: 'gemini-4-neon' }))).toBe('claude-opus-5-5');
+  expect(model(run('axstack-owner', p(10, 0, 0), { current: 'gemini-4-neon' }))).toBe('claude-opus-5-6');
 });
 
 test('owner switches only to a challenger that alone leads the incumbent by 10', () => {
   const p = (claude, google, openai) => pools({ claude: pool('claude', 'ok', claude), google: pool('google', 'ok', google),
     openai: pool('openai', 'ok', openai) });
   // Opus sits inside the 3-point band but only 7 ahead, so the Opus preference cannot claim the switch.
-  expect(model(run('axstack-owner', p(10, 0, 7), { current: 'gemini-4-neon' }))).toBe('claude-opus-5-5');
+  expect(model(run('axstack-owner', p(10, 0, 7), { current: 'gemini-4-neon' }))).toBe('claude-opus-5-6');
   expect(model(run('axstack-owner', p(7, 0, 10), { current: 'gemini-4-neon' }))).toBe('gpt-6.3-astra');
   // Once both clear the lead the band and the Opus preference apply as before.
-  expect(model(run('axstack-owner', p(10, 0, 12), { current: 'gemini-4-neon' }))).toBe('claude-opus-5-5');
+  expect(model(run('axstack-owner', p(10, 0, 12), { current: 'gemini-4-neon' }))).toBe('claude-opus-5-6');
   expect(model(run('axstack-owner', p(9, 0, 7), { current: 'gemini-4-neon' }))).toBe('gemini-4-neon');
 });
 
 test('owner prefers Opus inside the 3-point band and weights decide outside it', () => {
   const band = pools({ google: pool('google', 'ok', 12, 90), claude: pool('claude', 'ok', 10, 10), openai: pool('openai', 'ok', 11, 25) });
-  expect(model(run('axstack-owner', band))).toBe('claude-opus-5-5');
+  expect(model(run('axstack-owner', band))).toBe('claude-opus-5-6');
   const outside = pools({ google: pool('google', 'ok', 12, 90), claude: pool('claude', 'ok', 8, 90), openai: pool('openai', 'ok', 11, 25) });
   // Google 0.21 x 90 beats OpenAI 0.21 x 25 once Opus leaves the band.
   expect(model(run('axstack-owner', outside))).toBe('gemini-4-neon');
@@ -126,7 +126,7 @@ test('driver and author pace by headroom; driver Astra and author Sol win inside
     const openai = role === 'axstack-driver' ? 'gpt-6.3-astra' : 'gpt-6.2-sol';
     expect(model(run(role))).toBe(openai);
     const ahead = pools({ claude: pool('claude', 'ok', 20, 60), openai: pool('openai', 'ok', 5), google: pool('google', 'ok', 10) });
-    expect(model(run(role, ahead))).toBe('claude-opus-5-5');
+    expect(model(run(role, ahead))).toBe('claude-opus-5-6');
     const band = pools({ claude: pool('claude', 'ok', 14, 90), openai: pool('openai', 'ok', 11, 10), google: pool('google', 'ok', 12, 90) });
     expect(model(run(role, band))).toBe(openai);
     const noAstra = pools({ claude: pool('claude', 'ok', 14, 25), openai: pool('openai', 'exhausted'), google: pool('google', 'ok', 12, 95) });
@@ -140,7 +140,7 @@ test('driver and author pace by headroom; driver Astra and author Sol win inside
     expect(effort(run(role))).toBe('high');
     expect(model(run(role, pools(), { lab: 'google' }))).toBe('gemini-4-neon');
     expect(model(run(role, ahead, { lab: 'openai' }))).toBe(openai);
-    expect(model(run(role, ahead, { lab: 'claude' }))).toBe('claude-opus-5-5');
+    expect(model(run(role, ahead, { lab: 'claude' }))).toBe('claude-opus-5-6');
     // A pin never substitutes another lab.
     expect(run(role, pools({ google: pool('google', 'exhausted') }), { lab: 'google' }).action).toBe('held');
     const none = run(role, pools({ claude: pool('claude', 'exhausted'), openai: pool('openai', 'throttled'), google: pool('google', 'reserve') }));
@@ -152,7 +152,7 @@ test('reviewer near-ties are transitive across three labs', () => {
   const p = pools({ google: pool('google', 'ok', 10, 95), openai: pool('openai', 'ok', 12, 80), claude: pool('claude', 'ok', 14, 25) });
   // Peer review needs no writer lab; Neon trails outside the band and weights rank the rest.
   expect(model(run('axstack-reviewer', p, { purpose: 'peer' }))).toBe('gpt-6.3-astra');
-  expect(model(run('axstack-reviewer', p, { authorLabs: ['openai'] }))).toBe('claude-opus-5-5');
+  expect(model(run('axstack-reviewer', p, { authorLabs: ['openai'] }))).toBe('claude-opus-5-6');
 });
 
 test('reviewer prefers Astra inside the band after excluding every writer lab', () => {
@@ -201,12 +201,12 @@ test('a new preference never lets unknown or stale telemetry beat measured headr
   // With no measured competitor the preference stands, and an unknown incumbent still stays.
   const blind = pools({ claude: unknown('claude'), openai: unknown('openai'), google: unknown('google') });
   expect(model(run('axstack-author', blind))).toBe('gpt-6.2-sol');
-  expect(model(run('axstack-owner', blind))).toBe('claude-opus-5-5');
+  expect(model(run('axstack-owner', blind))).toBe('claude-opus-5-6');
   expect(model(run('axstack-owner', pools({ openai: unknown('openai'), google: pool('google', 'ok', 9, 90) }),
     { current: 'gpt-6.3-astra' }))).toBe('gpt-6.3-astra');
   // The driver's Astra tie-break yields too, so that no role keeps a freshness exemption.
   expect(model(run('axstack-driver', pools({ openai: unknown('openai'), claude: pool('claude', 'ok', 2, 90),
-    google: pool('google', 'exhausted') })))).toBe('claude-opus-5-5');
+    google: pool('google', 'exhausted') })))).toBe('claude-opus-5-6');
 });
 
 test('planning, unknown and role-incompatible purposes are rejected', () => {
@@ -307,7 +307,7 @@ test('verifier pins Astra medium for browser and device, Astra high for video, a
 
 test('sweeper prefers Neon medium, then Opus medium', () => {
   expect([model(run('axstack-sweeper')), effort(run('axstack-sweeper'))]).toEqual(['gemini-4-neon', 'medium']);
-  expect(model(run('axstack-sweeper', pools({ google: pool('google', 'exhausted') })))).toBe('claude-opus-5-5');
+  expect(model(run('axstack-sweeper', pools({ google: pool('google', 'exhausted') })))).toBe('claude-opus-5-6');
 });
 
 const seatModels = (r) => r.proposals.map((x) => x.target.model);
@@ -322,7 +322,7 @@ test('axstack-council returns blind high spec seats, degrades Fable to Opus, and
   }
   expect(JSON.stringify(all)).not.toMatch(/"(max|xhigh)"/);
   const degraded = run('axstack-council', pools({ claude: pool('claude', 'ok', 0, 50, { used: 96, autoOk: false, councilOk: false }) }));
-  expect(degraded.proposals[0].target.model).toBe('claude-opus-5-5');
+  expect(degraded.proposals[0].target.model).toBe('claude-opus-5-6');
   const two = run('axstack-council', pools({ google: pool('google', 'exhausted') }));
   expect(two.action).toBe('held');
   expect(two).not.toHaveProperty('proposals');
@@ -330,15 +330,15 @@ test('axstack-council returns blind high spec seats, degrades Fable to Opus, and
 
 test('council keeps the Claude seat on Opus high when the catalog lacks Fable', () => {
   const r = run('axstack-council', pools(), { catalogs: catalogs(['claude-fable-5-2']) });
-  expect(seatModels(r)).toEqual(['claude-opus-5-5', 'gpt-6.3-astra', 'gemini-4-neon']);
+  expect(seatModels(r)).toEqual(['claude-opus-5-6', 'gpt-6.3-astra', 'gemini-4-neon']);
   expect(r.excluded).toEqual(expect.arrayContaining([expect.objectContaining({ model: 'claude-fable-5-2' })]));
-  const neither = run('axstack-council', pools(), { catalogs: catalogs(['claude-fable-5-2', 'claude-opus-5-5']) });
+  const neither = run('axstack-council', pools(), { catalogs: catalogs(['claude-fable-5-2', 'claude-opus-5-6']) });
   expect(neither.action).toBe('held');
 });
 
 test('catalogs gate candidates with recorded exclusion reasons', () => {
   const r = run('axstack-driver', pools(), { catalogs: catalogs(['gpt-6.3-astra']) });
-  expect(model(r)).toBe('claude-opus-5-5');
+  expect(model(r)).toBe('claude-opus-5-6');
   expect(r.excluded[0]).toMatchObject({ model: 'gpt-6.3-astra', reason: expect.stringMatching(/catalog/) });
   const c = catalogs(); c.find((x) => x.driver === 'codex').status = 'error';
   const s = run('axstack-driver', pools({ claude: pool('claude', 'exhausted') }), { catalogs: c });

@@ -28,7 +28,7 @@ test('shipped mixed preset contains exactly the 7 quota roles plus axstack-counc
 });
 
 test.each(['axstack-owner', 'axstack-driver'])('%s accepts routine Opus medium and keeps high bindings', (id) => {
-  const opus = role(id, 'claude-opus-5-5', { provider: 'claude', modelClass: 'opus' });
+  const opus = role(id, 'claude-opus-5-6', { provider: 'claude', modelClass: 'opus' });
   const astra = role(id, 'gpt-6.3-astra', { modelClass: 'astra' });
   const neon = role(id, 'gemini-4-neon', { provider: 'antigravity', modeId: 'full-access' });
   for (const binding of [opus, astra, neon]) {
@@ -46,7 +46,7 @@ test.each(['axstack-owner', 'axstack-driver'])('installed %s notes describe rout
   const { roles } = JSON.parse(readFileSync(`${root}/profiles/presets/mixed.json`, 'utf8'));
   const installed = JSON.parse(installedRoleBytes('mixed', roles).toString());
   const { notes } = installed.roles.find((entry) => entry.id === id);
-  expect(notes).toContain('Opus 5.5 medium');
+  expect(notes).toContain('Opus 5.6 medium');
   expect(notes).toMatch(/--security[^.]*Opus high/);
   if (id === 'axstack-owner') expect(notes).toMatch(/scheduled Dependabot owner[^.]*Opus high/);
 });
@@ -61,7 +61,7 @@ test('single-provider presets are rejected by readiness assessment', () => {
 test('installed readiness reports missing v2 roles and unexpected legacy v1 roles', () => {
   const expectedRoles = [
     role('axstack-author', 'gpt-6.3-astra', { modelClass: 'astra' }),
-    role('axstack-reviewer', 'claude-opus-5-5', { provider: 'claude', modelClass: 'opus' }),
+    role('axstack-reviewer', 'claude-opus-5-6', { provider: 'claude', modelClass: 'opus' }),
     role('axstack-scout', 'claude-haiku-5-5', { provider: 'claude', modelClass: 'haiku', thinkingOptionId: 'medium' }),
   ];
   const installed = installedRoleBytes('mixed', [
@@ -98,7 +98,7 @@ test('readiness rejects retired v1 roles and non-v2 providers', () => {
 
 test('readiness enforces cross-family author/reviewer independence and forbids Sol reviewer', () => {
   const author = role('axstack-author', 'gpt-6.3-astra', { modelClass: 'astra' });
-  const opusRev = role('axstack-reviewer', 'claude-opus-5-5', { provider: 'claude', modelClass: 'opus' });
+  const opusRev = role('axstack-reviewer', 'claude-opus-5-6', { provider: 'claude', modelClass: 'opus' });
   const neonRev = role('axstack-reviewer', 'gemini-4-neon', { provider: 'antigravity', modeId: 'full-access' });
   const astraRev = role('axstack-reviewer', 'gpt-6.3-astra', { modelClass: 'astra' });
   const solRev = role('axstack-reviewer', 'gpt-6.2-sol', { modelClass: 'sol' });
@@ -108,12 +108,12 @@ test('readiness enforces cross-family author/reviewer independence and forbids S
   expect(assessRoleReadiness([author, astraRev], 'mixed').gaps)
     .toContain('axstack-reviewer must use a distinct model family from axstack-author');
   expect(bindingGap('axstack-reviewer')(assessRoleReadiness([
-    { ...author, provider: 'claude', model: 'claude-opus-5-5', modelClass: 'opus' }, solRev], 'mixed').gaps)).toBe(true);
+    { ...author, provider: 'claude', model: 'claude-opus-5-6', modelClass: 'opus' }, solRev], 'mixed').gaps)).toBe(true);
 });
 
 test('readiness scopes Sol to the author role and keeps Sonnet banned', () => {
   const solAuthor = role('axstack-author', 'gpt-6.2-sol', { modelClass: 'sol' });
-  const opusRev = role('axstack-reviewer', 'claude-opus-5-5', { provider: 'claude', modelClass: 'opus' });
+  const opusRev = role('axstack-reviewer', 'claude-opus-5-6', { provider: 'claude', modelClass: 'opus' });
   expect(assessRoleReadiness([solAuthor, opusRev], 'mixed')).toEqual({ ready: true, gaps: [] });
   expect(assessRoleReadiness([role('axstack-author', null, { modelClass: 'sol' })], 'mixed'))
     .toEqual({ ready: true, gaps: [] });
@@ -126,7 +126,7 @@ test('readiness scopes Sol to the author role and keeps Sonnet banned', () => {
   expect(assessRoleReadiness([solAuthor, role('axstack-reviewer', 'gpt-6.3-astra', { modelClass: 'astra' })], 'mixed').gaps)
     .toContain('axstack-reviewer must use a distinct model family from axstack-author');
   for (const id of ['axstack-author', 'axstack-reviewer']) {
-    expect(assessRoleReadiness([role(id, 'claude-sonnet-5-5', { provider: 'claude', modelClass: 'sonnet' })], 'mixed').ready)
+    expect(assessRoleReadiness([role(id, 'claude-sonnet-5-6', { provider: 'claude', modelClass: 'sonnet' })], 'mixed').ready)
       .toBe(false);
   }
 });
@@ -155,7 +155,7 @@ test('readiness enforces coding Neon high, verifier Astra medium, scout Luna med
   for (const [id, pinned, pin] of [['axstack-verifier', 'gpt-6.3-astra', astraMedium],
     ['axstack-scout', 'gpt-6-luna', lunaMedium]]) {
     for (const bad of [
-      role(id, 'claude-opus-5-5', { provider: 'claude', modelClass: 'opus', thinkingOptionId: 'medium' }),
+      role(id, 'claude-opus-5-6', { provider: 'claude', modelClass: 'opus', thinkingOptionId: 'medium' }),
       role(id, 'gpt-6.2-sol', { modelClass: 'sol', thinkingOptionId: 'medium' }),
       role(id, 'gpt-6.2-sol', { modelClass: 'sol', thinkingOptionId: 'high' }),
       role(id, pinned, { ...pin, thinkingOptionId: 'high' }),
@@ -175,8 +175,8 @@ test('mixed readiness admits only plain Neon Antigravity with zero Claude failov
   expect(assessRoleReadiness([neon('axstack-sweeper', 'medium')], 'mixed')).toEqual({ ready: true, gaps: [] });
   for (const [change, reason] of [
     [{ model: 'gemini-pro-orchestrator-neon' }, /gemini-4-neon/],
-    [{ model: 'claude-sonnet-5-5' }, /sonnet|gemini-4-neon/i],
-    [{ model: 'claude-opus-5-5' }, /gemini-4-neon/],
+    [{ model: 'claude-sonnet-5-6' }, /sonnet|gemini-4-neon/i],
+    [{ model: 'claude-opus-5-6' }, /gemini-4-neon/],
     [{ model: null }, /gemini-4-neon/],
     [{ thinkingOptionId: 'low' }, /medium or high|effort/i],
     [{ thinkingOptionId: 'xhigh' }, /medium or high|effort/i],
@@ -197,7 +197,7 @@ test('installed snapshot readiness holds tampered effort or banned models', () =
   for (const bad of [
     { ...expected[0], thinkingOptionId: 'xhigh' },
     { ...expected[0], thinkingOptionId: 'low' },
-    { ...expected[0], provider: 'claude', modelClass: 'sonnet', model: 'claude-sonnet-5-5' },
+    { ...expected[0], provider: 'claude', modelClass: 'sonnet', model: 'claude-sonnet-5-6' },
   ]) {
     const bytes = installedRoleBytes('mixed', [bad]);
     const readback = assessInstalledRoleSnapshot(bytes, 'mixed', expected);
@@ -231,7 +231,7 @@ test('readiness checks provider family, role effort and class for every frontier
   ]) {
     expect(assessRoleReadiness(roles, 'mixed')).toEqual({ ready: true, gaps: [] });
   }
-  for (const [provider, model] of [['codex', 'claude-opus-5-5'], ['claude', 'gpt-6.3-astra'], ['codex', 'gemini-4-neon'],
+  for (const [provider, model] of [['codex', 'claude-opus-5-6'], ['claude', 'gpt-6.3-astra'], ['codex', 'gemini-4-neon'],
     ['claude', 'grok-4']]) {
     expect(() => assertBundleRoles([role('axstack-driver', model, { provider })]), `${provider} ${model}`)
       .toThrow(/model family does not match provider/);
@@ -249,7 +249,7 @@ test('readiness admits only the exact supported binding of each role', () => {
       .filter(([, value]) => value !== undefined));
   });
   const opusAuthor = (roles) => roles.map((r) => (r.id === 'axstack-author'
-    ? { ...r, provider: 'claude', model: 'claude-opus-5-5', modelClass: 'opus', modeId: 'bypassPermissions' } : r));
+    ? { ...r, provider: 'claude', model: 'claude-opus-5-6', modelClass: 'opus', modeId: 'bypassPermissions' } : r));
   // The structural effort ceiling may name the role first, so that either check proves the hold.
   const gap = (id) => new RegExp(`^(${id} requires a supported binding|invalid bundle roles: ${id} effort)`);
   for (const [name, roles, id] of [
@@ -260,7 +260,7 @@ test('readiness admits only the exact supported binding of each role', () => {
     ['Luna reviewer', opusAuthor(pin('axstack-reviewer', 'codex', 'gpt-6-luna', 'high')), 'axstack-reviewer'],
     ['malformed Sol sweeper', pin('axstack-sweeper', 'codex', 'gpt-6.2-sol-bad', 'medium'), 'axstack-sweeper'],
     ['Haiku sweeper without effort', pin('axstack-sweeper', 'claude', 'claude-haiku-5-5', undefined), 'axstack-sweeper'],
-    ['Opus scout', pin('axstack-scout', 'claude', 'claude-opus-5-5', 'medium'), 'axstack-scout'],
+    ['Opus scout', pin('axstack-scout', 'claude', 'claude-opus-5-6', 'medium'), 'axstack-scout'],
     ['Astra scout', pin('axstack-scout', 'codex', 'gpt-6.3-astra', 'medium'), 'axstack-scout'],
     ['Luna high scout', pin('axstack-scout', 'codex', 'gpt-6-luna', 'high'), 'axstack-scout'],
     ['Terra scout', pin('axstack-scout', 'codex', 'gpt-6.1-terra', 'medium'), 'axstack-scout'],
@@ -282,16 +282,16 @@ test('readiness admits only the exact supported binding of each role', () => {
   // Valid mixed roles stay ready, including pins without a class and class-only rows.
   for (const [name, roles] of [
     ['shipped', shipped],
-    ['Opus reviewer without class', pin('axstack-reviewer', 'claude', 'claude-opus-5-5', 'high')],
+    ['Opus reviewer without class', pin('axstack-reviewer', 'claude', 'claude-opus-5-6', 'high')],
     ['Astra reviewer with Opus author', opusAuthor(pin('axstack-reviewer', 'codex', 'gpt-6.3-astra', 'high'))],
     ['Neon author', pin('axstack-author', 'antigravity', 'gemini-4-neon', 'high', { modeId: 'full-access' })],
     ['complex Astra author', pin('axstack-author', 'codex', 'gpt-6.3-astra', 'medium')],
-    ['Opus owner', pin('axstack-owner', 'claude', 'claude-opus-5-5', 'high')],
-    ['Opus driver', pin('axstack-driver', 'claude', 'claude-opus-5-5', 'high')],
-    ['Opus sweeper', pin('axstack-sweeper', 'claude', 'claude-opus-5-5', 'medium')],
+    ['Opus owner', pin('axstack-owner', 'claude', 'claude-opus-5-6', 'high')],
+    ['Opus driver', pin('axstack-driver', 'claude', 'claude-opus-5-6', 'high')],
+    ['Opus sweeper', pin('axstack-sweeper', 'claude', 'claude-opus-5-6', 'medium')],
     ['Astra sweeper', pin('axstack-sweeper', 'codex', 'gpt-6.3-astra', 'medium')],
     ['Haiku sweeper', pin('axstack-sweeper', 'claude', 'claude-haiku-5-5', 'medium')],
-    ['Opus council', pin('axstack-council', 'claude', 'claude-opus-5-5', 'high')],
+    ['Opus council', pin('axstack-council', 'claude', 'claude-opus-5-6', 'high')],
     ['class-only Sol author', pin('axstack-author', 'codex', null, 'high', { modelClass: 'sol' })],
     ['class-only Luna scout', pin('axstack-scout', 'codex', undefined, 'medium', { modelClass: 'luna' })],
   ]) {
@@ -310,7 +310,7 @@ test('council judges and fallback admit only their exact lab bindings', () => {
   });
   expect(() => assertBundleRoles([council])).not.toThrow();
   for (const valid of [
-    seat('claude', { modelClass: 'opus', model: 'claude-opus-5-5', fallbackModel: undefined }),
+    seat('claude', { modelClass: 'opus', model: 'claude-opus-5-6', fallbackModel: undefined }),
     seat('claude', { modelClass: undefined }),
     seat('openai', { modelClass: undefined }),
   ]) {
@@ -324,14 +324,14 @@ test('council judges and fallback admit only their exact lab bindings', () => {
     ['Hydrogen google seat', seat('google', { model: 'gemini-4-hydrogen' })],
     ['Neon medium google seat', seat('google', { thinkingOptionId: 'medium' })],
     ['Terra openai seat', seat('openai', { modelClass: 'terra', model: 'gpt-6.1-terra' })],
-    ['Sonnet claude seat', seat('claude', { modelClass: undefined, model: 'claude-sonnet-5-5', fallbackModel: undefined })],
+    ['Sonnet claude seat', seat('claude', { modelClass: undefined, model: 'claude-sonnet-5-6', fallbackModel: undefined })],
     ['proxy claude seat', seat('claude', { modelClass: undefined, model: 'claude-proxy', fallbackModel: undefined })],
     ['Haiku claude seat', seat('claude', { modelClass: 'haiku', model: 'claude-haiku-5-5', fallbackModel: undefined })],
     ['Astra via Claude without class', seat('openai', { modelClass: undefined, provider: 'claude' })],
     ['Opus via Codex without class', seat('claude', { modelClass: undefined, provider: 'codex' })],
     ['class-only Sol seat', seat('openai', { modelClass: 'sol', model: undefined })],
     ['proxy fallback', seat('claude', { fallbackModel: 'claude-proxy' })],
-    ['Sonnet fallback', seat('claude', { fallbackModel: 'claude-sonnet-5-5' })],
+    ['Sonnet fallback', seat('claude', { fallbackModel: 'claude-sonnet-5-6' })],
     ['Haiku fallback', seat('claude', { fallbackModel: 'claude-haiku-5-5' })],
     ['Opus 5.4 fallback', seat('claude', { fallbackModel: 'claude-opus-5-4' })],
     ['Sol fallback on openai', seat('openai', { fallbackModel: 'gpt-6.2-sol' })],

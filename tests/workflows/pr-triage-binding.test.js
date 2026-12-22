@@ -191,7 +191,7 @@ test('workflow seats respect installed authority, live modes and quota holds wit
     models: [{ slug, capabilities: { optionDescriptors: [{ id, options: [{ id: 'medium' }, { id: 'high' }] }] } }],
   });
   const neon = provider('antigravity', owner.model, 'thought_level');
-  const opus = provider('claudeAgent', 'claude-opus-5-5', 'effort');
+  const opus = provider('claudeAgent', 'claude-opus-5-6', 'effort');
   const astra = provider('codex', 'gpt-6.3-astra', 'reasoningEffort');
   for (const roles of [[sweeper], [owner, owner], [{ ...owner, modeId: 'auto' }], [{ ...owner, thinkingOptionId: 'medium' }]]) {
     expect(workflowSeat({ version: 1, roles }, [neon], owner.id, cache)).toBeNull();
@@ -209,9 +209,9 @@ test('workflow seats respect installed authority, live modes and quota holds wit
   const bytes = JSON.stringify({ version: 1, accounts: {}, holds: { google: until } });
   writeFileSync(cache, bytes, { mode: 0o600 });
   // With Neon held and no measured pool the owner's Opus near-tie preference stands.
-  expect(seat(owner.id)).toEqual({ instanceId: 'claudeAgent-pool', model: 'claude-opus-5-5',
+  expect(seat(owner.id)).toEqual({ instanceId: 'claudeAgent-pool', model: 'claude-opus-5-6',
     options: [{ id: 'effort', value: 'high' }] });
-  expect(seat(sweeper.id)).toEqual({ instanceId: 'claudeAgent-pool', model: 'claude-opus-5-5',
+  expect(seat(sweeper.id)).toEqual({ instanceId: 'claudeAgent-pool', model: 'claude-opus-5-6',
     options: [{ id: 'effort', value: 'medium' }] });
   expect(await Bun.file(cache).text()).toBe(bytes);
   // A measured Opus lead of 10 or more takes the owner seat from an unknown Neon incumbent.
@@ -221,7 +221,7 @@ test('workflow seats respect installed authority, live modes and quota holds wit
     usageLimits: { checkedAt: at, notApplicable: { session: 'verified Claude weekly-only response' },
       windows: [{ id: 'seven_day', kind: 'weekly', label: 'seven_day', usedPercent: 10, resetsAt: resets, windowDurationMins: 10080 }] } } } });
   writeFileSync(cache, opusLead, { mode: 0o600 });
-  expect(seat(owner.id)).toEqual({ instanceId: 'claudeAgent-pool', model: 'claude-opus-5-5',
+  expect(seat(owner.id)).toEqual({ instanceId: 'claudeAgent-pool', model: 'claude-opus-5-6',
     options: [{ id: 'effort', value: 'high' }] });
   expect(seat(sweeper.id).model).toBe(owner.model);
   expect(await Bun.file(cache).text()).toBe(opusLead);

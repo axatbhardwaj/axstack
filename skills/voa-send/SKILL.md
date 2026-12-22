@@ -33,7 +33,7 @@ Teams, Slack, Telegram, email). **Never** use for reports or T3 replies to Axat.
 
 1. **Approval:** confirm Axat's direct per-message approval in the requesting
    thread naming recipient/channel and intent.
-2. **Dual prep (Teams/Slack):** `claude-opus-5-5` grounds facts and live-verifies
+2. **Dual prep (Teams/Slack):** `claude-opus-5-6` grounds facts and live-verifies
    PR/ticket/source URLs; `gemini-4-neon` polishes concise plain copy. Both
    agree on exact final text.
 3. **Lint (Teams drafts):** fix errors and re-run until exit 0 (lint grants no

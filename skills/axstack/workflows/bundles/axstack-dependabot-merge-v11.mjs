@@ -508,7 +508,7 @@ async function driverReadback(base, binding, expected, worktree, threadId, { exc
 
 // dependabot-brief.mjs
 var workflow = "axstack-dependabot-merge";
-var version = 10;
+var version = 11;
 var identity = workflow + "@" + version;
 function briefs(runId, number, head) {
   if (!validId(runId) || !numberId(number) || !isSha(head))
@@ -737,11 +737,11 @@ function activeHolds(cache, now) {
 var MODELS = {
   neon: ["google", "antigravity", "gemini-4-neon", "thought_level"],
   astra: ["openai", "codex", "gpt-6.3-astra", "reasoningEffort"],
-  opus: ["claude", "claudeAgent", "claude-opus-5-5", "effort"],
+  opus: ["claude", "claudeAgent", "claude-opus-5-6", "effort"],
   fable: ["claude", "claudeAgent", "claude-fable-5-2", "effort"],
   sol: ["openai", "codex", "gpt-6.2-sol", "reasoningEffort"],
   haiku: ["claude", "claudeAgent", "claude-haiku-5-5", "effort"],
-  sonnet: ["claude", "claudeAgent", "claude-sonnet-5-5", "effort"],
+  sonnet: ["claude", "claudeAgent", "claude-sonnet-5-6", "effort"],
   luna: ["openai", "codex", "gpt-6-luna", "reasoningEffort"],
   terra: ["openai", "codex", "gpt-6.1-terra", "reasoningEffort"],
   helium: ["google", "antigravity", "gemini-helium", "thought_level"],
@@ -970,6 +970,7 @@ function pinned(ctx, cands, why = "pin: required binding") {
   ctx.why = why;
   return usable2(ctx, cands)[0] ?? null;
 }
+var RETIRED_PINS = { "claude-opus-5-5": MODELS.opus[2] };
 function ownerPick(ctx, current, prefer, opusEffort) {
   const cands = usable2(ctx, [candidate(ctx, "neon", "high"), candidate(ctx, "astra", "high"), candidate(ctx, "opus", opusEffort)]);
   const live = cands.filter((c) => {
@@ -978,7 +979,8 @@ function ownerPick(ctx, current, prefer, opusEffort) {
     ctx.excluded.push({ lab: c.lab, model: c.model, reason: "headroom below -20" });
     return false;
   });
-  const kept = live.find((c) => c.model === current);
+  const incumbent = RETIRED_PINS[current] ?? current;
+  const kept = live.find((c) => c.model === incumbent);
   const ahead = kept ? live.filter((c) => atLeast(c.pool.headroom - kept.pool.headroom, 10)) : live;
   if (kept && !ahead.length) {
     ctx.why = "incumbent: no challenger leads by 10 points";

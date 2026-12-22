@@ -9,7 +9,7 @@ const CLI = join(import.meta.dir, '..', '..', 'bin', 'axstack.js');
 function liveCapabilities({
   codexModels = ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6-luna'],
   codexEfforts = ['medium', 'high'],
-  claudeModels = ['claude-opus-5-5', 'claude-fable-5-2', 'claude-haiku-5-5'],
+  claudeModels = ['claude-opus-5-6', 'claude-fable-5-2', 'claude-haiku-5-5'],
   googleModels = ['gemini-4-neon', 'gemini-helium'],
 } = {}) {
   return {

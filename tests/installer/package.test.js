@@ -409,7 +409,7 @@ test('combined-like fixture package packs and cycles end to end', () => {
       version: 1,
       roles: [
         { id: 'axstack-driver', name: 'Driver', provider: 'codex', modelClass: 'astra', model: 'gpt-6.3-astra', modeId: 'full-access', thinkingOptionId: 'high' },
-        { id: 'axstack-reviewer', name: 'Reviewer', provider: 'claude', modelClass: 'opus', model: 'claude-opus-5-5', modeId: 'bypassPermissions', thinkingOptionId: 'high' },
+        { id: 'axstack-reviewer', name: 'Reviewer', provider: 'claude', modelClass: 'opus', model: 'claude-opus-5-6', modeId: 'bypassPermissions', thinkingOptionId: 'high' },
       ],
     }),
   );

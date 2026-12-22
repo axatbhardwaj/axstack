@@ -33,7 +33,7 @@ test.each([
   ['gemini-4-helium', null],
   ['gemini-helium-preview', null],
   ['gemini-4-hydrogen', 'google'],
-  ['claude-opus-5-5', 'claude'],
+  ['claude-opus-5-6', 'claude'],
   ['claude-haiku-5-5', 'claude'],
   ['gpt-6.2-sol', 'codex'],
   ['grok-4.7', 'grok'],
@@ -50,7 +50,7 @@ test.each([
 });
 
 test.each([
-  [{ provider: 'antigravity', model: 'claude-opus-5-5' }, 'claude'],
+  [{ provider: 'antigravity', model: 'claude-opus-5-6' }, 'claude'],
   [{ provider: 'antigravity', model: 'gemini-4-neon' }, 'google'],
   [{ provider: 'antigravity' }, null],
   [{ provider: 'codex', modelClass: 'sol' }, 'codex'],

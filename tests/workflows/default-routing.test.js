@@ -32,7 +32,7 @@ test('Neon on pace keeps the default; Neon 10+ points behind Astra moves it to A
 
 test('a configured Opus medium or legacy Sol xhigh default moves to the paced owner target when Astra leads', () => {
   for (const selection of [
-    { instanceId: 'claudeAgent', model: 'claude-opus-5-5', options: [{ id: 'effort', value: 'medium' }] },
+    { instanceId: 'claudeAgent', model: 'claude-opus-5-6', options: [{ id: 'effort', value: 'medium' }] },
     { instanceId: 'codex', model: 'gpt-6.2-sol', options: [{ id: 'reasoningEffort', value: 'xhigh' }] },
   ]) {
     const s = { ...settings(), defaultModelSelection: selection };
@@ -48,16 +48,16 @@ test('every pool unknown holds and keeps the saved default', () => {
 test('Google and OpenAI both blocked leave Opus medium eligible', () => {
   const spent = [account('x1', 'codex', [weekly(100)]), account('g', 'antigravity', [weekly(99.5)])];
   const r = decideDefault(settings(), pools([...liveIo().slice(0, 2), ...spent]), catalogs());
-  expect(r.selection).toEqual({ instanceId: 'claudeAgent', model: 'claude-opus-5-5', options: [{ id: 'effort', value: 'medium' }] });
+  expect(r.selection).toEqual({ instanceId: 'claudeAgent', model: 'claude-opus-5-6', options: [{ id: 'effort', value: 'medium' }] });
 });
 
 test('missing catalog models are named; Opus serves alone and a full gap holds instead of guessing', () => {
   const opus = decideDefault(settings(), pools(liveIo(), 0.8), catalogs(['gemini-4-neon', 'gpt-6.3-astra']));
-  expect(opus).toMatchObject({ action: 'update', lab: 'claude', selection: { model: 'claude-opus-5-5' } });
+  expect(opus).toMatchObject({ action: 'update', lab: 'claude', selection: { model: 'claude-opus-5-6' } });
   expect(opus.excluded.map((e) => e.model)).toEqual(['gemini-4-neon', 'gpt-6.3-astra']);
-  const r = decideDefault(settings(), pools(liveIo(), 0.8), catalogs(['gemini-4-neon', 'gpt-6.3-astra', 'claude-opus-5-5']));
+  const r = decideDefault(settings(), pools(liveIo(), 0.8), catalogs(['gemini-4-neon', 'gpt-6.3-astra', 'claude-opus-5-6']));
   expect(r.action).toBe('held');
-  expect(r.excluded.map((e) => e.model)).toEqual(['gemini-4-neon', 'gpt-6.3-astra', 'claude-opus-5-5']);
+  expect(r.excluded.map((e) => e.model)).toEqual(['gemini-4-neon', 'gpt-6.3-astra', 'claude-opus-5-6']);
   const none = decideDefault(settings(), pools(liveIo(), 0.8), []);
   expect(none.action).toBe('held');
 });

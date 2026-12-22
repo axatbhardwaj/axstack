@@ -1,7 +1,7 @@
 // The driver verifies provenance and relevance against the actual T3 runs.
 const seats = [
   ['antigravity', 'gemini-helium', 'thought_level'],
-  ['claudeAgent', 'claude-sonnet-5-5', 'effort'],
+  ['claudeAgent', 'claude-sonnet-5-6', 'effort'],
   ['codex', 'gpt-6.2-sol', 'reasoningEffort'],
 ];
 

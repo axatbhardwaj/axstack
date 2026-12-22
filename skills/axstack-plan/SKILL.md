@@ -179,7 +179,7 @@ even under a broad line, because a hypothetical case proves nothing.
 
 Send identical frozen `ticket-check MAP --audit-packet` output to three blind
 read-only T3 tasks at medium, so that each judges independently. Bind
-antigravity/gemini-helium (thought_level), claudeAgent/claude-sonnet-5-5
+antigravity/gemini-helium (thought_level), claudeAgent/claude-sonnet-5-6
 (effort) and codex/gpt-6.2-sol (reasoningEffort). Request one JSON vote per
 ticket following `--help` with its binding, exact line, need and costs.
 Drop without need, ask-axat for an open scope decision and proceed for

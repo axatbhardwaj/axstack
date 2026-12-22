@@ -32,12 +32,12 @@ test('an earlier weekly reset outpaces the author Sol preference; even pacing le
   withHome(({ pick }) => {
     expect(model(pick('axstack-author', even()))).toBe('gpt-6.2-sol');
     expect(model(pick('axstack-driver', even()))).toBe('gpt-6.3-astra');
-    expect(model(pick('axstack-owner', even()))).toBe('claude-opus-5-5');
+    expect(model(pick('axstack-owner', even()))).toBe('claude-opus-5-6');
     // Claude resets in 24h instead of 84h: +55.7 beats Sol at +20 outside the band.
-    expect(model(pick('axstack-author', even({ claude: [weekly(30, 24)] })))).toBe('claude-opus-5-5');
+    expect(model(pick('axstack-author', even({ claude: [weekly(30, 24)] })))).toBe('claude-opus-5-6');
     // Opus 3 points ahead stays inside the inclusive band; 4 points leaves it.
     expect(model(pick('axstack-author', even({ claude: [weekly(27)] })))).toBe('gpt-6.2-sol');
-    expect(model(pick('axstack-author', even({ claude: [weekly(26)] })))).toBe('claude-opus-5-5');
+    expect(model(pick('axstack-author', even({ claude: [weekly(26)] })))).toBe('claude-opus-5-6');
     // Reset timing outside the band also beats a purpose preference.
     expect(model(pick('axstack-author', even({ codex: [weekly(30, 24)] }), '--purpose', 'investigation'))).toBe('gpt-6.3-astra');
   }));
@@ -51,7 +51,7 @@ test('purposes and pins steer only near-ties on real windows', () => withHome(({
   expect(model(pick('axstack-reviewer', even(), '--author-lab', 'claude'))).toBe('gpt-6.3-astra');
   expect(model(pick('axstack-reviewer', even(), '--author-lab', 'openai'))).toBe('gemini-4-neon');
   expect(model(pick('axstack-reviewer', even(), '--author-lab', 'claude', '--purpose', 'peer'))).toBe('gemini-4-neon');
-  expect(model(pick('axstack-reviewer', even(), '--author-lab', 'openai', '--author-lab', 'google'))).toBe('claude-opus-5-5');
+  expect(model(pick('axstack-reviewer', even(), '--author-lab', 'openai', '--author-lab', 'google'))).toBe('claude-opus-5-6');
 }));
 
 test('session limits, exhaustion, reserve and holds remove a preferred lab before the band', () =>
@@ -59,13 +59,13 @@ test('session limits, exhaustion, reserve and holds remove a preferred lab befor
     for (const [codex, reason] of [[[weekly(30), session(92)], 'pool throttled'], [[weekly(99.5)], 'pool exhausted'],
       [[weekly(92)], 'pool reserve']]) {
       const r = pick('axstack-author', even({ codex }));
-      expect(model(r)).toBe('claude-opus-5-5');
+      expect(model(r)).toBe('claude-opus-5-6');
       expect(r.excluded).toContainEqual({ lab: 'openai', model: 'gpt-6.2-sol', reason });
     }
     // A manual hold exhausts the pool even while its windows read +20.
     const cache = put('quota.json', { version: 1, accounts: {}, holds: { openai: hours(1) } });
     const held = pick('axstack-author', even(), '--cache-file', cache);
-    expect(model(held)).toBe('claude-opus-5-5');
+    expect(model(held)).toBe('claude-opus-5-6');
     expect(held.excluded).toContainEqual({ lab: 'openai', model: 'gpt-6.2-sol', reason: 'pool exhausted' });
   }));
 
@@ -73,7 +73,7 @@ test('saved default paces Opus beside the incumbent with the 10-point guard and 
   withHome(({ put, quota }) => {
     const run = (usage, current = settings().defaultModelSelection) => quota('default', usage,
       '--settings', put('s.json', { ...settings(), defaultModelSelection: current }), '--dry-run');
-    const opus = { instanceId: 'claudeAgent', model: 'claude-opus-5-5', options: [{ id: 'effort', value: 'medium' }] };
+    const opus = { instanceId: 'claudeAgent', model: 'claude-opus-5-6', options: [{ id: 'effort', value: 'medium' }] };
     expect(run(even({ claude: [weekly(20)] }))).toMatchObject({ action: 'update', lab: 'claude', selection: opus });
     expect(run(even({ claude: [weekly(21)] }))).toMatchObject({ action: 'unchanged', selection: { model: 'gemini-4-neon' } });
     // An earlier Codex reset gives Astra a 35.7-point lead over an Opus incumbent.
@@ -96,6 +96,6 @@ test('rebalance moves an idle owner to Opus only past the 20-point threshold', (
     '--settings', put('s.json', settings()));
   const moved = plan(even({ claude: [weekly(10)] }));
   expect(moved.switches).toHaveLength(1);
-  expect(moved.switches[0].to).toMatchObject({ lab: 'claude', target: { model: 'claude-opus-5-5', options: { effort: 'medium' } } });
+  expect(moved.switches[0].to).toMatchObject({ lab: 'claude', target: { model: 'claude-opus-5-6', options: { effort: 'medium' } } });
   expect(plan(even({ claude: [weekly(11)] })).skipped[0].reason).toBe('insufficient-headroom');
 }));

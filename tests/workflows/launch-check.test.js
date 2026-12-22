@@ -59,12 +59,12 @@ const stopped = () => {
 };
 const reviewer = (r, p) => {
   r.delegateArgs = { role: 'review', isolation: 'shared',
-    target: { providerInstanceId: 'claudeAgent', model: 'claude-opus-5-5', options: { effort: 'high' } } };
+    target: { providerInstanceId: 'claudeAgent', model: 'claude-opus-5-6', options: { effort: 'high' } } };
   th(p).worktreePath = '/fixture/parent';
-  Object.assign(p.task, { providerInstanceId: 'claudeAgent', model: 'claude-opus-5-5', executedModel: 'claude-opus-5-5',
+  Object.assign(p.task, { providerInstanceId: 'claudeAgent', model: 'claude-opus-5-6', executedModel: 'claude-opus-5-6',
     options: [{ id: 'effort', value: 'high' }, { id: 'fastMode', value: false }] });
-  Object.assign(th(p), { providerInstanceId: 'claudeAgent', model: 'claude-opus-5-5' });
-  for (const row of read(p).recentRuns) Object.assign(row, { providerInstanceId: 'claudeAgent', model: 'claude-opus-5-5', executedModel: 'claude-opus-5-5' });
+  Object.assign(th(p), { providerInstanceId: 'claudeAgent', model: 'claude-opus-5-6' });
+  for (const row of read(p).recentRuns) Object.assign(row, { providerInstanceId: 'claudeAgent', model: 'claude-opus-5-6', executedModel: 'claude-opus-5-6' });
 };
 
 function cli(args, files = {}) {

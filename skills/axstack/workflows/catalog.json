@@ -1,10 +1,10 @@
 {
   "axstack-context-sync": { "version": 1, "registration": "registry" },
-  "axstack-dependabot-merge": { "version": 10, "registration": "registry" },
-  "axstack-fleet-cleanup": { "version": 10, "registration": "registry" },
+  "axstack-dependabot-merge": { "version": 11, "registration": "registry" },
+  "axstack-fleet-cleanup": { "version": 11, "registration": "registry" },
   "axstack-load-probe": { "version": 1, "registration": "probe" },
   "axstack-pr-triage": { "version": 2, "registration": "registry" },
-  "axstack-release-reinstall": { "version": 12, "registration": "registry" },
+  "axstack-release-reinstall": { "version": 13, "registration": "registry" },
   "axstack-review-manager": { "version": 1, "registration": "registry" },
   "axstack-watch-backstops": { "version": 2, "registration": "registry" }
 }

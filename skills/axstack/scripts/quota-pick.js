@@ -4,12 +4,12 @@ import { atLeast, LABS, rank } from './quota-pace.js';
 const MODELS = {
   neon: ['google', 'antigravity', 'gemini-4-neon', 'thought_level'],
   astra: ['openai', 'codex', 'gpt-6.3-astra', 'reasoningEffort'],
-  opus: ['claude', 'claudeAgent', 'claude-opus-5-5', 'effort'],
+  opus: ['claude', 'claudeAgent', 'claude-opus-5-6', 'effort'],
   fable: ['claude', 'claudeAgent', 'claude-fable-5-2', 'effort'],
   // SCOPES limits these models to named roles or Council proposal seats.
   sol: ['openai', 'codex', 'gpt-6.2-sol', 'reasoningEffort'],
   haiku: ['claude', 'claudeAgent', 'claude-haiku-5-5', 'effort'],
-  sonnet: ['claude', 'claudeAgent', 'claude-sonnet-5-5', 'effort'],
+  sonnet: ['claude', 'claudeAgent', 'claude-sonnet-5-6', 'effort'],
   luna: ['openai', 'codex', 'gpt-6-luna', 'reasoningEffort'],
   terra: ['openai', 'codex', 'gpt-6.1-terra', 'reasoningEffort'],
   helium: ['google', 'antigravity', 'gemini-helium', 'thought_level'],
@@ -260,6 +260,10 @@ function pinned(ctx, cands, why = 'pin: required binding') {
   return usable(ctx, cands)[0] ?? null;
 }
 
+// A saved default on a retired pin keeps its successor's incumbency, so that a version upgrade never switches labs.
+// It never selects the retired pin itself.
+const RETIRED_PINS = { 'claude-opus-5-5': MODELS.opus[2] };
+
 function ownerPick(ctx, current, prefer, opusEffort) {
   const cands = usable(ctx, [candidate(ctx, 'neon', 'high'), candidate(ctx, 'astra', 'high'), candidate(ctx, 'opus', opusEffort)]);
   // One -20 floor for every lab, so that Opus is a normal owner rather than an overflow.
@@ -270,7 +274,8 @@ function ownerPick(ctx, current, prefer, opusEffort) {
   });
   // Every eligible incumbent (ok, unknown or behind) stays until a 10-point lead, so that the default never flaps.
   // Only challengers that lead alone compete, so that a band preference never switches to a near lab.
-  const kept = live.find((c) => c.model === current);
+  const incumbent = RETIRED_PINS[current] ?? current;
+  const kept = live.find((c) => c.model === incumbent);
   const ahead = kept ? live.filter((c) => atLeast(c.pool.headroom - kept.pool.headroom, 10)) : live;
   if (kept && !ahead.length) {
     ctx.why = 'incumbent: no challenger leads by 10 points';

@@ -68,7 +68,7 @@ function liveCapabilities({
   claude = true,
   google = true,
   codexModels = ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6-luna', 'gpt-6.1-terra'],
-  claudeModels = ['claude-opus-5-5', 'claude-fable-5-2', 'claude-haiku-5-5', 'claude-sonnet-5-5'],
+  claudeModels = ['claude-opus-5-6', 'claude-fable-5-2', 'claude-haiku-5-5', 'claude-sonnet-5-6'],
   googleModels = ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-helium'],
   codexEfforts = ['low', 'medium', 'high', 'xhigh'],
   claudeEfforts = ['low', 'medium', 'high'],
@@ -214,14 +214,14 @@ describe('dispatch.js CLI', () => {
       isolation: 'worktree',
       target: {
         providerInstanceId: 'claudeAgent',
-        model: 'claude-opus-5-5',
+        model: 'claude-opus-5-6',
         options: { effort: 'medium' },
       },
     });
     expect(r.json.modelSelection).toEqual({
       provider: 'claudeAgent',
       instanceId: 'claudeAgent',
-      model: 'claude-opus-5-5',
+      model: 'claude-opus-5-6',
       options: { effort: 'medium' },
     });
   });
@@ -235,11 +235,11 @@ describe('dispatch.js CLI', () => {
       const run = (fx, ...flags) => runDispatch(['--role', role, '--capabilities', fx.capsFile, ...flags, ...fx.baseArgs]);
       const secure = run(fixture, '--security');
       expect(secure.exitCode, role).toBe(0);
-      expect(secure.json.target, role).toMatchObject({ model: 'claude-opus-5-5', options: { effort: 'high' } });
+      expect(secure.json.target, role).toMatchObject({ model: 'claude-opus-5-6', options: { effort: 'high' } });
       expect(run(mediumOnly, '--security').json, role).toMatchObject({ action: 'pick', lab: 'openai' });
       const routine = run(mediumOnly);
       expect(routine.exitCode, role).toBe(0);
-      expect(routine.json.target, role).toMatchObject({ model: 'claude-opus-5-5', options: { effort: 'medium' } });
+      expect(routine.json.target, role).toMatchObject({ model: 'claude-opus-5-6', options: { effort: 'medium' } });
     }
   });
 
@@ -456,8 +456,8 @@ describe('dispatch.js CLI', () => {
     expect(model.exitCode).toBe(0);
     expect(model.json.lab).toBe('google');
     expect(model.json.excluded).toContainEqual(expect.objectContaining({ lab: 'openai', reason: 'author or excluded lab' }));
-    expect(review('--author-lab', 'openai', '--author-lab', 'gemini-4-neon').json.target.model).toBe('claude-opus-5-5');
-    expect(review('--author-lab', 'gpt-6.2-sol', '--author-lab', 'google', '--exclude', 'claude-opus-5-5').exitCode).toBe(2);
+    expect(review('--author-lab', 'openai', '--author-lab', 'gemini-4-neon').json.target.model).toBe('claude-opus-5-6');
+    expect(review('--author-lab', 'gpt-6.2-sol', '--author-lab', 'google', '--exclude', 'claude-opus-5-6').exitCode).toBe(2);
     for (const alias of ['codex', 'antigravity', 'claudeAgent', 'anthropic', 'OpenAI']) {
       for (const flag of ['--author-lab', '--exclude']) {
         const bad = review('--author-lab', 'claude', flag, alias);
@@ -494,7 +494,7 @@ describe('dispatch.js CLI', () => {
     expect(judged.json.mode).toBe('judged');
 
     const research = runDispatch(['--council', '--phase', 'research', '--capabilities', fx.capsFile, ...fx.baseArgs]);
-    expect(research.json.proposals.map((s) => s.target.model)).toEqual(['claude-sonnet-5-5', 'gpt-6.2-sol', 'gemini-helium']);
+    expect(research.json.proposals.map((s) => s.target.model)).toEqual(['claude-sonnet-5-6', 'gpt-6.2-sol', 'gemini-helium']);
     expect(research.json.proposals.map((s) => s.delegateArgs.role)).toEqual(['research', 'research', 'research']);
     const budget = runDispatch(['--council', '--phase', 'research', '--budget', '--tokens', '5000', '--capabilities',
       fx.capsFile, ...fx.baseArgs]);
@@ -504,11 +504,11 @@ describe('dispatch.js CLI', () => {
   });
 
   test('a Fable fallback is disclosed on the seat it replaces', () => {
-    const fx = makeFixture({ caps: liveCapabilities({ claudeModels: ['claude-opus-5-5'] }) });
+    const fx = makeFixture({ caps: liveCapabilities({ claudeModels: ['claude-opus-5-6'] }) });
     const r = runDispatch(['--council', '--phase', 'recovery', '--capabilities', fx.capsFile, ...fx.baseArgs]);
     expect(r.exitCode).toBe(0);
     for (const seat of [r.json.proposals[0], r.json.judges[0]]) {
-      expect(seat.target.model).toBe('claude-opus-5-5');
+      expect(seat.target.model).toBe('claude-opus-5-6');
       expect(seat.fallback.from).toBe('claude-fable-5-2');
     }
   });
@@ -777,4 +777,84 @@ test('uncertain, missing or out-of-scope classification inputs hold without a ta
     expect(json).toMatchObject({ action: 'held', grantsAuthority: false, reason: expect.stringContaining('verification') });
     expect(json.target).toBeUndefined();
   }
+});
+
+// Opus 5.6 is the only Opus Axstack selects, so that no host silently launches a retired Opus 5.5 pin.
+describe('Opus 5.6 pins', () => {
+  const OPUS = 'claude-opus-5-6';
+  const STALE = 'claude-opus-5-5';
+  const both = [OPUS, STALE, 'claude-fable-5-2', 'claude-haiku-5-5'];
+  const staleOnly = [STALE, 'claude-fable-5-2', 'claude-haiku-5-5'];
+  // Claude has headroom and Neon is exhausted, so that every role with an Opus seat reaches it.
+  const usage = [hub([account('c', 'claudeAgent', [weekly(10)]), account('x', 'codex', [weekly(30)])]), agy({ neonWeekly: 0 })];
+  const roles = [
+    ['axstack-owner', [], 'medium'],
+    ['axstack-driver', ['--lab', 'claude'], 'medium'],
+    ['axstack-author', ['--lab', 'claude'], 'high'],
+    ['axstack-reviewer', ['--author-lab', 'openai', '--author-lab', 'google'], 'high'],
+    ['axstack-sweeper', [], 'medium'],
+  ];
+  // Council keeps default Neon headroom, so that only the Claude seat decides the panel.
+  const run = (claudeModels, args) => {
+    const fx = makeFixture({ ...(args[0] === '--council' ? {} : { usage }), caps: liveCapabilities({ claudeModels }) });
+    return runDispatch([...args, '--capabilities', fx.capsFile, ...fx.baseArgs]);
+  };
+
+  test.each(roles)('%s targets Opus 5.6 with unchanged effort', (role, flags, effort) => {
+    const r = run(both, ['--role', role, ...flags]);
+    expect(r.exitCode).toBe(0);
+    expect(r.json.target).toEqual({ providerInstanceId: 'claudeAgent', model: OPUS, options: { effort } });
+  });
+
+  test.each(roles)('%s never falls back to Opus 5.5 when Opus 5.6 is absent', (role, flags) => {
+    const r = run(staleOnly, ['--role', role, ...flags]);
+    expect(r.json?.target?.model).not.toBe(STALE);
+    expect(r.stdout).not.toContain(`"${STALE}"`);
+    if (r.json.action === 'pick') expect(r.json.lab).not.toBe('claude');
+    else expect([r.exitCode, r.json.action, r.json.reason]).toEqual([2, 'held', expect.stringContaining(`lacks model ${OPUS}`)]);
+  });
+
+  test.each(['alignment', 'tickets'])('Council %s Claude seat binds Opus 5.6 at high', (phase) => {
+    const r = run(both, ['--council', '--phase', phase]);
+    expect(r.exitCode).toBe(0);
+    expect(r.json.proposals.find((s) => s.lab === 'claude').target)
+      .toEqual({ providerInstanceId: 'claudeAgent', model: OPUS, options: { effort: 'high' } });
+  });
+
+  test.each(['alignment', 'tickets'])('Council %s holds instead of seating Opus 5.5 when Opus 5.6 is absent', (phase) => {
+    const r = run(staleOnly, ['--council', '--phase', phase]);
+    expect(r.exitCode).toBe(2);
+    expect(['held', 'reread']).toContain(r.json.action);
+    expect(r.json.reason).toContain(OPUS);
+    expect(r.stdout).not.toContain(`"${STALE}"`);
+  });
+
+  // The research Claude seat moves to Sonnet 5.6 alone, so that no retired Sonnet 5.5 pin takes the seat.
+  test('the research Claude seat binds Sonnet 5.6 at medium', () => {
+    const r = run([OPUS, 'claude-sonnet-5-6', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-haiku-5-5'],
+      ['--council', '--phase', 'research']);
+    expect(r.exitCode).toBe(0);
+    expect(r.json.proposals.find((s) => s.lab === 'claude').target)
+      .toEqual({ providerInstanceId: 'claudeAgent', model: 'claude-sonnet-5-6', options: { effort: 'medium' } });
+  });
+
+  test('research holds instead of seating Sonnet 5.5 when Sonnet 5.6 is absent', () => {
+    const r = run([OPUS, 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-haiku-5-5'], ['--council', '--phase', 'research']);
+    expect(r.exitCode).toBe(2);
+    expect(['held', 'reread']).toContain(r.json.action);
+    expect(r.json.reason).toContain('claude-sonnet-5-6');
+    expect(r.stdout).not.toContain('"claude-sonnet-5-5"');
+  });
+
+  test('the Council Fable judge falls back only to Opus 5.6', () => {
+    const fallback = run([OPUS, STALE, 'claude-haiku-5-5'], ['--council', '--phase', 'spec']);
+    expect(fallback.exitCode).toBe(0);
+    for (const seat of [fallback.json.proposals[0], fallback.json.judges[0]]) {
+      expect(seat.target).toEqual({ providerInstanceId: 'claudeAgent', model: OPUS, options: { effort: 'high' } });
+      expect(seat.fallback.from).toBe('claude-fable-5-2');
+    }
+    const stale = run([STALE, 'claude-haiku-5-5'], ['--council', '--phase', 'spec']);
+    expect(stale.exitCode).toBe(2);
+    expect(stale.stdout).not.toContain(`"${STALE}"`);
+  });
 });

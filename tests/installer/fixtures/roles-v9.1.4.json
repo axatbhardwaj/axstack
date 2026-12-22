@@ -1,0 +1,173 @@
+{
+  "version": 1,
+  "preset": "mixed",
+  "roles": [
+    {
+      "id": "axstack-owner",
+      "name": "Axstack owner",
+      "provider": "antigravity",
+      "model": "gemini-4-neon",
+      "modeId": "full-access",
+      "thinkingOptionId": "high",
+      "notes": "Human-facing interactive orchestrator and Dependabot owner role. Paced via axstack quota pick --role axstack-owner across Neon high, GPT-6.3 Astra high and Opus 5.5 medium, each excluded below -20 headroom, with Opus first within 3 pts and 10-pt incumbent hysteresis. In quota pick and dispatch, --security keeps Opus high. The scheduled Dependabot owner uses Opus high when it selects Opus. Takes no --purpose. Never binds Neon below high."
+    },
+    {
+      "id": "axstack-driver",
+      "name": "Axstack stream driver",
+      "provider": "codex",
+      "modelClass": "astra",
+      "model": "gpt-6.3-astra",
+      "modeId": "full-access",
+      "thinkingOptionId": "high",
+      "notes": "Use delegate_task for a child driver after checking host headroom with axstack load --json. Paced via axstack quota pick --role axstack-driver across GPT-6.3 Astra high, Opus 5.5 medium, and Neon high. Astra wins within 3 pts. --purpose performance or investigation prefers Neon within that margin. In quota pick and dispatch, --security keeps Opus high. Runs axstack-implement and owns its PR stack. Verify actual merge effects and explicit repository limits, because branch names cannot prove safety."
+    },
+    {
+      "id": "axstack-author",
+      "name": "Axstack author",
+      "provider": "codex",
+      "modelClass": "sol",
+      "model": "gpt-6.2-sol",
+      "modeId": "full-access",
+      "thinkingOptionId": "high",
+      "notes": "Writable implementation, integration, and repair role. Dispatched via axstack dispatch --role axstack-author with forced isolation: \"worktree\". Routine authors pace across GPT-6.2 Sol high, Opus 5.5 high, and Neon high (Sol tie-breaker within 3 pts). --purpose complex pins one GPT-6.3 Astra medium author and holds. --purpose performance or investigation paces Astra high, Opus and Neon high with Neon preferred there. Optional --lab pin never substitutes. Planning goes to axstack-council."
+    },
+    {
+      "id": "axstack-reviewer",
+      "name": "Axstack reviewer",
+      "provider": "claude",
+      "modelClass": "opus",
+      "model": "claude-opus-5-5",
+      "modeId": "bypassPermissions",
+      "thinkingOptionId": "high",
+      "notes": "Cross-family independent reviewer at exact SHA. Dispatched via axstack dispatch --role axstack-reviewer --author-lab <lab>, picking the best-paced of {Neon, GPT-6.3 Astra, Opus 5.5} at high excluding every authoring and repair lab by lab or writer model ID, with Astra first within 3 pts, Neon first after an OpenAI writer and Neon with --purpose peer. Never selects Sol. Holds exit 2 when no independent lab remains. Complete safe review after a High, because all findings matter. Cap 2 rounds (3 with --security), or 4 (5 security) with verified --after-council recovery."
+    },
+    {
+      "id": "axstack-scout",
+      "name": "Axstack scout",
+      "provider": "codex",
+      "modelClass": "luna",
+      "model": "gpt-6-luna",
+      "modeId": "full-access",
+      "thinkingOptionId": "medium",
+      "notes": "Read-only codebase scouting panel. axstack dispatch --role axstack-scout --tokens N returns the Council scout phase: GPT-6 Luna, Haiku 5.5 and Gemini Helium medium proposals on one brief, then three blind high judges. Haiku needs --tokens up to 80000. Holds on any missing seat. Zero writes, zero ship verdicts."
+    },
+    {
+      "id": "axstack-verifier",
+      "name": "Axstack verifier",
+      "provider": "codex",
+      "modelClass": "astra",
+      "model": "gpt-6.3-astra",
+      "modeId": "full-access",
+      "thinkingOptionId": "medium",
+      "notes": "Read-only headed browser (Ardia CLI on io; Playwright for anonymous byte checks) and Android/iOS (agent-device) verification role. Dispatched via axstack dispatch --role axstack-verifier --mode browser|device|video: pinned GPT-6.3 Astra medium for browser/device and GPT-6.3 Astra high for video; holds instead of substituting."
+    },
+    {
+      "id": "axstack-sweeper",
+      "name": "Axstack sweeper",
+      "provider": "antigravity",
+      "model": "gemini-4-neon",
+      "modeId": "full-access",
+      "thinkingOptionId": "medium",
+      "notes": "Scheduled periodic sweep role for VOA collectors, triage, and PR auto-merge sweeps. Paced via axstack quota pick --role axstack-sweeper: first healthy of Neon medium, Opus 5.5 medium, then GPT-6.3 Astra medium. --purpose maintenance --tokens N pins Haiku 5.5 medium up to 80000 tokens and holds above it."
+    },
+    {
+      "id": "axstack-council",
+      "name": "Axstack council",
+      "provider": "claude",
+      "modelClass": "fable",
+      "model": "claude-fable-5-2",
+      "modeId": "bypassPermissions",
+      "thinkingOptionId": "high",
+      "council": {
+        "modes": [
+          "judged"
+        ],
+        "phases": {
+          "scout": {
+            "effort": "medium",
+            "models": {
+              "claude": "claude-haiku-5-5",
+              "openai": "gpt-6-luna",
+              "google": "gemini-helium"
+            }
+          },
+          "research": {
+            "effort": "medium",
+            "models": {
+              "claude": "claude-sonnet-5-5",
+              "openai": "gpt-6.2-sol",
+              "google": "gemini-helium"
+            }
+          },
+          "budget-research": {
+            "effort": "medium",
+            "models": {
+              "claude": "claude-haiku-5-5",
+              "openai": "gpt-6.1-terra",
+              "google": "gemini-helium"
+            }
+          },
+          "alignment": {
+            "effort": "high",
+            "models": {
+              "claude": "claude-opus-5-5",
+              "openai": "gpt-6.3-astra",
+              "google": "gemini-4-neon"
+            }
+          },
+          "spec": {
+            "effort": "high",
+            "models": {
+              "claude": "claude-fable-5-2",
+              "openai": "gpt-6.3-astra",
+              "google": "gemini-4-neon"
+            }
+          },
+          "tickets": {
+            "effort": "high",
+            "models": {
+              "claude": "claude-opus-5-5",
+              "openai": "gpt-6.3-astra",
+              "google": "gemini-4-neon"
+            }
+          },
+          "recovery": {
+            "effort": "high",
+            "models": {
+              "claude": "claude-fable-5-2",
+              "openai": "gpt-6.3-astra",
+              "google": "gemini-4-neon"
+            }
+          }
+        },
+        "judges": [
+          {
+            "lab": "claude",
+            "provider": "claude",
+            "modelClass": "fable",
+            "model": "claude-fable-5-2",
+            "fallbackModel": "claude-opus-5-5",
+            "modeId": "bypassPermissions",
+            "thinkingOptionId": "high"
+          },
+          {
+            "lab": "google",
+            "provider": "antigravity",
+            "model": "gemini-4-neon",
+            "modeId": "full-access",
+            "thinkingOptionId": "high"
+          },
+          {
+            "lab": "openai",
+            "provider": "codex",
+            "modelClass": "astra",
+            "model": "gpt-6.3-astra",
+            "modeId": "full-access",
+            "thinkingOptionId": "high"
+          }
+        ]
+      },
+      "notes": "Advisory panels for scouting, research, alignment, spec, tickets and recovery via axstack dispatch --council --phase P [--budget]. Each phase dispatches three proposals from distinct labs on one frozen brief, then three fresh blind high judges (Fable 5.2 or a disclosed Opus 5.5 fallback, GPT-6.3 Astra, Neon) with forced A/B/C rank, objections with evidence and the strongest idea. Always judged; --judge is an alias. Holds on any missing seat. axstack dispatch --council --evidence FILE validates completed calls. Never grants approval or review rounds."
+    }
+  ]
+}

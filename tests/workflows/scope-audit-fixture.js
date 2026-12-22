@@ -2,7 +2,7 @@ import { blindPacket } from '../../skills/axstack/scripts/scope-audit.js';
 
 const seats = [
   ['antigravity', 'gemini-helium', 'thought_level'],
-  ['claudeAgent', 'claude-sonnet-5-5', 'effort'],
+  ['claudeAgent', 'claude-sonnet-5-6', 'effort'],
   ['codex', 'gpt-6.2-sol', 'reasoningEffort'],
 ];
 

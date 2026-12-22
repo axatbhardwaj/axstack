@@ -53,7 +53,7 @@ export const settings = () => ({
 });
 
 const models = {
-  claudeAgent: ['effort', ['claude-opus-5-5', 'claude-fable-5-2', 'claude-haiku-5-5', 'claude-sonnet-5-5']],
+  claudeAgent: ['effort', ['claude-opus-5-6', 'claude-fable-5-2', 'claude-haiku-5-5', 'claude-sonnet-5-6']],
   codex: ['reasoningEffort', ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6-luna', 'gpt-6.1-terra']],
   antigravity: ['thought_level', ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-helium']],
 };

@@ -34,7 +34,7 @@ test('installed mixed preset exposes exactly the 7 quota roles plus axstack-coun
   expect(byId['axstack-owner']).toMatchObject({ provider: 'antigravity', model: 'gemini-4-neon', modeId: 'full-access', thinkingOptionId: 'high' });
   expect(byId['axstack-driver']).toMatchObject({ provider: 'codex', modelClass: 'astra', model: 'gpt-6.3-astra', modeId: 'full-access', thinkingOptionId: 'high' });
   expect(byId['axstack-author']).toMatchObject({ provider: 'codex', modelClass: 'sol', model: 'gpt-6.2-sol', modeId: 'full-access', thinkingOptionId: 'high' });
-  expect(byId['axstack-reviewer']).toMatchObject({ provider: 'claude', modelClass: 'opus', model: 'claude-opus-5-5', modeId: 'bypassPermissions', thinkingOptionId: 'high' });
+  expect(byId['axstack-reviewer']).toMatchObject({ provider: 'claude', modelClass: 'opus', model: 'claude-opus-5-6', modeId: 'bypassPermissions', thinkingOptionId: 'high' });
   expect(byId['axstack-scout']).toMatchObject({ provider: 'codex', modelClass: 'luna', model: 'gpt-6-luna', modeId: 'full-access', thinkingOptionId: 'medium' });
   expect(byId['axstack-verifier']).toMatchObject({ provider: 'codex', modelClass: 'astra', model: 'gpt-6.3-astra', modeId: 'full-access', thinkingOptionId: 'medium' });
   expect(byId['axstack-sweeper']).toMatchObject({ provider: 'antigravity', model: 'gemini-4-neon', modeId: 'full-access', thinkingOptionId: 'medium' });
@@ -52,7 +52,7 @@ test('pristine legacy v1 role snapshot upgrades cleanly to v2 mixed and reports 
   mkdirSync(join(skillsDir, 'axstack'), { recursive: true });
   const v1Roles = [
     { id: 'axstack-owner', name: 'Owner', provider: 'claude', modelClass: 'sonnet', thinkingOptionId: 'high' },
-    { id: 'axstack-author', name: 'Author', provider: 'claude', modelClass: 'opus', model: 'claude-opus-5-5', thinkingOptionId: 'medium' },
+    { id: 'axstack-author', name: 'Author', provider: 'claude', modelClass: 'opus', model: 'claude-opus-5-6', thinkingOptionId: 'medium' },
     { id: 'axstack-reviewer-primary', name: 'Primary', provider: 'codex', modelClass: 'sol', thinkingOptionId: 'high' },
     { id: 'axstack-reviewer-secondary', name: 'Secondary', provider: 'claude', modelClass: 'opus', thinkingOptionId: 'medium' },
     { id: 'axstack-diligence', name: 'Diligence', provider: 'claude', modelClass: 'sonnet', thinkingOptionId: 'high' },
@@ -92,8 +92,8 @@ test('user-edited v1 roles.json survives v2 upgrade and fails readiness with exa
   const rootDir = makeTempRoot('axstack-v1-edited-upgrade-');
   const skillsDir = join(rootDir, 'installed');
   mkdirSync(join(skillsDir, 'axstack'), { recursive: true });
-  const originalV1 = Buffer.from(JSON.stringify({ version: 1, preset: 'mixed', roles: [{ id: 'axstack-diligence', name: 'D', provider: 'claude', model: 'claude-sonnet-5-5' }] }, null, 2) + '\n');
-  const userEditedV1 = Buffer.from(JSON.stringify({ version: 1, preset: 'mixed', roles: [{ id: 'axstack-diligence', name: 'User custom', provider: 'claude', model: 'claude-sonnet-5-5' }] }, null, 2) + '\n');
+  const originalV1 = Buffer.from(JSON.stringify({ version: 1, preset: 'mixed', roles: [{ id: 'axstack-diligence', name: 'D', provider: 'claude', model: 'claude-sonnet-5-6' }] }, null, 2) + '\n');
+  const userEditedV1 = Buffer.from(JSON.stringify({ version: 1, preset: 'mixed', roles: [{ id: 'axstack-diligence', name: 'User custom', provider: 'claude', model: 'claude-sonnet-5-6' }] }, null, 2) + '\n');
   writeFileSync(join(skillsDir, 'axstack', 'roles.json'), userEditedV1);
   await writeManifest(skillsDir, {
     version: 1,
@@ -121,7 +121,7 @@ test('upgrade reports existing v2 role IDs when modelClass or model changes', ()
   const old = [
     role('axstack-driver', 'gpt-6.3-astra'),
     role('axstack-author', 'gpt-6.2-sol'),
-    role('axstack-reviewer', 'claude-opus-5-5', { provider: 'claude', modelClass: 'opus' }),
+    role('axstack-reviewer', 'claude-opus-5-6', { provider: 'claude', modelClass: 'opus' }),
   ];
   const current = [
     { ...old[0], modelClass: 'astra' },
@@ -142,7 +142,7 @@ test('a null row in prior installed roles does not hide removed role IDs', () =>
   const rootDir = makeTempRoot('axstack-null-role-diff-');
   const skillsDir = join(rootDir, 'installed');
   const old = [role('axstack-driver'), role('axstack-author')];
-  const current = [role('axstack-driver'), role('axstack-reviewer', 'claude-opus-5-5', { provider: 'claude', modelClass: 'opus' })];
+  const current = [role('axstack-driver'), role('axstack-reviewer', 'claude-opus-5-6', { provider: 'claude', modelClass: 'opus' })];
   const oldBundle = writeFixtureBundle(rootDir, { name: 'old', presets: { mixed: old } });
   const newBundle = writeFixtureBundle(rootDir, { name: 'new', presets: { mixed: current } });
   const args = (bundle, force = false) => ['install', '--bundle', bundle, '--preset', 'mixed', '--skills-dir', skillsDir, '--no-claude-settings', '--yes', ...(force ? ['--force'] : [])];
