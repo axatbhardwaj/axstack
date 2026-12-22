@@ -163,10 +163,9 @@ function signalsFor(repo, files) {
 const text = value => typeof value === 'string' && value.trim().length > 0;
 const token = value => text(value) && !/[\s\p{Cc}\p{Cf}]/u.test(value);
 
-/** Check one receipt for complete coverage of the packet it reviewed. */
-export function validateReceipt(receipt, packet) {
+function validateReceipt(receipt, packet) {
   const errors = [];
-  if (receipt?.digest !== packet.digest) errors.push('digest mismatch');
+  if (!token(receipt?.digest) || receipt.digest !== packet.digest) errors.push('digest mismatch');
   if (!Number.isSafeInteger(receipt?.round) || receipt.round < 1) errors.push('invalid round');
   for (const key of ['lab', 'run']) if (!token(receipt?.[key])) errors.push('invalid ' + key);
 
@@ -274,14 +273,25 @@ export function packetScope(repo, base, head, files = []) {
   return { ...scope, digest: hash({ version: 1, ...scope }) };
 }
 
-/** Build the full review packet, or return only {base, head, bases} without one unique merge-base. */
-export function packetFor(repo, baseRef, headRef) {
+// The full packet, or only {base, head, bases} without one unique merge-base.
+function packetFor(repo, baseRef, headRef) {
   const [base, head] = [baseRef, headRef].map(ref =>
     git(repo, 'rev-parse', '--verify', '--end-of-options', ref + '^{commit}').toString().trim());
   const files = [];
   const scope = packetScope(repo, base, head, files);
   if (!('mergeBase' in scope)) return { base, head, bases: scope.bases };
   return { version: 1, ...scope, rubric, signals: signalsFor(repo, files) };
+}
+
+/** Check receipts against the packet built from these revisions. Every problem is a failed term, never a throw. */
+export function checkReceipts(repo, base, head, receipts) {
+  try {
+    const packet = packetFor(repo, base, head);
+    if ('mergeBase' in packet) return receipts.map(receipt => validateReceipt(receipt, packet));
+    return receipts.map(() => term('fail', { errors: ['no unique merge-base'], bases: packet.bases }));
+  } catch (error) {
+    return receipts.map(() => term('fail', { errors: [error.message] }));
+  }
 }
 
 export function main(argv) {
