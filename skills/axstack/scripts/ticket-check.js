@@ -598,7 +598,7 @@ async function main(args) {
     console.error(issues.join('\n'));
     return 1;
   }
-  if (!mermaid) issues.push(...await proofIssues(draft.tickets));
+  if (!mermaid) for (const issue of await proofIssues(draft.tickets)) issues.push(issue);
   if (packet) {
     if (issues.length) {
       console.error(issues.join('\n'));
