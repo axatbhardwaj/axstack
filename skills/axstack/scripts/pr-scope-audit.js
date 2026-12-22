@@ -5,7 +5,7 @@ const unknown = reason => ({ status: 'unknown', evidence: { reason } });
 const text = value => typeof value === 'string' && value.trim() !== '' && value.isWellFormed();
 const relative = path => text(path) && !path.includes('\\') && !path.includes('\0')
   && path.split('/').every(part => part && part !== '.' && part !== '..');
-const list = (items, valid) => Array.isArray(items) && items.length > 0 && [...items].every(valid); // every() skips holes.
+const list = (items, valid) => Array.isArray(items) && items.length > 0 && items.every(valid);
 
 export const PROOF_KINDS = Object.freeze(['ui', 'ui-motion', 'web3', 'endpoint', 'bug-fix', 'background', 'migration',
   'provider', 'infra', 'no-visible-change']);
@@ -20,7 +20,7 @@ function entryIssues(entry) {
     if (!readable(entry[key])) issues.push(`${key} must be readable text`);
   }
   const { kinds } = entry;
-  if (!list(kinds, kind => PROOF_KINDS.includes(kind)) || new Set(kinds).size !== kinds.length) {
+  if (!list(kinds, kind => PROOF_KINDS.includes(kind)) || kinds.includes(undefined) || new Set(kinds).size !== kinds.length) {
     issues.push(`kinds must be a nonempty array of unique values from ${PROOF_KINDS.join(', ')}`);
   } else if (!kinds.includes('no-visible-change')) {
     if (Object.hasOwn(entry, 'reason')) issues.push('reason is only for no-visible-change');
@@ -52,7 +52,7 @@ export function validateProof(ticket) {
     if (!required.includes(requirement)) issues.push(`${label} is not in requirementIds`);
     if (seen.has(requirement)) issues.push(`${label} has more than one proof entry`);
     seen.add(requirement);
-    issues.push(...entryIssues(entry).map(issue => `${label}: ${issue}`));
+    for (const issue of entryIssues(entry)) issues.push(`${label}: ${issue}`);
   }
   for (const [index, id] of required.entries()) {
     if (!text(id)) issues.push(`requirementIds[${index}] must be nonempty text`);
