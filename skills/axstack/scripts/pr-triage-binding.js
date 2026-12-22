@@ -23,11 +23,12 @@ function workflowInputs(snapshot, providers, role, cachePath) {
   for (const p of providers) {
     if (!p?.instanceId || ids.has(p.instanceId)) return null;
     ids.add(p.instanceId);
+    // Ignore supportsTextGeneration, because it covers only T3's own background text and not agent threads.
     if (!p.enabled || !p.installed || !['available', 'ready'].includes(p.status) ||
-        p.availability === 'unavailable' || p.supportsTextGeneration === false ||
+        p.availability === 'unavailable' || p.auth?.status === 'unauthenticated' ||
         (p.supportedRuntimeModes && !p.supportedRuntimeModes.includes('full-access')) ||
         !Array.isArray(p.models)) continue;
-    catalogs.push({ ...p, status: 'ready', models: p.models.filter((m) => m?.supportsTextGeneration !== false) });
+    catalogs.push({ ...p, status: 'ready' });
   }
   const providerInstances = Object.fromEntries(catalogs.map((p) => [p.instanceId, p]));
   const cache = readCache(cachePath);
