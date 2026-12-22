@@ -5,7 +5,7 @@ const unknown = reason => ({ status: 'unknown', evidence: { reason } });
 const text = value => typeof value === 'string' && value.trim() !== '' && value.isWellFormed();
 const relative = path => text(path) && !path.includes('\\') && !path.includes('\0')
   && path.split('/').every(part => part && part !== '.' && part !== '..');
-const list = (items, valid) => Array.isArray(items) && items.length > 0 && items.every(valid);
+const list = (items, valid) => Array.isArray(items) && items.length > 0 && [...items].every(valid); // every() skips holes.
 
 export const PROOF_KINDS = Object.freeze(['ui', 'ui-motion', 'web3', 'endpoint', 'bug-fix', 'background', 'migration',
   'provider', 'infra', 'no-visible-change']);
@@ -56,6 +56,7 @@ export function validateProof(ticket) {
   }
   for (const [index, id] of required.entries()) {
     if (!text(id)) issues.push(`requirementIds[${index}] must be nonempty text`);
+    else if (required.indexOf(id) < index) issues.push(`requirementIds[${index}] repeats ${JSON.stringify(id)}`);
     else if (!seen.has(id)) issues.push(`requirement ${JSON.stringify(id)} has no proof entry`);
   }
   return issues;
