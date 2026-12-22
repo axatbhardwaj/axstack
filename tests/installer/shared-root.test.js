@@ -41,7 +41,7 @@ function writeSharedRootBundle(root, { allPhases = false, includeRetired = false
   return bundle;
 }
 
-test('v2 skill inventory exports the exact 10 retired skills and active v2 skills including plan and council', () => {
+test('v2 skill inventory exports the exact 11 retired skills and active v2 skills including plan and council', () => {
   expect(RETIRED_SKILL_NAMES).toEqual([
     'axstack-align',
     'axstack-audit',
@@ -53,6 +53,7 @@ test('v2 skill inventory exports the exact 10 retired skills and active v2 skill
     'axstack-tickets',
     'axstack-verify',
     'axstack-watch',
+    'voa-send',
   ]);
   expect(V2_SKILL_NAMES).toContain('axstack-plan');
   expect(V2_SKILL_NAMES).toContain('axstack-council');
@@ -87,7 +88,7 @@ test('axstack-* directory without SKILL.md keeps the existing validation error',
   expect(result.out).toContain('skill axstack-x is missing SKILL.md');
 });
 
-test('v2 bundle installs axstack-plan and axstack-council and never installs the 10 retired skills', () => {
+test('v2 bundle installs axstack-plan and axstack-council and never installs the 11 retired skills', () => {
   const root = fixtureRoot('axstack-shared-home-');
   const bundle = writeSharedRootBundle(root, { allPhases: true, includeRetired: true });
 
