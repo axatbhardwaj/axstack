@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { gitArgv, gitEnv } from '../../skills/axstack/scripts/git-argv.js';
-import { validateResults } from '../../skills/axstack/scripts/review-packet.js';
+import { packetFor, validateReceipt, validateResults } from '../../skills/axstack/scripts/review-packet.js';
 
 const repo = mkdtempSync(`${process.env.TMPDIR || '/tmp'}/comparison-`);
 const script = `${import.meta.dir}/../../skills/axstack/scripts/review-packet.js`;
@@ -39,7 +39,7 @@ function run(requirements, receipt) {
   for (const [flag, data] of [['--requirements', requirements], ['--receipt', receipt]]) {
     if (data === undefined) continue;
     const file = `${repo}/${flag}.json`;
-    writeFileSync(file, typeof data === 'string' ? data : JSON.stringify(data));
+    writeFileSync(file, typeof data === 'string' || data instanceof Uint8Array ? data : JSON.stringify(data));
     args.push(flag, file);
   }
   const r = Bun.spawnSync([process.execPath, script, ...args], { env });
@@ -147,4 +147,35 @@ test('an unusable requirements file is an input error', () => {
   for (const raw of ['null', '[]', '{']) expect(run(raw).code).toBe(1);
   incomplete(answer(), 'usable proof', { ticket: bare });
   incomplete(answer(), 'excused', { excused: ['unknown'] });
+});
+
+test('missing input returns errors instead of throwing', () => {
+  for (const input of [undefined, null, 1, []]) {
+    const { errors, approves } = validateResults(input);
+    expect(errors.length).toBeGreaterThan(0);
+    expect(approves).toBe(false);
+  }
+});
+
+test('a receipt or requirements file with invalid UTF-8 is an input error', () => {
+  const receipt = { ...receiptBase, ...answerWith({ 'invite-page': { result: 'Met', checked: '~' } }) };
+  const broken = value => {
+    const bytes = Buffer.from(JSON.stringify(value));
+    bytes[bytes.indexOf('~')] = 0xff;
+    return bytes;
+  };
+  expect(run(input(), receipt).code).toBe(0);
+  for (const files of [[input(), broken(receipt)], [broken({ ...input(), note: '~' })]]) {
+    const { code, error } = run(...files);
+    expect(code).toBe(1);
+    expect(error).toContain('must be UTF-8');
+  }
+});
+
+test('callers can check one receipt against the packet for a revision', () => {
+  const packet = packetFor(repo, 'HEAD', 'HEAD');
+  expect(packet).toEqual({ ...run().packet, terms: undefined });
+  expect(validateReceipt(receiptBase, packet).status).toBe('pass');
+  expect(validateReceipt({ ...receiptBase, angles: {} }, packet).status).toBe('fail');
+  expect(validateReceipt(null, packet).status).toBe('fail');
 });
