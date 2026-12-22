@@ -47,7 +47,7 @@ axstack quota hold --lab <claude|openai|google> --until <ISO>
 axstack quota clear-hold --lab <claude|openai|google>
 ```
 
-- **Telemetry sources:** Claude and OpenAI seats are read from the configured CLIProxyAPI hub (masked keys resolved in memory, never printed); Google Neon seats come from the official `agy usage --json` CLI in T3's hashed usage home (`gemini-weekly` and `gemini-5h` only—`3p-*` third-party buckets are ignored).
+- **Telemetry sources:** Claude and OpenAI seats are read from the configured CLIProxyAPI hub (masked keys resolved in memory, never printed); Google Neon seats come from the official `agy usage --json` CLI in T3's hashed usage home (`gemini-weekly` and `gemini-5h` only—`3p-*` third-party buckets are ignored), or from T3's published provider reading of at most 390 seconds when that CLI is signed out.
 - **Cache and resilience:** `~/.cache/axstack/quota.json` (`0600`, hashed keys, no emails or secrets) serves fresh reads for **90 seconds** and stale fallback for **6 hours**. Individual failing accounts drop as partial rather than failing the whole pool.
 - **Pacing:** `headroom = 100 * elapsed - used`, taking the minimum of weekly and applicable 5-hour windows. A role or `--purpose` preference, then pool weights, break ties only within `<=3` headroom points. Every preference, including the driver's, yields when its own pool is unknown or stale and another candidate is measured. The 3-point band and 10-point lead are inclusive.
 - **Security:** In `quota pick` and `dispatch`, use `--security` for owner or driver security work, so that Opus binds at high effort.
