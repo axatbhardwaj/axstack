@@ -228,6 +228,73 @@ test('editing the visible table fails the comparison', () => {
   expect(typeof compareTable({ ticket: null, record: null, body: table })).toBe('string');
 });
 
+test('only a table that readers see can match the record', () => {
+  const value = fixture(), table = writeTable(value);
+  const compare = body => compareTable({ ...value, body });
+  const edited = table.split('\n').slice(2, 6).join('\n').replace('410', '200');
+  for (const hidden of [`~~~\n${table}\n~~~`, `\`\`\`md\n${table}\n\`\`\``, `<pre>\n${table.replaceAll('\n\n', '\n')}\n</pre>`]) {
+    expect(typeof compare(hidden), hidden).toBe('string');
+    expect(typeof compare(`${edited}\n\n${hidden}`)).toBe('string');
+  }
+  const html = Bun.markdown.html(edited);
+  for (const copy of [edited, edited.replace('Built in', '**Built**  in'), edited.replace('Requirement', 'REQUIREMENT'), html,
+    html.replace(/<\/?t(head|body)>/g, '').replaceAll('th>', 'td>')]) {
+    expect(compare(`${copy}\n\n${table}`), copy).toMatch(/exactly one/);
+  }
+  expect(compare(`| Requirement | Built in |\n|---|---|\n| Other | table |\n\n${table}`)).toBeNull();
+});
+
+test('ordinary requirement names and paths never break their own table', () => {
+  for (const id of ['constructor', 'hasOwnProperty', '__proto__']) {
+    const { ticket, record } = fixture(['ui'], { requirement: id, builtIn: ['Built in UI/a.ts'] });
+    ticket.requirementIds[0] = id;
+    Object.assign(ticket.proof[1], { requirement: id, name: 'Show one requirement' });
+    record.ticketDigest = ticketDigest(ticket);
+    expect(check({ ticket, record }), id).toEqual(valid);
+    expect(compareTable({ ticket, record, body: writeTable({ ticket, record }) }), id).toBeNull();
+    record.requirements[0].proof = [];
+    expect(Object.entries(check({ ticket, record }).missing), id).toEqual([[id, ['screenshot']]]);
+  }
+});
+
+test('links open exactly the recorded address', () => {
+  refused(fixture(['ui'], { proof: [{ ...item('screenshot'), url: 'https://example.org:90000/proof' }] }), 'url');
+  const url = 'https://example.org/a?x=1&#65;&copy=2&y=~~z~~';
+  const value = fixture(['ui', 'web3'], {
+    proof: [{ ...item('screenshot'), url }, item('verification')],
+    web3: { ...extras.web3.web3, mode: 'live', transaction: url },
+  });
+  value.ticket.proof[0].laterPr = url;
+  value.record.ticketDigest = ticketDigest(value.ticket);
+  const hrefs = [...Bun.markdown.html(writeTable(value)).matchAll(/href="([^"]*)"/g)].map(([, href]) => href);
+  expect(hrefs).toEqual(Array(3).fill(url.replaceAll('&', '&amp;')));
+});
+
+test('bad arguments are errors, never exceptions or a pass', () => {
+  const value = fixture();
+  for (const input of [undefined, null, 1]) {
+    expect(checkRecord(input).errors).not.toEqual([]);
+    expect(typeof compareTable(input)).toBe('string');
+  }
+  for (const kinds of [[['ui']], [{ toString: 'ui' }]]) {
+    const { ticket, record } = fixture();
+    ticket.proof[1].kinds = kinds;
+    refused({ ticket, record: { ...record, ticketDigest: ticketDigest(ticket) } }, 'ticket proof');
+  }
+  for (const answer of [123, () => { throw Error('boom'); }]) {
+    expect(check(value, { base: OTHER, samePatch: answer })).toMatchObject({ errors: [expect.stringContaining('base')], moved: false });
+  }
+  for (const base of ['not-a-sha', undefined]) refused(value, 'base', { base, samePatch: () => true });
+  const { repo, empty, head, unrelated } = repository();
+  expect(samePatch(repo, null)).toBe(false);
+  const script = `${import.meta.dir}/../../skills/axstack/scripts/proof-record.js`;
+  const revisions = JSON.stringify({ oldBase: empty, base: unrelated, head });
+  const r = Bun.spawnSync([process.execPath, '-e',
+    `const { samePatch } = await import(${JSON.stringify(script)}); console.log(samePatch('', ${revisions}), samePatch('.', ${revisions}))`],
+  { cwd: repo, env });
+  expect(r.stdout.toString()).toBe('false true\n');
+});
+
 function cli(...args) {
   const script = `${import.meta.dir}/../../skills/axstack/scripts/proof-record.js`;
   const { exitCode, stdout, stderr } = Bun.spawnSync([process.execPath, '--no-env-file', script, ...args], { env });
