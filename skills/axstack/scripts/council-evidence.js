@@ -8,6 +8,8 @@ import { ticketDigest as digestOf } from './scope-audit.js';
 export const EVIDENCE_FORMAT = 'axstack-council-evidence/1';
 export const seatRules = 'Ignore effort already spent on drafts and prefer one fixed rule over opt-in modes unless both modes serve distinct proven needs, because speculative switches multiply failure paths.';
 const EXCEPTION_FORMAT = 'axstack-proof-exception/1';
+// The JSON field in any spacing, so that prose may name the format without counting as another exception.
+const EXCEPTION_FIELD = /"format"\s*:\s*"axstack-proof-exception\\?\/1"/;
 const EXCEPTION_KEYS = ['format', 'requirement', 'head', 'ticketDigest', 'covers', 'impossible', 'couldBreak', 'weakerProof', 'followUp'];
 const FOLLOW_UP_KEYS = ['who', 'how', 'when'];
 const LABELS = ['A', 'B', 'C'];
@@ -147,14 +149,15 @@ function exceptionErrors(exception) {
 }
 
 // Judges must have answered exactly this text and no other exception, because one grant excuses one requirement.
-function checkException({ exception, packet }, errors) {
+function checkException({ exception, packet }, phase, errors) {
   if (exception === undefined) return;
+  if (phase !== 'recovery') errors.push('a proof exception needs Council phase recovery');
   const found = exceptionErrors(exception);
   errors.push(...found);
   if (found.length || typeof packet !== 'string') return;
   const exact = exceptionText(exception);
   if (!packet.includes(exact)) errors.push('packet must contain the exact exception text');
-  else if (packet.replaceAll(exact, '').includes(EXCEPTION_FORMAT)) errors.push('packet must contain only one exception');
+  else if (packet.replaceAll(exact, '').match(EXCEPTION_FIELD)) errors.push('packet must contain only one exception');
 }
 
 function checkDecision(judge, errors) {
@@ -195,8 +198,12 @@ export function checkEvidence(evidence, expected = {}) {
   checkDigests(evidence, proposals, judges, errors);
   checkAttribution(evidence, [...proposals, ...judges], errors);
   for (const judge of judges) checkJudgment(judge, errors);
-  checkException(evidence, errors);
-  if (evidence.exception !== undefined) for (const judge of judges) checkDecision(judge, errors);
+  checkException(evidence, phase, errors);
+  if (evidence.exception !== undefined) {
+    // preflight refuses such a packet, so judges could not have received it.
+    if (typeof evidence.packet === 'string' && !evidence.packet.isWellFormed()) errors.push('packet must be well-formed Unicode');
+    for (const judge of judges) checkDecision(judge, errors);
+  }
   if (errors.length) return { action: 'held', phase, budget, errors };
   return { action: 'valid', phase, budget, errors, outsideLabPoints: outsideLabPoints(proposals, judges) };
 }
@@ -270,7 +277,7 @@ Proof exception, optional and only for Council phase recovery. Evidence and pref
     impossible, couldBreak, weakerProof, followUp: { who, how, when } }
 and each judge in the evidence adds decision: "grant" | "refuse" and decisionReason.
 Paste the output of the exported exceptionText(exception) verbatim into the packet before freezing it.
-A packet holds one exception. preflight fails if its text differs. covers can never include screenshot.
+A packet holds one exception. preflight fails if its text differs or INPUT names another phase. covers can never include screenshot.
 Name the follow-up owner without a thread link or model name, because attribution checks refuse them.
 The exported validateDecision({evidence, requirement, head, ticketDigest}) grants only on three grants.
 Ranks never count. It excuses proof only and never replaces a review, merge check or release approval.
@@ -303,7 +310,7 @@ function main(args) {
   if (typeof packet === 'string' && !packet.isWellFormed()) errors.push('packet must be well-formed Unicode');
   checkDigest(evidence, 'packet', errors);
   checkAttribution(evidence, proposals, errors);
-  checkException(evidence, errors);
+  checkException(evidence, evidence.phase ?? 'recovery', errors);
   if (errors.length) {
     console.error(errors.join('\n'));
     return 1;
