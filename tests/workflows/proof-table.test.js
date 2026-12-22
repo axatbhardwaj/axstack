@@ -60,7 +60,8 @@ test('the table must be visible outside every other element', () => {
 
 test('no second table with the proof headings is accepted', () => {
   const names = ['Requirement', '&#82;equirement', 'REQUIREMENT', '**Require**ment', '`Requirement`', '[Requirement](https://example.org)', '\uff32equirement',
-    'Requirement:', '~~Requirement~~', '![Requirement](https://example.org/a.png)', '<img alt="&#82;equirement" src="https://example.org/a.png">', '<img alt="Require&shy;ment" src="https://example.org/a.png">', 'Requirement<!-- </tr> -->', 'Require<!-->ment<!-- end -->',
+    'Requirement:', '~~Requirement~~', '![Requirement](https://example.org/a.png)', '<img alt="&#82;equirement" src="https://example.org/a.png">', '<img alt="Require&shy;ment" src="https://example.org/a.png">',
+    ...['[Requirement]:#', 'Requirement &', 'Requirement <', '&#82equirement', '&#x52;equirement &amp;', '# Requirement', '&lt;Requirement&gt;', '<Requirement>', '`Requirement'].map(alt => `<img src="https://example.org/a.png" alt="${alt}">`), 'Requirement<!-- </tr> -->', 'Require<!-->ment<!-- end -->',
     'Require<!--->ment<!-- end -->', 'Require<!-- a --!>ment<!-- b -->', 'Require<?a?>ment', 'Require<br>ment',
     ...['200b', 'ad', '34f', 'fe0f', '2800', '3164', '1d159', '2060'].map(code => `Require${String.fromCodePoint(parseInt(code, 16))}ment`), 'Require&#8203;ment'];
   const copies = [...names.map(name => forged.replace('Requirement', name)), forged.replace('Built in', 'Built&nbsp;in'), forged.replace('Built in', 'Built\u2800in'),
