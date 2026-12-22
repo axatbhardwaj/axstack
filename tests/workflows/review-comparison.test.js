@@ -223,3 +223,17 @@ test('a missing or malformed list of receipts is one failed term', () => {
   }
   expect(checkReceipts(repo, 'HEAD', 'HEAD', [])).toEqual([]);
 });
+
+test('missing revisions, an empty repository path and holes in a list never pass', () => {
+  for (const name of ['undefined', 'null']) git('branch', '-f', name);
+  const { digest } = receiptBase;
+  for (const [where, base, head] of [['', 'HEAD', 'HEAD'], [undefined, 'HEAD', 'HEAD'], [repo, undefined, 'HEAD'], [repo, 'HEAD', null], [repo, '', 'HEAD'], [repo, ['HEAD'], 'HEAD']]) {
+    const r = Bun.spawnSync([process.execPath, '-e', `const { checkReceipts } = await import(${JSON.stringify(script)});
+      console.log(JSON.stringify(checkReceipts(${[where, base, head].map(value => JSON.stringify(value) ?? 'undefined').join()}, [${JSON.stringify(receiptBase)}])));`], { cwd: repo, env });
+    expect(JSON.parse(r.stdout.toString()), String([where, base, head])).toEqual([{ status: 'fail', evidence: { errors: ['repository, base and head must be nonblank text'] } }]);
+  }
+  expect(checkReceipts(repo, 'HEAD', 'HEAD', new Array(2)).filter(({ status }) => status === 'fail')).toHaveLength(2);
+  expect(checkReceipts(repo, 'HEAD', 'HEAD', [receiptBase])).toEqual([{ status: 'pass', evidence: { errors: [], digest } }]);
+  incomplete(answer({ unrequested: new Array(1) }), 'unrequested');
+  incomplete(answer(), 'excused', { excused: new Array(1) });
+});
