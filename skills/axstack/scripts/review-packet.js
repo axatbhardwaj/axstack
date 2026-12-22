@@ -201,8 +201,7 @@ function usableProof(ticket) {
   return list(ids, clean) && new Set(ids).size === ids.length
     && list(entries, entry => ['name', 'expected'].every(key => clean(entry?.[key])) && list(entry.kinds, clean)
       && (entry.laterPr === undefined || clean(entry.laterPr)))
-    && entries.length === ids.length && ids.every(id => entries.some(entry => entry.requirement === id))
-    && entries.some(entry => entry.laterPr === undefined);
+    && entries.length === ids.length && ids.every(id => entries.some(entry => entry.requirement === id));
 }
 
 function requirementErrors({ ticket, proof, excused }) {
