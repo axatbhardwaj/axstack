@@ -11,12 +11,13 @@ export const PROOF_KINDS = Object.freeze(['ui', 'ui-motion', 'web3', 'endpoint',
   'provider', 'infra', 'no-visible-change']);
 const proofFields = ['requirement', 'name', 'kinds', 'expected', 'reason', 'laterPr'];
 
-function entryIssues(entry) {
+function entryIssues(entry, ticketId) {
   const issues = Object.keys(entry).filter(key => !proofFields.includes(key))
     .map(key => `unknown field ${JSON.stringify(key)}`);
   for (const key of ['name', 'expected', ...(Object.hasOwn(entry, 'laterPr') ? ['laterPr'] : [])]) {
     if (!text(entry[key])) issues.push(`${key} must be nonempty text`);
   }
+  if (text(entry.laterPr) && entry.laterPr.trim() === ticketId) issues.push('laterPr must name another ticket or PR');
   const { kinds } = entry;
   if (!list(kinds, kind => PROOF_KINDS.includes(kind)) || new Set(kinds).size !== kinds.length) {
     issues.push(`kinds must be a nonempty array of unique values from ${PROOF_KINDS.join(', ')}`);
@@ -33,7 +34,8 @@ function entryIssues(entry) {
 export function validateProof(ticket) {
   const required = Array.isArray(ticket?.requirementIds) ? ticket.requirementIds : [];
   const entries = Array.isArray(ticket?.proof) ? ticket.proof : [];
-  const issues = entries.length ? [] : ['proof must be a nonempty array'];
+  const all = `requirements ${required.filter(text).map(id => JSON.stringify(id)).join(', ')}`;
+  const issues = entries.length ? [] : [`${all}: proof must be a nonempty array`];
   const seen = new Set();
   for (const [index, entry] of entries.entries()) {
     if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
@@ -49,16 +51,23 @@ export function validateProof(ticket) {
     if (!required.includes(requirement)) issues.push(`${label} is not in requirementIds`);
     if (seen.has(requirement)) issues.push(`${label} has more than one proof entry`);
     seen.add(requirement);
-    issues.push(...entryIssues(entry).map(issue => `${label}: ${issue}`));
+    issues.push(...entryIssues(entry, ticket.id).map(issue => `${label}: ${issue}`));
   }
   for (const [index, id] of required.entries()) {
     if (!text(id)) issues.push(`requirementIds[${index}] must be nonempty text`);
     else if (!seen.has(id)) issues.push(`requirement ${JSON.stringify(id)} has no proof entry`);
   }
   if (entries.length && entries.every(entry => entry && Object.hasOwn(entry, 'laterPr'))) {
-    issues.push('at least one requirement must be proven here, without laterPr');
+    issues.push(`${all}: at least one must be proven here, without laterPr`);
   }
   return issues;
+}
+
+// The PR number must end there, so that pull/7 never matches pull/71.
+function deferredHere({ proof = [] }, url) {
+  const here = new RegExp(`${RegExp.escape(url)}(?!\\d)`, 'i');
+  return proof.filter(({ laterPr }) => laterPr && here.test(laterPr))
+    .map(({ requirement }) => `requirement ${JSON.stringify(requirement)}: laterPr must name another PR`);
 }
 
 // Map-wide requirements and dependencies are checked before authoring by ticket-check.
@@ -79,7 +88,8 @@ export function prScopeAudit(pr, scope, proof) {
   const { verdict, reason } = evaluateScopeAudit(proof);
   if (verdict === 'hold') return unknown(reason);
   const { ticket } = proof;
-  const proofIssues = Object.hasOwn(ticket, 'proof') ? validateProof(ticket) : [];
+  let proofIssues = Object.hasOwn(ticket, 'proof') ? validateProof(ticket) : [];
+  if (!proofIssues.length) proofIssues = deferredHere(ticket, pr.url);
   if (proofIssues.length) return unknown(`invalid ticket proof: ${proofIssues.join('; ')}`);
   const evidence = { ticket: ticket.id, verdict };
   if (verdict !== 'proceed') return { status: 'fail', evidence: reason ? { ...evidence, reason } : evidence };
