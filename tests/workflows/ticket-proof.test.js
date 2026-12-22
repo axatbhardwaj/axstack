@@ -107,6 +107,16 @@ test('name, expected and reason need something readable', () => {
   for (const readable of ['410', '\u6210\u529f', 'x']) expect(validateProof(withProof({ ...quiet, name: readable, expected: readable, reason: readable }, logged))).toEqual([]);
 });
 
+test('a list with a hole or a repeated requirement is refused', () => {
+  const issues = change => validateProof({ ...withProof(refused, logged), ...change }).join('\n');
+  for (const kinds of [Array(1), [, 'ui'], ['ui', , 'web3']]) expect(issues({ proof: [{ ...refused, kinds }, logged] })).toContain('kinds must be');
+  expect(issues({ proof: [refused, , logged] })).toContain('proof[1] must be an object');
+  expect(issues({ requirementIds: ['expired-invite', , 'refusal-logged'] })).toContain('requirementIds[1] must be nonempty text');
+  const twice = { ...withProof(refused), requirementIds: ['expired-invite', 'expired-invite'] };
+  expect(validateProof(twice)).toEqual(['requirementIds[1] repeats "expired-invite"']);
+  expect(facts(twice)).toMatchObject({ status: 'unknown', evidence: { reason: expect.stringContaining('repeats') } });
+});
+
 test('bad input returns issues instead of throwing', () => {
   for (const input of [undefined, null, 1, {}, { requirementIds: [1], proof: [refused] }, { requirementIds: 'a', proof: [1n] }]) {
     expect(validateProof(input).length).toBeGreaterThan(0);
