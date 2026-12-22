@@ -3,9 +3,13 @@ import { readFileSync } from 'node:fs';
 import { decodeUtf8 } from './lib/strict-input.js';
 import { LABS } from './quota-pace.js';
 import { COUNCIL_PHASES, councilPhase, JUDGES, MODEL_IDS } from './quota-pick.js';
+import { ticketDigest as digestOf } from './scope-audit.js';
 
 export const EVIDENCE_FORMAT = 'axstack-council-evidence/1';
 export const seatRules = 'Ignore effort already spent on drafts and prefer one fixed rule over opt-in modes unless both modes serve distinct proven needs, because speculative switches multiply failure paths.';
+const EXCEPTION_FORMAT = 'axstack-proof-exception/1';
+const EXCEPTION_KEYS = ['format', 'requirement', 'head', 'ticketDigest', 'covers', 'impossible', 'couldBreak', 'weakerProof', 'followUp'];
+const FOLLOW_UP_KEYS = ['who', 'how', 'when'];
 const LABELS = ['A', 'B', 'C'];
 const HEX = /^[0-9a-f]{64}$/;
 const T3_RUN = /^run:thread:(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+:ordinal:[1-9][0-9]*$/;
@@ -110,6 +114,55 @@ function checkJudgment(judge, errors) {
   }
 }
 
+const exactKeys = (value, keys) => value !== null && typeof value === 'object' && !Array.isArray(value)
+  && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+const wellFormed = (value) => text(value) && value.isWellFormed();
+
+/** Key-sorted JSON of a valid proof exception. Its SHA-256 is the exception digest. */
+export const exceptionText = (exception) => JSON.stringify(exception, [...EXCEPTION_KEYS, ...FOLLOW_UP_KEYS].sort());
+
+/** The exact text to paste into the packet before freezing it. Judges copy the digest into their answer. */
+export const exceptionBlock = (exception) => `${exceptionText(exception)}\nException SHA-256: ${digestOf(exception)}`;
+
+function exceptionErrors(exception) {
+  if (!exactKeys(exception, EXCEPTION_KEYS)) return [`exception needs exactly these keys: ${EXCEPTION_KEYS.join(', ')}`];
+  const { format, requirement, head, ticketDigest, covers, impossible, couldBreak, weakerProof, followUp } = exception;
+  const errors = [];
+  if (format !== EXCEPTION_FORMAT) errors.push(`exception format must be ${EXCEPTION_FORMAT}`);
+  for (const [key, value] of Object.entries({ requirement, impossible, couldBreak, weakerProof })) {
+    if (!wellFormed(value)) errors.push(`exception ${key} must be nonblank text`);
+  }
+  if (typeof head !== 'string' || !/^[0-9a-f]{40}$/.test(head)) errors.push('exception head must be a full lowercase SHA');
+  if (typeof ticketDigest !== 'string' || !HEX.test(ticketDigest)) {
+    errors.push('exception ticketDigest must be a lowercase SHA-256 hex digest');
+  }
+  if (!Array.isArray(covers) || covers.length === 0 || new Set(covers).size !== covers.length
+    || covers.some((role) => typeof role !== 'string' || !/^[a-z]+(-[a-z]+)*$/.test(role))) {
+    errors.push('exception covers must list unique proof roles');
+  } else if (covers.includes('screenshot')) errors.push('exception can never cover a screenshot');
+  if (!exactKeys(followUp, FOLLOW_UP_KEYS) || !FOLLOW_UP_KEYS.every((key) => wellFormed(followUp[key]))) {
+    errors.push('exception followUp needs only who, how and when as nonblank text');
+  }
+  return errors;
+}
+
+// Each answer names its exception by digest. No text scan can prove that a packet holds no other request.
+function checkException({ exception, packet }, phase, errors) {
+  if (exception === undefined) return;
+  if (phase !== 'recovery') errors.push('a proof exception needs Council phase recovery');
+  const found = exceptionErrors(exception);
+  errors.push(...found);
+  if (!found.length && typeof packet === 'string' && !packet.includes(exceptionBlock(exception))) {
+    errors.push('packet must contain the exact exception block');
+  }
+}
+
+function checkDecision(judge, digest, errors) {
+  if (!['grant', 'refuse'].includes(judge?.decision)) errors.push(`judge ${judge?.lab} decision must be grant or refuse`);
+  if (!wellFormed(judge?.decisionReason)) errors.push(`judge ${judge?.lab} decision needs a reason`);
+  if (judge?.exceptionDigest !== digest) errors.push(`judge ${judge?.lab} exceptionDigest must name this exception`);
+}
+
 // Points from judges outside each candidate's lab: #1 earns 2 and #2 earns 1. Same-lab endorsements never count.
 function outsideLabPoints(proposals, judges) {
   const points = {};
@@ -143,8 +196,40 @@ export function checkEvidence(evidence, expected = {}) {
   checkDigests(evidence, proposals, judges, errors);
   checkAttribution(evidence, [...proposals, ...judges], errors);
   for (const judge of judges) checkJudgment(judge, errors);
+  checkException(evidence, phase, errors);
+  if (evidence.exception !== undefined) {
+    // preflight refuses such a packet, so judges could not have received it.
+    if (typeof evidence.packet === 'string' && !evidence.packet.isWellFormed()) errors.push('packet must be well-formed Unicode');
+    const digest = digestOf(evidence.exception);
+    for (const judge of judges) checkDecision(judge, digest, errors);
+  }
   if (errors.length) return { action: 'held', phase, budget, errors };
   return { action: 'valid', phase, budget, errors, outsideLabPoints: outsideLabPoints(proposals, judges) };
+}
+
+/**
+ * Decide whether recovery evidence grants one proof exception for this requirement, head and ticket.
+ * Only three explicit grants count and ranks never do. Bad input returns errors instead of throwing.
+ */
+export function validateDecision(input) {
+  const { evidence, ...bindings } = input ?? {};
+  const exception = evidence?.exception;
+  const errors = [];
+  try {
+    errors.push(...checkEvidence(evidence, { phase: 'recovery' }).errors);
+  } catch (error) {
+    errors.push(error.message);
+  }
+  const digest = exceptionErrors(exception).length ? null : digestOf(exception);
+  if (exception === undefined) errors.push('exception is missing');
+  for (const key of ['requirement', 'head', 'ticketDigest']) {
+    if (exception?.[key] !== bindings[key]) errors.push(`exception ${key} does not match`);
+  }
+  if (!errors.length) {
+    for (const { lab, decision } of evidence.judges) if (decision !== 'grant') errors.push(`judge ${lab} refused`);
+  }
+  const granted = errors.length === 0;
+  return { granted, errors, covers: granted ? [...exception.covers] : [], digest };
 }
 
 function slices(packet) {
@@ -186,6 +271,17 @@ Start at decimal INDEX 1 and export through total. Share only these objects with
 verify compares a local UTF-8 JSON array of one judge's actual ordered T3 tool outputs
 (parsed slice objects, never reconstructed from source or reported digests) to the frozen packet.
 On success preflight and verify print only the verified packet digest. Exit 1 holds and prints a diagnostic to stderr.
+Proof exception, optional and only for Council phase recovery. Evidence and preflight INPUT add
+  exception: { format: "axstack-proof-exception/1", requirement, head, ticketDigest, covers: [role, ...],
+    impossible, couldBreak, weakerProof, followUp: { who, how, when } }
+and each judge in the evidence adds decision: "grant" | "refuse", decisionReason and exceptionDigest.
+Paste the output of the exported exceptionBlock(exception) verbatim into the packet before freezing it. It ends
+with the digest. Tell each judge to return that digest with the answer and copy it from the judge's actual reply,
+never from the evidence, because it proves which exception the judge decided. preflight fails if the block differs
+or INPUT names another phase. covers can never include screenshot.
+Name the follow-up owner without a thread link or model name, because attribution checks refuse them.
+The exported validateDecision({evidence, requirement, head, ticketDigest}) grants only on three grants.
+Ranks never count. It excuses proof only and never replaces a review, merge check or release approval.
 Offline and read-only. This checks supplied data and grants no approval or proof of T3 execution.
 --help prints this help.`;
 
@@ -215,6 +311,7 @@ function main(args) {
   if (typeof packet === 'string' && !packet.isWellFormed()) errors.push('packet must be well-formed Unicode');
   checkDigest(evidence, 'packet', errors);
   checkAttribution(evidence, proposals, errors);
+  checkException(evidence, evidence.phase ?? 'recovery', errors);
   if (errors.length) {
     console.error(errors.join('\n'));
     return 1;
