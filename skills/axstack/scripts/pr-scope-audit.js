@@ -14,7 +14,8 @@ const proofFields = ['requirement', 'name', 'kinds', 'expected', 'reason', 'late
 // One closed grammar and one spelling per target, so that no alias of the current work can pass as another.
 function laterTarget(value) {
   const link = typeof value === 'string' && /^https:\/\/github\.com\/([^/]+\/[^/]+)\/(?:pull|issues)\/([1-9]\d{0,14})$/i.exec(value);
-  if (link) return repoSlug(link[1]) && `${link[1]}#${link[2]}`.toLowerCase();
+  // GitHub ignores case everywhere except in the route.
+  if (link) return /\/(?:pull|issues)\/\d+$/.test(value) && repoSlug(link[1]) ? `${link[1]}#${link[2]}`.toLowerCase() : null;
   return ticketName(value)?.toLowerCase() ?? null;
 }
 
