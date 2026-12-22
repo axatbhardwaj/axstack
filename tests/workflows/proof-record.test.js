@@ -229,19 +229,51 @@ test('editing the visible table fails the comparison', () => {
 });
 
 test('only a table that readers see can match the record', () => {
+  const value = fixture(), table = writeTable(value), shown = Bun.markdown.html(table);
+  const compare = body => compareTable({ ...value, body });
+  const edited = table.split('\n').slice(2, 6).join('\n').replace('410', '200');
+  const hidden = [`~~~\n${table}\n~~~`, `\`\`\`md\n${table}\n\`\`\``, `~~~\n\n${table}`, `<pre>\n${table}\n</pre>`, `<style>\n${table}\n</style>`,
+    `<script>\n${table}\n</script>`,
+    `<div title="\n\n${table}`, `<div title='\n\n${table}`, `<textarea>\n\n${table}`, `<title>\n\n${table}`];
+  for (const body of hidden) {
+    // The rendered copy in a comment once stood in for the hidden table.
+    for (const extra of ['', `\n\n<!--\n${shown}\n-->`, `\n\n${edited}`, `\n\n<!--\n${shown}\n-->\n\n${edited.replace('Requirement', 'Requirement<!-- </tr> -->')}`]) {
+      expect(typeof compare(`${body}${extra}`), `${body}${extra}`).toBe('string');
+    }
+  }
+  // A definition elsewhere must not change what a cell shows.
+  expect(compare(`${table}\n\nSee [the log].\n\n[the log]: https://example.org/log`)).toBeNull();
+});
+
+test('no second table with the proof headings is accepted', () => {
   const value = fixture(), table = writeTable(value);
   const compare = body => compareTable({ ...value, body });
   const edited = table.split('\n').slice(2, 6).join('\n').replace('410', '200');
-  for (const hidden of [`~~~\n${table}\n~~~`, `\`\`\`md\n${table}\n\`\`\``, `<pre>\n${table.replaceAll('\n\n', '\n')}\n</pre>`]) {
-    expect(typeof compare(hidden), hidden).toBe('string');
-    expect(typeof compare(`${edited}\n\n${hidden}`)).toBe('string');
-  }
+  const names = ['&#82;equirement', 'REQUIREMENT', '**Require**ment', '`Requirement`', '[Requirement](https://example.org)', 'Require\u200bment',
+    'Require\u00adment', 'Require\u034fment', 'Require\ufe0fment', 'Require&#8203;ment', '\uff32equirement', 'Requirement<!-- </tr> -->', '<b title="a>b">Requirement</b>'];
+  const copies = [edited, ...names.map(name => edited.replace('Requirement', name)), edited.replace('Built in', 'Built&nbsp;in'),
+    edited.replace('Built in', 'Built<br>in'), edited.replace(/^/gm, '> '), edited.replace(/^/gm, '  ').replace('  ', '- '),
+    edited.replace('| Requirement', '| Other | b | c | d | e |\n|---|---|---|---|---|\n| Requirement').replace(/\n\|---.*(?=\n\| Exp)/, '')];
+  for (const copy of copies) for (const body of [`${copy}\n\n${table}`, `${table}\n\n${copy}`]) expect(compare(body), body).toMatch(/second proof table|HTML table/);
   const html = Bun.markdown.html(edited);
-  for (const copy of [edited, edited.replace('Built in', '**Built**  in'), edited.replace('Requirement', 'REQUIREMENT'), html,
-    html.replace(/<\/?t(head|body)>/g, '').replaceAll('th>', 'td>')]) {
-    expect(compare(`${copy}\n\n${table}`), copy).toMatch(/exactly one/);
+  for (const copy of [html, html.replace(/<\/?t(head|body)>/g, '').replaceAll('th>', 'td>'),
+    '<table><tr><th>Requirement<th>Built in<th>Proof<th>Commit<th>Result<tr><td>x<td>x<td>x<td>x<td>200</table>', '<TABLE\n><tr><td>x</td></tr></TABLE>']) {
+    expect(compare(`${table}\n\n${copy}`), copy).toMatch(/HTML table/);
   }
-  expect(compare(`| Requirement | Built in |\n|---|---|\n| Other | table |\n\n${table}`)).toBeNull();
+  for (const copy of [table, '<!-- axstack-proof -->', '<!--/AXSTACK-PROOF -->']) expect(compare(`${table}\n\n${copy}`)).toMatch(/exactly one/);
+});
+
+test('ordinary PR text around the table is accepted', () => {
+  const value = fixture(), table = writeTable(value);
+  const before = `## Problem\n\nAn expired invite still works. See [the ticket](https://example.org/1) and \`a | b\`.\n\n- one\n- two\n\n${''
+    }| Requirement | Built in |\n|:-:|--:|\n| Other | table |\n\n<details>\n<summary>More</summary>\n\nText\n\n</details>\n`;
+  const after = `### Limits\n\n> Quoted\n\n| One cell |\n|---|\n| Requirement \\| Built in \\| Proof \\| Commit \\| Result |\n\n${''
+    }<img width="400" alt="Screen" src="https://github.com/user-attachments/assets/one">\n![Screen](https://github.com/user-attachments/assets/two)\n\n${''
+    }~~~js\nconst a = 1;\n~~~\n\n<!-- axstack-author labs=claude -->\n<!-- axstack-scope: src/** -->\n\nAdded by a bot\n`;
+  for (const body of [table, `${table}\n`, `${before}\n${table}`, `${table}\n\n${after}`, `${before}\n${table}\n\n${after}`, `Text\n${table}\nText`]) {
+    expect(compareTable({ ...value, body }), body).toBeNull();
+    expect(compareTable({ ...value, body: body.replaceAll('\n', '\r\n') })).toBeNull();
+  }
 });
 
 test('ordinary requirement names and paths never break their own table', () => {
