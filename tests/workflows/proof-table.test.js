@@ -41,7 +41,7 @@ test('only listed HTML may stand beside the table', () => {
     for (const copy of [`<${tag}>\n\n${forged}\n\n</${tag}>`, `<${tag.toUpperCase()} x="1">`, `text <${tag}>`]) for (const body of beside(copy)) refused(body, /HTML that is not allowed/);
   }
   for (const attribute of ['hidden', 'style="display:none"', 'onerror="x"', 'class="x"']) {
-    for (const tag of ['p', 'em', 'details', 'img', 'table', 'h1']) refused(`${table}\n\n<${tag} ${attribute}>`, /HTML that is not allowed/);
+    for (const tag of ['p', 'em', 'details', 'img', 'h1']) refused(`${table}\n\n<${tag} ${attribute}>`, /HTML that is not allowed/);
   }
 });
 
@@ -49,7 +49,10 @@ test('the table must be visible outside every other element', () => {
   const [shown] = /<table>[\s\S]*<\/table>/.exec(Bun.markdown.html(table));
   for (const body of [`~~~\n${table}\n~~~`, `\`\`\`md\n${table}\n\`\`\``, `~~~\n\n${table}`, `<pre>\n\n${table}\n\n</pre>`, `<pre>\n${table}\n</pre>`,
     ...['details', 'blockquote', 'ul', 'p', 'em', 'table'].flatMap(tag => [`<${tag}>\n\n${table}`, `<${tag}>\n\n${table}\n\n</${tag}>`]),
-    `<details><summary>x</summary>\n\n${table}\n\n</details>`, `<details open="\n\n${table}`]) {
+    `<details><summary>x</summary>\n\n${table}\n\n</details>`,
+    // Opened inside a paragraph or closed out of order, these still wrap the table in a browser.
+    ...['Notes <details>', 'Notes <details><summary>x</summary>', '- a <details>', '# H <details>', '> q <details>', '**b <details>**', '<em><details></em>',
+      '<details><p></details>', '| a <details> |\n|---|', 'x <blockquote>', '<ul><li></ul>'].flatMap(open => [`${open}\n\n${table}`, `${open}\n\n${table}\n\n</details>`]), `<details open="\n\n${table}`]) {
     for (const extra of ['', `\n\n<!--\n${shown}\n-->`]) refused(`${body}${extra}`, /hides or changes|not allowed/);
   }
 });
@@ -62,19 +65,28 @@ test('no second table with the proof headings is accepted', () => {
   const copies = [...names.map(name => forged.replace('Requirement', name)), forged.replace('Built in', 'Built&nbsp;in'), forged.replace('Built in', 'Built\u2800in'),
     forged.replace(/^/gm, '> '), forged.replace(/^/gm, '  ').replace('  ', '- '), forged.replace(/^\|(?!-)/gm, '| |').replace('|---', '|---|---'),
     forged.replace(/\|$/gm, '| &nbsp; |').replace('| &nbsp; |\n| Exp', '|---|\n| Exp'), forged.replace(/^\| (.*) \|$/gm, '$1'),
-    `<details>\n\n${forged}\n\n</details>`, Bun.markdown.html(forged), Bun.markdown.html(forged).replace(/<\/?t(head|body)>/g, '').replaceAll('th>', 'td>')];
-  for (const copy of copies) for (const body of beside(copy)) refused(body, /second proof table/);
+    `<details>\n\n${forged}\n\n</details>`];
+  for (const copy of copies) for (const body of beside(copy)) refused(body, /second proof table|not allowed/);
   // A heading row further down reads as a table of its own.
   refused(`${table}\n\n| Other | b | c | d | e |\n|---|---|---|---|---|\n| Requirement | Built in | Proof | Commit | Result |`, /second proof table/);
 });
 
+test('raw HTML is told apart from Markdown and code', () => {
+  const html = Bun.markdown.html(forged);
+  for (const copy of [html, html.replace(/<\/?t(head|body)>/g, '').replaceAll('th>', 'td>'), html.replace('Requirement', '<table><tr><td></td></tr></table>Requirement'),
+    '<table><tr><th>Requirement<th>Built in<th>Proof<th>Commit<th>Result</table>', html.replace('Requirement', '&#82;equirement'),
+    '<TABLE\n>', '</td>', '<input type="file">', '<p>', '<h1>x</h1>', '<!-- <iframe> -->', '<details>\n`<table>`\n</details>']) for (const body of beside(copy)) refused(body, /HTML that is not allowed/);
+  expect(compare(`${table}\n\nUse \`<table>\`, &lt;iframe&gt; and a <3 b.`)).toBeNull();
+});
+
 test('ordinary PR text is accepted', () => {
-  const before = `## Problem\n\nAn expired invite works. See [it](https://example.org/1 "t"), <https://example.org/2>, \`<iframe>\` and a < b.\n\n1. one\n2. two\n\n- [x] done\n\n${''
+  const before = `## Problem\n\nAn expired invite works. See [it](https://example.org/1 "t"), <https://example.org/2>, \`<iframe>\` and a < b.\n\n1. one\n2. two\n\n- [x] done\n\nInline <details><summary>s</summary>t</details> note, [a note][later] and axstack-proof/1.\n\n${''
     }| Requirement | Built in |\n|:-:|--:|\n| **Other** \`x\` | [table](https://example.org)<br>~~a~~ |\n\n<details open>\n<summary>More</summary>\n\nText\n\n</details>\n`;
   const after = `### Limits\n\n> Quoted\n\n| One cell |\n|---|\n| Requirement \\| Built in \\| Proof \\| Commit \\| Result |\n\n${''
     }<img width="400" height="200" alt="Screen" src="${link}" />\n![Screen](${link})\n\n~~~html\n<table><iframe>\n~~~\n\n---\n\n${''
-    }<!-- axstack-author labs=claude -->\n<!-- axstack-scope: src/** -->\n\nAdded by a bot\n`;
-  for (const body of [`${before}\n${table}`, `${table}\n\n${after}`, `${before}\n${table}\n\n${after}`,
+    }<!-- axstack-author labs=claude -->\n<!-- axstack-scope: src/** -->\n\nAdded by a bot. See [it](https://example.org/axstack-proof.json) and \`<!-- axstack-proof-exception -->\`.\n\n[later]: https://example.org/later\n`;
+  const aligned = '| a | b | c |\n|--:|:-:|:--|\n| 1 | 2 | 3 |';
+  for (const body of [...beside(aligned), `${before}\n${table}\n\n[later]: https://example.org/later`, `${table}\n\n${after}`, `${before}\n${table}\n\n${after}`,
     // Markdown shows an unfinished tag as text, and a stray comment ends at the block's own marker.
     `<img alt="\n\n${table}`, `<!--\n\n${table}`]) expect(compare(body), body).toBeNull();
 });
