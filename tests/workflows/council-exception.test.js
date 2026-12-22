@@ -103,6 +103,13 @@ test('an exception that differs from the frozen packet fails', () => {
   const two = council();
   freeze(two, two.packet + exceptionText(exception({ requirement: 'other' })));
   refused(two, /packet must contain only one exception/);
+  const spaced = council();
+  freeze(spaced, spaced.packet + JSON.stringify(exception({ requirement: 'other' }), null, 2));
+  refused(spaced, /packet must contain only one exception/);
+  // Naming the format in prose is not a second exception.
+  const named = council();
+  freeze(named, `${named.packet}\nDecide whether to grant the axstack-proof-exception/1 request above.\n`);
+  expect(decide(named).granted).toBe(true);
   // A proposal may quote the same exception.
   const quoted = council();
   expect(decide(freeze(quoted, quoted.packet + exceptionText(quoted.exception))).granted).toBe(true);
@@ -139,6 +146,25 @@ test('invalid Council evidence and bad input fail without throwing', () => {
   expect(checkEvidence(plain, { phase: 'recovery' }).action).toBe('valid');
 });
 
+test('an exception needs a well-formed packet, because judges cannot be sent any other', () => {
+  const evidence = council();
+  freeze(evidence, `${evidence.packet}\ud800`);
+  refused(evidence, /packet must be well-formed/);
+  // Evidence without an exception keeps its earlier result.
+  delete evidence.exception;
+  expect(checkEvidence(evidence, { phase: 'recovery' }).action).toBe('valid');
+});
+
+test('an exception is refused in every phase except recovery', () => {
+  const evidence = council();
+  evidence.phase = 'spec';
+  const { action, errors } = checkEvidence(evidence, { phase: 'spec' });
+  expect(action).toBe('held');
+  expect(errors.join('\n')).toMatch(/exception needs Council phase recovery/);
+  delete evidence.exception;
+  expect(checkEvidence(evidence, { phase: 'spec' }).action).toBe('valid');
+});
+
 test('preflight checks the exception before judges run and help documents it', () => {
   const dir = mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/council-exception-`);
   try {
@@ -149,6 +175,10 @@ test('preflight checks the exception before judges run and help documents it', (
     };
     const evidence = council();
     expect(preflight(evidence).exitCode).toBe(0);
+    const early = preflight({ ...evidence, phase: 'spec' });
+    expect(early.exitCode).toBe(1);
+    expect(early.stderr.toString()).toMatch(/phase recovery/);
+    expect(preflight({ ...evidence, phase: undefined }).exitCode).toBe(0);
     evidence.exception.weakerProof = 'None';
     const changed = preflight(evidence);
     expect(changed.exitCode).toBe(1);
