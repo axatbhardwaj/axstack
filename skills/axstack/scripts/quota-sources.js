@@ -123,7 +123,7 @@ export async function gather(o) {
       } else {
         sources.agy = 'live';
         refreshed.push('antigravity');
-        accounts.push(...probe.accounts);
+        accounts.push(...probe.accounts.map((a) => aged(a, o.now)));
       }
     }
   }
