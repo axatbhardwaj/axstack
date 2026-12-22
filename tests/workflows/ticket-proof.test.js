@@ -95,6 +95,18 @@ for (const [label, proof, message] of [
   });
 }
 
+test('name, expected and reason need something readable', () => {
+  for (const blank of ['\u0085', '\u200b', '\u00ad', '\u034f', '\ufe0f', '\u3164', '\uffa0', '\u2800', '\u{1d159}', '-', '...', '\u202e \u2066']) {
+    for (const [proof, message] of [[{ ...quiet, reason: blank }, 'no-visible-change needs a reason'],
+      [{ ...refused, name: blank }, 'name must be readable text'], [{ ...refused, expected: blank }, 'expected must be readable text']]) {
+      const input = map(withProof(proof, logged));
+      for (const args of [[], ['--audit-packet']]) expect(run(input, ...args), JSON.stringify(blank)).toMatchObject({ code: 1, out: '', err: expect.stringContaining(message) });
+      expect(facts(input.tickets[0])).toMatchObject({ status: 'unknown', evidence: { reason: expect.stringContaining(message) } });
+    }
+  }
+  for (const readable of ['410', '\u6210\u529f', 'x']) expect(validateProof(withProof({ ...quiet, name: readable, expected: readable, reason: readable }, logged))).toEqual([]);
+});
+
 test('bad input returns issues instead of throwing', () => {
   for (const input of [undefined, null, 1, {}, { requirementIds: [1], proof: [refused] }, { requirementIds: 'a', proof: [1n] }]) {
     expect(validateProof(input).length).toBeGreaterThan(0);
