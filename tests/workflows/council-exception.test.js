@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import {
-  checkEvidence, exceptionText, seatRules, validateDecision,
+  checkEvidence, exceptionBlock, exceptionText, seatRules, validateDecision,
 } from '../../skills/axstack/scripts/council-evidence.js';
 import { ticketDigest } from '../../skills/axstack/scripts/scope-audit.js';
 
@@ -39,9 +39,9 @@ function council(value = exception(), decisions = ['grant', 'grant', 'grant']) {
     judges: seats.map(([lab, model], i) => ({
       lab, model, effort: 'high', run: run(`j${i}`), rank: ['A', 'B', 'C'],
       objections: [{ label: 'C', evidence: 'src/invites.js:12 has no replay' }], strongestIdea: 'Replay it',
-      decision: decisions[i], decisionReason: 'No sandbox exists',
+      decision: decisions[i], decisionReason: 'No sandbox exists', exceptionDigest: ticketDigest(value),
     })),
-  }, `${seatRules}\n## Proposal A\nReplay.\n## Exception\n${exceptionText(value)}\n`);
+  }, `${seatRules}\n## Proposal A\nReplay.\n## Exception\n${exceptionBlock(value)}\n`);
 }
 
 const decide = (evidence, changes = {}) => validateDecision({ evidence, ...BINDING, ...changes });
@@ -98,21 +98,55 @@ test('a screenshot can never be excused', () => {
 test('an exception that differs from the frozen packet fails', () => {
   const evidence = council();
   evidence.exception.covers = ['trigger'];
-  refused(evidence, /packet must contain the exact exception/);
-  // One set of grants cannot serve two exceptions.
-  const two = council();
-  freeze(two, two.packet + exceptionText(exception({ requirement: 'other' })));
-  refused(two, /packet must contain only one exception/);
-  const spaced = council();
-  freeze(spaced, spaced.packet + JSON.stringify(exception({ requirement: 'other' }), null, 2));
-  refused(spaced, /packet must contain only one exception/);
-  // Naming the format in prose is not a second exception.
-  const named = council();
-  freeze(named, `${named.packet}\nDecide whether to grant the axstack-proof-exception/1 request above.\n`);
-  expect(decide(named).granted).toBe(true);
-  // A proposal may quote the same exception.
-  const quoted = council();
-  expect(decide(freeze(quoted, quoted.packet + exceptionText(quoted.exception))).granted).toBe(true);
+  refused(evidence, /packet must contain the exact exception block/);
+  // The digest judges copy must sit directly under the text it names.
+  const block = exceptionBlock(exception());
+  const [text, line] = block.split('\n');
+  expect(line).toBe(`Exception SHA-256: ${ticketDigest(exception())}`);
+  for (const packet of [text, `${line}\n${text}`, `${text}\nAnother request\n${line}`, block.slice(0, -1)]) {
+    refused(freeze(council(), `${seatRules}\n${packet}\n`), /exact exception block/);
+  }
+});
+
+test('every answer must name the exact exception it decides', () => {
+  const other = exception({ requirement: 'other' });
+  const hidden = JSON.stringify(other).replace('exception/1', 'exception\\u002f1');
+  const both = () => {
+    const evidence = council();
+    return freeze(evidence, `${evidence.packet}${hidden}\n${exceptionBlock(other)}\n`);
+  };
+  // A second request is harmless, because nobody answered it.
+  expect(decide(both()).granted).toBe(true);
+  refused(both(), /requirement/, { requirement: 'other' });
+  const digest = ticketDigest(exception());
+  for (const answer of [undefined, null, '', digest.slice(1), digest.toUpperCase(), [digest], ticketDigest(other)]) {
+    for (const i of [0, 1, 2]) {
+      const evidence = both();
+      evidence.judges[i].exceptionDigest = answer;
+      refused(evidence, /exceptionDigest must name this exception/);
+    }
+  }
+  const refusal = council(exception(), ['refuse', 'grant', 'grant']);
+  delete refusal.judges[0].exceptionDigest;
+  expect(checkEvidence(refusal, { phase: 'recovery' }).action).toBe('held');
+});
+
+test('changing any field after the vote leaves the old grants worthless', () => {
+  const changes = { covers: ['trigger'], impossible: 'x', couldBreak: 'x', weakerProof: 'x',
+    followUp: { who: 'x', how: 'y', when: 'z' } };
+  for (const [key, value] of Object.entries(changes)) {
+    const evidence = council();
+    evidence.exception = exception({ [key]: value });
+    freeze(evidence, `${seatRules}\n${exceptionBlock(evidence.exception)}\n`);
+    refused(evidence, /exceptionDigest must name this exception/);
+  }
+});
+
+test('ordinary text about the format never blocks a request', () => {
+  const evidence = council();
+  freeze(evidence, `${evidence.packet}Decide the axstack-proof-exception/1 request with "format": "axstack-proof-exception/1".\n`
+    + `${JSON.stringify(evidence.exception, null, 2)}\n${exceptionText(evidence.exception)}\n`);
+  expect(decide(evidence).granted).toBe(true);
 });
 
 test.each([
@@ -182,10 +216,10 @@ test('preflight checks the exception before judges run and help documents it', (
     evidence.exception.weakerProof = 'None';
     const changed = preflight(evidence);
     expect(changed.exitCode).toBe(1);
-    expect(changed.stderr.toString()).toMatch(/exact exception/);
+    expect(changed.stderr.toString()).toMatch(/exact exception block/);
     expect(preflight(council(exception({ covers: ['screenshot'] }))).exitCode).toBe(1);
     const help = Bun.spawnSync([process.execPath, script, '--help']).stdout.toString();
-    for (const field of ['exceptionText', 'decisionReason', 'covers', 'followUp', 'screenshot']) {
+    for (const field of ['exceptionBlock', 'exceptionDigest', 'decisionReason', 'covers', 'followUp', 'screenshot']) {
       expect(help).toContain(field);
     }
   } finally {
