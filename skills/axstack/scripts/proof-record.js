@@ -24,8 +24,8 @@ const matches = pattern => value => typeof value === 'string' && pattern.test(va
 const text = value => matches(/(?!\p{Default_Ignorable_Code_Point})[\p{L}\p{N}]/u)(value) && value.isWellFormed();
 const revision = matches(/^[a-f\d]{40}$/);
 const digest = matches(/^[a-f\d]{64}$/);
-// No userinfo, brackets, quotes or spaces, so that a link cannot leave its table cell.
-const linkText = matches(/^https:\/\/[\w-]+(?:\.[\w-]+)+(?::\d+)?(?:[/?#][\w.@:+~#%?&=/,;!-]*)?$/);
+// No userinfo, spaces or characters that a renderer rewrites, so that the link stays exact.
+const linkText = matches(/^https:\/\/[\w-]+(?:\.[\w-]+)+(?::\d+)?(?:[/?#][\w.@:+~#%?&=/,;!$'()*-]*)?$/);
 const link = value => linkText(value) && URL.canParse(value);
 const repoPath = value => text(value) && !/[\\\0]/.test(value)
   && value.split('/').every(part => part && part !== '.' && part !== '..');
@@ -110,7 +110,7 @@ function inspect({ ticket, record }) {
     const [entry] = found;
     const has = role => entry.proof.some(item => item.role === role);
     for (const [kind, role] of [['web3', 'verification'], ['provider', 'provider-response']]) {
-      if (kinds.includes(kind) && has(role) && !entry[kind]) errors.push(`${requirement} needs ${kind} details`);
+      if (has(role) && !entry[kind]) errors.push(`${requirement} needs ${kind} details`);
     }
     const roles = kinds.flatMap(kind => kind === 'infra' ? (has('dry-run') ? [] : ['run']) : PROOF_ROLES[kind]);
     const absent = [...new Set(roles)].filter(role => !has(role));
@@ -169,9 +169,14 @@ export function samePatch(repo, revisions) {
 const HEADER = '| Requirement | Built in | Proof | Commit | Result |';
 const plain = value => value.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim();
 // Numeric entities show the character but never act as Markdown, HTML or a cell border.
-const cell = value => plain(value).replace(/[&<>|\\`*_[\]~$]/g, char => `&#${char.charCodeAt(0)};`);
-const anchor = (label, url) => `[${cell(label)}](${url.replaceAll('&', '&amp;')})`;
-const code = value => /^[\w./@+-]+$/.test(value) ? `\`${value}\`` : cell(value);
+const cell = value => plain(value).replace(/[&<>|\\`*_[\]~$]/g, entity);
+const entity = char => `&#${char.codePointAt(0)};`;
+// Markdown decodes the entities, so the link opens exactly the recorded address.
+const anchor = (label, url) => `[${cell(label)}](${url.replace(/[^\w.:/?#@+%=,;~-]/g, entity)})`;
+// A path keeps every character: spacing that Markdown would drop is written as an escape.
+const exactPath = value => value.replace(/^ | $|(?<= ) |(?! )[\s\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/gu,
+  char => `\\u{${char.codePointAt(0).toString(16)}}`);
+const code = value => /^[\w./@+-]+$/.test(value) ? `\`${value}\`` : cell(exactPath(value));
 
 function proofCell(entry, absent = []) {
   const { web3, provider, afterMerge, exception } = entry;

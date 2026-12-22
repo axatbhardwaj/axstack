@@ -77,13 +77,31 @@ test('companion facts are required and never contradict each other', () => {
   refused(fixture(['web3'], { web3: { ...web3, transaction: link } }), 'transaction');
 });
 
+test('extra provider or web3 proof needs its details as well', () => {
+  for (const [role, key] of [['provider-response', 'provider'], ['verification', 'web3']]) {
+    const more = details => fixture(['ui'], { proof: [item('screenshot'), item(role)], ...details });
+    refused(more(), `needs ${key} details`);
+    expect(check(more(extras[key]))).toEqual(valid);
+    expect(row(more(extras[key]), 'Expired')).toMatch(/not live|no real transaction/);
+  }
+});
+
+test('different paths never look the same in the table', () => {
+  const shown = path => row(fixture(['ui'], { builtIn: [path] }), 'Expired').split(' | ')[1];
+  expect(shown('Invite UI.ts')).toBe('Invite UI.ts');
+  const paths = ['Invite UI.ts', 'Invite  UI.ts', 'Invite   UI.ts', 'Invite\u00a0UI.ts', 'Invite\tUI.ts', 'Invite\nUI.ts', 'Invite\u200bUI.ts', 'Invite\u034fUI.ts', 'Invite\u2800UI.ts',
+    ' Invite UI.ts', 'Invite UI.ts ', 'InviteUI.ts', 'Invite\u{20}UI.ts', 'Invite%20UI.ts'];
+  expect(new Set(paths.map(shown)).size).toBe(paths.length - 1); // The escaped and the plain space are one JavaScript string.
+  expect(Bun.markdown.html(`x ${shown('Invite  UI.ts')}`)).toContain('Invite \\u{20}UI.ts');
+});
+
 test('attachments need a fingerprint and exactly one way to inspect them', () => {
   const shot = more => fixture(['ui'], { proof: [{ ...item('screenshot'), ...more }] });
   expect(check(shot({ url: undefined, private: true }))).toEqual(valid);
   refused(shot({ sha256: undefined }), 'sha256');
   refused(shot({ url: undefined }), 'url or private');
   refused(shot({ private: true }), 'url or private');
-  for (const url of ['http://github.com/a', 'https://user@github.com/a', 'https://github.com/a) | x', 'https://github.com/a\n'])
+  for (const url of ['http://github.com/a', 'https://user@github.com/a', 'https://github.com/a) | x', 'https://github.com/a|b', 'https://github.com/a[1]', 'https://github.com/a"b', 'https://github.com/<a>', 'https://github.com/a\\b', 'https://github.com/`a`', 'https://github.com/a\n'])
     refused(shot({ url }), 'url');
   refused(shot({ sha256: HASH.toUpperCase() }), 'sha256');
   refused(shot({ caption: 'typo' }), 'caption');
@@ -225,15 +243,17 @@ test('ordinary requirement names and paths never break their own table', () => {
 
 test('links open exactly the recorded address', () => {
   refused(fixture(['ui'], { proof: [{ ...item('screenshot'), url: 'https://example.org:90000/proof' }] }), 'url');
-  const url = 'https://example.org/a!b?x=1&#65;&copy=2&y=~~z~~!';
-  const value = fixture(['ui', 'web3'], {
-    proof: [{ ...item('screenshot'), url }, item('verification')],
-    web3: { ...extras.web3.web3, mode: 'live', transaction: url },
-  });
-  value.ticket.proof[0].laterPr = url;
-  value.record.ticketDigest = ticketDigest(value.ticket);
-  const hrefs = [...Bun.markdown.html(writeTable(value)).matchAll(/href="([^"]*)"/g)].map(([, href]) => href);
-  expect(hrefs).toEqual(Array(3).fill(url.replaceAll('&', '&amp;')));
+  for (const url of ['https://example.org/a!b?x=1&#65;&copy=2&y=~~z~~!', 'https://ci.example.org/runs?$top=1&$skip=2', 'https://example.org/proof/v1(2).png',
+    "https://example.org/a_b_c*d*'e';f=1&g=@(h", 'https://example.org/x?y=)z']) {
+    const value = fixture(['ui', 'web3'], {
+      proof: [{ ...item('screenshot'), url }, item('verification')],
+      web3: { ...extras.web3.web3, mode: 'live', transaction: url },
+    });
+    value.ticket.proof[0].laterPr = url;
+    value.record.ticketDigest = ticketDigest(value.ticket);
+    const hrefs = [...Bun.markdown.html(writeTable(value)).matchAll(/href="([^"]*)"/g)].map(([, href]) => href);
+    expect(hrefs.map(href => href.replaceAll('&#x27;', "'")), url).toEqual(Array(3).fill(url.replaceAll('&', '&amp;')));
+  }
 });
 
 test('bad arguments are errors, never exceptions or a pass', () => {
