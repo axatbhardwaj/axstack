@@ -16,6 +16,7 @@ export const PROOF_ROLES = Object.freeze({
   infra: ['run', 'dry-run'],
   'no-visible-change': ['checks'],
 });
+Object.values(PROOF_ROLES).forEach(Object.freeze);
 const ROLES = new Set(Object.values(PROOF_ROLES).flat());
 
 const matches = pattern => value => typeof value === 'string' && pattern.test(value);
@@ -23,7 +24,8 @@ const text = value => matches(/[^\s\p{Cc}\p{Cf}]/u)(value) && value.isWellFormed
 const revision = matches(/^[a-f\d]{40}$/);
 const digest = matches(/^[a-f\d]{64}$/);
 // No userinfo, brackets, quotes or spaces, so that a link cannot leave its table cell.
-const link = matches(/^https:\/\/[\w-]+(?:\.[\w-]+)+(?::\d+)?(?:[/?#][\w.@:+~#%?&=/,;-]*)?$/);
+const linkText = matches(/^https:\/\/[\w-]+(?:\.[\w-]+)+(?::\d+)?(?:[/?#][\w.@:+~#%?&=/,;-]*)?$/);
+const link = value => linkText(value) && URL.canParse(value);
 const repoPath = value => text(value) && !/[\\\0]/.test(value)
   && value.split('/').every(part => part && part !== '.' && part !== '..');
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -85,7 +87,7 @@ function plan(ticket) {
   if (!list(ids, text) || !unique(ids) || !list(proof, object) || proof.length !== ids.length) return null;
   const entries = ids.map(id => proof.find(entry => entry.requirement === id));
   return entries.every(entry => entry && text(entry.name) && optional(text)(entry.laterPr)
-    && list(entry.kinds, kind => Object.hasOwn(PROOF_ROLES, kind))) ? entries : null;
+    && list(entry.kinds, kind => typeof kind === 'string' && Object.hasOwn(PROOF_ROLES, kind))) ? entries : null;
 }
 
 // Record problems that do not depend on the PR's current base and head.
@@ -113,18 +115,24 @@ function inspect({ ticket, record }) {
     const absent = [...new Set(roles)].filter(role => !has(role));
     if (absent.length) missing.push([requirement, absent]);
   }
-  return { errors, missing: Object.fromEntries(missing) };
+  // No prototype, so that a requirement named constructor never looks like it lacks roles.
+  return { errors, missing: Object.assign(Object.create(null), Object.fromEntries(missing)) };
 }
 
 export const fingerprint = record => ticketDigest(record);
 
 /** Absent roles are listed in `missing` only, because the PR check may subtract a Council exception. */
-export function checkRecord({ ticket, record, base, head, samePatch }) {
+export function checkRecord(input) {
+  const { ticket, record, base, head, samePatch } = input ?? {};
   const { errors, missing } = inspect({ ticket, record });
   let moved = false;
   if (record?.head !== head) errors.push('record head is not the PR head');
   else if (record?.base !== base) {
-    moved = revision(record?.base) && samePatch?.(record.base) === true;
+    try {
+      moved = [base, record?.base].every(revision) && samePatch(record.base) === true;
+    } catch {
+      moved = false; // A check that cannot run proves nothing.
+    }
     if (!moved) errors.push('record base differs and the PR changes are not proven identical');
   }
   return { errors, missing, moved };
@@ -139,8 +147,10 @@ function git(repo, ...args) {
 }
 
 /** True only when `base` contains `oldBase` and the raw PR changes to `head` are identical from both. */
-export function samePatch(repo, { oldBase, base, head }) {
-  if (![oldBase, base, head].every(revision)) return false;
+export function samePatch(repo, revisions) {
+  const { oldBase, base, head } = revisions ?? {};
+  // Git reads an empty path as the current directory.
+  if (!text(repo) || ![oldBase, base, head].every(revision)) return false;
   const raw = from => {
     const bases = git(repo, 'merge-base', '--all', from, head).trim().split('\n');
     if (bases.length !== 1) throw Error('ambiguous merge base');
@@ -159,15 +169,16 @@ const HEADER = '| Requirement | Built in | Proof | Commit | Result |';
 const plain = value => value.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim();
 // Numeric entities show the character but never act as Markdown, HTML or a cell border.
 const cell = value => plain(value).replace(/[&<>|\\`*_[\]~$]/g, char => `&#${char.charCodeAt(0)};`);
+const anchor = (label, url) => `[${cell(label)}](${url.replaceAll('&', '&amp;')})`;
 const code = value => /^[\w./@+-]+$/.test(value) ? `\`${value}\`` : cell(value);
 
 function proofCell(entry, absent = []) {
   const { web3, provider, afterMerge, exception } = entry;
   const lines = entry.proof.map(({ role, summary, url, private: kept }) =>
-    `${role}: ${url ? `[${cell(summary)}](${url})` : cell(summary)}${kept ? ' (kept private)' : ''}`);
+    `${role}: ${url ? anchor(summary, url) : cell(summary)}${kept ? ' (kept private)' : ''}`);
   if (web3) {
     const { network, mode, transaction, expected, actual } = web3;
-    const ran = transaction ? `: [transaction](${transaction})` : ', no real transaction';
+    const ran = transaction ? `: ${anchor('transaction', transaction)}` : ', no real transaction';
     lines.push(`${mode} on ${cell(network)}${ran} (expected ${cell(expected)}, actual ${cell(actual)})`);
   }
   if (provider) lines.push(`${provider} response, not live`);
@@ -184,7 +195,7 @@ export function writeTable({ ticket, record }) {
   const rows = plan(ticket).map(({ requirement, name, laterPr }) => {
     const entry = record.requirements.find(item => item.requirement === requirement);
     const cells = laterPr
-      ? ['-', `Delivered later in ${link(laterPr) ? laterPr : cell(laterPr)}`, '-', 'Not in this PR']
+      ? ['-', `Delivered later in ${link(laterPr) ? anchor(laterPr, laterPr) : cell(laterPr)}`, '-', 'Not in this PR']
       : [entry.builtIn.map(code).join('<br>'), proofCell(entry, missing[requirement]),
         code(entry.commit.slice(0, 7)), cell(entry.result)];
     return `| ${[cell(name), ...cells].join(' | ')} |`;
@@ -194,8 +205,16 @@ export function writeTable({ ticket, record }) {
     ...rows, '', '<!-- /axstack-proof -->'].join('\n');
 }
 
-/** Returns null only when the body shows this record's table and no second one. */
-export function compareTable({ ticket, record, body }) {
+// Rows of a rendered table, Markdown or HTML, that carry the five proof headings.
+const headings = HEADER.split('|').slice(1, -1).map(name => name.trim().toLowerCase()).join('|');
+const headingRows = html => (html.match(/<tr\b[\s\S]*?<\/tr>/gi) ?? []).filter(row =>
+  [...row.matchAll(/<t[hd]\b[^>]*>([\s\S]*?)<\/t[hd]>/gi)]
+    .map(([, content]) => plain(content.replace(/<[^>]*>/g, '')).toLowerCase()).join('|') === headings);
+const renderedTable = block => /<table>[\s\S]*<\/table>/.exec(Bun.markdown.html(block))?.[0];
+
+/** Returns null only when readers of the body see this record's table and no second one. */
+export function compareTable(input) {
+  const { ticket, record, body } = input ?? {};
   if (typeof body !== 'string') return 'PR body is missing';
   let table;
   try {
@@ -204,9 +223,11 @@ export function compareTable({ ticket, record, body }) {
     return `no table can be written: ${error.message}`;
   }
   const markers = body.match(/<!--[\s/]*axstack-proof\b/gi) ?? [];
-  const headers = body.match(/requirement\s*\|\s*built in\b/gi) ?? [];
-  if (markers.length !== 2 || headers.length !== 1) return 'PR body must hold exactly one proof table';
-  return `\n${body.replaceAll('\r\n', '\n')}\n`.includes(`\n${table}\n`) ? null : 'PR table differs from the proof record';
+  const source = body.replaceAll('\r\n', '\n'), html = Bun.markdown.html(source);
+  if (markers.length !== 2 || headingRows(html).length !== 1) return 'PR body must show exactly one proof table';
+  // The exact source alone could sit in a code block, so the rendered page must show it as well.
+  const shown = `\n${source}\n`.includes(`\n${table}\n`) && html.includes(renderedTable(table));
+  return shown ? null : 'PR table differs from the proof record';
 }
 
 const HELP = `Usage: bun proof-record.js table --ticket FILE --record FILE
