@@ -58,7 +58,8 @@ Labs: ${LABS.join('|')}. Effort ceiling high; low and Ultrafast are banned. Sol,
 Helium serve only their scoped roles or Council proposal seats. Hydrogen remains valid for existing pins.
 Exit: 0 ok, 1 error, 2 hold (no eligible target, or default kept).
 Reads: settings, provider catalogs, usage and thread files, quota cache, configured agy usage --json
-(T3 usage home, 10s timeout, CLI manages its own login) and the configured cliproxy hub
+(T3 usage home, 10s timeout, CLI manages its own login; on failure the reading of at most 390s in
+T3's provider cache) and the configured cliproxy hub
 (read-only usage endpoints; masked keys resolved in memory, never printed).
 Writes: only the quota cache file (0600, new dirs 0700, sibling .lock dir, atomic, hashed account keys, no emails
 or secrets; refused when it names --settings, --threads or --usage-file) and, on default --apply, the global defaultModelSelection in settings (lock + atomic rename).`;
