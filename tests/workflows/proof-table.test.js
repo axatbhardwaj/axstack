@@ -52,14 +52,15 @@ test('the table must be visible outside every other element', () => {
     `<details><summary>x</summary>\n\n${table}\n\n</details>`,
     // Opened inside a paragraph or closed out of order, these still wrap the table in a browser.
     ...['Notes <details>', 'Notes <details><summary>x</summary>', '- a <details>', '# H <details>', '> q <details>', '**b <details>**', '<em><details></em>',
-      '<details><p></details>', '| a <details> |\n|---|', 'x <blockquote>', '<ul><li></ul>'].flatMap(open => [`${open}\n\n${table}`, `${open}\n\n${table}\n\n</details>`]), `<details open="\n\n${table}`]) {
+      '<details><p></details>', '<details><summary>s</summary>\n\n| </details> |\n|---|\n| x |', '<details>\n\n| a |\n|---|\n| </details> |', '<details>\n\n> </details>',
+      '<details>\n\n- </details>', '<details>\n\n**</details>**', '<details>\n\n# </details>', '<details><summary></details>', '<details>\n\n[</details>](https://e.org)', '| a <details> |\n|---|', 'x <blockquote>', '<ul><li></ul>'].flatMap(open => [`${open}\n\n${table}`, `${open}\n\n${table}\n\n</details>`]), `<details open="\n\n${table}`]) {
     for (const extra of ['', `\n\n<!--\n${shown}\n-->`]) refused(`${body}${extra}`, /hides or changes|not allowed/);
   }
 });
 
 test('no second table with the proof headings is accepted', () => {
   const names = ['Requirement', '&#82;equirement', 'REQUIREMENT', '**Require**ment', '`Requirement`', '[Requirement](https://example.org)', '\uff32equirement',
-    'Requirement:', '~~Requirement~~', '![Requirement](https://example.org/a.png)', 'Requirement<!-- </tr> -->', 'Require<!-->ment<!-- end -->',
+    'Requirement:', '~~Requirement~~', '![Requirement](https://example.org/a.png)', '<img alt="&#82;equirement" src="https://example.org/a.png">', '<img alt="Require&shy;ment" src="https://example.org/a.png">', 'Requirement<!-- </tr> -->', 'Require<!-->ment<!-- end -->',
     'Require<!--->ment<!-- end -->', 'Require<!-- a --!>ment<!-- b -->', 'Require<?a?>ment', 'Require<br>ment',
     ...['200b', 'ad', '34f', 'fe0f', '2800', '3164', '1d159', '2060'].map(code => `Require${String.fromCodePoint(parseInt(code, 16))}ment`), 'Require&#8203;ment'];
   const copies = [...names.map(name => forged.replace('Requirement', name)), forged.replace('Built in', 'Built&nbsp;in'), forged.replace('Built in', 'Built\u2800in'),
