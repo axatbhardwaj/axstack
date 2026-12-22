@@ -44,7 +44,7 @@ See [Seven roles plus Council](workflows.md#seven-roles-plus-council) for exact 
 
 `axstack quota` computes normalized headroom across live Claude, OpenAI, and Google pools:
 
-- Claude and OpenAI usage comes from the configured CLIProxyAPI hub; Google Neon usage comes from the official `agy usage --json` CLI in T3's hashed usage home (`gemini-weekly` and `gemini-5h` only; `3p-*` buckets are ignored).
+- Claude and OpenAI usage comes from the configured CLIProxyAPI hub; Google Neon usage comes from the official `agy usage --json` CLI in T3's hashed usage home (`gemini-weekly` and `gemini-5h` only; `3p-*` buckets are ignored). If that CLI is signed out, Axstack uses the reading T3 publishes in its provider cache when it is at most 390 seconds old.
 - A private `0600` cache (`~/.cache/axstack/quota.json`) serves fresh reads for 90 seconds, falls back to stale telemetry for up to 6 hours, and drops individual failing seats without poisoning the pool.
 - `axstack dispatch` wraps `axstack quota pick`, validates the target against saved T3 `orchestrator_capabilities`, forces `isolation:"worktree"` for writers, blocks same-lab review, and shares [bounded review recovery](workflows.md#review-recovery) with `axstack pr facts`.
 
