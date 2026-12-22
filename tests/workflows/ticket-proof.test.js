@@ -109,9 +109,13 @@ test('name, expected and reason need something readable', () => {
 
 test('a list with a hole or a repeated requirement is refused', () => {
   const issues = change => validateProof({ ...withProof(refused, logged), ...change }).join('\n');
-  for (const kinds of [Array(1), [, 'ui'], ['ui', , 'web3']]) expect(issues({ proof: [{ ...refused, kinds }, logged] })).toContain('kinds must be');
-  expect(issues({ proof: [refused, , logged] })).toContain('proof[1] must be an object');
-  expect(issues({ requirementIds: ['expired-invite', , 'refusal-logged'] })).toContain('requirementIds[1] must be nonempty text');
+  const hole = (list, index) => {
+    delete list[index];
+    return list;
+  };
+  for (const kinds of [Array(1), hole(['web3', 'ui'], 0), hole(['ui', 'infra', 'web3'], 1)]) expect(issues({ proof: [{ ...refused, kinds }, logged] })).toContain('kinds must be');
+  expect(issues({ proof: hole([refused, quiet, logged], 1) })).toContain('proof[1] must be an object');
+  expect(issues({ requirementIds: hole(['expired-invite', 'x', 'refusal-logged'], 1) })).toContain('requirementIds[1] must be nonempty text');
   const twice = { ...withProof(refused), requirementIds: ['expired-invite', 'expired-invite'] };
   expect(validateProof(twice)).toEqual(['requirementIds[1] repeats "expired-invite"']);
   expect(facts(twice)).toMatchObject({ status: 'unknown', evidence: { reason: expect.stringContaining('repeats') } });
