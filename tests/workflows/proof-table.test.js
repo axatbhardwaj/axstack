@@ -79,6 +79,16 @@ test('raw HTML is told apart from Markdown and code', () => {
   for (const copy of [html, html.replace(/<\/?t(head|body)>/g, '').replaceAll('th>', 'td>'), html.replace('Requirement', '<table><tr><td></td></tr></table>Requirement'),
     '<table><tr><th>Requirement<th>Built in<th>Proof<th>Commit<th>Result</table>', html.replace('Requirement', '&#82;equirement'),
     '<TABLE\n>', '</td>', '<input type="file">', '<p>', '<h1>x</h1>', '<!-- <iframe> -->', '<details>\n`<table>`\n</details>']) for (const body of beside(copy)) refused(body, /HTML that is not allowed/);
+  // Text that shows up only in one way of rendering must not cancel out a real tag.
+  for (const [tag, copy] of [['iframe', `<iframe>\n\n${forged}\n\n</iframe>`], ['table', '<table><tr><th>&#82;equirement</th></tr></table>']]) {
+    const names = ['iframe', 'table', 'tr', 'th', 'td'].map(name => `&lt;${name} `).join('').repeat(9);
+    for (const decoy of [`<!--\n\n[x]: https://example.org "${names}"\n\n-->`, `<!-- ${names} -->`, `\`${names}\``, `[t<br title='](https://example.org "${names}")'>`]) {
+      for (const body of [...beside(`${decoy}\n\n${copy}`), ...beside(`${copy}\n\n${decoy}`)]) expect(compare(body) ?? 'accepted', `${tag} ${body}`).toMatch(/HTML that is not allowed/);
+    }
+  }
+  for (const copy of ['<details>\nx <iframe>\n</details>', '<details>\n  x\n\ty <iframe>\n</details>', '<br>\n**<iframe>**', '<!-- a\n\nb <iframe> -->', '<!-- \0iframe> -->', 'x <?a > ?> y', '<?a\n\nb', '<!DOCTYPE html>', '<![CDATA[x]]>', '<div title="\n\nx', '| <u>a</u> |\n|---|', '# <b>x</b>', '[<kbd>x</kbd>](https://example.org)']) {
+    for (const body of beside(copy)) refused(body, /HTML that is not allowed/);
+  }
   expect(compare(`${table}\n\nUse \`<table>\`, &lt;iframe&gt; and a <3 b.`)).toBeNull();
 });
 
