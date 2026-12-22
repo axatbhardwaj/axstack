@@ -18,8 +18,9 @@ proof is a nonempty array with exactly one entry per requirementIds item:
 and expected is the expected result. kinds is a nonempty unique array from ui,
 ui-motion, web3, endpoint, bug-fix, background, migration, provider, infra and
 no-visible-change. Only no-visible-change takes a reason. It needs one and
-must be the only kind. laterPr names another, later PR (URL or ticket) that
-delivers the requirement. At least one entry omits it. Unknown fields fail.
+must be the only kind. laterPr names the other work that delivers the
+requirement later, as a ticket id or https://github.com/OWNER/REPO/pull/N (or
+issues/N) with nothing after N. At least one entry omits it. Unknown fields fail.
 Only --mermaid ignores proof. Votes bind to it, so that changing it after the
 vote makes every vote stale.
 
