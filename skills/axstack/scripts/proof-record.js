@@ -20,7 +20,7 @@ Object.values(PROOF_ROLES).forEach(Object.freeze);
 const ROLES = new Set(Object.values(PROOF_ROLES).flat());
 
 const matches = pattern => value => typeof value === 'string' && pattern.test(value);
-const text = value => matches(/[^\s\p{Cc}\p{Cf}]/u)(value) && value.isWellFormed();
+const text = value => matches(/[^\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/u)(value) && value.isWellFormed();
 const revision = matches(/^[a-f\d]{40}$/);
 const digest = matches(/^[a-f\d]{64}$/);
 // No userinfo, brackets, quotes or spaces, so that a link cannot leave its table cell.
@@ -206,31 +206,36 @@ export function writeTable({ ticket, record }) {
 }
 
 const HEADINGS = ['requirement', 'builtin', 'proof', 'commit', 'result'];
-// What a reader sees of a cell: no inline tags, comments, spacing, invisible characters or letter case.
-const seen = content => content.replace(/<!--[\s\S]*?-->|<(?:"[^"]*"|'[^']*'|[^'">])*>/g, '')
-  .normalize('NFKC').replace(/[\s\p{Z}\p{C}\p{Default_Ignorable_Code_Point}]/gu, '').toLowerCase();
-
 // Bun drops a table's column alignment when another table follows, so alignment is left out.
 const page = markdown => Bun.markdown.html(markdown).replace(/(<t[hd]) align="\w+"/g, '$1');
+// Everything Markdown itself can put in a cell. Any other tag or attribute could hide text.
+const CELL_TAGS = { a: ['href', 'title'], img: ['src', 'alt', 'title'], br: [], code: [], del: [], em: [], strong: [] };
+const visible = content => content.normalize('NFKC').replace(/[\s\p{Z}\p{C}\p{Default_Ignorable_Code_Point}]/gu, '').toLowerCase();
 
-// Tables a browser builds from this HTML. An unfinished tag or raw-text element swallows the ones after it.
+/** Reads tables with an HTML parser, so that comments and tags end where a browser ends them. */
 function tablesIn(html) {
-  let count = 0;
-  new HTMLRewriter().on('table', { element: () => void count++ }).transform(html);
-  return count;
-}
-
-function hasProofHeadings(markdown) {
-  let cells = [], found = false;
-  const cell = content => {
-    cells.push(seen(content));
-    return '';
-  };
-  Bun.markdown.render(markdown, { th: cell, td: cell, tr: () => {
-    found ||= cells.length === HEADINGS.length && HEADINGS.every((name, i) => cells[i] === name);
-    cells = [];
-    return '';
-  } });
+  const found = { count: 0, nested: 0, headings: false, rawCell: false };
+  let cells = [];
+  new HTMLRewriter()
+    .on('table', { element: () => void found.count++ })
+    .on('* table', { element: () => void found.nested++ })
+    .on('tr', { element: row => {
+      cells = [];
+      row.onEndTag(() => {
+        const names = cells.map(visible).filter(Boolean);
+        found.headings ||= names.length === HEADINGS.length && HEADINGS.every((name, i) => names[i] === name);
+      });
+    } })
+    .on('th, td', {
+      element: () => void cells.push(''),
+      text: ({ text: part }) => {
+        cells[cells.length - 1] += part;
+      },
+    })
+    .on('th *, td *', { element: ({ tagName, attributes }) => {
+      found.rawCell ||= !CELL_TAGS[tagName] || [...attributes].some(([name]) => !CELL_TAGS[tagName].includes(name));
+    } })
+    .transform(html);
   return found;
 }
 
@@ -251,11 +256,17 @@ export function compareTable(input) {
   if (/<\/?(?:table|thead|tbody|tfoot|tr|th|td|caption|colgroup|col)(?![\w-])/i.test(before + after)) {
     return 'PR body must not use an HTML table; write other tables in Markdown';
   }
-  if ([before, after].some(hasProofHeadings)) return 'PR body shows a second proof table';
-  // Text around the block may neither hide it nor change it, so it must render the same alone and in place.
+  if (/<(?:style|script|link)(?![\w-])/i.test(before + after)) return 'PR body must not use style or script HTML';
   const [start, own, end] = [before, table, after].map(page);
-  const intact = page(before + table + after) === start + own + end && tablesIn(start + own) === tablesIn(start) + 1;
-  return intact ? null : 'PR body hides or changes the proof table; leave blank lines around it';
+  const others = [start, end].map(tablesIn);
+  if (others.some(({ rawCell }) => rawCell)) return 'PR body must not use HTML in a table cell, except <br>';
+  if (others.some(({ headings }) => headings)) return 'PR body shows a second proof table';
+  // Text around the block may neither hide it nor change it. It must render the same alone and in place,
+  // and a browser must build it outside every other element.
+  const seen = tablesIn(start + own);
+  const intact = page(before + table + after) === start + own + end
+    && seen.count === others[0].count + 1 && seen.nested === others[0].nested;
+  return intact ? null : 'PR body hides or changes the proof table; keep it outside other elements with blank lines around it';
 }
 
 const HELP = `Usage: bun proof-record.js table --ticket FILE --record FILE
