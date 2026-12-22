@@ -133,7 +133,7 @@ test('the PR check holds a requirement deferred to the PR under review', () => {
 
 test('a later delivery is one ticket id or one plain GitHub link', () => {
   for (const laterPr of ['https://github.com:443/example/repo/pull/7', 'https://www.github.com/example/repo/pull/7', `${url}/files`, `${url}/`,
-    `${url}?x=1`, `${url}#x`, 'https://github.com/example/repo/pull/07', 'https://user@github.com/example/repo/pull/7',
+    `${url}?x=1`, `${url}#x`, 'https://github.com/example/repo/pull/07', 'https://github.com/example/repo/PULL/8', 'https://github.com/example/repo/Issues/8', 'https://user@github.com/example/repo/pull/7',
     'https://github.com/example/%72epo/pull/7', 'https://github.com/example/../pull/7', 'http://github.com/example/repo/pull/7',
     'github.com/example/repo/pull/7', 'example/repo#7', '#7', 'See log-refusals', ' log-refusals', 'log-refusals\n', 'none', 7]) {
     expect(validateProof(withProof(refused, { ...logged, laterPr })).join('\n'), String(laterPr))
