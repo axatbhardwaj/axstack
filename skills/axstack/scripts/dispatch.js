@@ -101,7 +101,8 @@ Output: every pick names a sanitized reason (preference, pacing, pin or incumben
   One extra window only (absolute 4 or 5). Recovery never grants approval.
 Read-only: reads settings, quota cache (90s fresh / 6h stale fallback and holds),
   catalogs, capabilities and re-read capabilities JSON. Without --usage-file, may query the cliproxy hub
-  and run agy usage --json in the T3 usage home (10s timeout). No cache writes.
+  and run agy usage --json in the T3 usage home (10s timeout), else read T3's provider cache.
+  No cache writes.
 Exit codes: 0 ok, 1 error, 2 hold/blocked.`;
 
 const VALUE = ['--classify', '--race', '--role', '--lab', '--purpose', '--tokens', '--mode', '--round', '--capabilities',
