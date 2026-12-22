@@ -704,9 +704,9 @@ function workflowInputs(snapshot, providers, role, cachePath) {
     if (!p?.instanceId || ids.has(p.instanceId))
       return null;
     ids.add(p.instanceId);
-    if (!p.enabled || !p.installed || !["available", "ready"].includes(p.status) || p.availability === "unavailable" || p.supportsTextGeneration === false || p.supportedRuntimeModes && !p.supportedRuntimeModes.includes("full-access") || !Array.isArray(p.models))
+    if (!p.enabled || !p.installed || !["available", "ready"].includes(p.status) || p.availability === "unavailable" || p.auth?.status === "unauthenticated" || p.supportedRuntimeModes && !p.supportedRuntimeModes.includes("full-access") || !Array.isArray(p.models))
       continue;
-    catalogs.push({ ...p, status: "ready", models: p.models.filter((m) => m?.supportsTextGeneration !== false) });
+    catalogs.push({ ...p, status: "ready" });
   }
   const providerInstances = Object.fromEntries(catalogs.map((p) => [p.instanceId, p]));
   const cache = readCache(cachePath);
@@ -970,7 +970,7 @@ if ready; then receipt 'done'; else receipt mismatch; fi
 
 // release-reinstall-runtime.mjs
 var NAME = "axstack-release-reinstall";
-var VERSION = 13;
+var VERSION = 14;
 var IDENTITY = NAME + "@" + VERSION;
 var routes = { io: "xzat@io", iobook: "iobook", iobox: "xzat@iobox", iosatellite: "xzat@iosatellite", "axat-vps": "local" };
 var hosts = Object.keys(routes);
