@@ -204,3 +204,22 @@ test('receipts for histories without one merge base fail with the reason', () =>
   expect(checkReceipts(repo, 'missing-ref', 'HEAD', [receiptBase])).toEqual([{ status: 'fail',
     evidence: { errors: [expect.stringContaining('rev-parse')] } }]);
 });
+
+test('unreadable text never counts as an answer in a comparison', () => {
+  const lone = '\ud800';
+  for (const change of [{ lab: lone }, { run: `run${lone}` }, { angles: { ...receiptBase.angles, [Object.keys(receiptBase.angles)[0]]: lone } }]) {
+    const receipt = { ...receiptBase, ...answer(), ...change };
+    const { code, packet } = run(input(), receipt);
+    expect({ code, status: packet.terms.receipt.status }, JSON.stringify(change).slice(0, 60)).toEqual({ code: 2, status: 'fail' });
+    expect(checkReceipts(repo, 'HEAD', 'HEAD', [receipt])[0].status).toBe('fail');
+    // Plain mode keeps its earlier result.
+    expect(run(undefined, receipt).code).toBe(0);
+  }
+});
+
+test('a missing or malformed list of receipts is one failed term', () => {
+  for (const [base, extra] of [['HEAD', []], ['missing-ref', []], ['HEAD', [null]], ['missing-ref', [{}]], ['HEAD', ['x']]]) {
+    expect(checkReceipts(repo, base, 'HEAD', ...extra)).toEqual([{ status: 'fail', evidence: { errors: ['receipts must be an array'] } }]);
+  }
+  expect(checkReceipts(repo, 'HEAD', 'HEAD', [])).toEqual([]);
+});
