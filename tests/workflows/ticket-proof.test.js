@@ -144,6 +144,19 @@ test('the PR check holds invalid proof and leaves tickets without it unchanged',
   }
 });
 
+test('a very long list of problems still names the missing requirement', () => {
+  const fields = Object.fromEntries(Array.from({ length: 1_100_000 }, (_, i) => [`x${i}`, 0]));
+  expect(validateProof(withProof({ ...refused, ...fields })).at(-1)).toBe('requirement "refusal-logged" has no proof entry');
+  const { code, err } = run({ ...map(ticket), tickets: [{ ...ticket, proof: Array(1_100_000).fill(null) }] }, '--audit-packet');
+  expect(code).toBe(1);
+  expect(err.endsWith('requirement "refusal-logged" has no proof entry\n')).toBe(true);
+}, 30_000);
+
+test('tickets without proof keep every earlier result, even with a hole in a list', () => {
+  const evidence = Array(1);
+  expect(facts({ ...ticket, evidence }).status).toBe('pass');
+});
+
 test('changing, adding or removing proof after the vote makes every vote stale', () => {
   const voted = withProof(refused, logged);
   for (const [before, after] of [[voted, withProof({ ...refused, expected: '404' }, logged)],
