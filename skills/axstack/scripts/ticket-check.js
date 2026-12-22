@@ -13,6 +13,14 @@ outcome, owner, target and falseSuccess, text arrays exclusions, acceptanceCheck
 and evidence (only exclusions may be empty). requirementIds is a nonempty
 unique subset of requirements. Cover every requirement at this revision.
 dependencies is an array of unique ticket ids and must be acyclic.
+proof is a nonempty array with exactly one entry per requirementIds item:
+{requirement, name, kinds, expected, reason?}. name is readable text
+and expected is the expected result. kinds is a nonempty unique array from ui,
+ui-motion, web3, endpoint, bug-fix, background, migration, provider, infra and
+no-visible-change. Only no-visible-change takes a reason. It needs one and
+must be the only kind. Unknown fields fail.
+Only --mermaid ignores proof. Votes bind to it, so that changing it after the
+vote makes every vote stale.
 
 Ticket source: spec (planned), finding or idea. Private map scopeAudit:
 {spec: approved UTF-8 text, approvalRef: verified link or path, votes: {ID: [vote,...]}}.
@@ -484,6 +492,11 @@ flowchart TB
   return compactMap(header[0], tickets, matrix, links);
 }
 
+async function proofIssues(tickets) {
+  const { validateProof } = await import('./pr-scope-audit.js');
+  return tickets.flatMap((ticket, index) => validateProof(ticket).map(issue => `tickets[${index}]: ${issue}`));
+}
+
 async function checkChanged(draft, id, file) {
   const ticket = draft.tickets.find(entry => entry.id === id);
   if (!ticket) {
@@ -585,7 +598,12 @@ async function main(args) {
     console.error(issues.join('\n'));
     return 1;
   }
+  if (!mermaid) issues.push(...await proofIssues(draft.tickets));
   if (packet) {
+    if (issues.length) {
+      console.error(issues.join('\n'));
+      return 1;
+    }
     const { blindPacket } = await import('./scope-audit.js');
     const input = blindPacket(draft);
     if (!input) {
@@ -606,7 +624,8 @@ async function main(args) {
     return 0;
   }
   if (typeof draft.designDiagram !== 'string' || draft.designDiagram.replaceAll('\r\n', '\n').trimEnd() !== diagram) {
-    console.error('designDiagram does not match the generated diagram; run ticket-check --mermaid <draft>');
+    issues.push('designDiagram does not match the generated diagram; run ticket-check --mermaid <draft>');
+    console.error(issues.join('\n'));
     return 1;
   }
   const { evaluateScopeAudit } = await import('./scope-audit.js');
