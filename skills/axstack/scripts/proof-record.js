@@ -205,12 +205,34 @@ export function writeTable({ ticket, record }) {
     ...rows, '', '<!-- /axstack-proof -->'].join('\n');
 }
 
-// Rows of a rendered table, Markdown or HTML, that carry the five proof headings.
-const headings = HEADER.split('|').slice(1, -1).map(name => name.trim().toLowerCase()).join('|');
-const headingRows = html => (html.match(/<tr\b[\s\S]*?<\/tr>/gi) ?? []).filter(row =>
-  [...row.matchAll(/<t[hd]\b[^>]*>([\s\S]*?)<\/t[hd]>/gi)]
-    .map(([, content]) => plain(content.replace(/<[^>]*>/g, '')).toLowerCase()).join('|') === headings);
-const renderedTable = block => /<table>[\s\S]*<\/table>/.exec(Bun.markdown.html(block))?.[0];
+const HEADINGS = ['requirement', 'builtin', 'proof', 'commit', 'result'];
+// What a reader sees of a cell: no inline tags, comments, spacing, invisible characters or letter case.
+const seen = content => content.replace(/<!--[\s\S]*?-->|<(?:"[^"]*"|'[^']*'|[^'">])*>/g, '')
+  .normalize('NFKC').replace(/[\s\p{Z}\p{C}\p{Default_Ignorable_Code_Point}]/gu, '').toLowerCase();
+
+// Bun drops a table's column alignment when another table follows, so alignment is left out.
+const page = markdown => Bun.markdown.html(markdown).replace(/(<t[hd]) align="\w+"/g, '$1');
+
+// Tables a browser builds from this HTML. An unfinished tag or raw-text element swallows the ones after it.
+function tablesIn(html) {
+  let count = 0;
+  new HTMLRewriter().on('table', { element: () => void count++ }).transform(html);
+  return count;
+}
+
+function hasProofHeadings(markdown) {
+  let cells = [], found = false;
+  const cell = content => {
+    cells.push(seen(content));
+    return '';
+  };
+  Bun.markdown.render(markdown, { th: cell, td: cell, tr: () => {
+    found ||= cells.length === HEADINGS.length && HEADINGS.every((name, i) => cells[i] === name);
+    cells = [];
+    return '';
+  } });
+  return found;
+}
 
 /** Returns null only when readers of the body see this record's table and no second one. */
 export function compareTable(input) {
@@ -222,12 +244,18 @@ export function compareTable(input) {
   } catch (error) {
     return `no table can be written: ${error.message}`;
   }
-  const markers = body.match(/<!--[\s/]*axstack-proof\b/gi) ?? [];
-  const source = body.replaceAll('\r\n', '\n'), html = Bun.markdown.html(source);
-  if (markers.length !== 2 || headingRows(html).length !== 1) return 'PR body must show exactly one proof table';
-  // The exact source alone could sit in a code block, so the rendered page must show it as well.
-  const shown = `\n${source}\n`.includes(`\n${table}\n`) && html.includes(renderedTable(table));
-  return shown ? null : 'PR table differs from the proof record';
+  const parts = body.replaceAll('\r\n', '\n').split(table);
+  if (parts.length === 1) return 'PR table differs from the proof record';
+  const [before, after] = parts;
+  if (parts.length > 2 || /<!--[\s/]*axstack-proof\b/i.test(before + after)) return 'PR body must hold exactly one proof block';
+  if (/<\/?(?:table|thead|tbody|tfoot|tr|th|td|caption|colgroup|col)(?![\w-])/i.test(before + after)) {
+    return 'PR body must not use an HTML table; write other tables in Markdown';
+  }
+  if ([before, after].some(hasProofHeadings)) return 'PR body shows a second proof table';
+  // Text around the block may neither hide it nor change it, so it must render the same alone and in place.
+  const [start, own, end] = [before, table, after].map(page);
+  const intact = page(before + table + after) === start + own + end && tablesIn(start + own) === tablesIn(start) + 1;
+  return intact ? null : 'PR body hides or changes the proof table; leave blank lines around it';
 }
 
 const HELP = `Usage: bun proof-record.js table --ticket FILE --record FILE
