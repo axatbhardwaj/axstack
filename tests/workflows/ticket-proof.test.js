@@ -144,6 +144,21 @@ test('a later delivery is one ticket id or one plain GitHub link', () => {
   }
 });
 
+test('a ticket named by a link cannot defer to itself under another spelling', () => {
+  const later = (id, laterPr) => validateProof({ ...withProof(refused, { ...logged, laterPr }), id }).join('\n');
+  const issue = 'https://github.com/example/repo/issues/9';
+  for (const id of [issue, issue.replace('issues', 'pull'), 'HTTPS://GitHub.com/Example/Repo/issues/9', 'example/repo#9', 'Example/Repo#9']) {
+    for (const laterPr of [issue, issue.replace('issues', 'pull')]) expect(later(id, laterPr), `${id} ${laterPr}`).toContain('laterPr must name another ticket');
+    expect(later(id, `${issue}0`)).toBe('');
+    expect(later(id, 'log-refusals')).toBe('');
+  }
+  // An id that cannot be compared proves nothing, so it cannot defer.
+  for (const id of ['https://github.com:443/example/repo/issues/9', 'https://tracker.example/9', 'a_b', '#9', '', undefined, null, 9, ['x'], { toString: null }]) {
+    expect(later(id, issue), String(JSON.stringify(id))).toContain('laterPr needs a ticket whose own id is');
+    expect(validateProof({ ...withProof(refused, logged), id })).toEqual([]);
+  }
+});
+
 test('changing, adding or removing proof after the vote makes every vote stale', () => {
   const voted = withProof(refused, logged);
   for (const [before, after] of [[voted, withProof({ ...refused, expected: '404' }, logged)],
