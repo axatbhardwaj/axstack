@@ -14,19 +14,16 @@ const letters = content => content.normalize('NFKC')
 // Bun can move one table's column alignment to another, so alignment is left out.
 const page = markdown => Bun.markdown.html(markdown).replace(/(<t[hd]) align="\w+"/g, '$1');
 
-const tagNames = html => {
-  const counts = {};
-  for (const [, name] of html.matchAll(/&lt;\/?([a-z][a-z0-9-]*)(?![\w.:@+-])/gi)) {
-    const key = `<${name.toLowerCase()}`;
-    counts[key] = (counts[key] ?? 0) + 1;
-  }
-  return counts;
-};
-
-/** Names of tags that Markdown passes on as HTML. Rendering again with HTML switched off shows those as text. */
-function rawTags(markdown, html) {
-  const shown = tagNames(html), all = tagNames(Bun.markdown.html(markdown, { noHtmlBlocks: true, noHtmlSpans: true }));
-  return Object.keys(all).filter(key => all[key] > (shown[key] ?? 0)).map(key => key.slice(1));
+/** Names of the tags and declarations that Markdown passes on as raw HTML, also inside comments. */
+function rawTags(markdown) {
+  // The parser hands over each raw inline tag as its own text, and the text of a raw block again as html. Any other
+  // "<" is plain text, so it is hidden unless it turns out to sit in a raw block. Code only looks like HTML.
+  const raw = Bun.markdown.render(markdown, {
+    text: part => /^<[a-z/!?]/i.test(part) ? part : part.replaceAll('<', '\0'),
+    html: block => block.replaceAll('\0', '<'),
+    codespan: () => '', code: () => '',
+  });
+  return [...raw.matchAll(/<\/?([a-z][^\s/>]*|[!?](?!--))/gi)].map(([, name]) => name.toLowerCase());
 }
 
 // A raw image label can still hold character references. Only those go through Markdown, one at a time.
@@ -77,7 +74,7 @@ export function compareTable(input) {
   if (source.match(/<!--\s*\/?\s*axstack-proof(?![\w./-])/gi).length !== 2) return 'PR body must hold exactly one proof block';
 
   const html = page(source), own = page(table);
-  const refused = rawTags(source, html).find(name => !RAW.has(name));
+  const refused = rawTags(source).find(name => !RAW.has(name));
   if (refused) return `PR body uses HTML that is not allowed beside the proof table: ${refused}`;
   const at = html.indexOf(own);
   if (at < 0) return 'PR body hides or changes the proof table; leave blank lines around it and keep it out of code';
