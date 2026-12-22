@@ -1,4 +1,6 @@
+import { readFileSync } from 'node:fs';
 import { gitArgv, gitEnv } from './git-argv.js';
+import { decodeUtf8 } from './lib/strict-input.js';
 import { ticketDigest } from './scope-audit.js';
 
 // Roles each kind of change must show. Infrastructure needs one of its two.
@@ -152,3 +154,140 @@ export function samePatch(repo, { oldBase, base, head }) {
     return false; // Missing history cannot prove that the changes are identical.
   }
 }
+
+const HEADER = '| Requirement | Built in | Proof | Commit | Result |';
+const plain = value => value.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim();
+// Numeric entities show the character but never act as Markdown, HTML or a cell border.
+const cell = value => plain(value).replace(/[&<>|\\`*_[\]~$]/g, char => `&#${char.charCodeAt(0)};`);
+const code = value => /^[\w./@+-]+$/.test(value) ? `\`${value}\`` : cell(value);
+
+function proofCell(entry, absent = []) {
+  const { web3, provider, afterMerge, exception } = entry;
+  const lines = entry.proof.map(({ role, summary, url, private: kept }) =>
+    `${role}: ${url ? `[${cell(summary)}](${url})` : cell(summary)}${kept ? ' (kept private)' : ''}`);
+  if (web3) {
+    const { network, mode, transaction, expected, actual } = web3;
+    const ran = transaction ? `: [transaction](${transaction})` : ', no real transaction';
+    lines.push(`${mode} on ${cell(network)}${ran} (expected ${cell(expected)}, actual ${cell(actual)})`);
+  }
+  if (provider) lines.push(`${provider} response, not live`);
+  if (afterMerge) lines.push(`real run added after merge by ${cell(afterMerge)}`);
+  if (exception) lines.push(['Not proven, Council exception', ...(absent.length ? [absent.join(', ')] : [])].join(': '));
+  else if (absent.length) lines.push(`Not proven yet: ${absent.join(', ')}`);
+  return lines.join('<br>');
+}
+
+/** Returns the exact PR block. Throws when the record is invalid or belongs to another ticket. */
+export function writeTable({ ticket, record }) {
+  const { errors, missing } = inspect({ ticket, record });
+  if (errors.length) throw Error(errors.join('; '));
+  const rows = plan(ticket).map(({ requirement, name, laterPr }) => {
+    const entry = record.requirements.find(item => item.requirement === requirement);
+    const cells = laterPr
+      ? ['-', `Delivered later in ${link(laterPr) ? laterPr : cell(laterPr)}`, '-', 'Not in this PR']
+      : [entry.builtIn.map(code).join('<br>'), proofCell(entry, missing[requirement]),
+        code(entry.commit.slice(0, 7)), cell(entry.result)];
+    return `| ${[cell(name), ...cells].join(' | ')} |`;
+  });
+  // The blank lines end the table before the closing marker in every Markdown reader.
+  return [`<!-- axstack-proof fingerprint=${fingerprint(record)} -->`, '', HEADER, '|---|---|---|---|---|',
+    ...rows, '', '<!-- /axstack-proof -->'].join('\n');
+}
+
+/** Returns null only when the body shows this record's table and no second one. */
+export function compareTable({ ticket, record, body }) {
+  if (typeof body !== 'string') return 'PR body is missing';
+  let table;
+  try {
+    table = writeTable({ ticket, record });
+  } catch (error) {
+    return `no table can be written: ${error.message}`;
+  }
+  const markers = body.match(/<!--[\s/]*axstack-proof\b/gi) ?? [];
+  const headers = body.match(/requirement\s*\|\s*built in\b/gi) ?? [];
+  if (markers.length !== 2 || headers.length !== 1) return 'PR body must hold exactly one proof table';
+  return `\n${body.replaceAll('\r\n', '\n')}\n`.includes(`\n${table}\n`) ? null : 'PR table differs from the proof record';
+}
+
+const HELP = `Usage: bun proof-record.js table --ticket FILE --record FILE
+       bun proof-record.js fingerprint --record FILE
+       bun proof-record.js check --repo R --base B --head H --ticket FILE --record FILE [--body FILE]
+       bun proof-record.js --help
+
+table prints the Markdown block for the PR body. fingerprint prints the SHA-256
+of the recursively key-sorted record. check prints JSON {errors, missing, moved,
+fingerprint, table}. It refuses proof from another head. A moved base passes only
+when it contains the recorded base and Git shows identical PR changes.
+missing lists the absent proof roles by requirement. table is "match", the reason
+it differs from the record, or "not compared" without --body.
+
+--ticket: approved ticket JSON with proof. --record: axstack-proof/1 JSON.
+--body: PR body text. All files are strict UTF-8 without BOM.
+Read-only: reads those files and Git objects in R. No writes or network.
+It cannot judge whether an attachment is honest. It grants no approval.
+Exit 0 pass, 1 input or Git error, 2 hold (any error, missing role or table difference).`;
+
+const COMMANDS = {
+  table: ['--ticket', '--record'],
+  fingerprint: ['--record'],
+  check: ['--repo', '--base', '--head', '--ticket', '--record'],
+};
+
+function options([command, ...argv]) {
+  if (!Object.hasOwn(COMMANDS, command ?? '')) throw Error('expected table, fingerprint or check (see --help)');
+  const args = {}, required = COMMANDS[command];
+  for (let i = 0; i < argv.length; i += 2) {
+    const [key, value] = argv.slice(i);
+    if (!required.includes(key) && !(command === 'check' && key === '--body')) throw Error(`unexpected argument: ${key}`);
+    if (Object.hasOwn(args, key)) throw Error(`duplicate argument: ${key}`);
+    if (!value || value.startsWith('-')) throw Error(`missing value for ${key}`);
+    args[key] = value;
+  }
+  for (const key of required) if (!args[key]) throw Error(`missing ${key}`);
+  return { command, args };
+}
+
+function read(file) {
+  const content = decodeUtf8(readFileSync(file));
+  if (content === null) throw Error(`${file} must be UTF-8 without BOM`);
+  return content;
+}
+
+function run(argv) {
+  const { command, args } = options(argv);
+  const record = JSON.parse(read(args['--record']));
+  if (command === 'fingerprint') {
+    const errors = recordErrors(record);
+    if (errors.length) throw Error(errors.join('; '));
+    console.log(fingerprint(record));
+    return 0;
+  }
+  const ticket = JSON.parse(read(args['--ticket']));
+  if (command === 'table') {
+    console.log(writeTable({ ticket, record }));
+    return 0;
+  }
+  const repo = args['--repo'];
+  const [base, head] = [args['--base'], args['--head']].map(ref =>
+    git(repo, 'rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`).trim());
+  const checked = checkRecord({ ticket, record, base, head, samePatch: oldBase => samePatch(repo, { oldBase, base, head }) });
+  const table = args['--body'] ? compareTable({ ticket, record, body: read(args['--body']) }) ?? 'match' : 'not compared';
+  console.log(JSON.stringify({ ...checked, fingerprint: fingerprint(record), table }));
+  const held = checked.errors.length || Object.keys(checked.missing).length || !['match', 'not compared'].includes(table);
+  return held ? 2 : 0;
+}
+
+export function main(argv) {
+  if (argv.length === 1 && argv[0] === '--help') {
+    console.log(HELP);
+    return 0;
+  }
+  try {
+    return run(argv);
+  } catch (error) {
+    console.error(`proof record: ${plain(error.message)}`);
+    return 1;
+  }
+}
+
+if (import.meta.main) process.exitCode = main(process.argv.slice(2));
