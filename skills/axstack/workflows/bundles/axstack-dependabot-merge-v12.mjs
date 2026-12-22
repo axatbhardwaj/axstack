@@ -508,7 +508,7 @@ async function driverReadback(base, binding, expected, worktree, threadId, { exc
 
 // dependabot-brief.mjs
 var workflow = "axstack-dependabot-merge";
-var version = 11;
+var version = 12;
 var identity = workflow + "@" + version;
 function briefs(runId, number, head) {
   if (!validId(runId) || !numberId(number) || !isSha(head))
@@ -1106,9 +1106,9 @@ function workflowInputs(snapshot, providers, role, cachePath) {
     if (!p?.instanceId || ids.has(p.instanceId))
       return null;
     ids.add(p.instanceId);
-    if (!p.enabled || !p.installed || !["available", "ready"].includes(p.status) || p.availability === "unavailable" || p.supportsTextGeneration === false || p.supportedRuntimeModes && !p.supportedRuntimeModes.includes("full-access") || !Array.isArray(p.models))
+    if (!p.enabled || !p.installed || !["available", "ready"].includes(p.status) || p.availability === "unavailable" || p.auth?.status === "unauthenticated" || p.supportedRuntimeModes && !p.supportedRuntimeModes.includes("full-access") || !Array.isArray(p.models))
       continue;
-    catalogs.push({ ...p, status: "ready", models: p.models.filter((m) => m?.supportsTextGeneration !== false) });
+    catalogs.push({ ...p, status: "ready" });
   }
   const providerInstances = Object.fromEntries(catalogs.map((p) => [p.instanceId, p]));
   const cache = readCache(cachePath);
