@@ -25,12 +25,14 @@ const text = value => matches(/(?!\p{Default_Ignorable_Code_Point})[\p{L}\p{N}]/
 const revision = matches(/^[a-f\d]{40}$/);
 const digest = matches(/^[a-f\d]{64}$/);
 // No userinfo, spaces or characters that a renderer rewrites, so that the link stays exact.
-const linkText = matches(/^https:\/\/[\w-]+(?:\.[\w-]+)+(?::\d+)?(?:[/?#][\w.@:+~#%?&=/,;!$'()*-]*)?$/);
+const linkText = matches(/^https:\/\/[\w.-]+(?::\d+)?(?:[/?#][\w.@:+~#%?&=/,;!$'()*-]*)?$/i);
 const link = value => linkText(value) && URL.canParse(value);
 const repoPath = value => text(value) && !/[\\\0]/.test(value)
   && value.split('/').every(part => part && part !== '.' && part !== '..');
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const list = (value, valid) => Array.isArray(value) && value.length > 0 && value.every(valid);
+// Array methods skip holes, so a list with one would pass unchecked.
+const dense = value => Array.isArray(value) && !value.includes(undefined);
+const list = (value, valid) => dense(value) && value.length > 0 && value.every(valid);
 const unique = values => new Set(values).size === values.length;
 const oneOf = (...values) => value => values.includes(value);
 const optional = valid => value => value === undefined || valid(value);
@@ -60,7 +62,7 @@ function itemErrors(item, at, afterMerge) {
 function entryErrors(entry, at, head) {
   const errors = shape(entry, at, {
     requirement: text, builtIn: paths => list(paths, repoPath) && unique(paths), commit: commit => commit === head,
-    result: text, proof: Array.isArray, web3: optional(object), provider: optional(oneOf('sandbox', 'recorded')),
+    result: text, proof: dense, web3: optional(object), provider: optional(oneOf('sandbox', 'recorded')),
     afterMerge: optional(text), exception: optional(digest),
   });
   if (errors.length) return errors;
@@ -76,7 +78,7 @@ function entryErrors(entry, at, head) {
 
 function recordErrors(record) {
   const errors = shape(record, 'record', {
-    format: oneOf('axstack-proof/1'), base: revision, head: revision, ticketDigest: digest, requirements: Array.isArray,
+    format: oneOf('axstack-proof/1'), base: revision, head: revision, ticketDigest: digest, requirements: dense,
   });
   return errors.length ? errors
     : record.requirements.flatMap((entry, i) => entryErrors(entry, `requirements[${i}]`, record.head));
