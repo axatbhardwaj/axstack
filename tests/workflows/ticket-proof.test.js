@@ -87,7 +87,7 @@ for (const [label, proof, message] of [
   ['blank later PR', [refused, { ...logged, laterPr: '' }], '"refusal-logged": laterPr must be'],
   ['everything later', [refused, logged].map(entry => ({ ...entry, laterPr: 'later' })),
     'requirements "expired-invite", "refusal-logged": at least one must be proven here'],
-  ['this ticket as the later PR', [refused, { ...logged, laterPr: ` ${ticket.id} ` }], '"refusal-logged": laterPr must name another'],
+  ['this ticket as the later PR', [refused, { ...logged, laterPr: ticket.id }], '"refusal-logged": laterPr must name another'],
   ['typo', [refused, { ...logged, laterPR: 'later' }], '"refusal-logged": unknown field "laterPR"'],
 ]) {
   test(`reject proof with ${label}`, () => {
@@ -121,13 +121,26 @@ test('the PR check holds invalid proof and leaves tickets without it unchanged',
 });
 
 test('the PR check holds a requirement deferred to the PR under review', () => {
-  for (const laterPr of [url, `${url}/files`, `${url}#discussion`, 'See HTTPS://github.com/Example/repo/pull/7']) {
+  for (const laterPr of [url, url.replace('/pull/', '/issues/'), 'HTTPS://GitHub.com/Example/REPO/pull/7']) {
     const { status, evidence } = facts(withProof(refused, { ...logged, laterPr }));
     expect(status, laterPr).toBe('unknown');
     expect(evidence.reason).toContain('requirement "refusal-logged": laterPr must name another PR');
   }
-  for (const laterPr of [`${url}1`, 'https://github.com/example/repo/pull/8', 'log-refusals']) {
+  for (const laterPr of [`${url}1`, 'https://github.com/example/repo/issues/8', 'https://github.com/example/other/pull/7', 'log-refusals', 'ABC-12']) {
     expect(facts(withProof(refused, { ...logged, laterPr })).status, laterPr).toBe('pass');
+  }
+});
+
+test('a later delivery is one ticket id or one plain GitHub link', () => {
+  for (const laterPr of ['https://github.com:443/example/repo/pull/7', 'https://www.github.com/example/repo/pull/7', `${url}/files`, `${url}/`,
+    `${url}?x=1`, `${url}#x`, 'https://github.com/example/repo/pull/07', 'https://user@github.com/example/repo/pull/7',
+    'https://github.com/example/%72epo/pull/7', 'https://github.com/example/../pull/7', 'http://github.com/example/repo/pull/7',
+    'github.com/example/repo/pull/7', 'example/repo#7', '#7', 'See log-refusals', ' log-refusals', 'log-refusals\n', 'none', 7]) {
+    expect(validateProof(withProof(refused, { ...logged, laterPr })).join('\n'), String(laterPr))
+      .toContain('"refusal-logged": laterPr must be a ticket id or a plain GitHub PR or issue link');
+  }
+  for (const laterPr of [ticket.id, ticket.id.toUpperCase()]) {
+    expect(validateProof(withProof(refused, { ...logged, laterPr })).join('\n')).toContain('laterPr must name another ticket');
   }
 });
 
