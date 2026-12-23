@@ -113,12 +113,12 @@ function build({ proof = plan, to = head, forge = base, drop = [], items = [shot
         tests: [{ path: 'invites.test.js', start: 1, end: 1 }], command: 'bun test', result: { head: to, exitCode: 0 } }],
       logicalScope: { digest, run: 'run-1', status: 'completed', provider: 'claudeAgent', model: 'claude-haiku-5-5', effort: 'medium',
         verdict: 'one', splitPoints: [], reason: 'one deliverable' },
-      proofRecord: record, receipts: [receipt('google'), receipt('anthropic')], ...(exception && { proofExceptions: [council(exception)] }),
+      proofRecord: record, proofBlockHtml: html, receipts: [receipt('google'), receipt('anthropic')], ...(exception && { proofExceptions: [council(exception)] }),
     },
   };
 }
 const without = (value, ...keys) => Object.fromEntries(Object.entries(value).filter(([key]) => !keys.includes(key)));
-const older = evidence => without(evidence, 'proofRecord', 'proofExceptions', 'receipts');
+const older = evidence => without(evidence, 'proofRecord', 'proofBlockHtml', 'proofExceptions', 'receipts');
 
 function facts({ pr, evidence }, ...flags) {
   const args = ['pr', 'facts', '--repo', repo, '--base', pr?.baseRefOid ?? base, '--head', pr?.headRefOid ?? head,
@@ -215,6 +215,11 @@ test('a later commit and an edited visible table fail', () => {
   expect(ready(page)).toMatchObject({ ...held('fail'), ...errors('proof', 'GitHub does not show the proof table') });
   page.pr.bodyHTML = null;
   expect(ready(page)).toMatchObject({ ...held('fail'), ...errors('proof', 'GitHub rendering of the PR body is missing') });
+  const { pr, evidence } = build();
+  expect(ready({ pr, evidence: without(evidence, 'proofBlockHtml') })).toMatchObject({ ...held('fail'), ...errors('proof', 'GitHub rendering of the proof block is missing') });
+  // A rendering of an older table cannot stand in for the current one.
+  const stale = { ...evidence, proofBlockHtml: evidence.proofBlockHtml.replace('As expected', 'Better than expected') };
+  expect(ready({ pr, evidence: stale })).toMatchObject({ ...held('fail'), ...errors('proof', 'GitHub does not show the proof table') });
 });
 
 test('each public attachment must be posted at its exact URL', () => {
