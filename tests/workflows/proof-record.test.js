@@ -214,7 +214,7 @@ test('record text cannot add rows, columns, markup or markers', () => {
 });
 
 test('ordinary requirement names and paths never break their own table', () => {
-  for (const id of ['constructor', 'hasOwnProperty', '__proto__']) {
+  for (const id of ['constructor', 'hasOwnProperty', '__proto__', '\u{1f6d2}', '++', '-']) {
     const { ticket, record } = fixture(['ui'], { requirement: id, builtIn: ['Built in UI/a.ts'] });
     ticket.requirementIds[0] = id;
     Object.assign(ticket.proof[1], { requirement: id, name: 'Show one requirement' });
@@ -223,6 +223,16 @@ test('ordinary requirement names and paths never break their own table', () => {
     expect(writeTable({ ticket, record }), id).toContain('| Show one requirement | Built in UI/a.ts |');
     record.requirements[0].proof = [];
     expect(Object.entries(check({ ticket, record }).missing), id).toEqual([[id, ['screenshot']]]);
+  }
+});
+
+test('blank requirement ids are refused', () => {
+  for (const id of ['', ' ', '\ud800', 7]) {
+    const { ticket, record } = fixture(['ui'], { requirement: id });
+    ticket.requirementIds[0] = id;
+    ticket.proof[1].requirement = id;
+    record.ticketDigest = ticketDigest(ticket);
+    expect(check({ ticket, record }).errors, String(id)).not.toEqual([]);
   }
 });
 
