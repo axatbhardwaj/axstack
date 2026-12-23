@@ -72,6 +72,12 @@ test('readers must see that table, once and outside every other element', () => 
     swap('410, as', '<a href="http://410">410</a>, as'), swap('410, as', '<a href="mailto:410">410</a>, as'), swap('410, as expected', '410, as expected&#1114112;')]) {
     refused(html, /does not show the proof table/, `${table}\n\n~~~\nx\n~~~`);
   }
+  // Browsers show a footer last, and show a plain line break inside a cell as a space.
+  const [, heading, row] = /<thead>\n(<tr>[\s\S]*?<\/tr>)\n<\/thead>\n<tbody>\n(<tr>[\s\S]*?<\/tr>)/.exec(shown);
+  for (const html of [swap('<br>', '\n'), swap('<tbody>', '<tfoot>').replace('</tbody>', '</tfoot>'), swap(`<thead>\n${heading}\n</thead>`, `<tfoot>${heading}</tfoot>`), swap('<thead>', '<caption>Old</caption><thead>'),
+    swap('<thead>', '<colgroup><col></colgroup><thead>'), swap('<thead>', '<tbody>').replace('</thead>', '</tbody>'), swap(row, '').replace('</thead>', `${row}</thead>`), swap(heading, heading.replaceAll('th>', 'td>')), swap(row, row.replaceAll('td>', 'th>'))]) {
+    refused(html, /does not show the proof table/, `${table}\n\n~~~\nx\n~~~`);
+  }
   for (const [open, close] of [['<details><summary>Details</summary>', '</details>'], ['<blockquote>', '</blockquote>'], ['<ul dir="auto"><li>', '</li></ul>'], ['<div class="markdown-alert" dir="auto">', '</div>'],
     ['<section data-footnotes="" class="footnotes"><ol dir="auto"><li>', '</li></ol></section>']]) {
     refused(`${open}${shown}${close}`, /does not show the proof table/);
@@ -135,6 +141,9 @@ test('text that GitHub rewrites still matches', () => {
     ['Built o/r@135e6ee120', `Built <a class="commit-link" href="https://github.com/o/r/commit/135e6ee120${'c'.repeat(30)}"><tt>135e6ee120</tt></a>`],
     ['With $i$ set', 'With <math-renderer class="js-inline-math">$i$</math-renderer> set\n'], ['A &amp;lt; b', 'A &amp;amp;lt; b'],
     ['Mail me@example.org', 'Mail <a href="mailto:me@example.org">me@example.org</a>'], ['On https://github.com/o/r/pull/7#issuecomment-1', 'On <a class="issue-link js-issue-link" href="https://github.com/o/r/pull/7#issuecomment-1">o/r#7 (comment)</a>'],
+    ['See https://github.com/Own/Repo/pull/7 ok', 'See <a class="issue-link js-issue-link" href="https://github.com/own/repo/pull/7">own/repo#7</a> ok'], ['Mail mailto:me@example.org ok', 'Mail <a href="mailto:me@example.org">mailto:me@example.org</a> ok'],
+    [`Built https://github.com/Own/Repo/commit/${'c'.repeat(40)}`, `Built <a class="commit-link" href="https://github.com/own/repo/commit/${'c'.repeat(40)}">own/repo@<tt>ccccccc</tt></a>`],
+    ['See Own/Repo#12', 'See <a class="issue-link js-issue-link" href="https://github.com/own/repo/pull/12">own/repo#12</a>'], ['$i$ set', '\n<math-renderer class="js-inline-math">$i$</math-renderer> set'],
     ['a <b> "c" \'d\' | `e`', 'a &lt;b&gt; "c" \'d\' | `e`'],
   ]) {
     const value = fixture(result);
@@ -149,10 +158,19 @@ test('text that GitHub rewrites still matches', () => {
     ['Built 135e6ee120', `Built <a class="commit-link" href="https://github.com/o/r/commit/135e6ee120${'c'.repeat(30)}#commitcomment-1"><tt>135e6ee</tt></a>`],
     ['By @someone', 'By <a href="mailto:@someone">@someone</a>'], ['On build@local', 'On <a href="mailto:build@local">build@local</a>'], ['By @someone', 'By <a class="user-mention notranslate" href="https://github.com/other">@someone</a>'],
     ['See #12', 'See <code class="notranslate">#12</code>'], ['By @someone', 'By <code class="notranslate">@someone</code>'], ['Mail me@example.org', 'Mail <code class="notranslate">me@example.org</code>'],
-    ['With $i$', 'With <math-renderer>$j$</math-renderer>'], ['a b', 'a\nb'], ['ab', '\nab']]) {
+    ['With $i$', 'With <math-renderer>$j$</math-renderer>'], ['a b', 'a\nb'], ['ab', '\n\nab'], ['ab', 'ab\n\n'], ['Mail mailto:me@example.org', 'Mail <a href="mailto:you@example.org">mailto:me@example.org</a>'],
+    ['See https://github.com/Own/Repo/pull/7#Note', 'See <a class="issue-link js-issue-link" href="https://github.com/own/repo/pull/7#note">own/repo#7</a>']]) {
     const value = fixture(result);
     expect(compareTable({ ...value, body: value.table, html: wrap(cells(html)) }), html).toMatch(/does not show/);
   }
+});
+
+test('a table that GitHub writes again for a formula still matches', () => {
+  // GitHub then puts a line break around cells that start or end with an element.
+  const value = fixture('With $i$ set');
+  const html = wrap(cells('With <math-renderer class="js-inline-math">$i$</math-renderer> set')).replace(/<td>(<code[\s\S]*?<\/code>)<\/td>/g, '<td>\n$1\n</td>').replace('Refusal page</a></td>', 'Refusal page</a>\n</td>');
+  expect(html).toContain('<td>\n<code class="notranslate">src/invites.ts</code><br>');
+  expect(compareTable({ ...value, body: value.table, html })).toBeNull();
 });
 
 test('bad input returns a reason instead of throwing', () => {
