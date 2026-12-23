@@ -27,7 +27,9 @@ and verify. Authors repair.
    evidence, CI and prior-round feedback, because differing inputs can explain
    differing findings. Use separate private output locations and keep each
    receipt from the other reviewer until both finish, because seeing a verdict
-   can bias the other judgment. Each seat reviews directly without delegating
+   can bias the other judgment. Put the ticket, proof fingerprint and excused
+   requirements in one file for `axstack pr review --requirements FILE`, so that
+   both seats judge one list. Each seat reviews directly without delegating
    or changing the checkout, because coordination belongs to the owner.
 4. Inspect immutable Git objects or a pinned read-only copy and run
    `axstack pr review`. Cover all angles and signals over merge-base..head,
@@ -39,6 +41,12 @@ and verify. Authors repair.
    sensitivity. Reproduce claims where safe. Verify commands, outcomes,
    revisions and CI coverage. Match release claims to merged changes.
    Missing or stale evidence stays unknown.
+   For each requirement compare spec, code and proof. Open every attachment
+   yourself and return Met, Not met or Not proven with what you checked. List
+   changes that no requirement asks for. Treat tests as supporting evidence,
+   because they can pass while the screen is wrong.
+   Report any other table, image or text on the PR that contradicts the proof
+   table, because the script checks only the generated one.
 5. Cite each finding's file and line, trigger input or state, one-line proof
    of **user harm**, evidence and smallest fix or test. Recheck alleged
    regressions against base and distinguish prior defects. Drop unsupported claims.
@@ -51,7 +59,10 @@ Each seat returns its receipt with exact base, head, digest, round, model, lab,
 checks and limits. Use `REQUEST_CHANGES` for proven blockers and `INCOMPLETE`
 for missing evidence. Reserve `APPROVE` and the
 [marker](../axstack-implement/references/pr.md#forge-snapshot) for verified
-clean passes, because a finding or evidence gap prevents approval.
+clean passes, because a finding or evidence gap prevents approval. Approve only
+when every requirement is Met, or Not proven with a verified Council exception
+or a named later ticket. Not met always blocks. A colleague's PR without a
+ticket is flagged, reviewed against its description and can still be approved.
 
 The owner collects both receipts and verifies the distinct T3 runs before
 sharing findings. Deduplicate findings by defect and check disagreements
