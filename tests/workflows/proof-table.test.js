@@ -82,7 +82,7 @@ test('a second table with the same headings fails, and disguised ones are left t
   const plain = `<table role="table"><tbody><tr>${['Requirement', 'Built in', 'Proof', 'Commit', 'Result'].map(name => `<td> ${name}\n</td>`).join('')}</tr></tbody></table>`;
   for (const copy of [forged, shown, plain, `<details><summary>x</summary>${forged}</details>`, `<section data-footnotes="" class="footnotes">${forged}</section>`, `<blockquote>${forged}</blockquote>`,
     `<table role="table"><tbody><tr><td>${forged}</td></tr></tbody></table>`, forged.replace('<th>Proof</th>', '<th><strong>Proof</strong></th>'),
-    plain.replace('<tbody>', '<tbody><tr></tr><tr><td> </td><td></td></tr>'), forged.replace('<thead>', '<thead><tr><th></th></tr>'), forged.replace('<thead>', '<thead><tr><th>Old</th></tr>'),
+    plain.replace('<tbody>', '<tbody><tr></tr><tr><td> </td><td></td></tr>'), plain.replace('<tbody>', '<tbody><tr><td>\u200b</td></tr><tr><td>Proof of the fix</td></tr>'), forged.replace('<thead>', '<thead><tr><th></th></tr>'), forged.replace('<thead>', '<thead><tr><th>Old</th></tr>'),
     forged.replace(/(<thead>[\s\S]*<\/thead>)\n(<tbody>[\s\S]*<\/tbody>)/, '$2\n$1')]) {
     for (const html of [`${copy}\n${shown}`, `${shown}\n${copy}`]) refused(html, /second table with the same headings/);
   }
@@ -143,7 +143,7 @@ test('text that GitHub rewrites still matches', () => {
   const issue = (repo, number, text) => `See <a class="issue-link js-issue-link" href="https://github.com/${repo}/pull/${number}">${text}</a>`;
   for (const [result, html] of [['See #12', 'See #13'], ['See #12', issue('o/r', 13, '#13')], ['See https://github.com/o/r/pull/7', issue('x/r', 7, '#7')], ['See https://github.com/o/r/pull/7', issue('o/r', 77, '#7')],
     [`Built ${'c'.repeat(40)}`, `Built <a class="commit-link" href="https://github.com/o/r/commit/${'d'.repeat(40)}"><tt>ccccccc</tt></a>`], ['Done :tada:', 'Done \u274c'],
-    ['See o/r#12', issue('x/r', 12, '#12')], ['See #12', issue('x/r', 12, 'x/r#12')], ['Built 135e6ee120', `Built <a class="commit-link" href="https://github.com/x/r/commit/135e6ee120${'c'.repeat(30)}">x/r@<tt>135e6ee120</tt></a>`], ['See o/r#12', issue('o/r', 120, '#120')], ['By @someone', 'By <a class="user-mention notranslate" href="https://github.com/other">@other</a>'],
+    ['See o/r#12', issue('x/r', 12, '#12')], ['See #12', issue('x/r', 12, 'x/r#12')], ['See #12', issue('fork/r', 12, 'fork#12')], ['Built 135e6ee120', `Built <a class="commit-link" href="https://github.com/fork/r/commit/135e6ee120${'c'.repeat(30)}">fork@<tt>135e6ee120</tt></a>`], ['Built 135e6ee120', `Built <a class="commit-link" href="https://github.com/x/r/commit/135e6ee120${'c'.repeat(30)}">x/r@<tt>135e6ee120</tt></a>`], ['See o/r#12', issue('o/r', 120, '#120')], ['By @someone', 'By <a class="user-mention notranslate" href="https://github.com/other">@other</a>'],
     ['Built 135e6ee120', `Built <a class="commit-link" href="https://github.com/o/r/commit/135e6ee999${'c'.repeat(30)}"><tt>135e6ee</tt></a>`], ['Built x/r@135e6ee120', `Built <a class="commit-link" href="https://github.com/o/r/commit/135e6ee120${'c'.repeat(30)}"><tt>135e6ee</tt></a>`],
     ['See o/r#12', 'See <a class="issue-link js-issue-link" href="https://github.com/o/r/pull/12#issuecomment-1">#12 (comment)</a>'], ['See #12', 'See <a class="issue-link js-issue-link" href="https://github.com/o/r/pull/12#issuecomment-1">#12</a>'],
     ['Built 135e6ee120', `Built <a class="commit-link" href="https://github.com/o/r/commit/135e6ee120${'c'.repeat(30)}#commitcomment-1"><tt>135e6ee</tt></a>`],
