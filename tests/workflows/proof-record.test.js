@@ -101,7 +101,7 @@ test('attachments need a fingerprint and exactly one way to inspect them', () =>
   refused(shot({ sha256: undefined }), 'sha256');
   refused(shot({ url: undefined }), 'url or private');
   refused(shot({ private: true }), 'url or private');
-  for (const url of ['http://github.com/a', 'https://user@github.com/a', 'https://', 'https:///a', 'https://a b/', 'https://example.org:x/', 'https://example.org:99999/', 'https://github.com/a) | x', 'https://github.com/a|b', 'https://github.com/a[1]', 'https://github.com/a"b', 'https://github.com/<a>', 'https://github.com/a\\b', 'https://github.com/`a`', 'https://github.com/a\n'])
+  for (const url of ['http://github.com/a', 'https://user@github.com/a', 'https://2130706433/p', 'https://0x7f.1/p', 'https://1.2.3/p', 'https://010.0.0.1/', 'https://', 'https:///a', 'https://a b/', 'https://example.org:x/', 'https://example.org:99999/', 'https://github.com/a) | x', 'https://github.com/a|b', 'https://github.com/a[1]', 'https://github.com/a"b', 'https://github.com/<a>', 'https://github.com/a\\b', 'https://github.com/`a`', 'https://github.com/a\n'])
     refused(shot({ url }), 'url');
   refused(shot({ sha256: HASH.toUpperCase() }), 'sha256');
   refused(shot({ caption: 'typo' }), 'caption');
@@ -131,6 +131,7 @@ test('records cover exactly the approved requirements and never throw on bad inp
 test('a list with a hole is refused everywhere', () => {
   const holes = {
     requirements: ({ record }) => { record.requirements = Array(1); },
+    'builtIn, with an inherited path': ({ record }) => { record.requirements[0].builtIn = Object.setPrototypeOf(Array(1), ['src/a.js']); },
     'one of the requirements': ({ record }) => { record.requirements.length = 2; },
     builtIn: ({ record }) => { record.requirements[0].builtIn = Array(1); },
     'proof items': ({ record }) => { record.requirements[0].proof.length = 2; },
