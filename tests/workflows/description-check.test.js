@@ -1,6 +1,5 @@
 import { afterAll, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
 import { buildPacket, validateResult } from '../../skills/axstack/scripts/description-check.js';
 import { gitArgv, gitEnv } from '../../skills/axstack/scripts/git-argv.js';
 import { writeTable } from '../../skills/axstack/scripts/proof-record.js';
@@ -62,7 +61,7 @@ function scene({ from = before, to = after, move = undefined, proof = 'Ran the u
   };
   const commit = files => {
     for (const [path, content] of Object.entries(files)) {
-      mkdirSync(dirname(`${repo}/${path}`), { recursive: true });
+      mkdirSync(`${repo}/${path}`.replace(/\/[^/]*$/, ''), { recursive: true });
       writeFileSync(`${repo}/${path}`, content);
     }
     git('add', '-A');
