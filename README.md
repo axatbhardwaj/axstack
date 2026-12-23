@@ -13,7 +13,7 @@ Axstack pairs seven quota-paced roles plus a 3-lab Council with deterministic CL
 | Failure mode | How Axstack responds |
 | --- | --- |
 | Wrong thing built | `axstack-plan` settles scope and acceptance; `axstack-council` runs 3 blind lab proposals, then 3 blind `high` judges, for the owner's decision. |
-| Weak or self-approved review | Strict TDD runs first, then two blind `high` reviewers inspect the same exact revision in parallel and give a one-line user-harm proof per finding. [Bounded Council recovery](docs/workflows.md#review-recovery) applies. |
+| Weak or self-approved review | Strict TDD runs first, then two blind `high` reviewers inspect the same exact revision in parallel and give a one-line user-harm proof per finding. [Council recovery](docs/workflows.md#review-recovery) applies. |
 | Unsafe or noisy PR merges | `axstack pr facts` checks actual effect evidence, sensitive paths, explicit repository stops across renames, Merge Queue safety, `--merge`-only policy, commit hygiene, PR body caps, and reviewer limits. |
 | Wasted quota or idle sprawl | `axstack quota` paces Claude, OpenAI, and Google pools with a strict `high` effort ceiling; work defaults to T3 child threads (`delegate_task`) with worktree isolation for writers. |
 

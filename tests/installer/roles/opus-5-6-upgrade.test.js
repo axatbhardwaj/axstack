@@ -12,7 +12,8 @@ const legacyBytes = readFileSync(join(root, 'tests/installer/fixtures/roles-v9.1
 const legacy = JSON.parse(legacyBytes.toString());
 const STALE = /claude-(opus|sonnet)-5-5/g;
 const bumped = (value) => JSON.parse(JSON.stringify(value).replace(STALE, 'claude-$1-5-6')
-  .replace(/(Opus|Sonnet) 5\.5/g, '$1 5.6'));
+  .replace(/(Opus|Sonnet) 5\.5/g, '$1 5.6')
+  .replace(', or 4 (5 security) with verified --after-council recovery.', ' until verified --after-council recovery, then no round limit.'));
 
 async function seed(prefix, installedBytes) {
   const rootDir = makeTempRoot(prefix);
@@ -50,7 +51,7 @@ test('install upgrades a pristine 9.1.4 registry to Claude 5.6 and keeps the rol
   expect(upgraded.out).not.toContain('removed role IDs:');
   expect(upgraded.out).toContain('preset mixed: ready');
   const installed = JSON.parse(readFileSync(join(skillsDir, 'axstack', 'roles.json'), 'utf8'));
-  // Only the Opus and Sonnet versions move, so that providers, classes, efforts, notes order and seats stay put.
+  // Only the Opus and Sonnet versions and the round limit note move, so that providers, classes, efforts, notes order and seats stay put.
   expect(installed).toEqual(bumped(legacy));
   expect(installed.roles).toEqual(profiles);
   expect(JSON.stringify(installed)).not.toMatch(/claude-(opus|sonnet)-5-5|(Opus|Sonnet) 5\.5/);

@@ -60,9 +60,9 @@ Route validated defects to the writer and run a fresh blind pair if the base,
 head or review digest changes. Give both fresh reviewers prior findings,
 responses, delta and affected contracts, because a changed candidate needs
 fresh proof.
-Route stalls and exhausted rounds to the owner for
-[recovery](../axstack-implement/SKILL.md#3-publish-and-review), because reviewers
-cannot extend limits.
+Route stalls and reached caps to the owner for
+[recovery](../axstack-implement/SKILL.md#3-publish-and-review), because only the
+owner runs Council.
 
 ## Peer mode
 

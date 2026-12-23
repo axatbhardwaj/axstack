@@ -38,7 +38,7 @@
       "model": "claude-opus-5-6",
       "modeId": "bypassPermissions",
       "thinkingOptionId": "high",
-      "notes": "Cross-family independent reviewer at exact SHA. Dispatched via axstack dispatch --role axstack-reviewer --author-lab <lab>, picking the best-paced of {Neon, GPT-6.3 Astra, Opus 5.6} at high excluding every authoring and repair lab by lab or writer model ID, with Astra first within 3 pts, Neon first after an OpenAI writer and Neon with --purpose peer. Never selects Sol. Holds exit 2 when no independent lab remains. Complete safe review after a High, because all findings matter. Cap 2 rounds (3 with --security), or 4 (5 security) with verified --after-council recovery."
+      "notes": "Cross-family independent reviewer at exact SHA. Dispatched via axstack dispatch --role axstack-reviewer --author-lab <lab>, picking the best-paced of {Neon, GPT-6.3 Astra, Opus 5.6} at high excluding every authoring and repair lab by lab or writer model ID, with Astra first within 3 pts, Neon first after an OpenAI writer and Neon with --purpose peer. Never selects Sol. Holds exit 2 when no independent lab remains. Complete safe review after a High, because all findings matter. Cap 2 rounds (3 with --security) until verified --after-council recovery, then no round limit."
     },
     {
       "id": "axstack-scout",

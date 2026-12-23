@@ -76,17 +76,17 @@ stalled review or repair, early High stop or adoption of such work, because
 repeating a failed approach wastes rounds. Count each attempted pair as one
 round even when incomplete, because the budget follows the round across both
 seats. Include exceptions across repairs, restarts and replacement PRs,
-because history follows the work. Only after completed Council and a
-changed approach with regression proof, extend the cap of 2 rounds (3 for security
-or sensitive paths) by one non-renewable +2 window up to 4 ordinary or 5
-security total, so that recovery stays bounded. A spent fourth security
-round leaves one.
+because history follows the work. After the cap of 2 rounds (3 for security
+or sensitive paths) continue only after completed Council and a changed
+approach with regression proof.
 
-At final exhaustion or continued stagnation keep the PR in Draft, preserve
-evidence, materially replan or split within scope and start the next safe
-action autonomously, because another identical pass adds nothing. Record
-the concrete next test in T3 and retain findings without cycling PRs,
-so that limits still apply.
+Then keep running rounds until you or Council are satisfied. Never stop, hold
+or ask the user because of the round count, because waiting costs more than
+another round. Merging still needs both approvals. Run Council again on any
+later stall. If it still stalls, keep the PR in Draft with its
+evidence and findings, replan or split within scope and start the next safe
+action autonomously, because another identical pass adds nothing. Report the
+true round total.
 
 ## 4. Watch and repair
 

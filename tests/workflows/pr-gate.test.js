@@ -345,7 +345,7 @@ test('only the driver supplies actual effect, independent of branch, PR text and
   expect(facts(safe, pr, ...below, ...below).code).toBe(1);
 });
 
-test.each([[[], 2], [['--security'], 3]])('facts keep the absolute recovery ceiling %p', (flags, cap) => {
+test.each([[[], 2], [['--security'], 3]])('facts accept any later round only after Council %p', (flags, cap) => {
   const proof = complete(base, safe, cap + 2, 'google');
   const pr = { ...proof.pr, afterCouncil: true, body: '--after-council', comments: [
     marker(base, 'google', cap + 1), ...proof.pr.comments,
@@ -359,18 +359,21 @@ test.each([[[], 2], [['--security'], 3]])('facts keep the absolute recovery ceil
   const after = '--after-council';
   const recovered = review(pr, after);
   expect(recovered.code, recovered.stderr).toBe(0);
-  expect(recovered.data.terms['cross-lab-review'].evidence).toMatchObject({ maxRounds: cap + 2, afterCouncil: true });
+  expect(recovered.data.terms['cross-lab-review'].evidence).toMatchObject({ maxRounds: null, afterCouncil: true });
   for (const change of [
     { authorLabs: ['google'] }, { unresolvedThreads: 1 }, { checks: [] }, { headRefOid: base },
     { comments: [marker(base)] }, { comments: [marker(base, 'google', cap + 1), marker(safe)] },
     { reviews: [{ state: 'CHANGES_REQUESTED' }] },
     { mergeQueueEnabled: true, autoMergeEnabled: true }, { commentsTruncated: true },
   ]) expect(review({ ...pr, ...change }, after).code).toBe(2);
-  for (const sha of [base, safe]) {
-    const over = review({ ...pr, comments: [marker(sha, 'google', cap + 3), marker(safe)] }, after);
-    expect(over.code).toBe(2);
-    expect(over.data.terms['cross-lab-review'].evidence.circuitBreaker).toBe('recovery-exhausted');
-  }
+  const late = complete(base, safe, 40, 'google');
+  const lateFacts = (...args) => facts(safe, late.pr, ...late.flags, ...below, ...flags, ...args);
+  expect(lateFacts().data.terms['cross-lab-review'].evidence.circuitBreaker).toBe('escalate-to-council');
+  expect(lateFacts(after).code).toBe(0);
+  const huge = complete(base, safe, '99999999999999999999', 'google');
+  expect(facts(safe, huge.pr, ...huge.flags, ...below, ...flags, after).data.terms['cross-lab-review'].status).toBe('fail');
+  const stale = review({ ...pr, comments: [marker(base, 'google', cap + 3), marker(safe)] }, after);
+  expect(stale.data.terms['cross-lab-review'].evidence.reason).toBe('round predates review history');
   expect(review(pr, after, after).code).toBe(1);
 });
 
