@@ -1108,7 +1108,7 @@ function workflowInputs(snapshot, providers, role, cachePath) {
     ids.add(p.instanceId);
     if (!p.enabled || !p.installed || !["available", "ready"].includes(p.status) || p.availability === "unavailable" || p.auth?.status === "unauthenticated" || p.supportedRuntimeModes && !p.supportedRuntimeModes.includes("full-access") || !Array.isArray(p.models))
       continue;
-    catalogs.push({ ...p, status: "ready" });
+    catalogs.push({ ...p, status: "ready", models: p.models.filter((m) => m?.supportsTextGeneration !== false) });
   }
   const providerInstances = Object.fromEntries(catalogs.map((p) => [p.instanceId, p]));
   const cache = readCache(cachePath);
