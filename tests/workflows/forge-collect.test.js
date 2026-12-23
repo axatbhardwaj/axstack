@@ -138,7 +138,7 @@ test('a clean snapshot passes every term in order, exits 0 and grants nothing', 
 test('prFile carries the pr-gate --pr-file fields from the forge', () => {
   const { data } = collect(responses());
   expect(data.prFile).toEqual({
-    headRefOid: HEAD, baseRefOid: BASE, body: 'Synthetic change.',
+    headRefOid: HEAD, baseRefOid: BASE, body: 'Synthetic change.', bodyHTML: null,
     baseTipOid: null, ciRuns: null, ciRunsTruncated: true,
     requestedReviewers: ['reviewer-two'], requestedTeams: [],
     checks: [{ name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }], checksTruncated: false,
@@ -148,6 +148,14 @@ test('prFile carries the pr-gate --pr-file fields from the forge', () => {
     comments: [{ body: 'note', author: user }], commentsTruncated: false,
     mergeQueueEnabled: false, autoMergeEnabled: false, mergeQueueEntry: null,
   });
+});
+
+test('the page GitHub rendered is kept and may differ in generated ids between reads', () => {
+  const read = html => ({ pr: { bodyHTML: html } });
+  const { data } = collect({ ...responses(read('<p id="1">Synthetic change.</p>')), recheck: responses(read('<p id="2">Synthetic change.</p>')).recheck });
+  expect(data.prFile.bodyHTML).toBe('<p id="1">Synthetic change.</p>');
+  expect(data.blockers).toEqual([]);
+  expect(collect(responses(read(7))).data.prFile.bodyHTML).toBeNull();
 });
 
 test('a status context maps to a check and team requests stay separate', () => {
@@ -559,7 +567,8 @@ case "$1 $2" in
     case "$4" in
       */actions/runs\\?*) kind=runs ;;
       */actions/runs/*/attempts/*/jobs\\?*) kind=jobs-$(printf '%s' "$4" | cut -d/ -f6) ;;
-      */actions/jobs/*/logs) kind=log-$(printf '%s' "$4" | cut -d/ -f6) ;;
+      */actions/jobs/*/logs) kind=log-$(printf '%s' "$4" | cut -d/ -f6)
+        if [ "$5" = --allow-escape-sequences ]; then kind=escaped-$kind; fi ;;
       *) kind=rest ;;
     esac ;;
 esac
@@ -626,7 +635,7 @@ const CLEAN_OUTPUT = {
   ],
   grantsAuthority: false, blockers: [], reads: { pullRequest: null, recheck: null },
   prFile: {
-    headRefOid: HEAD, baseRefOid: BASE, body: 'Synthetic change.',
+    headRefOid: HEAD, baseRefOid: BASE, body: 'Synthetic change.', bodyHTML: null,
     baseTipOid: null, ciRuns: null, ciRunsTruncated: true, requestedReviewers: ['reviewer-two'], requestedTeams: [],
     checks: [{ name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }], checksTruncated: false, unresolvedThreads: 0,
     reviews: [{ id: 'r1', state: 'APPROVED', body: 'ok', submittedAt: '2026-01-01T00:00:00Z', author: user, commit: { oid: HEAD } }],
@@ -746,6 +755,19 @@ test.each([
   const { data, calls } = live({ runs: jsonReply(runs(run)), [`jobs-${run.id}`]: jsonReply({ jobs }), ...logReplies }, ciRequest);
   expect(data.prFile.ciRuns[0].testedBaseSha).toBe(testedBaseSha);
   expect(calls).toEqual(['api graphql', runsCall, jobsCall(run.id, run.run_attempt), ...logIds.map(logCall), 'api graphql']);
+});
+
+test('transport: a log that gh refuses for terminal codes is read again with permission', () => {
+  const refusal = { code: 1, err: 'the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway' };
+  const read = (first, second) => live({ runs: jsonReply(runs(ciRun())), 'jobs-50378633557': jsonReply({ jobs: [job] }),
+    [`log-${job.id}`]: first, ...(second && { [`escaped-log-${job.id}`]: second }) }, ciRequest);
+  const again = `${logCall(job.id)} --allow-escape-sequences`;
+  const colored = read(refusal, { out: `\u001b[36;1mrun\u001b[0m\n${mergeLine()}` });
+  expect(colored.data.prFile.ciRuns[0].testedBaseSha).toBe(BASE_TIP);
+  expect(colored.calls.slice(-3)).toEqual([logCall(job.id), again, 'api graphql']);
+  expect(read(refusal, failed(404)).data.prFile.ciRuns[0].testedBaseSha).toBeNull();
+  // Any other failure is final, so older gh versions never see the flag.
+  expect(read(failed(404)).calls).not.toContain(again);
 });
 
 test('transport: invalid UTF-8 anywhere in the job log leaves checkout evidence unknown', () => {
