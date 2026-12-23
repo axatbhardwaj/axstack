@@ -56,12 +56,19 @@ because reviewers and Ready checks compare spec, code and proof.
    each named exception as `proofExceptions` to the evidence. Collect a fresh
    snapshot and run `axstack pr facts`. Its proof term must pass on the draft,
    because it also judges exceptions and a moved base.
-6. Add both `receipts` and run `axstack pr facts --ready` on a fresh
-   snapshot. When attached files change the record after review, run a fresh
-   review pair on the draft first, because receipts bind the finished record.
+6. After the approving review add both `receipts` and run
+   `axstack pr facts --ready` on a fresh snapshot.
 
-Write the record and table on the branch before review when no file needs
-attaching, so that the approvals still hold once the PR opens.
+Write the record, its table and the planned PR body on the branch before
+review and give both reviewers all three, so that approvals still hold once
+the PR opens.
+
+When files need attaching, record them as `private: true` for the branch
+rounds and give both reviewers the files. Once a round's findings are fixed,
+or it has none, open the draft, attach the files, give them their links and
+run the next round there. Skip any further branch round, because only
+receipts for the finished record count. When required proof can run only on a
+PR, open the draft after local CI and review there once the proof exists.
 
 When only the base moves and the PR changes stay identical, the proof stays
 valid if CI passes on the new base. When proof is impossible, ask
