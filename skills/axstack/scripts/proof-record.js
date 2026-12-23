@@ -21,6 +21,8 @@ const ROLES = new Set(Object.values(PROOF_ROLES).flat());
 const matches = pattern => value => typeof value === 'string' && pattern.test(value);
 // At least one visible letter or digit, because many other characters can look blank.
 const text = value => matches(/(?!\p{Default_Ignorable_Code_Point})[\p{L}\p{N}]/u)(value) && value.isWellFormed();
+// Tickets also accept ids made only of symbols, and the table shows the readable name instead.
+const identifier = value => typeof value === 'string' && value.trim() !== '' && value.isWellFormed();
 const revision = matches(/^[a-f\d]{40}$/);
 const digest = matches(/^[a-f\d]{64}$/);
 // No userinfo, spaces or characters that a renderer rewrites, so that the link stays exact.
@@ -62,7 +64,7 @@ function itemErrors(item, at, afterMerge) {
 
 function entryErrors(entry, at, head) {
   const errors = shape(entry, at, {
-    requirement: text, builtIn: paths => list(paths, repoPath) && unique(paths), commit: commit => commit === head,
+    requirement: identifier, builtIn: paths => list(paths, repoPath) && unique(paths), commit: commit => commit === head,
     result: text, proof: dense, web3: optional(object), provider: optional(oneOf('sandbox', 'recorded')),
     afterMerge: optional(text), exception: optional(digest),
   });
@@ -88,7 +90,7 @@ function recordErrors(record) {
 // Ticket entries in requirement order. The ticket check owns the full rules.
 function plan(ticket) {
   const { requirementIds: ids, proof } = ticket ?? {};
-  if (!list(ids, text) || !unique(ids) || !list(proof, object) || proof.length !== ids.length) return null;
+  if (!list(ids, identifier) || !unique(ids) || !list(proof, object) || proof.length !== ids.length) return null;
   const entries = ids.map(id => proof.find(entry => entry.requirement === id));
   return entries.every(entry => entry && text(entry.name) && optional(text)(entry.laterPr)
     && list(entry.kinds, kind => typeof kind === 'string' && Object.hasOwn(PROOF_ROLES, kind))) ? entries : null;
