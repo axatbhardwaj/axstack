@@ -8,8 +8,9 @@ import { logicalScope, HELP as scopeHelp, BRIEF as sweeperBrief } from './logica
 import { decodeUtf8 } from './lib/strict-input.js';
 import { validateDecision } from './council-evidence.js';
 import { prScopeAudit, validateProof } from './pr-scope-audit.js';
-import { checkRecord, fingerprint } from './proof-record.js';
+import { checkRecord, fingerprint, writeTable } from './proof-record.js';
 import { compareTable } from './proof-table.js';
+import { labOf } from './quota-pick.js';
 import { checkReceipts, packetScope, validateResults } from './review-packet.js';
 import { ticketDigest } from './scope-audit.js';
 import { reviewBudget, reviewOverrun } from './review-budget.js';
@@ -298,6 +299,14 @@ function applyExceptions({ record, exceptions, head, missing }) {
 const wholeHistory = repo => git(repo, 'rev-parse', '--is-shallow-repository').trim() === 'false'
   && !existsSync(resolve(repo, git(repo, 'rev-parse', '--git-path', 'info/grafts').trim()));
 
+/** Every address that a link, image or video in this Markdown opens. Text, code and comments do not count. */
+function targets(markdown) {
+  const found = [];
+  const add = name => ({ element: element => void found.push((element.getAttribute(name) ?? '').replaceAll('&amp;', '&')) });
+  new HTMLRewriter().on('a', add('href')).on('img, video, source', add('src')).transform(Bun.markdown.html(markdown, { autolinks: true }));
+  return found;
+}
+
 function proofTerm({ repo, reviewed, base, head, pr, evidence, terms }) {
   const { proofRecord: record, proofBlockHtml: blockHtml, proofExceptions: exceptions = [], scopeAudit } = evidence ?? {};
   if (!pr || !record) return fact('unknown', { reason: `missing ${pr ? 'proofRecord in --evidence' : '--pr-file'}` });
@@ -315,16 +324,14 @@ function proofTerm({ repo, reviewed, base, head, pr, evidence, terms }) {
   errors.push(...applied.errors);
   const table = compareTable({ ticket, record, body: pr.body, html: pr.bodyHTML, blockHtml });
   if (table) errors.push(table);
-  // The table links every attachment itself, so only text outside it shows that the file was posted.
-  const outside = (pr.body ?? '').replace(/<!-- axstack-proof [\s\S]*?<!-- \/axstack-proof -->/, '');
-  const texts = [outside, ...(pr.comments ?? []).map(entry => String(entry?.body ?? entry))];
-  // A longer address that starts the same is another file.
-  const posted = address => texts.some(text => new RegExp(`${RegExp.escape(address)}(?![.,!']*[\\w@:+~#%?&=/;$*(-])`).test(text));
+  // The generated table links every attachment itself, so only a link outside it shows that the file was posted.
+  const outside = table ? '' : (pr.body ?? '').replace(/\r\n?/g, '\n').replaceAll(writeTable({ ticket, record }), '');
+  const posted = new Set([outside, ...(pr.comments ?? []).map(entry => String(entry?.body ?? entry))].flatMap(targets));
   const attached = record.requirements.flatMap(entry => entry.proof).filter(item => item.url && item.sha256);
   if (attached.length && (pr.commentsTruncated === true || pr.truncated === true)) {
     return fact(errors.length ? 'fail' : 'unknown', { ...result, reason: 'incomplete comment list' });
   }
-  errors.push(...attached.filter(({ url }) => !posted(url)).map(({ url }) => `attachment is not posted on the PR: ${url}`));
+  errors.push(...attached.filter(({ url }) => !posted.has(url)).map(({ url }) => `attachment is not posted on the PR: ${url}`));
   if (errors.length || Object.keys(missing).length) return fact('fail', result);
   const ci = moved ? [terms.checks.status, terms['ci-fresh'].status] : [];
   if (ci.every(status => status === 'pass')) return fact('pass', result);
@@ -339,7 +346,20 @@ function receiptsTerm({ repo, head, evidence, terms, proof }) {
   if (!Array.isArray(receipts) || receipts.length !== 2) return fact('fail', { errors: ['expected exactly two receipts'] });
   const { highestRound: round, markers = [] } = terms['full-review'].evidence;
   const reviews = receipts.map(receipt => ({ lab: String(receipt?.lab).toLowerCase(), run: receipt?.run }));
-  const errors = ['lab', 'run'].filter(key => reviews[0][key] === reviews[1][key]).map(key => `receipts need distinct ${key}s`);
+  // Names and model ids resolve to one lab, so that no lab counts twice or reviews its own work.
+  const errors = [];
+  const resolve = value => {
+    try {
+      return labOf(value);
+    } catch (error) {
+      errors.push(error.message);
+      return value;
+    }
+  };
+  const authors = terms['cross-lab-review'].evidence.authorLabs.map(resolve), labs = reviews.map(({ lab }) => resolve(lab));
+  errors.push(...labs.filter(lab => authors.includes(lab)).map(lab => `${lab} is an author lab`));
+  if (labs[0] === labs[1]) errors.push('receipts need distinct labs');
+  if (reviews[0].run === reviews[1].run) errors.push('receipts need distinct runs');
   const flags = [];
   for (const [i, receipt] of receipts.entries()) {
     const { lab } = reviews[i];
@@ -429,8 +449,8 @@ ${sweeperBrief.replace(/^/gm, '             ')}
            proofRecord, proofExceptions or receipts turns on the proof and receipts terms, so a draft can be checked early.
 --ready    Require proof and receipts to pass. Use it before marking a PR Ready and again before merging.
            Prints ready: pass, hold or not-checked (without the flag). Missing evidence holds.
-           Requirements come from scopeAudit.ticket, never PR text. Post each public attachment in a PR
-           comment or in the body outside the table. This command cannot fetch attachments, so the driver
+           Requirements come from scopeAudit.ticket, never PR text. Link or show each public attachment
+           in a PR comment or in the body outside the table. This command cannot fetch attachments, so the driver
            must download each one and compare its SHA-256 with the record before trusting a pass.
 --stops    Read {"stops":[...],"excludeStops":[...]} (default: .axstack/stops.json in the resolved base commit).
            Exclusions apply only to built-ins other than the policy file. Explicit stops always win.
@@ -448,7 +468,8 @@ ${sweeperBrief.replace(/^/gm, '             ')}
 
 Collect complete, current, paginated evidence. Include these fields in a JSON object.
 
-- url from verified forge reads, headRefOid, baseRefOid, body, requestedReviewers, requestedTeams. Check team
+- url from verified forge reads, headRefOid, baseRefOid, body, requestedReviewers, requestedTeams. The proof
+  term also reads bodyHTML, the page GitHub rendered from body (GraphQL bodyHTML, REST body_html). Check team
   and individual requests against authority. Never re-request on each push.
 - checks with name, status and conclusion, and unresolvedThreads as a
   count. Preserve truncation flags, because partial data cannot prove green.
