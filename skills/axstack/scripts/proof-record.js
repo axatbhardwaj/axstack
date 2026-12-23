@@ -21,7 +21,7 @@ const ROLES = new Set(Object.values(PROOF_ROLES).flat());
 const matches = pattern => value => typeof value === 'string' && pattern.test(value);
 // At least one visible letter or digit, because many other characters can look blank.
 const text = value => matches(/(?!\p{Default_Ignorable_Code_Point})[\p{L}\p{N}]/u)(value) && value.isWellFormed();
-// Tickets also accept ids made only of symbols, and the table shows the readable name instead.
+// Ids and paths are exact values that may hold only symbols. The table shows invisible characters as escapes.
 const identifier = value => typeof value === 'string' && value.trim() !== '' && value.isWellFormed();
 const revision = matches(/^[a-f\d]{40}$/);
 const digest = matches(/^[a-f\d]{64}$/);
@@ -30,7 +30,7 @@ const linkText = matches(/^https:\/\/[\w.-]+(?::\d+)?(?:[/?#][\w.@:+~#%?&=/,;!$'
 // The host must also stay as written, because browsers read 2130706433 as 127.0.0.1.
 const link = value => linkText(value) && URL.canParse(value)
   && new URL(value).hostname === value.split(/[/:?#]+/)[1].toLowerCase();
-const repoPath = value => text(value) && !/[\\\0]/.test(value)
+const repoPath = value => identifier(value) && !/[\\\0]/.test(value)
   && value.split('/').every(part => part && part !== '.' && part !== '..');
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 // Array methods skip holes or read them from a prototype, so every item must be the list's own.
@@ -92,7 +92,7 @@ function plan(ticket) {
   const { requirementIds: ids, proof } = ticket ?? {};
   if (!list(ids, identifier) || !unique(ids) || !list(proof, object) || proof.length !== ids.length) return null;
   const entries = ids.map(id => proof.find(entry => entry.requirement === id));
-  return entries.every(entry => entry && text(entry.name) && optional(text)(entry.laterPr)
+  return entries.every(entry => entry && text(entry.name) && optional(identifier)(entry.laterPr)
     && list(entry.kinds, kind => typeof kind === 'string' && Object.hasOwn(PROOF_ROLES, kind))) ? entries : null;
 }
 
@@ -100,7 +100,7 @@ function plan(ticket) {
 function inspect({ ticket, record }) {
   const errors = recordErrors(record), entries = plan(ticket), missing = [];
   if (!entries) errors.push('ticket proof is missing or invalid');
-  if (errors.length) return { errors, missing: {} };
+  if (errors.length) return { errors, missing: Object.create(null) };
   if (record.ticketDigest !== ticketDigest(ticket)) errors.push('ticketDigest does not match the approved ticket');
   for (const { requirement } of record.requirements) {
     if (!ticket.requirementIds.includes(requirement)) errors.push(`unknown requirement: ${requirement}`);
@@ -197,7 +197,10 @@ function proofCell(entry, absent = []) {
   return lines.join('<br>');
 }
 
-/** Returns the exact PR block. Throws when the record is invalid, incomplete or belongs to another ticket. */
+/**
+ * Returns the exact PR block. Throws when the record is invalid, incomplete or belongs to another ticket.
+ * It does not know the PR's current head and base. The Ready check compares those through checkRecord.
+ */
 export function writeTable({ ticket, record }) {
   const { errors, missing } = inspect({ ticket, record });
   if (errors.length) throw Error(errors.join('; '));
