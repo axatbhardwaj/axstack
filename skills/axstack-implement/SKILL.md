@@ -60,8 +60,9 @@ workspaces, because tmpfs can exhaust memory. Let T3 create child worktrees.
 Keep own work on a pushed branch until it is finished, because people do not
 review drafts. Before opening its PR, pass the repository's local CI such as
 `scripts/ci push`, or its own lint, build and test commands when it has none,
-and finish the review rounds with every finding fixed. List skipped local
-checks in the PR body, because only GitHub will run them.
+and get both review approvals with every finding fixed, so that the draft
+opens on reviewed work. List skipped local checks in the PR body, because only
+GitHub will run them.
 
 Then open the PR as a short draft with its [proof](references/pr.md#proof)
 for what needs a PR: GitHub CI, attached files and the Ready check. If those
@@ -82,12 +83,13 @@ adoption or push. Investigate an ambiguous write before retrying.
 
 Run the blind [review pair](../axstack-review/SKILL.md#candidate-review) in
 parallel at the verified base and head on the branch, because race judging is
-pre-review evidence. Give both the planned PR body, because approvals carry
-over to the PR only while the base, head, digest, proof record and body stay
-identical. Include weekly test audits before publication when review is
-required. Route reconciled findings to the writer and refresh proof, both
-reviewers and facts on changed inputs, because prior approvals apply only to
-the reviewed revision.
+pre-review evidence. Give both the planned PR body, so that their approvals
+carry over to the PR while every reviewed input stays identical. Linking
+[attached files](references/pr.md#proof) is the one allowed change, because
+the same pair confirms it. Include weekly test audits before publication when
+review is required. Route reconciled findings to the writer and refresh proof,
+both reviewers and facts on changed inputs, because prior approvals apply only
+to the reviewed revision.
 
 Automatically run [Council](../axstack-council/SKILL.md) at an unresolved cap,
 stalled review or repair, early High stop or adoption of such work, because
