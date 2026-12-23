@@ -48,6 +48,17 @@ because ideas need evidence.
 6. Verify decisive claims at source. Reproduction beats votes. Ignore same-lab
    endorsements. Log outcome, dissent, user decisions and gaps in T3 evidence only.
 
+## Proof exceptions
+
+Use a recovery Council when a requirement's proof is truly impossible. State
+why, what could break, the weaker proof attached and who adds the real proof,
+how and when. Put the exact `exceptionBlock` text in the packet and have each
+judge return its digest with grant or refuse per `council-evidence.js --help`.
+Only three grants for this requirement, head and ticket excuse it. An exception
+never covers a missing UI screenshot or replaces review, merge or release checks.
+
+## Pacing
+
 Log and count every attempt in T3 across restarts and automatically renew
 internal pacing without asking, because counters track usage. Respect quota,
 spend, credentials and consent, because renewal grants no authority.
