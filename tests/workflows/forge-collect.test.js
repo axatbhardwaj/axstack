@@ -1062,6 +1062,17 @@ test('transport: pages that agree on a total they do not deliver leave the list 
   expect(state.checks).toBe('unknown');
 });
 
+test('transport: a page without a list of checks never crashes the read', () => {
+  const bare = contexts => jsonReply({ data: { repository: { pullRequest: { headRefOid: HEAD, commits: { nodes: [{ commit: { oid: HEAD, statusCheckRollup: contexts && { contexts } } }] } } } } });
+  const two = checkPage([run('one'), run('two')], 'c1', { totalCount: 2 }), none = checkPage([run('one')], 'c1', { totalCount: undefined });
+  Reflect.deleteProperty(none.commits.nodes[0].commit.statusCheckRollup.contexts, 'totalCount');
+  for (const [start, tail] of [[none, bare(null)], [none, bare({ pageInfo: { hasNextPage: false } })],
+    [two, bare({ totalCount: 2, pageInfo: { hasNextPage: false, endCursor: 'end' }, nodes: null })]]) {
+    const read = jsonReply(liveRead(start)), { code, state } = pages({ pr: read, recheck: read, 'page-c1': tail });
+    expect([code, state.checks, state.pagination]).toEqual([2, 'unknown', 'unknown']);
+  }
+});
+
 test('transport: a blank or missing cursor requests no page', () => {
   for (const endCursor of [' ', null, 7]) {
     const page = checkPage([run('one')], 'c1');
@@ -1078,7 +1089,8 @@ test('transport: a page that changes between the two reads holds every term', ()
 
 test('transport: checks past the page limit stay incomplete', () => {
   const calls = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`page-c${i + 1}`, later([run(`check ${i}`)], i < 11 ? `c${i + 2}` : undefined, { totalCount: 13 })]));
-  const result = live({ pr: jsonReply(liveRead(checkPage([run('one')], 'c1', { totalCount: 13 }))), recheck: first, ...calls });
+  const start = jsonReply(liveRead(checkPage([run('one')], 'c1', { totalCount: 13 })));
+  const result = live({ pr: start, recheck: start, ...calls });
   expect([result.state.checks, result.data.prFile.checksTruncated]).toEqual(['unknown', true]);
   expect(result.calls.length).toBeLessThan(24);
 });
