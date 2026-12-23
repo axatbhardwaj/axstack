@@ -88,6 +88,11 @@ evidence and findings, replan or split within scope and start the next safe
 action autonomously, because another identical pass adds nothing. Report the
 true round total.
 
+Require `axstack pr facts --ready` to print `ready: pass` before marking a PR
+Ready and again before merging, because green CI cannot show that each
+requirement works. Follow [proof](references/pr.md#proof). A draft can
+continue without it. A new commit needs new proof.
+
 ## 4. Watch and repair
 
 On each wake read every term `pr-digest.js wake` lists, per
