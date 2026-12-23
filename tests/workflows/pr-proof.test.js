@@ -358,6 +358,11 @@ test('approval needs two current receipts from separate independent reviewers', 
   failed([first, null], 'no accepted review marker');
   // Missing review data is unknown, so nobody repeats a review that was never missing.
   expect(ready({ pr: { ...pr, reviewsTruncated: true }, evidence })).toMatchObject(held('pass'));
+  // Open feedback holds the PR on its own, and the receipts still say what is wrong with them.
+  for (const open of [{ unresolvedThreads: 1 }, { reviews: [{ id: 'r', state: 'CHANGES_REQUESTED', author: { login: 'person', __typename: 'User' }, commit: { oid: head } }] }]) {
+    expect(ready({ pr: { ...pr, ...open }, evidence })).toMatchObject({ ...held('pass', 'pass') });
+    failed([first, { ...second, proof: sha('old') }], 'claude: proof mismatch', open);
+  }
   const flagged = { ...second, unrequested: [{ change: 'Renamed a file', note: 'Harmless' }] };
   expect(ready({ pr, evidence: { ...evidence, receipts: [first, flagged] } }))
     .toMatchObject({ ...passes, seen: { receipts: { flags: ['claude: unrequested change: Renamed a file'] } } });
