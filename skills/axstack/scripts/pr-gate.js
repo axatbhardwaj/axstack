@@ -348,6 +348,7 @@ function receiptsTerm({ repo, head, pr, evidence, terms, proof }) {
   errors.push(...labs.filter(lab => authors.includes(lab)).map(lab => `${lab} is an author lab`));
   if (labs[0] === labs[1]) errors.push('receipts need distinct labs');
   if (reviews[0].run === reviews[1].run) errors.push('receipts need distinct runs');
+  if (receipts[0]?.digest !== receipts[1]?.digest) errors.push('receipts need the same digest');
   const flags = [];
   for (const [i, receipt] of receipts.entries()) {
     const { lab } = reviews[i];
