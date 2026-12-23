@@ -816,9 +816,9 @@ function readPullRequest(variables) {
   while (info?.hasNextPage === true && cursors.size < MAX_CHECK_PAGES - 1 && PREDICATES.string(info.endCursor)) {
     cursors.add(info.endCursor);
     const page = read(CHECKS_QUERY, [...variables, '-f', `after=${info.endCursor}`]), next = headOf(page);
-    if (failure(page) || next.head !== start.head || next.commit?.oid !== start.commit.oid || next.contexts?.totalCount !== contexts.totalCount
-      || cursors.has(next.contexts.pageInfo?.endCursor)) break;
-    all.push(...nodes(next.contexts));
+    if (failure(page) || next.head !== start.head || next.commit?.oid !== start.commit.oid || !Array.isArray(next.contexts?.nodes)
+      || next.contexts.totalCount !== contexts.totalCount || cursors.has(next.contexts.pageInfo?.endCursor)) break;
+    all.push(...next.contexts.nodes);
     info = next.contexts.pageInfo;
   }
   const whole = info?.hasNextPage === false && contexts.totalCount === all.length && all.every(node => PREDICATES.string(node?.id))
