@@ -2,10 +2,9 @@ import { readFileSync } from 'node:fs';
 import { decodeUtf8 } from './lib/strict-input.js';
 import { writeTable } from './proof-record.js';
 
-// The only HTML an author may write beside the block. Everything else is refused, because a browser and this
-// script could disagree about what it hides.
-const RAW = new Set(['br', 'details', 'summary', 'img']);
-const ATTRIBUTES = { img: ['src', 'alt', 'title', 'width', 'height'], details: ['open'] };
+// The only HTML an author may write, and only below the block. Everything else is refused, because a browser and
+// this script could disagree about what it hides.
+const RAW = { br: [], details: ['open'], summary: [], img: ['src', 'alt', 'title', 'width', 'height'] };
 const HEADINGS = ['requirement', 'builtin', 'proof', 'commit', 'result'];
 // Letters and digits only, so that spacing, blank characters, punctuation and case cannot disguise a heading.
 const letters = content => content.normalize('NFKC')
@@ -14,40 +13,42 @@ const letters = content => content.normalize('NFKC')
 // Bun can move one table's column alignment to another, so alignment is left out.
 const page = markdown => Bun.markdown.html(markdown).replace(/(<t[hd]) align="\w+"/g, '$1');
 
-/** Names of the tags and declarations that Markdown passes on as raw HTML, also inside comments. */
-function rawTags(markdown) {
+/** Returns the first raw HTML in the text that is not allowed, also inside comments. */
+function refusedHtml(markdown) {
   // The parser hands over each raw inline tag as its own text, and the text of a raw block again as html. Any other
   // "<" is plain text, so it is hidden unless it turns out to sit in a raw block. Code only looks like HTML.
   const raw = Bun.markdown.render(markdown, {
-    text: part => /^<[a-z/!?]/i.test(part) ? part : part.replaceAll('<', '\0'),
+    text: part => /^<[a-z/!?][\s\S]*>$/i.test(part) ? part : part.replaceAll('<', '\0'),
     html: block => block.replaceAll('\0', '<'),
     codespan: () => '', code: () => '',
   });
-  return [...raw.matchAll(/<\/?([a-z][^\s/>]*|[!?](?!--))/gi)].map(([, name]) => name.toLowerCase());
+  const names = [...raw.matchAll(/<\/?([a-z][^\s/>]*|[!?](?!--))/gi)].map(([, name]) => name.toLowerCase());
+  return names.find(name => !Object.hasOwn(RAW, name))
+    ?? (/<[a-z/]/i.test(raw.replace(/<\/?[a-z][^<>]*>/gi, '')) ? 'an unfinished tag' : undefined);
 }
 
-// A raw image label can still hold character references. Only those go through Markdown, one at a time.
-const decoded = label => label.replace(/&(#\d+|#x[\da-f]+|\w+);?/gi,
-  (_, name) => Bun.markdown.html(`&${name};`).replace(/<[^>]*>|&\w+;/g, ''));
+/** True when the text has HTML other than complete comments and line breaks, finished or not. */
+function hasHtml(markdown) {
+  const shown = Bun.markdown.render(markdown, { text: part => part === '<' ? '' : part, codespan: () => '', code: () => '' });
+  return /<[a-z/!?]/i.test(shown.replace(/<!--(?!-?>)(?:(?!--)[^<>])*-->|<br ?\/?>/gi, ' '));
+}
 
-/** Reads rendered HTML that holds only Markdown's own tags and the allowed ones. */
+// A raw image label can still hold character references. Only those go through Markdown, one at a time, without
+// leading zeros, because Markdown limits their length and browsers do not.
+const decoded = label => label.replace(/&(?:#x0*([\da-f]+)|#0*(\d+)|(\w+));?/gi, (_, hex, decimal, name) =>
+  Bun.markdown.html(`&${name ?? (hex ? `#x${hex}` : `#${decimal}`)};`).replace(/<[^>]*>|&\w+;/g, ''));
+
+/** Reads the table rows and the first attribute that is not allowed from rendered HTML. */
 function read(html) {
-  const found = { attribute: null, open: 0, rows: [] };
+  const found = { attribute: null, rows: [] };
   const add = text => {
     const row = found.rows.at(-1);
     if (row?.length) row[row.length - 1] += text;
   };
   new HTMLRewriter()
-    .on('*', { element: element => {
-      const { tagName, attributes, canHaveContent } = element;
-      const allowed = Object.hasOwn(ATTRIBUTES, tagName) ? ATTRIBUTES[tagName] : null;
-      const extra = allowed && [...attributes].find(([name]) => !allowed.includes(name));
+    .on(Object.keys(RAW).join(), { element: ({ tagName, attributes }) => {
+      const extra = [...attributes].find(([name]) => !RAW[tagName].includes(name));
       if (extra) found.attribute ??= `${tagName} ${extra[0]}`;
-      if (!canHaveContent) return;
-      found.open++;
-      element.onEndTag(({ name }) => {
-        if (name === tagName) found.open--;
-      });
     } })
     .on('tr', { element: () => void found.rows.push([]) })
     .on('th, td', { element: () => void found.rows.at(-1)?.push(''), text: ({ text }) => add(text) })
@@ -56,8 +57,8 @@ function read(html) {
   return found;
 }
 
-// Another order or more columns make a copy no less convincing.
-const isProofHeading = row => HEADINGS.every(name => row.some(cell => letters(cell) === name));
+// Another order, more columns or extra words make a copy no less convincing.
+const isProofHeading = row => row.length >= HEADINGS.length && HEADINGS.every(name => row.some(cell => letters(cell).includes(name)));
 
 /** Returns null only when readers of the PR body see exactly the table written from this record, else the reason. */
 export function compareTable(input) {
@@ -73,21 +74,16 @@ export function compareTable(input) {
   if (!source.includes(table)) return 'PR table differs from the proof record';
   if (source.match(/<!--\s*\/?\s*axstack-proof(?![\w./-])/gi).length !== 2) return 'PR body must hold exactly one proof block';
 
-  const html = page(source), own = page(table);
-  const refused = rawTags(source).find(name => !RAW.has(name));
+  if (/\[\^[^\]\n]+\]:/.test(source)) return 'PR body must not define footnotes, because only GitHub reads them';
+  const refused = refusedHtml(source);
   if (refused) return `PR body uses HTML that is not allowed beside the proof table: ${refused}`;
-  const at = html.indexOf(own);
-  if (at < 0) return 'PR body hides or changes the proof table; leave blank lines around it and keep it out of code';
-  const [start, end] = [html.slice(0, at), html.slice(at + own.length)];
-  const around = [start, end].map(read);
-  const attribute = around.map(part => part.attribute).find(Boolean);
+  // With no HTML above the block, only Markdown could wrap it, and Markdown would change how it renders.
+  if (hasHtml(source.slice(0, source.indexOf(table)))) return 'PR body has HTML above the proof table; move it below the table';
+  const [start, end] = page(source).split(page(table));
+  if (end === undefined) return 'PR body hides or changes the proof table; leave blank lines around it and keep it out of code';
+  const { attribute, rows } = read(`${start}${end}`);
   if (attribute) return `PR body uses HTML that is not allowed beside the proof table: ${attribute}`;
-  if (around.some(part => part.rows.some(isProofHeading))) return 'PR body shows a second proof table';
-  // Every element before the block must be closed by its own end tag, because a browser keeps the others open and
-  // would put the table inside them. An unfinished tag would swallow rows.
-  const rows = part => read(part).rows.length;
-  const outside = around[0].open === 0 && rows(start + own) === rows(start) + rows(own);
-  return outside ? null : 'PR body hides or changes the proof table; close every element before it with its own end tag';
+  return rows.some(isProofHeading) ? 'PR body shows a second proof table' : null;
 }
 
 const HELP = `Usage: bun proof-table.js --ticket FILE --record FILE --body FILE
@@ -97,10 +93,10 @@ Checks that a PR body shows exactly the table that proof-record.js table writes
 from this record, once, outside every other element. Paste that output with a
 blank line before and after it.
 
-The rest of the body may use Markdown, comments and only this HTML: br, details,
-summary and img with src, alt, title, width and height. Any other HTML outside
-code is refused, also inside a comment, and so is a second table with the five
-proof headings in any order. Close every element that opens before the block with its own end tag.
+Above the block the body may use Markdown, complete comments and br. Below it
+may also use details, summary and img with src, alt, title, width and height.
+Any other HTML outside code is refused, also inside a comment. So are footnote
+definitions and a second table with the five proof headings in any order.
 
 --ticket: approved ticket JSON with proof. --record: axstack-proof/1 JSON.
 --body: PR body text. All files are strict UTF-8 without BOM.
