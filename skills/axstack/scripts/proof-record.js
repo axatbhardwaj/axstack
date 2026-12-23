@@ -26,12 +26,14 @@ const revision = matches(/^[a-f\d]{40}$/);
 const digest = matches(/^[a-f\d]{64}$/);
 // No userinfo, spaces or characters that a renderer rewrites, so that the link stays exact.
 const linkText = matches(/^https:\/\/[\w.-]+(?::\d+)?(?:[/?#][\w.@:+~#%?&=/,;!$'()*-]*)?$/i);
-const link = value => linkText(value) && URL.canParse(value);
+// The host must also stay as written, because browsers read 2130706433 as 127.0.0.1.
+const link = value => linkText(value) && URL.canParse(value)
+  && new URL(value).hostname === value.split(/[/:?#]+/)[1].toLowerCase();
 const repoPath = value => text(value) && !/[\\\0]/.test(value)
   && value.split('/').every(part => part && part !== '.' && part !== '..');
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-// Array methods skip holes, so a list with one would pass unchecked.
-const dense = value => Array.isArray(value) && !value.includes(undefined);
+// Array methods skip holes or read them from a prototype, so every item must be the list's own.
+const dense = value => Array.isArray(value) && [...value.keys()].every(i => Object.hasOwn(value, i) && value[i] !== undefined);
 const list = (value, valid) => dense(value) && value.length > 0 && value.every(valid);
 const unique = values => new Set(values).size === values.length;
 const oneOf = (...values) => value => values.includes(value);
