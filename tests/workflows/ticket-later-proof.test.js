@@ -62,6 +62,14 @@ test('every other value fails and names the requirement', () => {
   expect(run(both).code).toBe(1);
 });
 
+test('a large map is checked quickly', () => {
+  const ids = Array.from({ length: 40_000 }, (_, i) => `need-${i}`);
+  const tickets = [ticket('first', ids, ids.map(id => entry(id, { laterPr: 'last' }))), ...ids.map(id => ({ id })), ticket('last', ids, ids.map(id => entry(id)))];
+  const started = performance.now();
+  expect(laterIssues(tickets)).toEqual([]);
+  expect(performance.now() - started).toBeLessThan(2_000);
+}, 60_000);
+
 test('bad maps return issues instead of throwing', () => {
   for (const tickets of [undefined, null, 7, [], [null], [{}], [{ proof: 'x' }], [{ proof: [null, 1] }]]) expect(laterIssues(tickets)).toEqual([]);
   for (const second of [null, {}, { id: 'page' }, { id: 'page', proof: [null] }]) expect(laterIssues([store('page'), second])).toHaveLength(1);
