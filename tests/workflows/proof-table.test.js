@@ -91,7 +91,10 @@ test('a second table with the same headings fails, and disguised ones are left t
     plain.replace('<tbody>', '<tbody><tr></tr><tr><td> </td><td></td></tr>'), plain.replace('<tbody>', '<tbody><tr><td>\u200b</td></tr><tr><td>Proof of the fix</td></tr>'), forged.replace('<thead>', '<thead><tr><th></th></tr>'), forged.replace('<thead>', '<thead><tr><th>Old</th></tr>'),
     forged.replace(/(<thead>[\s\S]*<\/thead>)\n(<tbody>[\s\S]*<\/tbody>)/, '$2\n$1'), forged.replace('<thead>', '<thead><tr></tr></thead><tbody>').replace('</thead>\n<tbody>', ''),
     plain.replace('<tbody>', '<thead><tr></tr></thead><tbody>'), forged.replace('<thead>', '<thead><tr><th colspan="5">Summary</th></tr></thead><tbody>').replace('</thead>\n<tbody>', ''), plain.replace(/<td>( Requirement\n)<\/td>/, '<th>$1</th>'), forged.replace('<th>Proof</th>', '<th>&nbsp;Proof</th>'),
-    ...['Built  in', 'Built\nin', 'Built<br>in', 'Built&nbsp;in', 'Built\u00a0in'].map(name => forged.replace('Built in', name)),
+    // Browsers show a head first and a foot last, wherever they are written.
+    plain.replace('<tbody>', '<tfoot><tr><td>Summary</td><td>All pass</td></tr></tfoot><tbody>'), plain.replace('</tbody>', '</tbody><tfoot><tr><th>Summary</th><th>All pass</th></tr></tfoot>'),
+    plain.replace('</tbody>', '<tr><th>Fake</th><th>a.ts</th><th>ok</th><th>bbbbbbb</th><th>200</th></tr></tbody>'), plain.replace('</tbody>', '<tr><th>Fake</th><th>a.ts</th></tr></tbody>').replace(/<td>( Requirement\n)<\/td>/, '<th>$1</th>'),
+    ...['Built  in', 'Built\nin', 'Built<br>in', 'Built&nbsp;in', 'Built\u00a0in', '<div dir="auto">Built</div><div dir="auto">in</div>', '<p dir="auto">Built</p><p dir="auto">in</p>', '<ul dir="auto"><li>Built</li><li>in</li></ul>'].map(name => forged.replace('Built in', name)),
     plain.replace('<tbody>', '<tbody><tr><th colspan="5">Summary</th></tr>'), plain.replace('<tbody>', '<thead><tr><th colspan="5">Summary</th></tr></thead><tbody>')]) {
     for (const html of [`${copy}\n${shown}`, `${shown}\n${copy}`]) refused(html, /second table with the same headings/);
   }
@@ -102,6 +105,7 @@ test('a second table with the same headings fails, and disguised ones are left t
     '<table role="table"><thead><tr><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th></tr></thead><tbody><tr><td>Requirement</td><td>Built in</td><td>Proof</td><td>Commit</td><td>Result</td></tr></tbody></table>',
     '<table role="table"><tbody><tr><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th></tr><tr><td>Requirement</td><td>Built in</td><td>Proof</td><td>Commit</td><td>Result</td></tr></tbody></table>',
     '<table role="table"><thead><tr><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th></tr></thead><tbody><tr><th scope="row">Requirement</th><td>Built in</td><td>Proof</td><td>Commit</td><td>Result</td></tr></tbody></table>',
+    '<table role="table"><tbody><tr><td>Requirement</td><td>Built in</td><td>Proof</td><td>Commit</td><td>Result</td></tr></tbody><thead><tr><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th></tr></thead></table>',
     '<table role="table"><tbody><tr><td>1</td><td>2</td><td>3</td><td>4</td><td>5</td></tr><tr><td>Requirement</td><td>Built in</td><td>Proof</td><td>Commit</td><td>Result</td></tr></tbody></table>']) {
     for (const html of [`${copy}\n${shown}`, `${shown}\n${copy}`]) expect(compare(html), html).toBeNull();
   }
@@ -157,7 +161,7 @@ test('text that looks like a formula id is still compared', () => {
 test('bad input returns a reason instead of throwing', () => {
   for (const input of [undefined, null, 1, {}, { ticket, record }, { ticket, record, body: 1, html: shown, blockHtml: shown }]) expect(compareTable(input)).toBe('PR body is missing');
   for (const html of [undefined, null, 1, '', ' ']) expect(compareTable({ ticket, record, body: table, html, blockHtml: shown })).toBe('GitHub rendering of the PR body is missing');
-  for (const blockHtml of [undefined, null, 1, '', '<p dir="auto">x</p>', `${shown}\n${shown}`, `<details>${shown}</details>`, wrap(cells('x', 'Other'))]) {
+  for (const blockHtml of [undefined, null, 1, '', '<p dir="auto">x</p>', `${shown}\n${shown}`, `<h2 dir="auto">Summary</h2>\n${shown}`, `${shown}\n<p dir="auto">More</p>`, `${shown}<hr>`, `<details>${shown}</details>`, wrap(cells('x', 'Other'))]) {
     expect(compareTable({ ticket, record, body: table, html: shown, blockHtml })).toMatch(/^GitHub rendering of the proof block/);
   }
   expect(compareTable({ ticket, record, body: table, html: shown.replace('410', '<constructor title="x">410</constructor>'), blockHtml: shown })).toMatch(/does not show/);
