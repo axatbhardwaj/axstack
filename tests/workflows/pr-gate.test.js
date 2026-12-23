@@ -144,13 +144,13 @@ test('a stale CI re-run holds otherwise green PR facts', () => {
   }] });
 });
 
-test('safe diff reports sixteen evidenced terms and counts without changing the repository', () => {
+test('safe diff reports eighteen evidenced terms and counts without changing the repository', () => {
   const index = readFileSync(`${repo}/.git/index`);
   const result = facts();
   expect(result.code, result.stderr).toBe(0);
-  expect(result.data.summary).toEqual({ pass: 2, fail: 0, unknown: 0, na: 14 });
+  expect(result.data.summary).toEqual({ pass: 2, fail: 0, unknown: 0, na: 16 });
   expect(Object.keys(result.data.terms).sort()).toEqual([
-    'author-isolation', 'checks', 'ci-fresh', 'commit-hygiene', 'cross-lab-review', 'effect', 'entrypoint-evidence', 'full-review', 'head-match', 'logical-scope', 'merge-queue', 'pr-body', 'reviewers', 'scope-audit', 'scope-lock', 'stop-paths',
+    'author-isolation', 'checks', 'ci-fresh', 'commit-hygiene', 'cross-lab-review', 'effect', 'entrypoint-evidence', 'full-review', 'head-match', 'logical-scope', 'merge-queue', 'pr-body', 'proof', 'receipts', 'reviewers', 'scope-audit', 'scope-lock', 'stop-paths',
   ]);
   for (const [name, term] of Object.entries(result.data.terms)) {
     expect(term.status).toBe(['stop-paths', 'commit-hygiene'].includes(name) ? 'pass' : 'n/a');
