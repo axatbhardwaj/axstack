@@ -7,6 +7,65 @@ const relative = path => text(path) && !path.includes('\\') && !path.includes('\
   && path.split('/').every(part => part && part !== '.' && part !== '..');
 const list = (items, valid) => Array.isArray(items) && items.length > 0 && items.every(valid);
 
+export const PROOF_KINDS = Object.freeze(['ui', 'ui-motion', 'web3', 'endpoint', 'bug-fix', 'background', 'migration',
+  'provider', 'infra', 'no-visible-change']);
+// At least one visible letter or digit, because many other characters can look blank.
+const readable = value => text(value) && /(?!\p{Default_Ignorable_Code_Point})[\p{L}\p{N}]/u.test(value);
+const proofFields = ['requirement', 'name', 'kinds', 'expected', 'reason'];
+
+function entryIssues(entry) {
+  const issues = Object.keys(entry).filter(key => !proofFields.includes(key))
+    .map(key => `unknown field ${JSON.stringify(key)}`);
+  for (const key of ['name', 'expected']) {
+    if (!readable(entry[key])) issues.push(`${key} must be readable text`);
+  }
+  const { kinds } = entry;
+  if (!list(kinds, kind => PROOF_KINDS.includes(kind)) || kinds.includes(undefined) || new Set(kinds).size !== kinds.length) {
+    issues.push(`kinds must be a nonempty array of unique values from ${PROOF_KINDS.join(', ')}`);
+  } else if (!kinds.includes('no-visible-change')) {
+    if (Object.hasOwn(entry, 'reason')) issues.push('reason is only for no-visible-change');
+  } else {
+    if (kinds.length > 1) issues.push('no-visible-change must be the only kind');
+    if (!readable(entry.reason)) issues.push('no-visible-change needs a reason');
+  }
+  return issues;
+}
+
+/**
+ * Returns the issues with a ticket's proof plan, or an empty array when it covers every requirement.
+ * The ticket is parsed JSON. Other JavaScript values are not supported.
+ */
+export function validateProof(ticket) {
+  const required = Array.isArray(ticket?.requirementIds) ? ticket.requirementIds : [];
+  const entries = Array.isArray(ticket?.proof) ? ticket.proof : [];
+  const all = `requirements ${required.filter(text).map(id => JSON.stringify(id)).join(', ')}`;
+  const issues = entries.length ? [] : [`${all}: proof must be a nonempty array`];
+  const known = new Set(required), seen = new Set(), listed = new Set();
+  for (const [index, entry] of entries.entries()) {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+      issues.push(`proof[${index}] must be an object`);
+      continue;
+    }
+    const { requirement } = entry;
+    if (!text(requirement)) {
+      issues.push(`proof[${index}].requirement must be nonempty text`);
+      continue;
+    }
+    const label = `requirement ${JSON.stringify(requirement)}`;
+    if (!known.has(requirement)) issues.push(`${label} is not in requirementIds`);
+    if (seen.has(requirement)) issues.push(`${label} has more than one proof entry`);
+    seen.add(requirement);
+    for (const issue of entryIssues(entry)) issues.push(`${label}: ${issue}`);
+  }
+  for (const [index, id] of required.entries()) {
+    if (!text(id)) issues.push(`requirementIds[${index}] must be nonempty text`);
+    else if (listed.has(id)) issues.push(`requirementIds[${index}] repeats ${JSON.stringify(id)}`);
+    else if (!seen.has(id)) issues.push(`requirement ${JSON.stringify(id)} has no proof entry`);
+    listed.add(id);
+  }
+  return issues;
+}
+
 // Map-wide requirements and dependencies are checked before authoring by ticket-check.
 function ticketGlobs(ticket) {
   if (!['outcome', 'owner', 'target', 'falseSuccess'].every(key => text(ticket[key]))
@@ -25,6 +84,8 @@ export function prScopeAudit(pr, scope, proof) {
   const { verdict, reason } = evaluateScopeAudit(proof);
   if (verdict === 'hold') return unknown(reason);
   const { ticket } = proof;
+  const proofIssues = Object.hasOwn(ticket, 'proof') ? validateProof(ticket) : [];
+  if (proofIssues.length) return unknown(`invalid ticket proof: ${proofIssues.join('; ')}`);
   const evidence = { ticket: ticket.id, verdict };
   if (verdict !== 'proceed') return { status: 'fail', evidence: reason ? { ...evidence, reason } : evidence };
   const globs = ticketGlobs(ticket);
