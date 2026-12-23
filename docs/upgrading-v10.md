@@ -8,9 +8,10 @@ now fail until every requirement names its proof. The
 |---|---|---|
 | `ticket-check MAP`, `--audit-packet` and `--changed` | A map without `proof` passes | Exit 1. Add proof to every ticket, then collect fresh scope votes. |
 | `dispatch --race --evidence` | A race plan saved by 9.4.0 passes | Exit 2, because every saved plan holds `absoluteLimit`. Plan the race again. |
+| `dispatch --round` | A number too large to hold exactly is held with exit 2 | Exit 1. Pass the real round number. |
 | Readers of the review budget in JSON output | `absoluteLimit` is a number, and `maxRounds` is 4 or 5 after Council | `absoluteLimit` is gone from every result. `maxRounds` is null after Council, because rounds have no final limit. |
 | Readers of `circuitBreaker` | `recovery-exhausted` above 4 or 5 rounds | That value is gone. Only `escalate-to-council` remains, above the first cap without `--after-council`. |
-| `axstack pr facts` without `--ready` | Passes | Unchanged unless proof evidence is given. The skills now require `--ready` before Ready and merge. |
+| `axstack pr facts` without `--ready` | Passes | Same exit code unless proof evidence is given. The JSON adds `ready` and two proof terms. The skills now require `--ready` before Ready and merge. |
 
 ## Ticket maps
 
