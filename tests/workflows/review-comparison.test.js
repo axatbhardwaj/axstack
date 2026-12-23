@@ -139,7 +139,7 @@ test('an unusable requirements file is an input error', () => {
   for (const changes of [
     { ticket: bare }, { ticket: undefined }, withProof([]), withProof(others), withProof([first, first, ...others]),
     withProof([{ ...first, expected: ' ' }, ...others]), withProof([{ ...first, kinds: [] }, ...others]),
-    withProof(entries.map(entry => ({ ...entry, laterPr: 'later' }))),
+    withProof(entries.map(entry => ({ ...entry, laterPr: ' ' }))),
     { proof: null }, { proof: 'A'.repeat(64) }, { excused: ['unknown'] }, { excused: undefined }, { typo: 1 },
   ]) {
     const { code, error } = run(input(changes));
