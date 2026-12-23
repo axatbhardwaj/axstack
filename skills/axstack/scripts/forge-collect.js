@@ -76,7 +76,7 @@ testedBaseSha comes from matching checkout Merge lines in the latest attempt's
 sampled job logs. It is null if no log proves the base or the logs disagree.
 Only stable reads checked against a request supply prFile.url, because offline
 input alone cannot verify the intended PR. Author labs are not forge facts, so
-prFile omits authorLabs. Truncated lists keep their truncation flag, checks from a commit
+prFile omits authorLabs and adds bodyHTML, or null when a saved read lacks it. Truncated lists keep their truncation flag, checks from a commit
 other than the head become null, and incomplete queue evidence sets
 mergeQueueEnabled null, so pr-gate holds too.
 Terms, in this fixed order (state pass|fail|unknown|n/a):
@@ -669,7 +669,7 @@ function readActions(path, log = false) {
     const get = (...flags) => Bun.spawnSync(['gh', 'api', '--method', 'GET', path, ...flags], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
     let result = get();
     // Newer gh refuses colored job logs without this flag, and older gh does not know it.
-    if (log && result.exitCode === 1 && result.stderr.includes('--allow-escape-sequences')) result = get('--allow-escape-sequences');
+    if (log && result.exitCode === 1 && /^the response contains terminal escape sequences; pass --allow-escape-sequences\b/m.test(result.stderr.toString())) result = get('--allow-escape-sequences');
     if (result.signalCode || result.exitCode !== 0) return null;
     // Logs can start with a BOM, because GitHub serves valid UTF-8 logs with that marker.
     if (log) return new TextDecoder('utf-8', { fatal: true }).decode(result.stdout);
