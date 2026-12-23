@@ -90,7 +90,8 @@ function build({ proof = plan, to = head, forge = base, drop = [], items = [shot
   try {
     table = writeTable({ ticket, record });
   } catch {}
-  const html = Bun.markdown.html(table).replaceAll('<table>', '<markdown-accessiblity-table><table role="table">').replaceAll('</table>', '</table></markdown-accessiblity-table>');
+  // GitHub leaves comments out of the page.
+  const html = Bun.markdown.html(table).replace(/<!--[\s\S]*?-->/g, '').replaceAll('<table>', '<markdown-accessiblity-table><table role="table">').replaceAll('</table>', '</table></markdown-accessiblity-table>');
   const receipt = lab => ({
     digest: reviewed.digest, round, lab, run: `run-${lab}`, verdict: 'APPROVE', proof: fingerprint(record), unrequested: [], signals: {},
     angles: Object.fromEntries(Object.keys(rubric).map(id => [id, 'checked'])), paths: { 'invites.js': 'checked' },
