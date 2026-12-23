@@ -8,10 +8,10 @@ now fail until every requirement names its proof. The
 |---|---|---|
 | `ticket-check MAP`, `--audit-packet` and `--changed` | A map without `proof` passes | Exit 1. Add proof to every ticket, then collect fresh scope votes. |
 | `dispatch --race --evidence` | A race plan saved by 9.4.0 passes | Exit 2, because every saved plan holds `absoluteLimit`. Plan the race again. |
-| `dispatch --round` | A number too large to hold exactly is held with exit 2 | Exit 1. Pass the real round number. |
+| `dispatch --round` | A number too large to hold exactly is held with exit 2 | Exit 1, on purpose, because such a number cannot be compared. Pass the real round number. |
 | Readers of the review budget in JSON output | `absoluteLimit` is a number, and `maxRounds` is 4 or 5 after Council | `absoluteLimit` is gone from every result. `maxRounds` is null after Council, because rounds have no final limit. |
 | Readers of `circuitBreaker` | `recovery-exhausted` above 4 or 5 rounds | That value is gone. Only `escalate-to-council` remains, above the first cap without `--after-council`. |
-| `axstack pr facts` without `--ready` | Passes | Same exit code unless proof evidence is given. The JSON adds `ready` and two proof terms. The skills now require `--ready` before Ready and merge. |
+| `axstack pr facts` without `--ready` | Passes | Same exit code unless proof evidence is given. The JSON adds `ready` and the terms `proof` and `receipts`. The skills now require `--ready` before Ready and merge. |
 
 ## Ticket maps
 
@@ -36,8 +36,9 @@ is for one requirement called `greeting`:
    vote covers the exact ticket and adding proof changes it.
 3. Run `ticket-check MAP` again. The diagram does not change.
 
-`tests/workflows/upgrading-v10.test.js` runs this example. Set
-`UPGRADE_V10_BEFORE_ROOT` to an extracted 9.4.0 package to replay the old map.
+In a source checkout, `tests/workflows/upgrading-v10.test.js` runs this
+example. Set `UPGRADE_V10_BEFORE_ROOT` to an extracted 9.4.0 package to replay
+the old map.
 
 ## Open PRs
 
