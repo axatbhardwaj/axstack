@@ -57,6 +57,19 @@ workspaces, because tmpfs can exhaust memory. Let T3 create child worktrees.
 
 ## 3. Publish and review
 
+Keep own work on a pushed branch until it is finished, because people do not
+review drafts. Before opening its PR, pass the repository's local CI such as
+`scripts/ci push`, or its own lint, build and test commands when it has none,
+and finish the review rounds with every finding fixed. List skipped local
+checks in the PR body, because only GitHub will run them.
+
+Then open the PR as a short draft with its [proof](references/pr.md#proof)
+for what needs a PR: GitHub CI, attached files and the Ready check. If those
+need more than a small fix, close a PR that no person has reviewed and return
+to the branch, because a parked draft hides its state. Report a blocked draft
+at once with its owner and next step. Open a PR earlier only when the user
+asks for it or the required proof can run only on a PR.
+
 Use [PR facts](references/pr.md) before pushing. Resolve scope and commit
 problems first. Only the authorized driver publishes an exact candidate.
 Compare the expected old remote tip and check queue membership immediately
@@ -65,11 +78,12 @@ PR URL, target and check state. Link the PR in T3 immediately on creation,
 adoption or push. Investigate an ambiguous write before retrying.
 
 Run the blind [review pair](../axstack-review/SKILL.md#candidate-review) in
-parallel at the verified base and head alongside CI, because race judging is
-pre-review evidence. Include local work and weekly test audits before
-publication when review is required. Route reconciled findings to the writer
-and refresh proof, both reviewers and facts on changed inputs, because prior
-approvals apply only to the reviewed revision.
+parallel at the verified base and head on the branch, because race judging is
+pre-review evidence. Approvals carry over to the PR while the base, head,
+digest and proof record stay identical. Include local work and weekly test
+audits before publication when review is required. Route reconciled findings
+to the writer and refresh proof, both reviewers and facts on changed inputs,
+because prior approvals apply only to the reviewed revision.
 
 Automatically run [Council](../axstack-council/SKILL.md) at an unresolved cap,
 stalled review or repair, early High stop or adoption of such work, because
@@ -83,15 +97,17 @@ approach with regression proof.
 Then keep running rounds until you or Council are satisfied. Never stop, hold
 or ask the user because of the round count, because waiting costs more than
 another round. Merging still needs both approvals. Run Council again on any
-later stall. If it still stalls, keep the PR in Draft with its
-evidence and findings, replan or split within scope and start the next safe
-action autonomously, because another identical pass adds nothing. Report the
+later stall. If it still stalls, keep the branch with its evidence and
+findings, replan or split within scope and start the next safe action
+autonomously, because another identical pass adds nothing. Report the
 true round total.
 
 Require `axstack pr facts --ready` to print `ready: pass` before marking a PR
 Ready and again before merging, because green CI cannot show that each
-requirement works. Follow [proof](references/pr.md#proof). A draft can
-continue without it. A new commit needs new proof.
+requirement works. A new commit needs new proof. Mark the PR Ready and
+request its authorized human reviewers in the same step, so that a Ready PR
+always has someone asked to read it. Never request a person on a draft. If a
+person must review and none is authorized, ask the user at once.
 
 ## 4. Watch and repair
 
