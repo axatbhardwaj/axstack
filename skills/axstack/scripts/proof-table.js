@@ -2,84 +2,89 @@ import { readFileSync } from 'node:fs';
 import { decodeUtf8 } from './lib/strict-input.js';
 import { writeTable } from './proof-record.js';
 
-// The only HTML an author may write, and only below the block. Everything else is refused, because a browser and
-// this script could disagree about what it hides.
-const RAW = { br: [], details: ['open'], summary: [], img: ['src', 'alt', 'title', 'width', 'height'] };
+// What GitHub writes for Markdown, plus br, details, summary and img. Anything else came from an author's own HTML.
+const ALLOWED = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'a', 'strong', 'em', 'del', 'code', 'pre', 'tt', 'hr', 'blockquote', 'ul', 'ol', 'li',
+  'input', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'markdown-accessiblity-table', 'div', 'span', 'section', 'sup', 'svg', 'path', 'circle',
+  'g-emoji', 'math-renderer', 'video', 'br', 'details', 'summary', 'img']);
 const HEADINGS = ['requirement', 'builtin', 'proof', 'commit', 'result'];
+const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' };
+const decode = html => html.replace(/&(?:#x([\da-f]+)|#(\d+)|(amp|lt|gt|quot|apos|nbsp));/gi, (_, hex, decimal, name) =>
+  name ? ENTITIES[name.toLowerCase()] : String.fromCodePoint(hex ? parseInt(hex, 16) : Number(decimal)));
+
 // Letters and digits only, so that spacing, blank characters, punctuation and case cannot disguise a heading.
-const letters = content => content.normalize('NFKC')
-  .replace(/[^\p{L}\p{N}]|\p{Default_Ignorable_Code_Point}/gu, '').toLowerCase();
+const letters = text => decode(text).normalize('NFKC').replace(/[^\p{L}\p{N}]|\p{Default_Ignorable_Code_Point}/gu, '').toLowerCase();
 
-// Bun can move one table's column alignment to another, so alignment is left out.
-const page = markdown => Bun.markdown.html(markdown).replace(/(<t[hd]) align="\w+"/g, '$1');
+// GitHub shortens its own links and commits and draws emoji codes, so both sides are written the same way.
+const same = text => decode(text)
+  .replace(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(?:pull|issues)\/(\d+)/g, '$1#$2')
+  .replace(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/commit\//g, '$1@')
+  .replace(/#(?:issuecomment-|discussion_r)\d+/g, '(comment)')
+  .replace(/\b([\da-f]{7})[\da-f]{33}\b/g, '$1')
+  .replace(/[\w.-]+\/[\w.-]+(?:(?=#\d)|@(?=[\da-f]{7}\b))/g, '')
+  .replace(/:[a-z\d_+-]+:|\s|\u200d|\ufe0f|\p{Extended_Pictographic}|\p{Emoji_Modifier}/gu, '');
 
-/** Returns the first raw HTML in the text that is not allowed, also inside comments. */
-function refusedHtml(markdown) {
-  // The parser hands over each raw inline tag as its own text, and the text of a raw block again as html. Any other
-  // "<" is plain text, so it is hidden unless it turns out to sit in a raw block. Code only looks like HTML.
-  const raw = Bun.markdown.render(markdown, {
-    text: part => /^<[a-z/!?][\s\S]*>$/i.test(part) ? part : part.replaceAll('<', '\0'),
-    html: block => block.replaceAll('\0', '<'),
-    codespan: () => '', code: () => '',
-  });
-  const names = [...raw.matchAll(/<\/?([a-z][^\s/>]*|[!?](?!--))/gi)].map(([, name]) => name.toLowerCase());
-  return names.find(name => !Object.hasOwn(RAW, name))
-    ?? (/<[a-z/]/i.test(raw.replace(/<\/?[a-z][^<>]*>/gi, '')) ? 'an unfinished tag' : undefined);
-}
-
-/** True when the text has HTML other than complete comments and line breaks, finished or not. */
-function hasHtml(markdown) {
-  const shown = Bun.markdown.render(markdown, { text: part => part === '<' ? '' : part, codespan: () => '', code: () => '' });
-  return /<[a-z/!?]/i.test(shown.replace(/<!--(?!-?>)(?:(?!--)[^<>])*-->|<br ?\/?>/gi, ' '));
-}
-
-/** True when the text may hold a formula with a TeX command, which GitHub can draw as any heading or a whole table. */
-function hasFormula(markdown) {
-  if (/(?:`{3,}|~{3,})[ \t]*math\b/i.test(markdown)) return true;
-  const block = part => `${part}\n\n`;
-  // A dollar sign inside code starts no formula, but one right before code does.
-  const shown = Bun.markdown.render(markdown, {
-    paragraph: block, heading: block, listItem: block, th: block, td: block, html: block, code: () => '',
-    codespan: part => `\`${part.replaceAll('$', '')}\``,
-  });
-  return /\$(?:[^$\n]|\n(?!\n))*\\[a-z](?:[^$\n]|\n(?!\n))*\$/i.test(shown);
-}
-
-// A raw image label can still hold character references. Only those go through Markdown, one at a time, without
-// leading zeros, because Markdown limits their length and browsers do not.
-const decoded = label => label.replace(/&(?:#x0*([\da-f]+)|#0*(\d+)|(\w+));?/gi, (_, hex, decimal, name) =>
-  Bun.markdown.html(`&${name ?? (hex ? `#x${hex}` : `#${decimal}`)};`).replace(/<[^>]*>|&\w+;/g, ''));
-
-/** Reads the table rows and the first attribute that is not allowed from rendered HTML. */
+/** Reads the tables, formulas and first unlisted element from well-formed HTML. */
 function read(html) {
-  const found = { attribute: null, rows: [] };
-  const add = (text, label = '') => {
-    const cell = found.rows.at(-1)?.at(-1);
-    if (cell) Object.assign(cell, { text: cell.text + text, labelled: cell.labelled + text + label });
+  const found = { refused: null, formulas: '', tables: [] };
+  const open = [], tables = [], cells = [];
+  const enter = {
+    table: () => {
+      tables.push({ rows: [], inside: open.some(tag => tag !== 'markdown-accessiblity-table') });
+      found.tables.push(tables.at(-1));
+    },
+    tr: () => tables.at(-1)?.rows.push([]),
+    td: () => {
+      cells.push({ text: '', labels: '', links: [] });
+      tables.at(-1)?.rows.at(-1)?.push(cells.at(-1));
+    },
   };
-  new HTMLRewriter()
-    .on(Object.keys(RAW).join(), { element: ({ tagName, attributes }) => {
-      const extra = [...attributes].find(([name]) => !RAW[tagName].includes(name));
-      if (extra) found.attribute ??= `${tagName} ${extra[0]}`;
-    } })
-    .on('tr', { element: () => void found.rows.push([]) })
-    .on('th, td', { element: () => void found.rows.at(-1)?.push({ text: '', labelled: '' }), text: ({ text }) => add(text) })
-    .on('th img, td img', { element: image => add('', decoded(image.getAttribute('alt') ?? '')) })
-    .transform(html);
+  enter.th = enter.td;
+  const leave = { table: () => tables.pop(), td: () => cells.pop(), th: () => cells.pop() };
+  new HTMLRewriter().on('*', { element: element => {
+    const { tagName } = element;
+    if (!ALLOWED.has(tagName)) found.refused ??= tagName;
+    if (Object.hasOwn(enter, tagName)) enter[tagName]();
+    for (const cell of cells) {
+      if (tagName === 'img') cell.labels += element.getAttribute('alt') ?? '';
+      if (tagName === 'a') cell.links.push(decode(element.getAttribute('href') ?? ''));
+    }
+    if (!element.canHaveContent) return;
+    open.push(tagName);
+    element.onEndTag(() => {
+      open.pop();
+      if (Object.hasOwn(leave, tagName)) leave[tagName]();
+    });
+  } }).onDocument({ text: ({ text }) => {
+    if (open.includes('math-renderer')) found.formulas += text;
+    for (const cell of cells) {
+      cell.text += text;
+      cell.labels += text;
+    }
+  } }).transform(html);
   return found;
 }
 
-// A small image can split a heading that readers still see whole, so each cell is read with and without image labels.
-const readings = ({ text, labelled }) => [text, labelled].map(letters);
+// Another order, more columns, extra words or an image in a heading make a copy no less convincing.
+const looksLikeProof = ({ rows }) => rows.some(row => row.length >= HEADINGS.length
+  && HEADINGS.every(name => row.some(cell => [cell.text, cell.labels].some(text => letters(text).includes(name)))));
 
-// Another order, more columns or extra words make a copy no less convincing.
-const isProofHeading = row => row.length >= HEADINGS.length
-  && HEADINGS.every(name => row.some(cell => readings(cell).some(reading => reading.includes(name))));
+// GitHub may add links of its own, such as for a mention, but every recorded link must be there in order.
+function sameCell(shown, written) {
+  let next = 0;
+  for (const link of shown.links) if (link === written.links[next]) next++;
+  return same(shown.text) === same(written.text) && next === written.links.length;
+}
+const sameRows = (shown, written) => shown.length === written.length && written.every((row, i) =>
+  row.length === shown[i].length && row.every((cell, j) => sameCell(shown[i][j], cell)));
 
-/** Returns null only when readers of the PR body see exactly the table written from this record, else the reason. */
+/**
+ * Returns null only when readers see exactly the table written from this record, else the reason.
+ * `html` is GitHub's own rendering of `body`, so that no second Markdown reader has to agree with GitHub.
+ */
 export function compareTable(input) {
-  const { ticket, record, body } = input ?? {};
+  const { ticket, record, body, html } = input ?? {};
   if (typeof body !== 'string') return 'PR body is missing';
+  if (typeof html !== 'string' || !html.trim()) return 'GitHub rendering of the PR body is missing';
   let table;
   try {
     table = writeTable({ ticket, record });
@@ -90,56 +95,54 @@ export function compareTable(input) {
   if (!source.includes(table)) return 'PR table differs from the proof record';
   if (source.match(/<!--\s*\/?\s*axstack-proof(?![\w./-])/gi).length !== 2) return 'PR body must hold exactly one proof block';
 
-  if (/\[\^[^\]\n]+\]:/.test(source)) return 'PR body must not define footnotes, because only GitHub reads them';
-  if (hasFormula(source)) return 'PR body must not use formulas with TeX commands, because GitHub can draw a table with them';
-  const refused = refusedHtml(source);
+  const { refused, formulas, tables } = read(html);
   if (refused) return `PR body uses HTML that is not allowed beside the proof table: ${refused}`;
-  // With no HTML above the block, only Markdown could wrap it, and Markdown would change how it renders.
-  if (hasHtml(source.slice(0, source.indexOf(table)))) return 'PR body has HTML above the proof table; move it below the table';
-  const [start, end] = page(source).split(page(table));
-  if (end === undefined) return 'PR body hides or changes the proof table; leave blank lines around it and keep it out of code';
-  const { attribute, rows } = read(`${start}${end}`);
-  if (attribute) return `PR body uses HTML that is not allowed beside the proof table: ${attribute}`;
-  return rows.some(isProofHeading) ? 'PR body shows a second proof table' : null;
+  if (/\\[a-z]/i.test(formulas)) return 'PR body uses a formula with TeX commands, which could draw a table';
+  const copies = tables.filter(looksLikeProof);
+  if (copies.length > 1) return 'PR body shows a second proof table';
+  const [written] = read(Bun.markdown.html(table)).tables;
+  return copies.length === 1 && !copies[0].inside && sameRows(copies[0].rows, written.rows) ? null
+    : 'GitHub does not show the proof table; keep it outside lists, quotes and details, with blank lines around it';
 }
 
-const HELP = `Usage: bun proof-table.js --ticket FILE --record FILE --body FILE
+const HELP = `Usage: bun proof-table.js --ticket FILE --record FILE --pr FILE
        bun proof-table.js --help
 
-Checks that a PR body shows exactly the table that proof-record.js table writes
-from this record, once, outside every other element. Paste that output with a
-blank line before and after it.
+Checks that a PR shows exactly the table that proof-record.js table writes from
+this record: the exact block is in the description, and the page GitHub rendered
+from it shows that table once, outside every other element.
 
-Above the block the body may use Markdown, complete comments and br. Below it
-may also use details, summary and img with src, alt, title, width and height.
-Any other HTML outside code is refused, also inside a comment. So are footnote
-definitions, formulas with TeX commands and a second table with the five proof
-headings in any order.
+A second table with the five proof headings is refused. So are formulas with TeX
+commands and any HTML other than br, details, summary and img, apart from what
+GitHub itself writes for Markdown.
 
 --ticket: approved ticket JSON with proof. --record: axstack-proof/1 JSON.
---body: PR body text. All files are strict UTF-8 without BOM.
-Prints "match" or the reason. Read-only, with no writes or network. Rendering is
-Bun's Markdown, which can differ from GitHub in rare cases. Images, lookalike
-letters and prose that contradicts the table are left to the reviewers.
+--pr: JSON with body and body_html from one GitHub answer, such as
+  gh api repos/OWNER/REPO/pulls/N -H 'Accept: application/vnd.github.full+json'
+All files are strict UTF-8 without BOM. Prints "match" or the reason.
+Read-only, with no writes or network. Images, diagrams, lookalike letters and
+prose that contradicts the table are left to the reviewers.
 Exit 0 match, 1 input error, 2 different.`;
+
+const FLAGS = ['--ticket', '--record', '--pr'];
 
 function options(argv) {
   const args = {};
   for (let i = 0; i < argv.length; i += 2) {
     const [key, value] = argv.slice(i);
-    if (!['--ticket', '--record', '--body'].includes(key)) throw Error(`unexpected argument: ${key}`);
+    if (!FLAGS.includes(key)) throw Error(`unexpected argument: ${key}`);
     if (Object.hasOwn(args, key)) throw Error(`duplicate argument: ${key}`);
     if (!value || value.startsWith('-')) throw Error(`missing value for ${key}`);
     args[key] = value;
   }
-  for (const key of ['--ticket', '--record', '--body']) if (!args[key]) throw Error(`missing ${key}`);
+  for (const key of FLAGS) if (!args[key]) throw Error(`missing ${key}`);
   return args;
 }
 
-function readText(file) {
+function readJson(file) {
   const content = decodeUtf8(readFileSync(file));
   if (content === null) throw Error(`${file} must be UTF-8 without BOM`);
-  return content;
+  return JSON.parse(content);
 }
 
 export function main(argv) {
@@ -149,8 +152,8 @@ export function main(argv) {
   }
   try {
     const args = options(argv);
-    const [ticket, record] = ['--ticket', '--record'].map(key => JSON.parse(readText(args[key])));
-    const reason = compareTable({ ticket, record, body: readText(args['--body']) });
+    const [ticket, record, pr] = FLAGS.map(key => readJson(args[key]));
+    const reason = compareTable({ ticket, record, body: pr?.body, html: pr?.body_html });
     console.log(reason ?? 'match');
     return reason ? 2 : 0;
   } catch (error) {
