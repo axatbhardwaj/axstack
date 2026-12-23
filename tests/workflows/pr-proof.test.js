@@ -346,6 +346,24 @@ test('approval needs two current receipts from separate independent reviewers', 
     .toMatchObject({ ...passes, seen: { receipts: { flags: ['claude: unrequested change: Renamed a file'] } } });
 });
 
+test('both receipts judge the same review packet', () => {
+  // Each reviewer passes against its own base here, so only the pair shows the difference.
+  const old = build({ forge: movedBase }), { digest } = packetScope(repo, movedBase, head);
+  const renew = (state, ...labs) => {
+    const { pr, evidence } = structuredClone(state), before = evidence.receipts[0].digest;
+    for (const lab of labs) {
+      const entry = pr.comments.find(({ body }) => body.includes(`lab=${lab} `));
+      entry.body = entry.body.replace(`base=${base}`, `base=${movedBase}`).replace(before, digest);
+      evidence.receipts.find(receipt => receipt.lab === lab).digest = digest;
+    }
+    return { pr, evidence };
+  };
+  expect(digest).not.toBe(old.evidence.receipts[0].digest);
+  expect(ready(old)).toMatchObject(passes);
+  expect(ready(renew(old, 'google', 'claude'))).toMatchObject(passes);
+  for (const lab of ['google', 'claude']) expect(ready(renew(old, lab))).toMatchObject({ ...held('pass', 'fail'), ...errors('receipts', 'receipts need the same digest') });
+});
+
 test('malformed evidence holds instead of crashing or passing', () => {
   const { pr, evidence } = build();
   for (const proofRecord of [null, 1, 'x', [], {}, { ...evidence.proofRecord, requirements: [null] }]) {
