@@ -80,10 +80,10 @@ because history follows the work. After the cap of 2 rounds (3 for security
 or sensitive paths) continue only after completed Council and a changed
 approach with regression proof.
 
-Then keep running rounds until both reviewers approve and you or Council are
-satisfied. Never stop, hold or ask the user because of the round count,
-because waiting costs more than another round. Run Council again after two
-rounds without progress. If it still stalls, keep the PR in Draft with its
+Then keep running rounds until you or Council are satisfied. Never stop, hold
+or ask the user because of the round count, because waiting costs more than
+another round. Merging still needs both approvals. Run Council again on any
+later stall. If it still stalls, keep the PR in Draft with its
 evidence and findings, replan or split within scope and start the next safe
 action autonomously, because another identical pass adds nothing. Report the
 true round total.
