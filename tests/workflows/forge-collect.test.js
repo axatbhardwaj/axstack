@@ -848,6 +848,7 @@ case "$1 $2" in
     for arg in "$@"; do case "$arg" in after=*) after=\${arg#after=} ;; esac; done
     if [ -n "$after" ]; then
       kind=page-$after
+      printf '%s\\n' "$4" >> "$STUB_DIR/pagequeries"
       if [ -f "$STUB_DIR/again" ] && [ -f "$STUB_DIR/again-$after.code" ]; then kind=again-$after; fi
     else
       if [ -f "$STUB_DIR/queries" ]; then kind=recheck; touch "$STUB_DIR/again"; else kind=pr; fi
@@ -897,7 +898,7 @@ function live(calls = {}, request = liveRequest) {
     { cwd: owned, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, STUB_DIR: dir } }));
   // No log means gh was never called, so the call list is empty.
   const log = existsSync(`${dir}/calls`) ? readFileSync(`${dir}/calls`, 'utf8').trim() : '';
-  const queries = existsSync(`${dir}/queries`) ? readFileSync(`${dir}/queries`, 'utf8') : '';
+  const queries = ['queries', 'pagequeries'].filter(name => existsSync(`${dir}/${name}`)).map(name => readFileSync(`${dir}/${name}`, 'utf8')).join('');
   return { ...result, calls: log ? log.split('\n') : [], queries };
 }
 
@@ -911,17 +912,20 @@ test('latest checks: both live reads request bounded run ordering and workflow i
   )?.length).toBe(2);
 });
 
-test('transport: the live query is well formed and asks GitHub which checks and statuses are required', () => {
-  const query = live().queries.split('query=')[1];
-  let depth = 0, closed = 0;
-  for (const letter of query.trim()) {
-    if (letter === '{') depth++;
-    else if (letter === '}' && --depth === 0) closed++;
-    expect(depth).toBeGreaterThanOrEqual(0);
+test('transport: both live queries are well formed and ask GitHub which checks and statuses are required', () => {
+  const sent = pages().queries.split('query=').slice(1), queries = [...new Set(sent.map(query => query.trim()))];
+  expect(queries).toHaveLength(2);
+  for (const query of queries) {
+    let depth = 0, closed = 0;
+    for (const letter of query) {
+      if (letter === '{') depth++;
+      else if (letter === '}' && --depth === 0) closed++;
+      expect(depth).toBeGreaterThanOrEqual(0);
+    }
+    // One operation, closed exactly once at the end. GitHub rejects anything else.
+    expect([depth, closed, query.at(-1)]).toEqual([0, 1, '}']);
+    expect(query.match(/isRequired\(pullRequestNumber: \$number\)/g)).toHaveLength(2);
   }
-  // One operation, closed exactly once at the end. GitHub rejects anything else.
-  expect([depth, closed, query.trim().at(-1)]).toEqual([0, 1, '}']);
-  expect(query.match(/isRequired\(pullRequestNumber: \$number\)/g)).toHaveLength(2);
 });
 
 // Characterization: a matching response keeps the exact output and exit code, live and offline.
