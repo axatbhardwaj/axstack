@@ -769,6 +769,11 @@ test('transport: a log that gh refuses for terminal codes is read again with per
   expect(colored.calls.slice(-3)).toEqual([logCall(job.id), again, 'api graphql']);
   expect(read(refusal, failed(404)).data.prFile).toMatchObject({ baseTipOid: BASE_TIP, ciRuns: [{ testedBaseSha: null }] });
   // Any other failure is final, so older gh versions never see the flag.
+  // An address can hold the name of the flag, so only the refusal itself counts.
+  const lost = { code: 1, err: 'Get "https://api.github.com/repos/example/repo--allow-escape-sequences/actions/jobs/1/logs": dial tcp: connection refused' };
+  const failedOnce = read(lost, { out: mergeLine() });
+  expect(failedOnce.calls).not.toContain(again);
+  expect(failedOnce.data.prFile.ciRuns[0].testedBaseSha).toBeNull();
   expect(read(failed(404)).calls).not.toContain(again);
 });
 
