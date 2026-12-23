@@ -843,9 +843,17 @@ for (const path of readPaths(richInput().pullRequest).map(path => ['pullRequest'
 const STUB = `#!/bin/sh
 case "$1 $2" in
   "api graphql")
-    if [ -f "$STUB_DIR/queries" ]; then kind=recheck; else kind=pr; fi
     printf '%s\\n' "$1 $2" >> "$STUB_DIR/calls"
-    printf '%s\\n' "$4" >> "$STUB_DIR/queries" ;;
+    after=
+    for arg in "$@"; do case "$arg" in after=*) after=\${arg#after=} ;; esac; done
+    if [ -n "$after" ]; then
+      kind=page-$after
+      printf '%s\\n' "$4" >> "$STUB_DIR/pagequeries"
+      if [ -f "$STUB_DIR/again" ] && [ -f "$STUB_DIR/again-$after.code" ]; then kind=again-$after; fi
+    else
+      if [ -f "$STUB_DIR/queries" ]; then kind=recheck; touch "$STUB_DIR/again"; else kind=pr; fi
+      printf '%s\\n' "$4" >> "$STUB_DIR/queries"
+    fi ;;
   *)
     printf '%s\\n' "$*" >> "$STUB_DIR/calls"
     case "$4" in
@@ -890,7 +898,7 @@ function live(calls = {}, request = liveRequest) {
     { cwd: owned, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, STUB_DIR: dir } }));
   // No log means gh was never called, so the call list is empty.
   const log = existsSync(`${dir}/calls`) ? readFileSync(`${dir}/calls`, 'utf8').trim() : '';
-  const queries = existsSync(`${dir}/queries`) ? readFileSync(`${dir}/queries`, 'utf8') : '';
+  const queries = ['queries', 'pagequeries'].filter(name => existsSync(`${dir}/${name}`)).map(name => readFileSync(`${dir}/${name}`, 'utf8')).join('');
   return { ...result, calls: log ? log.split('\n') : [], queries };
 }
 
@@ -904,17 +912,20 @@ test('latest checks: both live reads request bounded run ordering and workflow i
   )?.length).toBe(2);
 });
 
-test('transport: the live query is well formed and asks GitHub which checks and statuses are required', () => {
-  const query = live().queries.split('query=')[1];
-  let depth = 0, closed = 0;
-  for (const letter of query.trim()) {
-    if (letter === '{') depth++;
-    else if (letter === '}' && --depth === 0) closed++;
-    expect(depth).toBeGreaterThanOrEqual(0);
+test('transport: both live queries are well formed and ask GitHub which checks and statuses are required', () => {
+  const sent = pages().queries.split('query=').slice(1), queries = [...new Set(sent.map(query => query.trim()))];
+  expect(queries).toHaveLength(2);
+  for (const query of queries) {
+    let depth = 0, closed = 0;
+    for (const letter of query) {
+      if (letter === '{') depth++;
+      else if (letter === '}' && --depth === 0) closed++;
+      expect(depth).toBeGreaterThanOrEqual(0);
+    }
+    // One operation, closed exactly once at the end. GitHub rejects anything else.
+    expect([depth, closed, query.at(-1)]).toEqual([0, 1, '}']);
+    expect(query.match(/isRequired\(pullRequestNumber: \$number\)/g)).toHaveLength(2);
   }
-  // One operation, closed exactly once at the end. GitHub rejects anything else.
-  expect([depth, closed, query.trim().at(-1)]).toEqual([0, 1, '}']);
-  expect(query.match(/isRequired\(pullRequestNumber: \$number\)/g)).toHaveLength(2);
 });
 
 // Characterization: a matching response keeps the exact output and exit code, live and offline.
@@ -1002,6 +1013,98 @@ test('transport: default live reads use only GraphQL and still select the curren
   expect([code, calls]).toEqual([0, ['api graphql', 'api graphql']]);
   expect(queries.match(/baseRef \{ target \{ oid \} \}/g)?.length).toBe(2);
   expect(data.prFile).toMatchObject({ baseTipOid: BASE_TIP, ciRuns: null, ciRunsTruncated: true });
+});
+
+// The head has three checks, one per page. Each page names the cursor of the next, and GitHub gives each check an id.
+const checkPage = (nodes, endCursor, change = {}) => {
+  const { headRefOid = HEAD, oid = HEAD, totalCount = 3, last = 'end' } = change;
+  const contexts = { totalCount, pageInfo: { hasNextPage: endCursor !== undefined, endCursor: endCursor ?? last },
+    nodes: nodes.map(node => ({ id: `id ${node.name ?? node.context}`, ...node })) };
+  return { headRefOid, commits: { nodes: [{ commit: { oid, statusCheckRollup: { contexts } } }] } };
+};
+const first = jsonReply(liveRead(checkPage([run('one')], 'c1')));
+const later = (...args) => jsonReply({ data: { repository: { pullRequest: checkPage(...args) } } });
+const pages = (calls = {}) => live({ pr: first, recheck: first, 'page-c1': later([run('two')], 'c2'), 'page-c2': later([run('three')]), ...calls });
+
+test('transport: every page of checks at head is read in both reads', () => {
+  const { code, data, calls, state } = pages();
+  expect([code, state.checks, state.pagination, calls.length]).toEqual([0, 'pass', 'pass', 6]);
+  expect(data.prFile.checks.map(({ name }) => name)).toEqual(['one', 'two', 'three']);
+  expect(data.prFile.checksTruncated).toBe(false);
+});
+
+test('transport: a failing or pending check on a later page is seen', () => {
+  expect(pages({ 'page-c2': later([run('three', 'FAILURE')]) }).state.checks).toBe('fail');
+  expect(pages({ 'page-c2': later([run('three', null, 'IN_PROGRESS')]) }).state.checks).toBe('unknown');
+});
+
+test.each([
+  ['fails', { 'page-c2': reset }], ['fails with a body', { 'page-c2': { ...later([run('three')]), code: 1, err: 'gh: HTTP 502' } }],
+  ['has GraphQL errors', { 'page-c2': jsonReply({ errors: [{ message: 'x' }] }) }],
+  ['repeats its cursor', { 'page-c2': later([run('three')], 'c2') }], ['repeats an earlier cursor', { 'page-c2': later([run('three')], 'c1') }],
+  ['has a blank cursor', { 'page-c1': later([run('two')], ' ') }], ['is empty', { 'page-c2': later([]) }],
+  ['belongs to another head', { 'page-c2': later([run('three')], undefined, { headRefOid: STALE_HEAD }) }],
+  ['belongs to another commit', { 'page-c2': later([run('three')], undefined, { oid: STALE_HEAD }) }],
+  ['ends on a cursor already used', { 'page-c2': later([run('three')], undefined, { last: 'c2' }) }], ['ends on an earlier cursor', { 'page-c2': later([run('three')], undefined, { last: 'c1' }) }],
+  ['repeats a check', { 'page-c2': later([run('one')]) }], ['repeats a check with another result', { 'page-c2': later([run('one', 'NEUTRAL')]) }],
+  ['repeats an id under another name', { 'page-c2': later([{ ...run('three'), id: 'id one' }]) }],
+  ...[undefined, null, ' ', 7].map(id => [`has a check with the id ${id}`, { 'page-c2': later([{ ...run('three'), id }]) }]), ['falls short of the count', { 'page-c2': later([run('three')], undefined, { totalCount: 4 }) }],
+  ['has no page info', { 'page-c2': jsonReply({ data: { repository: { pullRequest: { headRefOid: HEAD, commits: { nodes: [{ commit: { oid: HEAD,
+    statusCheckRollup: { contexts: { totalCount: 3, nodes: [{ ...run('three'), id: 'id three' }] } } } }] } } } } }) }],
+])('transport: a page of checks that %s leaves the list incomplete', (_label, calls) => {
+  const { code, data, state } = pages(calls);
+  expect([code, state.checks, state.pagination, data.prFile.checksTruncated]).toEqual([2, 'unknown', 'unknown', true]);
+});
+
+test('transport: pages that agree on a total they do not deliver leave the list incomplete', () => {
+  const four = { totalCount: 4 }, start = jsonReply(liveRead(checkPage([run('one')], 'c1', four)));
+  const { state } = pages({ pr: start, recheck: start, 'page-c1': later([run('two')], 'c2', four), 'page-c2': later([run('three')], undefined, four) });
+  expect(state.checks).toBe('unknown');
+});
+
+test('transport: a page without a list of checks never crashes the read', () => {
+  const bare = contexts => jsonReply({ data: { repository: { pullRequest: { headRefOid: HEAD, commits: { nodes: [{ commit: { oid: HEAD, statusCheckRollup: contexts && { contexts } } }] } } } } });
+  const two = checkPage([run('one'), run('two')], 'c1', { totalCount: 2 }), none = checkPage([run('one')], 'c1', { totalCount: undefined });
+  Reflect.deleteProperty(none.commits.nodes[0].commit.statusCheckRollup.contexts, 'totalCount');
+  for (const [start, tail] of [[none, bare(null)], [none, bare({ pageInfo: { hasNextPage: false } })],
+    [two, bare({ totalCount: 2, pageInfo: { hasNextPage: false, endCursor: 'end' }, nodes: null })]]) {
+    const read = jsonReply(liveRead(start)), { code, state } = pages({ pr: read, recheck: read, 'page-c1': tail });
+    expect([code, state.checks, state.pagination]).toEqual([2, 'unknown', 'unknown']);
+  }
+});
+
+test('transport: a blank or missing cursor requests no page', () => {
+  for (const endCursor of [' ', null, 7]) {
+    const page = checkPage([run('one')], 'c1');
+    page.commits.nodes[0].commit.statusCheckRollup.contexts.pageInfo.endCursor = endCursor;
+    const { calls, state } = pages({ pr: jsonReply(liveRead(page)), recheck: jsonReply(liveRead(page)) });
+    expect([calls.length, state.checks], String(endCursor)).toEqual([2, 'unknown']);
+  }
+});
+
+test('transport: a page that changes between the two reads holds every term', () => {
+  const { code, data } = pages({ 'again-c2': later([run('three', 'FAILURE')]) });
+  expect([code, data.terms.every(({ state }) => state === 'unknown')]).toEqual([2, true]);
+});
+
+test('transport: checks past the page limit stay incomplete', () => {
+  const calls = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`page-c${i + 1}`, later([run(`check ${i}`)], i < 11 ? `c${i + 2}` : undefined, { totalCount: 13 })]));
+  const start = jsonReply(liveRead(checkPage([run('one')], 'c1', { totalCount: 13 })));
+  const result = live({ pr: start, recheck: start, ...calls });
+  expect([result.state.checks, result.data.prFile.checksTruncated]).toEqual(['unknown', true]);
+  expect(result.calls.length).toBeLessThan(24);
+});
+
+test('transport: a required check on a later page binds its run, and a missing one still holds', () => {
+  const split = (nodes, cursor) => checkPage(nodes, cursor, { totalCount: 2 });
+  const base = { baseRef: { target: { oid: BASE_TIP } } }, { runs: listing, jobs, rules, branch } = twoWorkflows().actions;
+  const collectPaged = second => {
+    const read = jsonReply(liveRead({ ...base, ...split([DOCS], 'c1') }));
+    return live({ pr: read, recheck: read, 'page-c1': jsonReply({ data: { repository: { pullRequest: split([second]) } } }), runs: jsonReply(listing),
+      rules: jsonReply(rules), branch: jsonReply(branch), 'jobs-10': jsonReply(jobs[10]), 'jobs-20': jsonReply(jobs[20]), 'log-1': { out: mergeLine() } }, ciRequest).data.prFile;
+  };
+  expect(collectPaged(GATE)).toMatchObject({ ciRunsTruncated: false, ciRequired: { missing: [], optional: ['Docs reviewer'] } });
+  expect(collectPaged({ ...GATE, name: 'renamed', isRequired: false })).toMatchObject({ ciRunsTruncated: true, ciRequired: { missing: ['gate'], optional: [] } });
 });
 
 test('transport: an opted-in Actions listing that fails stays unknown', () => {
