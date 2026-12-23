@@ -4,7 +4,7 @@ import { makeTempDir } from '../temp-dir.js';
 import { audited } from './scope-audit-fixture.js';
 
 // Set UPGRADE_V10_BEFORE_ROOT to an extracted 9.4.0 package to replay the old map.
-const root = new URL('../..', import.meta.url).pathname.replace(/\/$/, '');
+const root = `${import.meta.dir}/../..`;
 const before = process.env.UPGRADE_V10_BEFORE_ROOT;
 const ticket = {
   id: 'update-greeting', revision: 'v1', source: 'spec', requirementIds: ['greeting'], exclusions: [], dependencies: [],
