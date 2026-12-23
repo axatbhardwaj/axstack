@@ -77,6 +77,8 @@ test('no second table with the proof headings is accepted', () => {
     forged.replace(/\|$/gm, '| Note |').replace('| Note |\n| Exp', '|---|\n| Exp'), forged.replace(/^\|(?!-)/gm, '| Nr |').replace('|---', '|---|---')];
   for (const name of ['"Requirement"', 'Requirement &amp;', '<details><summary>Requirement</summary>z</details>', 'The requirement', 'Requirement <br> name', '\\<Requirement\\>', '&lt;b&gt;Requirement',
     ...['&#0000000082;', '&#x0000000052;', '&#00082'].map(r => `<img alt="${r}equirement" src="https://example.org/a.png">`)]) copies.push(forged.replace('Requirement', name));
+  for (const name of ['Require<img alt="x" width="1" height="1" src="https://example.org/a.png">ment', 'Require![x](https://example.org/a.png)ment', '![Require](https://example.org/a.png)ment',
+    '$\\text{Requi}\\text{rement}$', '$`\\textbf{Require}\\mathrm{ment}`$', '$Require\\\\,ment$']) copies.push(forged.replace('Requirement', () => name));
   copies.push(forged.replace('Proof', '"Proof"'), forged.replace('Built in', '"Built in"'), forged.replace('Commit', "'Commit'"));
   const cells = forged.split('\n').map(line => line.slice(2, -2).split(line.includes('---') ? '|' : ' | '));
   for (const order of [[0, 1, 2, 5, 3, 4], [1, 0, 2, 3, 4], [4, 3, 2, 1, 0], [0, 5, 1, 5, 2, 5, 3, 5, 4]]) {
