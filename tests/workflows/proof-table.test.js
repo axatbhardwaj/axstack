@@ -61,6 +61,11 @@ test('the table must be visible outside every other element', () => {
     '<img src="https://example.org/a.png">', '**<details**', '- <details', '> <details', '| <details |\n|---|', '# <details', '[<details](https://example.org)', '<ifr<br>ame>', '<!-- <details -->']) {
     refused(`${copy}\n\n${table}`, /above the proof table|not allowed|hides or changes/);
   }
+  // GitHub can draw a table or any heading as a formula, which this check cannot read.
+  for (const math of ['\\text{Requi}\\text{rement}', 'Require\\hspace{0pt}ment', '\\begin{array}{c}Requirement\\end{array}']) {
+    for (const copy of [`$${math}$`, `x $\`${math}\`$`, `$$\n${math}\n$$`, `$a\n${math}$`, `> $$${math}$$`, `\`\`\`math\n${math}\n\`\`\``, `- ~~~ math\n  ${math}\n  ~~~`,
+      `| $${math}$ |\n|---|`]) for (const body of beside(copy)) refused(body, /formulas/);
+  }
   for (const note of ['x[^1]\n\n[^1]: note', '> [^a]: note', '- [^long name]: note']) for (const body of beside(note)) refused(body, /footnote/);
 });
 
@@ -78,7 +83,7 @@ test('no second table with the proof headings is accepted', () => {
   for (const name of ['"Requirement"', 'Requirement &amp;', '<details><summary>Requirement</summary>z</details>', 'The requirement', 'Requirement <br> name', '\\<Requirement\\>', '&lt;b&gt;Requirement',
     ...['&#0000000082;', '&#x0000000052;', '&#00082'].map(r => `<img alt="${r}equirement" src="https://example.org/a.png">`)]) copies.push(forged.replace('Requirement', name));
   for (const name of ['Require<img alt="x" width="1" height="1" src="https://example.org/a.png">ment', 'Require![x](https://example.org/a.png)ment', '![Require](https://example.org/a.png)ment',
-    '$\\text{Requi}\\text{rement}$', '$`\\textbf{Require}\\mathrm{ment}`$', '$Require\\\\,ment$']) copies.push(forged.replace('Requirement', () => name));
+    '$Require{}ment$', '$Require\\\\,ment$']) copies.push(forged.replace('Requirement', () => name));
   copies.push(forged.replace('Proof', '"Proof"'), forged.replace('Built in', '"Built in"'), forged.replace('Commit', "'Commit'"));
   const cells = forged.split('\n').map(line => line.slice(2, -2).split(line.includes('---') ? '|' : ' | '));
   for (const order of [[0, 1, 2, 5, 3, 4], [1, 0, 2, 3, 4], [4, 3, 2, 1, 0], [0, 5, 1, 5, 2, 5, 3, 5, 4]]) {
@@ -107,7 +112,8 @@ test('raw HTML is told apart from Markdown and code', () => {
   for (const copy of ['<details>\nx <iframe>\n</details>', '<details>\n  x\n\ty <iframe>\n</details>', '<br>\n**<iframe>**', '<!-- a\n\nb <iframe> -->', '<!-- \0iframe> -->', 'x <?a > ?> y', '<?a\n\nb', '<!DOCTYPE html>', '<![CDATA[x]]>', '<div title="\n\nx', '| <u>a</u> |\n|---|', '# <b>x</b>', '[<kbd>x</kbd>](https://example.org)']) {
     for (const body of beside(copy)) refused(body, /HTML that is not allowed|above the proof table/);
   }
-  for (const text of ['Use `<table>`, &lt;iframe&gt; and a <3 b.', '`x`<y is true', '<y is less than z', 'x[^1] and a[1]']) expect(compare(`${table}\n\n${text}`), text).toBeNull();
+  for (const text of ['Use `<table>`, &lt;iframe&gt; and a <3 b.', '`x`<y is true', '<y is less than z', 'x[^1] and a[1]', 'It costs $5 or $6.\n\nSee `$HOME` in C:\\temp',
+    '~~~sh\necho "$A\\n" "$B"\n~~~', '`echo "$A\\n" "$B"`', '$a + b$ and $$c$$']) expect(compare(`${table}\n\n${text}`), text).toBeNull();
   for (const text of ['Use `<table>`, `<!--`, &lt;iframe&gt; and a <3 b.', '```mermaid\nA["x<br/>y"]\n```', '<!-- axstack-scope: src/** -->', 'a<br>b<br/>c<br />d', '<https://example.org> <me@example.org>'
   ]) expect(compare(`${text}\n\n${table}`), text).toBeNull();
 });
