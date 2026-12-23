@@ -8,7 +8,7 @@ import { logicalScope, HELP as scopeHelp, BRIEF as sweeperBrief } from './logica
 import { decodeUtf8 } from './lib/strict-input.js';
 import { validateDecision } from './council-evidence.js';
 import { prScopeAudit, validateProof } from './pr-scope-audit.js';
-import { checkRecord, fingerprint, writeTable } from './proof-record.js';
+import { checkRecord, fingerprint } from './proof-record.js';
 import { compareTable } from './proof-table.js';
 import { labOf } from './quota-pick.js';
 import { checkReceipts, packetScope, validateResults } from './review-packet.js';
@@ -295,17 +295,10 @@ function applyExceptions({ record, exceptions, head, missing }) {
   return { excused, errors };
 }
 
-/** A shallow clone or a graft can hide that part of the PR already landed. */
+/** A shallow clone, a graft or a replaced commit can hide that part of the PR already landed. */
 const wholeHistory = repo => git(repo, 'rev-parse', '--is-shallow-repository').trim() === 'false'
-  && !existsSync(resolve(repo, git(repo, 'rev-parse', '--git-path', 'info/grafts').trim()));
-
-/** Every address that a link, image or video in this Markdown opens. Text, code and comments do not count. */
-function targets(markdown) {
-  const found = [];
-  const add = name => ({ element: element => void found.push((element.getAttribute(name) ?? '').replaceAll('&amp;', '&')) });
-  new HTMLRewriter().on('a', add('href')).on('img, video, source', add('src')).transform(Bun.markdown.html(markdown, { autolinks: true }));
-  return found;
-}
+  && !existsSync(resolve(repo, git(repo, 'rev-parse', '--git-path', 'info/grafts').trim()))
+  && git(repo, 'replace', '--list').trim() === '';
 
 function proofTerm({ repo, reviewed, base, head, pr, evidence, terms }) {
   const { proofRecord: record, proofBlockHtml: blockHtml, proofExceptions: exceptions = [], scopeAudit } = evidence ?? {};
@@ -324,20 +317,19 @@ function proofTerm({ repo, reviewed, base, head, pr, evidence, terms }) {
   errors.push(...applied.errors);
   const table = compareTable({ ticket, record, body: pr.body, html: pr.bodyHTML, blockHtml });
   if (table) errors.push(table);
-  // The generated table links every attachment itself, so only a link outside it and older copies shows that the file was posted.
-  const outside = table ? '' : (pr.body ?? '').replace(/\r\n?/g, '\n').replaceAll(writeTable({ ticket, record }), '')
-    .replace(/<!-- axstack-proof fingerprint=[a-f\d]{64} -->[\s\S]*?<!-- \/axstack-proof -->/g, '');
-  const posted = new Set([outside, ...(pr.comments ?? []).map(entry => String(entry?.body ?? entry))].flatMap(targets));
-  const attached = record.requirements.flatMap(entry => entry.proof).filter(item => item.url && item.sha256);
-  if (attached.length && (pr.commentsTruncated === true || pr.truncated === true)) {
-    return fact(errors.length ? 'fail' : 'unknown', { ...result, reason: 'incomplete comment list' });
-  }
-  errors.push(...attached.filter(({ url }) => !posted.has(url)).map(({ url }) => `attachment is not posted on the PR: ${url}`));
   if (errors.length || Object.keys(missing).length) return fact('fail', result);
   const ci = moved ? [terms.checks.status, terms['ci-fresh'].status] : [];
   if (ci.every(status => status === 'pass')) return fact('pass', result);
   return fact(ci.includes('fail') ? 'fail' : 'unknown', { ...result, reason: 'the base moved, so checks and ci-fresh must pass' });
 }
+
+const labName = value => {
+  try {
+    return labOf(value);
+  } catch {
+    return null;
+  }
+};
 
 /** An accepted full-review marker already proves an independent lab, this head and the highest round. */
 function receiptsTerm({ repo, head, pr, evidence, terms, proof }) {
@@ -347,25 +339,19 @@ function receiptsTerm({ repo, head, pr, evidence, terms, proof }) {
   if (terms['full-review'].status === 'unknown') return fact('unknown', { reason: 'needs complete review data for full-review' });
   if (!Array.isArray(receipts) || receipts.length !== 2) return fact('fail', { errors: ['expected exactly two receipts'] });
   const { highestRound: round, markers = [] } = terms['full-review'].evidence;
-  const reviews = receipts.map(receipt => ({ lab: String(receipt?.lab).toLowerCase(), run: receipt?.run }));
+  const history = reviewHistory(pr);
+  if (history.status) return history;
   // Names and model ids resolve to one lab, so that no lab counts twice or reviews its own work.
-  const errors = [];
-  const resolve = value => {
-    try {
-      return labOf(value);
-    } catch (error) {
-      errors.push(error.message);
-      return value;
-    }
-  };
-  const authors = [...reviewHistory(pr).labs].map(resolve), labs = reviews.map(({ lab }) => resolve(lab));
+  const authors = [...history.labs].map(labName), labs = receipts.map(receipt => labName(String(receipt?.lab).toLowerCase()));
+  const reviews = receipts.map((receipt, i) => ({ lab: labs[i] ?? receipt?.lab, run: receipt?.run }));
+  const errors = [...history.labs, ...reviews.map(({ lab }) => lab)].filter(lab => !labName(lab)).map(lab => `invalid lab ${lab}`);
   errors.push(...labs.filter(lab => authors.includes(lab)).map(lab => `${lab} is an author lab`));
   if (labs[0] === labs[1]) errors.push('receipts need distinct labs');
   if (reviews[0].run === reviews[1].run) errors.push('receipts need distinct runs');
   const flags = [];
   for (const [i, receipt] of receipts.entries()) {
     const { lab } = reviews[i];
-    const marker = markers.find(item => !item.reasons.length && item.lab === lab
+    const marker = markers.find(item => !item.reasons.length && labName(item.lab) === lab
       && item.round === receipt?.round && item.digest === receipt?.digest);
     if (!marker) {
       errors.push(`${lab}: no accepted review marker for this round and digest`);
@@ -451,9 +437,9 @@ ${sweeperBrief.replace(/^/gm, '             ')}
            proofRecord, proofExceptions or receipts turns on the proof and receipts terms, so a draft can be checked early.
 --ready    Require proof and receipts to pass. Use it before marking a PR Ready and again before merging.
            Prints ready: pass, hold or not-checked (without the flag). Missing evidence holds.
-           Requirements come from scopeAudit.ticket, never PR text. Link or show each public attachment
-           in a PR comment or in the body outside the table. This command cannot fetch attachments, so the driver
-           must download each one and compare its SHA-256 with the record before trusting a pass.
+           Requirements come from scopeAudit.ticket, never PR text. The generated table links each public
+           attachment. This command cannot fetch them or see how a comment shows them, so the driver must
+           download each one and compare its SHA-256 with the record before trusting a pass.
 --stops    Read {"stops":[...],"excludeStops":[...]} (default: .axstack/stops.json in the resolved base commit).
            Exclusions apply only to built-ins other than the policy file. Explicit stops always win.
            Policy edits require enhanced review. Only the resolved base policy can opt in to agent
