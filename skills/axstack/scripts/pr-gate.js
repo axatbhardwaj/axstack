@@ -447,8 +447,8 @@ ${sweeperBrief.replace(/^/gm, '             ')}
 --effect   Trusted driver assessment: below-staging | staging-or-higher | live | unknown.
            With --pr-file, missing or unknown holds. Include releases on any branch under live.
 --security Review cap 3 instead of 2. Sensitive paths imply this even without a repository hold.
---after-council  Owner verified three proposals and three judgments against T3 history. One +2 window only
-           (absolute 4 or 5 including past rounds). Never approval or merge authority.
+--after-council  Owner verified three proposals and three judgments against T3 history. Later rounds then
+           have no limit. Never approval or merge authority.
 --allow-large  Disclose but waive the ${MAX_COMMITS} non-merge commit and ${MAX_CHANGED_LINES} non-lockfile line limits.
            Single-file and Conventional Commit checks still apply to every non-merge commit.
 --json     Emit compact JSON (default: indented JSON).
