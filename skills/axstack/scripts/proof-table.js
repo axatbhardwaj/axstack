@@ -41,9 +41,9 @@ const decoded = label => label.replace(/&(?:#x0*([\da-f]+)|#0*(\d+)|(\w+));?/gi,
 /** Reads the table rows and the first attribute that is not allowed from rendered HTML. */
 function read(html) {
   const found = { attribute: null, rows: [] };
-  const add = text => {
-    const row = found.rows.at(-1);
-    if (row?.length) row[row.length - 1] += text;
+  const add = (text, label = '') => {
+    const cell = found.rows.at(-1)?.at(-1);
+    if (cell) Object.assign(cell, { text: cell.text + text, labelled: cell.labelled + text + label });
   };
   new HTMLRewriter()
     .on(Object.keys(RAW).join(), { element: ({ tagName, attributes }) => {
@@ -51,14 +51,19 @@ function read(html) {
       if (extra) found.attribute ??= `${tagName} ${extra[0]}`;
     } })
     .on('tr', { element: () => void found.rows.push([]) })
-    .on('th, td', { element: () => void found.rows.at(-1)?.push(''), text: ({ text }) => add(text) })
-    .on('th img, td img', { element: image => add(decoded(image.getAttribute('alt') ?? '')) })
+    .on('th, td', { element: () => void found.rows.at(-1)?.push({ text: '', labelled: '' }), text: ({ text }) => add(text) })
+    .on('th img, td img', { element: image => add('', decoded(image.getAttribute('alt') ?? '')) })
     .transform(html);
   return found;
 }
 
+// A small image or a formula can split a heading that readers still see whole, so each cell is read with and without
+// image labels, and without TeX commands.
+const readings = ({ text, labelled }) => [text, labelled, text.replace(/\\(?:[a-z]+|.)/gi, '')].map(letters);
+
 // Another order, more columns or extra words make a copy no less convincing.
-const isProofHeading = row => row.length >= HEADINGS.length && HEADINGS.every(name => row.some(cell => letters(cell).includes(name)));
+const isProofHeading = row => row.length >= HEADINGS.length
+  && HEADINGS.every(name => row.some(cell => readings(cell).some(reading => reading.includes(name))));
 
 /** Returns null only when readers of the PR body see exactly the table written from this record, else the reason. */
 export function compareTable(input) {
