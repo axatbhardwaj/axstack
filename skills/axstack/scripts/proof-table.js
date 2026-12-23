@@ -2,10 +2,13 @@ import { readFileSync } from 'node:fs';
 import { decodeUtf8 } from './lib/strict-input.js';
 import { writeTable } from './proof-record.js';
 
-const HEADINGS = JSON.stringify(['Requirement', 'Built in', 'Proof', 'Commit', 'Result']);
+const HEADINGS = JSON.stringify(['Requirement', 'Builtin', 'Proof', 'Commit', 'Result']);
 const CUT = '\0';
 
-/** Lists the tables in the well-formed page that GitHub writes. A table outside every other element also has its HTML. */
+/**
+ * Lists the tables in the well-formed page that GitHub writes. A table outside every other element also has its HTML.
+ * `rest` is the page without those tables.
+ */
 function read(html) {
   const found = [], open = [], tables = [], cells = [];
   const cell = heading => {
@@ -19,12 +22,9 @@ function read(html) {
       tables.push({ rows: [], top });
       found.push(tables.at(-1));
     },
-    tr: () => tables.at(-1)?.rows.push({ cells: [], head: open.at(-1) === 'thead' }),
+    tr: () => tables.at(-1)?.rows.push({ cells: [], part: open.at(-1) }),
     td: () => cell(false),
     th: () => cell(true),
-    br: () => {
-      if (cells.length) cells.at(-1).text += ' ';
-    },
     // GitHub gives every rendering of a formula a new id. Everything else in the table stays the same.
     'math-renderer': element => element.removeAttribute('data-run-id'),
   };
@@ -41,17 +41,22 @@ function read(html) {
   } }).onDocument({ text: ({ text }) => {
     if (cells.length) cells.at(-1).text += text;
   } }).transform(html.replaceAll(CUT, ''));
-  const outside = String(page).split(CUT).filter((_, i) => i % 2);
-  return found.map(({ top, rows }) => ({ html: top ? outside.shift() : null, proof: hasHeadings(rows) }));
+  const parts = String(page).split(CUT), outside = parts.filter((_, i) => i % 2);
+  const rest = parts.filter((_, i) => i % 2 === 0).join('').replace(/<\/?markdown-accessiblity-table>/g, '').trim();
+  return { tables: found.map(({ top, rows }) => ({ html: top ? outside.shift() : null, proof: hasHeadings(rows) })), rest };
 }
 
-// Empty rows and banners are skipped. Without a heading row, the first row with several filled cells is read as one.
+// Browsers show a table head first and a foot last, wherever they are written.
+const PLACE = { thead: 0, tfoot: 2 };
+
+// The first row with several filled cells is read as headings, and so is any row marked as one. Banners, empty
+// rows and empty cells are skipped. Spacing is ignored, because many elements can put a space or a line break between two words.
 function hasHeadings(rows) {
-  const filled = rows.map(({ cells, head }) => ({
-    heading: head || cells.every(({ heading }) => heading), words: cells.map(({ text }) => text.replace(/(?:\s|&nbsp;)+/g, ' ').trim()),
-  })).filter(({ words }) => words.filter(Boolean).length > 1);
-  const headings = filled.filter(({ heading }) => heading);
-  return (headings.length ? headings : filled.slice(0, 1)).some(({ words }) => JSON.stringify(words) === HEADINGS);
+  const filled = rows.map(({ cells, part }) => ({
+    place: PLACE[part] ?? 1, marked: part === 'thead' || cells.every(({ heading, text }) => heading || !text.trim()),
+    words: cells.map(({ text }) => text.replace(/\s|&nbsp;/g, '')).filter(Boolean),
+  })).filter(({ words }) => words.length > 1).sort((a, b) => a.place - b.place);
+  return filled.some(({ marked, words }, i) => (i === 0 || marked) && JSON.stringify(words) === HEADINGS);
 }
 
 /**
@@ -73,9 +78,9 @@ export function compareTable(input) {
   // The block also holds the record's fingerprint, which GitHub leaves out of the page.
   if (!body.replace(/\r\n?/g, '\n').includes(table)) return 'PR table differs from the proof record';
 
-  const [own, ...others] = typeof blockHtml === 'string' ? read(blockHtml) : [];
-  if (!own?.html || !own.proof || others.length) return 'GitHub rendering of the proof block is missing or holds something else';
-  const tables = read(html).filter(({ proof }) => proof);
+  const block = read(typeof blockHtml === 'string' ? blockHtml : ''), [own] = block.tables;
+  if (!own?.html || !own.proof || block.tables.length > 1 || block.rest) return 'GitHub rendering of the proof block is missing or holds something else';
+  const tables = read(html).tables.filter(({ proof }) => proof);
   if (tables.length > 1) return 'PR body shows a second table with the same headings as the proof table';
   return tables[0]?.html === own.html ? null
     : 'GitHub does not show the proof table; keep it outside lists, quotes and details, with blank lines around it';
