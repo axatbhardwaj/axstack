@@ -303,7 +303,7 @@ function proofTerm({ repo, reviewed, base, head, pr, evidence, terms }) {
   if (!pr || !record) return fact('unknown', { reason: `missing ${pr ? 'proofRecord in --evidence' : '--pr-file'}` });
   if (terms['scope-audit'].status !== 'pass') return fact('unknown', { reason: 'needs a passing scope-audit term' });
   const { ticket } = scopeAudit;
-  const checked = checkRecord({ ticket, record, base, head, 
+  const checked = checkRecord({ ticket, record, base, head,
     samePatch: oldBase => wholeHistory(repo) && reviewed(oldBase)?.identical === true });
   const { missing, moved } = checked;
   const errors = [...validateProof(ticket), ...checked.errors];
