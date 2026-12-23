@@ -1,12 +1,17 @@
 #!/usr/bin/env bun
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { reviewHistory, fullReview } from './review-marker.js';
 import { entrypointEvidence } from './entrypoint-evidence.js';
 import { authorIsolation, HELP as isolationHelp } from './author-isolation.js';
 import { logicalScope, HELP as scopeHelp, BRIEF as sweeperBrief } from './logical-scope.js';
 import { decodeUtf8 } from './lib/strict-input.js';
-import { prScopeAudit } from './pr-scope-audit.js';
-import { packetScope } from './review-packet.js';
+import { validateDecision } from './council-evidence.js';
+import { prScopeAudit, validateProof } from './pr-scope-audit.js';
+import { checkRecord, fingerprint } from './proof-record.js';
+import { compareTable } from './proof-table.js';
+import { checkReceipts, packetScope, validateResults } from './review-packet.js';
+import { ticketDigest } from './scope-audit.js';
 import { reviewBudget, reviewOverrun } from './review-budget.js';
 import { gitArgv, gitEnv } from './git-argv.js';
 
@@ -254,9 +259,110 @@ function crossLabReview(pr, head, budget) {
   return fact(conflicts.length ? 'fail' : 'pass', { ...evidence, conflicts });
 }
 
+const proofKeys = ['proofRecord', 'proofExceptions', 'receipts'];
+const attempt = check => {
+  try {
+    return check();
+  } catch (error) {
+    return fact('unknown', { reason: `evidence cannot be checked: ${error.message}` });
+  }
+};
+
+/** Excuse only what three judges granted. validateDecision refuses any exception that covers a screenshot. */
+function applyExceptions({ record, exceptions, head, missing }) {
+  if (!Array.isArray(exceptions)) return { excused: [], errors: ['proofExceptions must be an array'] };
+  const digests = exceptions.map(item => item?.exception ? ticketDigest(item.exception) : null);
+  const named = record.requirements.filter(entry => entry.exception);
+  const errors = digests.filter(digest => !named.some(entry => entry.exception === digest))
+    .map(digest => `no record names the supplied exception ${digest}`);
+  const excused = [];
+  for (const { requirement, exception } of named) {
+    const found = exceptions.filter((_, i) => digests[i] === exception);
+    if (found.length !== 1) {
+      errors.push(`${requirement} needs exactly one supplied exception ${exception}`);
+      continue;
+    }
+    const decision = validateDecision({ evidence: found[0], requirement, head, ticketDigest: record.ticketDigest });
+    const absent = missing[requirement] ?? [];
+    errors.push(...decision.errors.map(error => `${requirement}: ${error}`));
+    if (!decision.covers.every(role => absent.includes(role))) errors.push(`${requirement}: exception covers proof that is not missing`);
+    const left = absent.filter(role => !decision.covers.includes(role));
+    if (left.length) missing[requirement] = left;
+    else delete missing[requirement];
+    if (decision.granted) excused.push(requirement);
+  }
+  return { excused, errors };
+}
+
+/** A shallow clone or a graft can hide that part of the PR already landed. */
+const wholeHistory = repo => git(repo, 'rev-parse', '--is-shallow-repository').trim() === 'false'
+  && !existsSync(resolve(repo, git(repo, 'rev-parse', '--git-path', 'info/grafts').trim()));
+
+function proofTerm({ repo, reviewed, base, head, pr, evidence, terms }) {
+  const { proofRecord: record, proofExceptions: exceptions = [], scopeAudit } = evidence ?? {};
+  if (!pr || !record) return fact('unknown', { reason: `missing ${pr ? 'proofRecord in --evidence' : '--pr-file'}` });
+  if (terms['scope-audit'].status !== 'pass') return fact('unknown', { reason: 'needs a passing scope-audit term' });
+  const { ticket } = scopeAudit;
+  const checked = checkRecord({ ticket, record, base, head, 
+    samePatch: oldBase => wholeHistory(repo) && reviewed(oldBase)?.identical === true });
+  const { missing, moved } = checked;
+  const errors = [...validateProof(ticket), ...checked.errors];
+  const result = { ticket: ticket.id, fingerprint: fingerprint(record), moved, missing, excused: [], errors };
+  if (errors.length) return fact('fail', result);
+
+  const applied = applyExceptions({ record, exceptions, head, missing });
+  result.excused = applied.excused;
+  errors.push(...applied.errors);
+  const table = compareTable({ ticket, record, body: pr.body, html: pr.bodyHTML });
+  if (table) errors.push(table);
+  // The table links every attachment itself, so only text outside it shows that the file was posted.
+  const outside = (pr.body ?? '').replace(/<!-- axstack-proof [\s\S]*?<!-- \/axstack-proof -->/, '');
+  const texts = [outside, ...(pr.comments ?? []).map(entry => String(entry?.body ?? entry))];
+  // A longer address that starts the same is another file.
+  const posted = address => texts.some(text => new RegExp(`${RegExp.escape(address)}(?![.,!']*[\\w@:+~#%?&=/;$*(-])`).test(text));
+  const attached = record.requirements.flatMap(entry => entry.proof).filter(item => item.url && item.sha256);
+  if (attached.length && (pr.commentsTruncated === true || pr.truncated === true)) {
+    return fact(errors.length ? 'fail' : 'unknown', { ...result, reason: 'incomplete comment list' });
+  }
+  errors.push(...attached.filter(({ url }) => !posted(url)).map(({ url }) => `attachment is not posted on the PR: ${url}`));
+  if (errors.length || Object.keys(missing).length) return fact('fail', result);
+  const ci = moved ? [terms.checks.status, terms['ci-fresh'].status] : [];
+  if (ci.every(status => status === 'pass')) return fact('pass', result);
+  return fact(ci.includes('fail') ? 'fail' : 'unknown', { ...result, reason: 'the base moved, so checks and ci-fresh must pass' });
+}
+
+/** An accepted full-review marker already proves an independent lab, this head and the highest round. */
+function receiptsTerm({ repo, head, evidence, terms, proof }) {
+  const { receipts, scopeAudit } = evidence ?? {};
+  if (receipts === undefined) return fact('unknown', { reason: 'missing receipts in --evidence' });
+  if (proof.status !== 'pass') return fact('unknown', { reason: 'needs a passing proof term' });
+  if (!Array.isArray(receipts) || receipts.length !== 2) return fact('fail', { errors: ['expected exactly two receipts'] });
+  const { highestRound: round, markers = [] } = terms['full-review'].evidence;
+  const reviews = receipts.map(receipt => ({ lab: String(receipt?.lab).toLowerCase(), run: receipt?.run }));
+  const errors = ['lab', 'run'].filter(key => reviews[0][key] === reviews[1][key]).map(key => `receipts need distinct ${key}s`);
+  const flags = [];
+  for (const [i, receipt] of receipts.entries()) {
+    const { lab } = reviews[i];
+    const marker = markers.find(item => !item.reasons.length && item.lab === lab
+      && item.round === receipt.round && item.digest === receipt.digest);
+    if (!marker) {
+      errors.push(`${lab}: no accepted review marker for this round and digest`);
+      continue;
+    }
+    const { fingerprint: judged, excused } = proof.evidence;
+    const results = validateResults({ ticket: scopeAudit.ticket, receipt, proof: judged, excused });
+    const [coverage] = checkReceipts(repo, marker.base, head, [receipt]);
+    const found = [...coverage.evidence.errors, ...results.errors];
+    if (!found.length && !results.approves) found.push('does not approve');
+    errors.push(...found.map(error => `${lab}: ${error}`));
+    flags.push(...results.flags.map(flag => `${lab}: ${flag}`));
+  }
+  return fact(errors.length ? 'fail' : 'pass', { round, reviews, flags, errors });
+}
+
 /** Evaluate one resolved Git comparison and its optional saved PR metadata. */
 export function evaluatePrGate({ paths, base, head, repo, scope, evidence, pr = null, stops = [], excludeStops = [], security = false,
-  allowPolicyMerge = false, afterCouncil = false, effect = undefined, comparisonError = '', hygiene = null }) {
+  allowPolicyMerge = false, afterCouncil = false, effect = undefined, comparisonError = '', hygiene = null, ready = false }) {
   const unknownPaths = comparisonError ? fact('unknown', { reason: comparisonError }) : null;
   const ambiguous = scope && !scope.digest ? fact('unknown', { reason: 'no unique merge-base', bases: scope.bases }) : null;
   const stopped = unknownPaths ?? stopPaths(paths, stops, excludeStops, allowPolicyMerge === true);
@@ -281,13 +387,20 @@ export function evaluatePrGate({ paths, base, head, repo, scope, evidence, pr = 
     'logical-scope': local ?? logicalScope({ result: evidence?.logicalScope, digest: scope?.digest }),
     'cross-lab-review': pr ? (unknownRoundBudget ?? crossLabReview(pr, head, budget)) : noMetadata(),
   };
+  const proving = ready || proofKeys.some(key => Object.hasOwn(evidence ?? {}, key));
+  const unchecked = proving ? null : fact('n/a', { reason: 'not checked without --ready or new proof evidence' });
+  const proof = unchecked ?? attempt(() => proofTerm({ repo, reviewed: oldBase => reviewedPatch(repo, scope, oldBase), base, head, pr, evidence, terms }));
+  const receipts = unchecked ?? attempt(() => receiptsTerm({ repo, head, evidence, terms, proof }));
+  Object.assign(terms, { proof, receipts });
   const summary = { pass: 0, fail: 0, unknown: 0, na: 0 };
   for (const { status } of Object.values(terms)) summary[status === 'n/a' ? 'na' : status]++;
-  return { terms, summary };
+  const held = summary.fail || summary.unknown;
+  return { terms, summary, ready: !ready ? 'not-checked' : held ? 'hold' : 'pass' };
 }
 
 const help = `Usage: bun skills/axstack/scripts/pr-gate.js facts --repo <path> --base <ref> --head <ref>
-       [--pr-file <json>] [--evidence FILE] [--effect <value>] [--stops <file>] [--security] [--after-council] [--allow-large] [--json]
+       [--pr-file <json>] [--evidence FILE] [--effect <value>] [--stops <file>] [--security] [--after-council]
+       [--allow-large] [--ready] [--json]
 --repo, --base, --head  Compare the merge-base to the resolved head in this checkout.
 --pr-file  Read saved scope, head, checks, reviews, body, reviewer requests and merge queue metadata.
            Review order uses submittedAt or submitted_at, or oldest-first input without timestamps.
@@ -309,6 +422,14 @@ ${isolationHelp.replace(/^/gm, '           ')}
 ${scopeHelp.replace(/^/gm, '           ')}
            Sweeper brief (axstack dispatch --role axstack-sweeper --purpose maintenance --tokens N, N <= 80000):
 ${sweeperBrief.replace(/^/gm, '             ')}
+           proofRecord: one axstack-proof/1 record. proofExceptions: Council evidence for each exception a
+           record names (optional). receipts: exactly two reviewer receipts made with pr review --requirements.
+           Any of these three keys turns on the proof and receipts terms, so a draft can be checked early.
+--ready    Require proof and receipts to pass. Use it before marking a PR Ready and again before merging.
+           Prints ready: pass, hold or not-checked (without the flag). Missing evidence holds.
+           Requirements come from scopeAudit.ticket, never PR text. Post each public attachment in a PR
+           comment or in the body outside the table. This command cannot fetch attachments, so the driver
+           must download each one and compare its SHA-256 with the record before trusting a pass.
 --stops    Read {"stops":[...],"excludeStops":[...]} (default: .axstack/stops.json in the resolved base commit).
            Exclusions apply only to built-ins other than the policy file. Explicit stops always win.
            Policy edits require enhanced review. Only the resolved base policy can opt in to agent
@@ -370,7 +491,7 @@ function options([command, ...argv]) {
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i];
     if (Object.hasOwn(args, key)) throw Error(`duplicate argument: ${key}`);
-    if (key === '--json' || key === '--security' || key === '--after-council' || key === '--allow-large') args[key] = true;
+    if (key === '--json' || key === '--security' || key === '--after-council' || key === '--allow-large' || key === '--ready') args[key] = true;
     else if (['--repo', '--base', '--head', '--pr-file', '--evidence', '--stops', '--effect'].includes(key)) {
       const value = argv[++i];
       if (!value || value.startsWith('-')) throw Error(`missing value for ${key}`);
@@ -535,7 +656,8 @@ export function main(argv) {
     const scope = pr || evidence ? packetScope(repo, base, head) : undefined;
     const facts = evaluatePrGate({ ...comparison, repo, scope, evidence, base, head, stops, excludeStops, pr, comparisonError,
       allowPolicyMerge: !override && allowPolicyMerge,
-      security: args['--security'], afterCouncil: args['--after-council'], effect: args['--effect'] });
+      security: args['--security'], afterCouncil: args['--after-council'], effect: args['--effect'],
+      ready: args['--ready'] });
     console.log(JSON.stringify({ base, head, mergeBase, ...facts }, null, args['--json'] ? 0 : 2));
     return facts.summary.fail || facts.summary.unknown ? 2 : 0;
   } catch (error) {
