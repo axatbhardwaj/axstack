@@ -233,6 +233,8 @@ test('the table links each public attachment, and the driver checks the file its
   for (const role of ['screenshot', 'video']) expect(pr.bodyHTML).toContain(`href="${asset(role)}"`);
   // GitHub shows attachments at signed addresses, so the script does not judge how a comment shows them.
   expect(ready({ pr: { ...pr, comments: pr.comments.slice(1) }, evidence })).toMatchObject(passes);
+  const linked = pr.bodyHTML.replace(`href="${asset('video')}"`, `href="${asset('other')}"`);
+  expect(ready({ pr: { ...pr, bodyHTML: linked }, evidence })).toMatchObject({ ...held('fail'), ...errors('proof', 'GitHub does not show the proof table') });
   const help = Bun.spawnSync([process.execPath, '--no-env-file', cli, 'pr', 'facts', '--help'], { env }).stdout.toString().replace(/\s+/g, ' ');
   expect(help).toContain('must download each one and compare its SHA-256 with the record');
   const kept = build({ items: [shot('screenshot', { url: undefined, private: true }), shot('video')] });
