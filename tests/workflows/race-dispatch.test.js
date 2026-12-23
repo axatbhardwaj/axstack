@@ -38,7 +38,7 @@ test('a standard race plans six slots with per-slot delegate args and fixed reas
   const r = race('standard');
   expect(r.exitCode).toBe(0);
   expect(r.json).toMatchObject({ action: 'plan', mode: 'standard', reviewLab: 'claude', gaps: [],
-    launchMode: 'delegate_task', round: 1, maxRounds: 2, absoluteLimit: 4 });
+    launchMode: 'delegate_task', round: 1, maxRounds: 2 });
   const s = bySlot(r);
   expect(Object.fromEntries(Object.entries(s).map(([k, v]) => [k, bind(v)]))).toEqual({
     'author-openai': ['gpt-6.3-astra', 'medium'], 'author-google': ['gemini-4-neon', 'medium'],
@@ -83,19 +83,18 @@ test('any blocked model, effort, provider, capability, instance or quota holds e
   held(race('standard', [], fixture({ use: usage({ claudeUsed: 100 }) })), 'formal-review: pool exhausted');
 });
 
-test('review caps hold before probing and --after-council opens one window only', () => {
+test('review caps hold before probing and --after-council lifts them', () => {
   const home = '/nonexistent-home';
   for (const [argv, breaker] of [[['--round', '3'], 'escalate-to-council'], [['--round', '4', '--security'], 'escalate-to-council'],
-    [['--round', '5', '--after-council'], 'recovery-exhausted'], [['--round', '6', '--security', '--after-council'],
-      'recovery-exhausted']]) {
+    [['--round', '40'], 'escalate-to-council']]) {
     const r = runDispatch(['--race', 'standard', ...argv, '--json'], home);
     expect(r.exitCode, argv.join(' ')).toBe(2);
     expect(r.json).toMatchObject({ action: 'held', mode: 'standard', circuitBreaker: breaker, slots: [] });
   }
   expect(race('standard', ['--round', '3', '--security']).json).toMatchObject({ action: 'plan', maxRounds: 3 });
-  expect(race('standard', ['--round', '4', '--after-council']).json).toMatchObject({ action: 'plan', maxRounds: 4 });
-  expect(race('budget', ['--round', '5', '--security', '--after-council']).json)
-    .toMatchObject({ action: 'plan', security: true, afterCouncil: true, maxRounds: 5 });
+  expect(race('standard', ['--round', '4', '--after-council']).json).toMatchObject({ action: 'plan', maxRounds: null });
+  expect(race('budget', ['--round', '40', '--security', '--after-council']).json)
+    .toMatchObject({ action: 'plan', security: true, afterCouncil: true, maxRounds: null });
 });
 
 test('help documents race modes, slots, evidence format, gates and privacy', () => {
