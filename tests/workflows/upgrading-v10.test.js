@@ -28,7 +28,8 @@ test('a valid v9 ticket map needs the proof from the guide and then fresh votes'
   const map = tickets => ({ ...draft, tickets, designDiagram: 'pending', scopeAudit: { ...approved, votes } });
 
   save(map([ticket]));
-  const designDiagram = run(root, '--mermaid').out;
+  const { code: drawn, out: designDiagram } = run(root, '--mermaid');
+  expect(drawn).toBe(0);
   save({ ...map([ticket]), designDiagram });
   if (before) expect(run(before).code).toBe(0);
   expect(run(root)).toMatchObject({ code: 1, text: expect.stringContaining('proof must be a nonempty array') });
