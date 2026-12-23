@@ -148,7 +148,7 @@ export function checkRecord(input) {
 const HEADER = '| Requirement | Built in | Proof | Commit | Result |';
 const plain = value => value.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim();
 // Numeric entities show the character but never act as Markdown, HTML or a cell border.
-const shown = value => value.replace(/[&<>|\\`*_[\]~$]/g, entity);
+const shown = value => value.replace(/[&<>|\\`*_[\]~$!]/g, entity);
 const escaped = value => shown(plain(value));
 const entity = char => `&#${char.codePointAt(0)};`;
 // Markdown decodes the entities, so the link opens exactly the recorded address.
