@@ -63,8 +63,15 @@ test('readers must see that table, once and outside every other element', () => 
     shown.replace('<td><code class="notranslate">bbbbbbb</code></td>\n', ''), shown.replace('</tbody>', '<tr><td>More</td><td>x</td><td>x</td><td>x</td><td>x</td></tr></tbody>')]) {
     refused(html, /does not show the proof table/);
   }
+  // The real block could sit in a code sample beside an altered copy, so the copy must match exactly.
+  const swap = (from, to) => shown.replace(from, () => to);
+  for (const html of [swap('410, as', '410 , as'), swap('410, as expected', '<del>410, as expected</del>'), swap('410, as expected', '410, as expected \u274c'), swap('410, as', '410, <a href="https://example.org">as</a>'),
+    swap('410, as expected', '410, as expected<img src="https://example.org/x.png" alt="">'), swap('<br>', ''), swap('<br>', ' '), swap('>Refusal page<', '>Refusal  page<'), swap('</a>', '</a><a href="https://example.org"></a>'),
+    swap('410, as expected', '<details><summary>410, as expected</summary>no</details>'), swap('410, as expected', '<math-renderer>410, as expected</math-renderer>'), swap('410, as expected', '<input type="checkbox">410, as expected')]) {
+    refused(html, /does not show the proof table/, `${table}\n\n~~~\nx\n~~~`);
+  }
   for (const [open, close] of [['<details><summary>Details</summary>', '</details>'], ['<blockquote>', '</blockquote>'], ['<ul dir="auto"><li>', '</li></ul>'], ['<div class="markdown-alert" dir="auto">', '</div>'],
-    ['<section data-footnotes="" class="footnotes"><ol dir="auto"><li>', '</li></ol></section>'], ['<table role="table"><tbody><tr><td>', '</td></tr></tbody></table>']]) {
+    ['<section data-footnotes="" class="footnotes"><ol dir="auto"><li>', '</li></ol></section>']]) {
     refused(`${open}${shown}${close}`, /does not show the proof table/);
   }
 });
@@ -76,11 +83,16 @@ test('no second table with the proof headings is accepted', () => {
       'Require<br>ment', 'Require\u200bment', 'Require\u2800ment', 'Require&nbsp;ment', '\uff32equirement', '<details><summary>Requirement</summary>z</details>',
       '<math-renderer class="js-inline-math">$Require{}ment$</math-renderer>'].map(name => wrap(cells('200', name))),
     forged.replace('<th>Commit</th>', '<th>Owner</th>\n<th>Commit</th>'), forged.replace('<th>Requirement</th>\n<th>Built in</th>', '<th>Built in</th>\n<th>Requirement</th>'),
-    forged.replaceAll('<th>', '<td>').replaceAll('</th>', '</td>'), wrap(`<table role="table"><tbody><tr><td>${cells('200')}</td></tr></tbody></table>`)];
+    forged.replaceAll('<th>', '<td>').replaceAll('</th>', '</td>')];
   for (const copy of copies) for (const html of [`${copy}\n${shown}`, `${shown}\n${copy}`]) refused(html, /second proof table/);
 });
 
 test('GitHub content that could draw a table is refused', () => {
+  // Markdown never nests tables or spans cells, so these were written by hand.
+  for (const inner of [`<table role="table"><tbody><tr><td>${cells('200')}</td></tr></tbody></table>`, '<table role="table"><tbody><tr><td rowspan="2">Requirement</td></tr></tbody></table>',
+    '<table role="table"><tbody><tr><th colspan="2">Requirement</th></tr></tbody></table>', `<table role="table"><tbody><tr><td>${shown}</td></tr></tbody></table>`]) {
+    for (const html of [`${shown}\n${inner}`, `${inner}\n${shown}`]) refused(html, /HTML table/);
+  }
   for (const math of ['$\\text{Requi}\\text{rement}$', '$$\\begin{array}{c}x\\end{array}$$', '$Require\\hspace{0pt}ment$']) {
     refused(`${shown}\n<p dir="auto"><math-renderer class="js-inline-math">${math}</math-renderer></p>`, /formula/);
   }
@@ -107,13 +119,20 @@ test('text that GitHub rewrites still matches', () => {
     ['By @someone in #12', 'By <a class="user-mention notranslate" href="https://github.com/someone">@someone</a> in <a class="issue-link js-issue-link" href="https://github.com/o/r/pull/12">#12</a>'],
     [`Built ${'c'.repeat(40)}`, `Built <a class="commit-link" href="https://github.com/o/r/commit/${'c'.repeat(40)}"><tt>ccccccc</tt></a>`],
     [`Built https://github.com/o/r/commit/${'c'.repeat(40)}`, `Built <a class="commit-link" href="https://github.com/o/r/commit/${'c'.repeat(40)}">o/r@<tt>ccccccc</tt></a>`],
-    ['Done :tada: at 12:30:45', 'Done \u{1f389} at 12:30:45'], ['a <b> "c" \'d\' | `e`', 'a &lt;b&gt; "c" \'d\' | `e`'],
+    ['Done \u{1f389} at 12:30:45', 'Done \u{1f389} at 12:30:45'], ['See https://example.org/a?b=1&c=2.', 'See <a href="https://example.org/a?b=1&amp;c=2" rel="nofollow">https://example.org/a?b=1&amp;c=2</a>.'],
+    ['Built 3242849', `Built <a class="commit-link" href="https://github.com/o/r/commit/3242849${'c'.repeat(33)}"><tt>3242849</tt></a>`],
+    ['Mail me@example.org', 'Mail <a href="mailto:me@example.org">me@example.org</a>'], ['On https://github.com/o/r/pull/7#issuecomment-1', 'On <a class="issue-link js-issue-link" href="https://github.com/o/r/pull/7#issuecomment-1">o/r#7 (comment)</a>'],
+    ['a <b> "c" \'d\' | `e`', 'a &lt;b&gt; "c" \'d\' | `e`'],
   ]) {
     const value = fixture(result);
     expect(compareTable({ ...value, body: value.table, html: wrap(cells(html)) }), result).toBeNull();
   }
-  const value = fixture('See #12');
-  expect(compareTable({ ...value, body: value.table, html: wrap(cells('See #13')) })).toMatch(/does not show/);
+  const issue = (repo, number, text) => `See <a class="issue-link js-issue-link" href="https://github.com/${repo}/pull/${number}">${text}</a>`;
+  for (const [result, html] of [['See #12', 'See #13'], ['See #12', issue('o/r', 13, '#13')], ['See https://github.com/o/r/pull/7', issue('x/r', 7, '#7')], ['See https://github.com/o/r/pull/7', issue('o/r', 77, '#7')],
+    [`Built ${'c'.repeat(40)}`, `Built <a class="commit-link" href="https://github.com/o/r/commit/${'d'.repeat(40)}"><tt>ccccccc</tt></a>`], ['Done :tada:', 'Done \u274c']]) {
+    const value = fixture(result);
+    expect(compareTable({ ...value, body: value.table, html: wrap(cells(html)) }), html).toMatch(/does not show/);
+  }
 });
 
 test('bad input returns a reason instead of throwing', () => {
