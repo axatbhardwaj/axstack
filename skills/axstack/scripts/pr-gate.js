@@ -340,7 +340,7 @@ function proofTerm({ repo, reviewed, base, head, pr, evidence, terms }) {
 }
 
 /** An accepted full-review marker already proves an independent lab, this head and the highest round. */
-function receiptsTerm({ repo, head, evidence, terms, proof }) {
+function receiptsTerm({ repo, head, pr, evidence, terms, proof }) {
   const { receipts, scopeAudit } = evidence ?? {};
   if (receipts === undefined) return fact('unknown', { reason: 'missing receipts in --evidence' });
   if (proof.status !== 'pass') return fact('unknown', { reason: 'needs a passing proof term' });
@@ -358,7 +358,7 @@ function receiptsTerm({ repo, head, evidence, terms, proof }) {
       return value;
     }
   };
-  const authors = terms['cross-lab-review'].evidence.authorLabs.map(resolve), labs = reviews.map(({ lab }) => resolve(lab));
+  const authors = [...reviewHistory(pr).labs].map(resolve), labs = reviews.map(({ lab }) => resolve(lab));
   errors.push(...labs.filter(lab => authors.includes(lab)).map(lab => `${lab} is an author lab`));
   if (labs[0] === labs[1]) errors.push('receipts need distinct labs');
   if (reviews[0].run === reviews[1].run) errors.push('receipts need distinct runs');
@@ -412,7 +412,7 @@ export function evaluatePrGate({ paths, base, head, repo, scope, evidence, pr = 
   const proving = ready || proofKeys.some(key => Object.hasOwn(evidence ?? {}, key));
   const unchecked = proving ? null : fact('n/a', { reason: 'not checked without --ready or new proof evidence' });
   const proof = unchecked ?? attempt(() => proofTerm({ repo, reviewed: oldBase => reviewedPatch(repo, scope, oldBase), base, head, pr, evidence, terms }));
-  const receipts = unchecked ?? attempt(() => receiptsTerm({ repo, head, evidence, terms, proof }));
+  const receipts = unchecked ?? attempt(() => receiptsTerm({ repo, head, pr, evidence, terms, proof }));
   Object.assign(terms, { proof, receipts });
   const summary = { pass: 0, fail: 0, unknown: 0, na: 0 };
   for (const { status } of Object.values(terms)) summary[status === 'n/a' ? 'na' : status]++;
