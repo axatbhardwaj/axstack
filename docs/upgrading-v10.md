@@ -1,8 +1,9 @@
 # Upgrading to Axstack 10.0.0
 
 Axstack 10.0.0 is a major release because ticket maps that were valid in 9.4.0
-now fail until every requirement names its proof. The
-[v8 upgrade guide](upgrading-v8.md) still applies.
+now fail until every requirement names its proof. From 7.x or older, read the
+[v8 upgrade guide](upgrading-v8.md) first, but take the voting models from
+`ticket-check --help`, because they have changed since.
 
 | Caller | 9.4.0 | 10.0.0 and what to do |
 |---|---|---|
@@ -32,7 +33,8 @@ is for one requirement called `greeting`:
 ```
 
 1. Choose the kinds from the table in the [Plan skill](../skills/axstack-plan/SKILL.md).
-2. Collect three new votes from `ticket-check MAP --audit-packet`, because a
+2. Send the output of `ticket-check MAP --audit-packet` to the three voting
+   models that `ticket-check --help` lists and store their new votes, because a
    vote covers the exact ticket and adding proof changes it.
 3. Run `ticket-check MAP` again. The diagram does not change.
 
