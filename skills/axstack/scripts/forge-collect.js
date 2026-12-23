@@ -24,7 +24,10 @@ Live and offline reads use the same CheckRun fields.
               mergeQueueEntry, reviewRequests, reviews, comments, reviewThreads
               and the last commit's statusCheckRollup contexts (first 100 of
               each), including check run startedAt, databaseId, app slug and
-              workflow id. The second read is the re-read. No REST call is made
+              workflow id. Up to nine more queries per read fetch the rest of
+              the checks at head, 1000 in all. A page that fails, repeats, counts
+              differently or belongs to another head leaves checks incomplete.
+              The second read is the re-read. No REST call is made
               unless --ci-runs is set.
               --repo must pass the shared strict-input repoSlug grammar and
               --pr must be a decimal safe positive integer whose canonical URL
@@ -149,7 +152,7 @@ blocker, because an unproven term blocks a merge as much as a failed one.
 No term reads branch rules, repository merge settings or approval counts;
 GitHub's CLEAN verdict covers them, and an unexplained block says its cause was
 not read.
-Effects: live mode runs the two gh api graphql queries. --ci-runs adds the
+Effects: live mode runs the gh api graphql queries above. --ci-runs adds the
 GET-only Actions REST reads above. No writes, no files, no state.
 Offline mode reads FILE only.
 Output never grants authority: exit 0 means no term failed on these facts.
@@ -760,6 +763,11 @@ function collectDecoded(first, second, ci, wanted) {
 
 const PAGE = 'pageInfo { hasNextPage }';
 const ACTOR = 'author { login __typename }';
+const headChecks = after => `commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100${after}) {
+    totalCount pageInfo { hasNextPage endCursor } nodes { __typename
+    ... on CheckRun { name status conclusion startedAt databaseId isRequired(pullRequestNumber: $number)
+      checkSuite { app { slug databaseId } workflowRun { databaseId event workflow { id databaseId } } } }
+    ... on StatusContext { context state isRequired(pullRequestNumber: $number) } } } } } } }`;
 const QUERY = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
   nameWithOwner pullRequest(number: $number) {
   number url headRefOid baseRefOid baseRefName body bodyHTML state isDraft reviewDecision mergeable mergeStateStatus
@@ -770,11 +778,10 @@ const QUERY = `query($owner: String!, $name: String!, $number: Int!) { repositor
   reviews(first: 100) { ${PAGE} nodes { id state body submittedAt ${ACTOR} commit { oid } } }
   comments(first: 100) { ${PAGE} nodes { body ${ACTOR} } }
   reviewThreads(first: 100) { ${PAGE} nodes { isResolved } }
-  commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { ${PAGE} nodes { __typename
-    ... on CheckRun { name status conclusion startedAt databaseId isRequired(pullRequestNumber: $number)
-      checkSuite { app { slug databaseId } workflowRun { databaseId event workflow { id databaseId } } } }
-    ... on StatusContext { context state isRequired(pullRequestNumber: $number) } } } } } } }
+  ${headChecks('')}
 } } }`;
+const CHECKS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String!) { repository(owner: $owner, name: $name) {
+  pullRequest(number: $number) { headRefOid ${headChecks(', after: $after')} } } }`;
 
 /**
  * Turn one gh api result into a response. A non-zero exit is never success: its body is kept only
@@ -792,10 +799,36 @@ export function normalize(exitCode, stdout, stderr) {
   throw Error(`gh api exited ${exitCode}: ${stderr.trim().split('\n')[0]}`);
 }
 
+// Ten pages hold 1000 checks, which bounds the requests that one read can make.
+const MAX_CHECK_PAGES = 10;
+
+// The pull request read with every page of its checks at head. A page that fails, repeats or belongs to another head
+// leaves hasNextPage true, so that the list stays incomplete.
+function readPullRequest(variables) {
+  const response = read(QUERY, variables), headOf = value => {
+    const pr = value?.data?.repository?.pullRequest, commit = nodes(pr?.commits).at(-1)?.commit;
+    return { head: pr?.headRefOid, commit, contexts: commit?.statusCheckRollup?.contexts };
+  };
+  const start = headOf(response), { contexts } = start;
+  if (failure(response) || contexts?.pageInfo?.hasNextPage !== true || !Array.isArray(contexts.nodes)) return response;
+  const all = [...contexts.nodes], cursors = new Set();
+  let info = contexts.pageInfo;
+  while (info?.hasNextPage === true && cursors.size < MAX_CHECK_PAGES - 1 && PREDICATES.string(info.endCursor) && !cursors.has(info.endCursor)) {
+    cursors.add(info.endCursor);
+    const page = read(CHECKS_QUERY, [...variables, '-f', `after=${info.endCursor}`]), next = headOf(page);
+    if (failure(page) || next.head !== start.head || next.commit?.oid !== start.commit.oid || next.contexts?.totalCount !== contexts.totalCount) break;
+    all.push(...nodes(next.contexts));
+    info = next.contexts.pageInfo;
+  }
+  const whole = info?.hasNextPage === false && contexts.totalCount === all.length && new Set(all.map(canonical)).size === all.length;
+  start.commit.statusCheckRollup.contexts = { pageInfo: { hasNextPage: !whole }, nodes: all };
+  return response;
+}
+
 // One GraphQL query, never a write. An unreachable or unparseable read is marked unavailable, never thrown.
-function read(variables) {
+function read(query, variables) {
   try {
-    const result = Bun.spawnSync(['gh', 'api', 'graphql', '-f', `query=${QUERY}`, ...variables],
+    const result = Bun.spawnSync(['gh', 'api', 'graphql', '-f', `query=${query}`, ...variables],
       { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
     // Strict UTF-8, so invalid bytes never become U+FFFD that both reads agree on.
     const stdout = decodeUtf8(result.stdout);
@@ -824,7 +857,7 @@ function readActions(path, log = false) {
 function collectLive(wanted, includeCiRuns) {
   const { repo: { owner, name }, pr } = wanted;
   const variables = ['-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${pr}`];
-  const first = decode(read(variables), wanted);
+  const first = decode(readPullRequest(variables), wanted);
   const head = first.pr?.headRefOid;
   let ci = NO_CI_RUNS;
   if (includeCiRuns && githubSha(head)) {
@@ -840,7 +873,7 @@ function collectLive(wanted, includeCiRuns) {
       jobsFor: ({ id, attempt }) => readActions(`${actions}/runs/${id}/attempts/${attempt}/jobs?per_page=${ACTIONS_PAGE_SIZE}`),
       logFor: jobId => readActions(`${actions}/jobs/${jobId}/logs`, true) });
   }
-  return collectDecoded(first, decode(read(variables), wanted), ci, wanted);
+  return collectDecoded(first, decode(readPullRequest(variables), wanted), ci, wanted);
 }
 
 export function main(argv) {
