@@ -1,12 +1,18 @@
+import { readFileSync } from 'node:fs';
 import { gitArgv, gitEnv } from './git-argv.js';
 import { decodeUtf8 } from './lib/strict-input.js';
 import { writeTable } from './proof-record.js';
+import { modelSpec } from './quota-pick.js';
 import { ticketDigest as digest } from './scope-audit.js';
 
 // Raise this when the instructions or the packet layout change, so that older replies go out of date.
 const VERSION = 1;
 const LIMIT = 240 * 1024, PART = 16 * 1024, FOOTER = 64, MIN_QUOTE = 8;
 const MARKER = '[Generated proof table: checked separately against the proof record]';
+const SECTIONS = ['problemAndFix', 'proof', 'limits', 'undo'];
+// Which field each kind of problem must fill. The other two stay null.
+const TARGETS = { 'unsupported-claim': 'quote', 'missing-change': 'file', 'missing-section': 'section' };
+const CHECKERS = ['terra', 'sonnet', 'helium'].map(modelSpec);
 const LOCKFILES = ['bun.lock', 'bun.lockb', 'package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock'];
 const STATUS = { A: 'added', D: 'deleted', M: 'changed', R: 'renamed', T: 'type changed' };
 
@@ -14,6 +20,7 @@ const STATUS = { A: 'added', D: 'deleted', M: 'changed', R: 'renamed', T: 'type 
 class Hold extends Error {}
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const exact = (value, keys) => object(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 const flat = value => value.replace(/\s+/g, ' ').trim();
 const lockfile = path => LOCKFILES.includes(path.split('/').at(-1));
 const show = value => JSON.stringify(value, (_, item) => object(item)
@@ -172,3 +179,193 @@ export function buildPacket({ repo, base, head, description, ticket, record = nu
   const full = packet(split(packet(0)).length);
   return { fingerprint, text: full, codes: split(full).map(part => part.code), description: text, files };
 }
+
+function bindingErrors(binding) {
+  if (!exact(binding, ['run', 'provider', 'model', 'effort', 'status'])) return ['the run binding must have exactly run, provider, model, effort and status'];
+  const { run, provider, model, effort, status } = binding;
+  return [
+    typeof run === 'string' && /^\S+$/.test(run) ? null : 'the run id is missing or invalid',
+    CHECKERS.some(spec => spec.provider === provider && spec.model === model) ? null : 'the provider and model are not an allowed checker',
+    effort === 'medium' ? null : 'the effort must be medium',
+    status === 'completed' ? null : 'the run status must be completed',
+  ].filter(Boolean);
+}
+
+function replyErrors(reply, packet) {
+  const { codes, verdict, sections, comparison, problems } = reply, errors = [];
+  const need = (valid, message) => { if (!valid) errors.push(message); return valid; };
+  const whole = flat(packet.description), written = flat(packet.description.replace(MARKER, '\0'));
+  function quoted(value, at, source = written) {
+    if (!need(typeof value === 'string' && (value.match(/[\p{L}\p{N}]/gu) ?? []).length >= MIN_QUOTE, `${at} is too short to be a quote`)) return;
+    need(source.includes(flat(value)), `${at} is not in the description`);
+  }
+  const changed = (path, at) => {
+    const found = packet.files.filter(file => file.paths.includes(path));
+    return need(found.length, `${at} is not a changed file`) ? found : null;
+  };
+
+  if (need(Array.isArray(codes), 'codes must be a list')) {
+    packet.codes.forEach((code, i) => { need(codes[i] === code, `the code for part ${i + 1} is missing or wrong`); });
+    need(codes.length <= packet.codes.length, 'there are too many part codes');
+  }
+  if (!need(Array.isArray(problems), 'problems must be a list')) return errors;
+  const seen = new Set(), missing = new Set();
+  for (const [i, problem] of problems.entries()) {
+    const at = `problems[${i}]`;
+    if (!need(exact(problem, ['kind', 'quote', 'file', 'section', 'explanation']), `${at} must have exactly kind, quote, file, section and explanation`)) continue;
+    const { kind, explanation } = problem;
+    if (!need(typeof kind === 'string' && Object.hasOwn(TARGETS, kind), `${at}.kind is not a known kind`)) continue;
+    for (const field of Object.values(TARGETS)) if (field !== TARGETS[kind]) need(problem[field] === null, `${at}.${field} must be null for ${kind}`);
+    if (kind === 'unsupported-claim') quoted(problem.quote, `${at}.quote`);
+    else if (kind === 'missing-change') changed(problem.file, `${at}.file`);
+    else if (need(SECTIONS.includes(problem.section), `${at}.section is not a known section`)) missing.add(problem.section);
+    need(typeof explanation === 'string' && /[\p{L}\p{N}]/u.test(explanation) && !/[\n\v\f\r\u0085\u2028\u2029]/.test(explanation),
+      `${at}.explanation must be one line of text`);
+    need(!seen.has(digest(problem)), `${at} repeats an earlier problem`);
+    seen.add(digest(problem));
+  }
+  if (need(exact(sections, SECTIONS), `sections must have exactly ${SECTIONS.join(', ')}`)) {
+    for (const name of SECTIONS) {
+      const at = `sections.${name}`;
+      if (sections[name] === null) need(missing.has(name), `${at} is null without a missing-section problem`);
+      else {
+        quoted(sections[name], at, name === 'proof' ? whole : written);
+        need(!missing.has(name), `${at} is quoted but also reported missing`);
+      }
+    }
+    need(verdict !== 'pass' || SECTIONS.every(name => sections[name] !== null), 'pass needs all four sections');
+  }
+  if (comparison === null) need(verdict !== 'pass', 'pass needs a comparison');
+  else if (need(exact(comparison, ['quote', 'file', 'line']), 'comparison must have exactly quote, file and line')) {
+    quoted(comparison.quote, 'comparison.quote');
+    const { line } = comparison, found = changed(comparison.file, 'comparison.file');
+    if (found) need(line === null ? found.some(file => !file.lines.size) : typeof line === 'string' && found.some(file => file.lines.has(flat(line))),
+      'comparison.line is not an added or removed line of that file');
+  }
+  if (verdict === 'pass') need(!problems.length, 'pass cannot list problems');
+  else if (need(verdict === 'problems', 'verdict must be pass or problems')) need(problems.length, 'problems needs at least one problem');
+  return errors;
+}
+
+/**
+ * Checks a checker's reply text against a packet from buildPacket and the run that wrote it. Never throws.
+ * status is pass, problems or refused (errors says why).
+ */
+export function validateResult(input) {
+  let fingerprint = null;
+  const refuse = errors => ({ status: 'refused', fingerprint, errors, problems: [] });
+  try {
+    const { packet, reply: text, binding } = input;
+    fingerprint = packet.fingerprint;
+    if (typeof text !== 'string') return refuse(['the reply must be text']);
+    let reply;
+    try { reply = JSON.parse(text); } catch { return refuse(['the reply is not strict JSON']); }
+    const keys = ['fingerprint', 'codes', 'verdict', 'sections', 'comparison', 'problems'];
+    if (!exact(reply, keys)) return refuse([`the reply must have exactly ${keys.join(', ')}`]);
+    // The other errors would only repeat that the reply belongs to another version.
+    if (reply.fingerprint !== fingerprint) return refuse(['the reply is out of date: its fingerprint is for another version']);
+    const errors = [...bindingErrors(binding), ...replyErrors(reply, packet)];
+    if (errors.length) return refuse(errors);
+    return { status: reply.verdict, fingerprint, errors, problems: reply.problems };
+  } catch {
+    return refuse(['the packet, reply or run binding cannot be read']);
+  }
+}
+
+const HELP = `Usage: bun description-check.js packet INPUTS
+       bun description-check.js part FILE N
+       bun description-check.js check INPUTS --reply FILE --run FILE
+       bun description-check.js --help
+INPUTS: --repo DIR --base REV --head REV --description FILE --ticket FILE [--record FILE]
+
+Compares nothing itself. It builds the text that a checker model reads and
+accepts only a complete reply for exactly that version.
+
+packet prints the packet: instructions, description, ticket, proof and the full
+patch from the unique merge-base to the head. Lock files and binary files are
+listed without content. A packet over 240 KB (${LIMIT} bytes) is refused.
+part prints part N, counted from 1, of a saved packet. Each part is at most
+16 KB and ends in a code that the reply must return.
+check rebuilds the packet from the same inputs and prints JSON
+{status, fingerprint, errors, problems}. status is pass, problems or refused.
+
+--description: the PR description. With --record it must hold the exact block
+  from proof-record.js table once.
+--ticket: approved ticket JSON. --record: axstack-proof/1 JSON for this head.
+  Without it the packet says that no record was supplied.
+--reply: the checker's reply, one JSON object and nothing else.
+--run: JSON {run, provider, model, effort, status} of the checker's run. Only a
+  completed medium run of an allowed checker counts:
+  ${CHECKERS.map(({ provider, model }) => `${provider}/${model}`).join(', ')}.
+The fingerprint covers the patch, description, ticket and proof. The generated
+table, the link of a hashed proof file and a moved base with the same patch do
+not change it.
+All files are strict UTF-8 without BOM.
+Read-only: reads those files and local Git objects. No writes or network.
+The caller verifies the run against its history. A pass is not an approval.
+Exit 0 pass, 1 input error, 2 hold (problems, a refused reply, no unique
+merge-base, an unusable description or record, or a packet over the limit).`;
+
+const INPUTS = ['--repo', '--base', '--head', '--description', '--ticket'];
+const COMMANDS = { packet: INPUTS, check: [...INPUTS, '--reply', '--run'] };
+
+function options(required, argv) {
+  const args = {};
+  for (let i = 0; i < argv.length; i += 2) {
+    const [key, value] = argv.slice(i);
+    if (![...required, '--record'].includes(key)) throw Error(`unexpected argument: ${key}`);
+    if (Object.hasOwn(args, key)) throw Error(`duplicate argument: ${key}`);
+    if (!value || value.startsWith('-')) throw Error(`missing value for ${key}`);
+    args[key] = value;
+  }
+  for (const key of required) if (!args[key]) throw Error(`missing ${key}`);
+  return args;
+}
+
+function read(file) {
+  const content = decodeUtf8(readFileSync(file));
+  if (content === null) throw Error(`${file} must be UTF-8 without BOM`);
+  return content;
+}
+
+function run([command, ...argv]) {
+  if (command === 'part') {
+    if (argv.length !== 2) throw Error('part needs a saved packet file and a part number');
+    const parts = split(read(argv[0]));
+    if (!/^[1-9]\d*$/.test(argv[1]) || !parts[Number(argv[1]) - 1]) throw Error(`the part number must be from 1 to ${parts.length}`);
+    process.stdout.write(parts[Number(argv[1]) - 1].text);
+    return 0;
+  }
+  if (!Object.hasOwn(COMMANDS, command ?? '')) throw Error('expected packet, part or check (see --help)');
+  const args = options(COMMANDS[command], argv);
+  const json = key => JSON.parse(read(args[key]));
+  const record = args['--record'] ? json('--record') : null;
+  if (args['--record'] && !record) throw Error('the proof record must be a JSON object');
+  const packet = buildPacket({
+    repo: args['--repo'], base: args['--base'], head: args['--head'],
+    description: read(args['--description']), ticket: json('--ticket'), record,
+  });
+  if (command === 'packet') {
+    process.stdout.write(packet.text);
+    return 0;
+  }
+  const result = validateResult({ packet, reply: read(args['--reply']), binding: json('--run') });
+  console.log(JSON.stringify(result));
+  return result.status === 'pass' ? 0 : 2;
+}
+
+export function main(argv) {
+  if (argv.length === 1 && argv[0] === '--help') {
+    console.log(HELP);
+    return 0;
+  }
+  try {
+    return run(argv);
+  } catch (error) {
+    // Reasons can quote text from the files, so they are printed as one line without control characters.
+    console.error(`description check: ${error.message.replace(/[\s\p{C}]+/gu, ' ').trim()}`);
+    return error instanceof Hold ? 2 : 1;
+  }
+}
+
+if (import.meta.main) process.exitCode = main(process.argv.slice(2));
