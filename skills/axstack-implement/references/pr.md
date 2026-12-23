@@ -52,10 +52,12 @@ because reviewers and Ready checks compare spec, code and proof.
    compares it. Let GitHub render that same output with
    `gh api markdown -f mode=gfm -f context=OWNER/REPO -F text=@FILE`. Never
    render a copy from the PR, because someone may have edited it.
-5. Add `proofRecord`, that HTML as `proofBlockHtml` and the Council evidence of
-   each named exception as `proofExceptions` to the evidence. Collect a fresh
-   snapshot and run `axstack pr facts`. Its proof term must pass on the draft,
-   because it also judges exceptions and a moved base.
+5. Add `proofRecord`, that HTML as `proofBlockHtml`, the Council evidence of
+   each named exception as `proofExceptions` and the `scopeAudit` for this PR
+   URL and digest to the evidence, because the proof term stays unknown
+   without a passing scope audit. Collect a fresh snapshot and run
+   `axstack pr facts`. Its proof term must pass on the draft, because it also
+   judges exceptions and a moved base.
 6. After the approving review add both `receipts` and run
    `axstack pr facts --ready` on a fresh snapshot.
 
@@ -63,12 +65,18 @@ Write the record, its table and the planned PR body on the branch before
 review and give both reviewers all three, so that approvals still hold once
 the PR opens.
 
-When files need attaching, record them as `private: true` for the branch
-rounds and give both reviewers the files. Once a round's findings are fixed,
-or it has none, open the draft, attach the files, give them their links and
-run the next round there. Skip any further branch round, because only
-receipts for the finished record count. When required proof can run only on a
-PR, open the draft after local CI and review there once the proof exists.
+When public files need attaching, record them as `private: true` on the branch
+and give both reviewers the files, because a link exists only once the PR is
+open. After both approve, open the draft, attach the files and replace each
+`private: true` with its link. Ask the same two reviewers to download every
+link, compare its SHA-256 and confirm that only the links and the generated
+table changed, because publishing must not change what they approved. They
+then reissue their receipts for the finished record in the same round, because
+linking changes its fingerprint but not the reviewed code. Any other change or
+a replacement reviewer needs a new round, because that work is unreviewed.
+
+When required proof can run only on a PR, open the draft after local CI and
+review there once the proof exists, because the branch cannot produce it.
 
 When only the base moves and the PR changes stay identical, the proof stays
 valid if CI passes on the new base. When proof is impossible, ask
