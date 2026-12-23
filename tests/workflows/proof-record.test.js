@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { PROOF_ROLES, checkRecord, fingerprint, writeTable } from '../../skills/axstack/scripts/proof-record.js';
+import { validateProof } from '../../skills/axstack/scripts/pr-scope-audit.js';
 import { ticketDigest } from '../../skills/axstack/scripts/scope-audit.js';
 
 const scratch = mkdtempSync(`${process.env.TMPDIR || '/tmp'}/proof-record-`);
@@ -226,7 +227,29 @@ test('ordinary requirement names and paths never break their own table', () => {
   }
 });
 
-test('blank requirement ids are refused', () => {
+test('whatever the ticket check accepts can have a table', () => {
+  for (const [id, later, name] of [['\u{1f6d2}', '++', 'Cart 1'], ['++', '\u{1f6d2}', '\u6210'], ['~/$', '-', 'x']]) {
+    const { ticket, record } = fixture(['ui'], { requirement: id });
+    ticket.requirementIds[0] = id;
+    Object.assign(ticket.proof[1], { requirement: id, name, expected: '410' });
+    Object.assign(ticket.proof[0], { laterPr: later, expected: 'Sent' });
+    record.ticketDigest = ticketDigest(ticket);
+    // The ticket check learns laterPr in its own ticket, so only the rest is compared here.
+    const proof = ticket.proof.map(({ laterPr, ...entry }) => entry);
+    expect(validateProof({ ...ticket, proof }), id).toEqual([]);
+    expect(check({ ticket, record }), id).toEqual(valid);
+    expect(writeTable({ ticket, record }), id).toContain('Delivered later in');
+  }
+  for (const [path, shown] of [['_', '`_`'], ['-', '`-`'], ['~/$', '&#126;/&#36;'], ['\u200b', '&#92;u{200b}'], ['a\nb', 'a&#92;u{a}b'], ['\u001b[2J', '&#92;u{1b}&#91;2J']]) {
+    const value = fixture(['ui'], { builtIn: [path] });
+    expect(check(value), path).toEqual(valid);
+    expect(row(value, 'Expired').split(' | ')[1], path).toBe(shown);
+  }
+  for (const path of ['', ' ', 7, '/a', 'a//b', '../a', 'a\\b', '\ud800']) refused(fixture(['ui'], { builtIn: [path] }), 'builtIn');
+  expect(checkRecord({ record: null }).missing.constructor).toBeUndefined();
+});
+
+test('invalid requirement ids are refused', () => {
   for (const id of ['', ' ', '\ud800', 7]) {
     const { ticket, record } = fixture(['ui'], { requirement: id });
     ticket.requirementIds[0] = id;
