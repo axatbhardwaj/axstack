@@ -14,40 +14,41 @@ const decode = html => html.replace(/&(?:#x([\da-f]+)|#(\d+)|(amp|lt|gt|quot|apo
 // Letters and digits only, so that spacing, blank characters, punctuation and case cannot disguise a heading.
 const letters = text => decode(text).normalize('NFKC').replace(/[^\p{L}\p{N}]|\p{Default_Ignorable_Code_Point}/gu, '').toLowerCase();
 
-// GitHub shortens its own links and commits and draws emoji codes, so both sides are written the same way.
-const same = text => decode(text)
-  .replace(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(?:pull|issues)\/(\d+)/g, '$1#$2')
-  .replace(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/commit\//g, '$1@')
-  .replace(/#(?:issuecomment-|discussion_r)\d+/g, '(comment)')
-  .replace(/\b([\da-f]{7})[\da-f]{33}\b/g, '$1')
-  .replace(/[\w.-]+\/[\w.-]+(?:(?=#\d)|@(?=[\da-f]{7}\b))/g, '')
-  .replace(/:[a-z\d_+-]+:|\s|\u200d|\ufe0f|\p{Extended_Pictographic}|\p{Emoji_Modifier}/gu, '');
-
-/** Reads the tables, formulas and first unlisted element from well-formed HTML. */
+/** Reads the tables, formulas and first refused element from well-formed HTML. */
 function read(html) {
   const found = { refused: null, formulas: '', tables: [] };
-  const open = [], tables = [], cells = [];
+  const open = [], cells = [];
+  let table, link;
   const enter = {
     table: () => {
-      tables.push({ rows: [], inside: open.some(tag => tag !== 'markdown-accessiblity-table') });
-      found.tables.push(tables.at(-1));
+      table = { rows: [], inside: open.some(tag => tag !== 'markdown-accessiblity-table') };
+      found.tables.push(table);
+      // Markdown never nests tables, so this one was written by hand and could split its headings.
+      if (open.includes('table')) found.refused ??= 'an HTML table in a table';
     },
-    tr: () => tables.at(-1)?.rows.push([]),
-    td: () => {
-      cells.push({ text: '', labels: '', links: [] });
-      tables.at(-1)?.rows.at(-1)?.push(cells.at(-1));
+    tr: () => table?.rows.push([]),
+    td: element => {
+      cells.push({ text: '', labels: '', parts: [], tags: new Set() });
+      table?.rows.at(-1)?.push(cells.at(-1));
+      if (['rowspan', 'colspan'].some(name => element.hasAttribute(name))) found.refused ??= 'an HTML table with joined cells';
+    },
+    a: element => {
+      link = { text: '', href: decode(element.getAttribute('href') ?? ''), kind: element.getAttribute('class') ?? '' };
+      cells.at(-1)?.parts.push(link);
+    },
+    br: () => cells.at(-1)?.parts.push('\n'),
+    img: element => {
+      for (const cell of cells) cell.labels += element.getAttribute('alt') ?? '';
     },
   };
   enter.th = enter.td;
-  const leave = { table: () => tables.pop(), td: () => cells.pop(), th: () => cells.pop() };
+  const leaveCell = () => void cells.pop();
+  const leave = { td: leaveCell, th: leaveCell, a: () => { link = undefined; } };
   new HTMLRewriter().on('*', { element: element => {
     const { tagName } = element;
     if (!ALLOWED.has(tagName)) found.refused ??= tagName;
-    if (Object.hasOwn(enter, tagName)) enter[tagName]();
-    for (const cell of cells) {
-      if (tagName === 'img') cell.labels += element.getAttribute('alt') ?? '';
-      if (tagName === 'a') cell.links.push(decode(element.getAttribute('href') ?? ''));
-    }
+    for (const cell of cells) cell.tags.add(tagName);
+    if (Object.hasOwn(enter, tagName)) enter[tagName](element);
     if (!element.canHaveContent) return;
     open.push(tagName);
     element.onEndTag(() => {
@@ -60,6 +61,8 @@ function read(html) {
       cell.text += text;
       cell.labels += text;
     }
+    if (link) link.text += text;
+    else cells.at(-1)?.parts.push(decode(text));
   } }).transform(html);
   return found;
 }
@@ -68,11 +71,31 @@ function read(html) {
 const looksLikeProof = ({ rows }) => rows.some(row => row.length >= HEADINGS.length
   && HEADINGS.every(name => row.some(cell => [cell.text, cell.labels].some(text => letters(text).includes(name)))));
 
-// GitHub may add links of its own, such as for a mention, but every recorded link must be there in order.
+const token = ({ text, href }) => `\u0001${decode(text)}\u0002${href}\u0003`;
+
+/** Lists what an author may have written where GitHub shows this link: the link itself, or text that GitHub linked. */
+function origins(link) {
+  const { href, kind } = link, text = decode(link.text), options = [token(link)];
+  if ([href, `mailto:${href}`].includes(text) || [`mailto:${text}`, `http://${text}`].includes(href)) options.push(text);
+  if (/\b(?:issue|commit)-link\b|\b(?:user|team)-mention\b/.test(kind)) {
+    // GitHub shortens links to itself and commits. Only it can set these classes, and the address keeps the full target.
+    const targets = [href, href.replace('/pull/', '/issues/'), href.replace('/issues/', '/pull/')];
+    options.push(text, ...targets, ...targets.map(target => token({ text: target, href: target })), href.split('/commit/')[1]);
+  }
+  // The longest first, because a shortened commit is also the start of the full one.
+  return options.filter(Boolean).sort((a, b) => b.length - a.length);
+}
+
+/** True when a cell shows exactly what was written, apart from the links that GitHub adds. */
 function sameCell(shown, written) {
-  let next = 0;
-  for (const link of shown.links) if (link === written.links[next]) next++;
-  return same(shown.text) === same(written.text) && next === written.links.length;
+  if ([...shown.tags].some(tag => !['code', 'br', 'a', 'tt'].includes(tag))) return false;
+  let rest = written.parts.map(part => typeof part === 'string' ? part : token(part)).join('');
+  for (const part of shown.parts) {
+    const match = (typeof part === 'string' ? [part] : origins(part)).find(option => rest.startsWith(option));
+    if (match === undefined) return false;
+    rest = rest.slice(match.length);
+  }
+  return rest === '';
 }
 const sameRows = (shown, written) => shown.length === written.length && written.every((row, i) =>
   row.length === shown[i].length && row.every((cell, j) => sameCell(shown[i][j], cell)));
@@ -111,6 +134,7 @@ const HELP = `Usage: bun proof-table.js --ticket FILE --record FILE --pr FILE
 Checks that a PR shows exactly the table that proof-record.js table writes from
 this record: the exact block is in the description, and the page GitHub rendered
 from it shows that table once, outside every other element.
+Write emoji in a record as characters, because GitHub replaces :codes:.
 
 A second table with the five proof headings is refused. So are formulas with TeX
 commands and any HTML other than br, details, summary and img, apart from what
