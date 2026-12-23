@@ -65,10 +65,13 @@ checks in the PR body, because only GitHub will run them.
 
 Then open the PR as a short draft with its [proof](references/pr.md#proof)
 for what needs a PR: GitHub CI, attached files and the Ready check. If those
-need more than a small fix, close a PR that no person has reviewed and return
-to the branch, because a parked draft hides its state. Report a blocked draft
-at once with its owner and next step. Open a PR earlier only when the user
-asks for it or the required proof can run only on a PR.
+need more than a small fix, close the draft and return to the branch, because
+a parked draft hides its state. Link any feedback from people in the next PR,
+so that it is not lost. Report a blocked draft at once with its owner and next
+step, because nobody else watches drafts. Open a PR earlier only when the user
+asks for one or required proof can run only on a PR, because nothing else
+needs it. Keep a draft the user asked for open until they agree to close it,
+because they may be using it.
 
 Use [PR facts](references/pr.md) before pushing. Resolve scope and commit
 problems first. Only the authorized driver publishes an exact candidate.
@@ -79,11 +82,12 @@ adoption or push. Investigate an ambiguous write before retrying.
 
 Run the blind [review pair](../axstack-review/SKILL.md#candidate-review) in
 parallel at the verified base and head on the branch, because race judging is
-pre-review evidence. Approvals carry over to the PR while the base, head,
-digest and proof record stay identical. Include local work and weekly test
-audits before publication when review is required. Route reconciled findings
-to the writer and refresh proof, both reviewers and facts on changed inputs,
-because prior approvals apply only to the reviewed revision.
+pre-review evidence. Give both the planned PR body, because approvals carry
+over to the PR only while the base, head, digest, proof record and body stay
+identical. Include weekly test audits before publication when review is
+required. Route reconciled findings to the writer and refresh proof, both
+reviewers and facts on changed inputs, because prior approvals apply only to
+the reviewed revision.
 
 Automatically run [Council](../axstack-council/SKILL.md) at an unresolved cap,
 stalled review or repair, early High stop or adoption of such work, because
@@ -98,16 +102,17 @@ Then keep running rounds until you or Council are satisfied. Never stop, hold
 or ask the user because of the round count, because waiting costs more than
 another round. Merging still needs both approvals. Run Council again on any
 later stall. If it still stalls, keep the branch with its evidence and
-findings, replan or split within scope and start the next safe action
-autonomously, because another identical pass adds nothing. Report the
-true round total.
+findings, close its draft unless the user asked for it, replan or split
+within scope and start the next safe action autonomously, because another
+identical pass adds nothing. Report the true round total.
 
 Require `axstack pr facts --ready` to print `ready: pass` before marking a PR
 Ready and again before merging, because green CI cannot show that each
 requirement works. A new commit needs new proof. Mark the PR Ready and
-request its authorized human reviewers in the same step, so that a Ready PR
-always has someone asked to read it. Never request a person on a draft. If a
-person must review and none is authorized, ask the user at once.
+request its authorized human reviewer in the same step, so that a Ready PR
+always has someone asked to read it. Never request a person on a draft,
+because it is not ready to read. If a person must review and none is
+authorized, ask the user at once, because only the user can name one.
 
 ## 4. Watch and repair
 
