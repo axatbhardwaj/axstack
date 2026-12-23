@@ -765,9 +765,9 @@ const PAGE = 'pageInfo { hasNextPage }';
 const ACTOR = 'author { login __typename }';
 const headChecks = after => `commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100${after}) {
     totalCount pageInfo { hasNextPage endCursor } nodes { __typename
-    ... on CheckRun { name status conclusion startedAt databaseId isRequired(pullRequestNumber: $number)
+    ... on CheckRun { id name status conclusion startedAt databaseId isRequired(pullRequestNumber: $number)
       checkSuite { app { slug databaseId } workflowRun { databaseId event workflow { id databaseId } } } }
-    ... on StatusContext { context state isRequired(pullRequestNumber: $number) } } } } } } }`;
+    ... on StatusContext { id context state isRequired(pullRequestNumber: $number) } } } } } } }`;
 const QUERY = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
   nameWithOwner pullRequest(number: $number) {
   number url headRefOid baseRefOid baseRefName body bodyHTML state isDraft reviewDecision mergeable mergeStateStatus
@@ -813,14 +813,16 @@ function readPullRequest(variables) {
   if (failure(response) || contexts?.pageInfo?.hasNextPage !== true || !Array.isArray(contexts.nodes)) return response;
   const all = [...contexts.nodes], cursors = new Set();
   let info = contexts.pageInfo;
-  while (info?.hasNextPage === true && cursors.size < MAX_CHECK_PAGES - 1 && PREDICATES.string(info.endCursor) && !cursors.has(info.endCursor)) {
+  while (info?.hasNextPage === true && cursors.size < MAX_CHECK_PAGES - 1 && PREDICATES.string(info.endCursor)) {
     cursors.add(info.endCursor);
     const page = read(CHECKS_QUERY, [...variables, '-f', `after=${info.endCursor}`]), next = headOf(page);
-    if (failure(page) || next.head !== start.head || next.commit?.oid !== start.commit.oid || next.contexts?.totalCount !== contexts.totalCount) break;
+    if (failure(page) || next.head !== start.head || next.commit?.oid !== start.commit.oid || next.contexts?.totalCount !== contexts.totalCount
+      || cursors.has(next.contexts.pageInfo?.endCursor)) break;
     all.push(...nodes(next.contexts));
     info = next.contexts.pageInfo;
   }
-  const whole = info?.hasNextPage === false && contexts.totalCount === all.length && new Set(all.map(canonical)).size === all.length;
+  const whole = info?.hasNextPage === false && contexts.totalCount === all.length && all.every(node => PREDICATES.string(node?.id))
+    && new Set(all.map(({ id }) => id)).size === all.length;
   start.commit.statusCheckRollup.contexts = { pageInfo: { hasNextPage: !whole }, nodes: all };
   return response;
 }
