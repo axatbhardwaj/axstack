@@ -78,7 +78,7 @@ export function laterIssues(tickets) {
   const proven = new Map(all.map(ticket => [ticket?.id, new Set(proofEntries(ticket)
     .filter(entry => entry && !Object.hasOwn(entry, 'laterPr')).map(entry => entry.requirement))]));
   return all.flatMap((ticket, index) => proofEntries(ticket).flatMap(entry => {
-    if (!text(entry?.laterPr)) return [];
+    if (!text(entry?.laterPr) || !text(entry.requirement)) return [];
     const { requirement, laterPr } = entry, at = `tickets[${index}]: requirement ${JSON.stringify(requirement)}`;
     if (laterPr === ticket.id || !proven.has(laterPr)) return [`${at}: laterPr must be the exact id of another ticket in this map`];
     return proven.get(laterPr).has(requirement) ? [] : [`${at}: ticket ${JSON.stringify(laterPr)} must prove it itself`];
