@@ -219,6 +219,31 @@ test('CI freshness tells callers how to collect a missing run list', () => {
   expect(term.evidence.reason).toContain('forge-collect collect --ci-runs');
 });
 
+test('CI freshness judges workflows that share a display name apart', () => {
+  const at = (id, testedBase, workflowId) => ciRun(safe, testedBase, { id, ...(workflowId === undefined ? {} : { workflowId }) });
+  const status = ciRuns => facts(safe, { baseTipOid: base, ciRuns, ciRunsTruncated: false }).data.terms['ci-fresh'].status;
+  expect(status([at(1, advancedBase, 7), at(2, base, 8)])).toBe('fail');
+  expect(status([at(1, advancedBase, 7), at(2, base, 7)])).toBe('pass');
+  expect(status([at(1, advancedBase), at(2, base)])).toBe('pass');
+  for (const id of [0, '7', null]) expect(status([at(1, base, id)]), String(id)).toBe('unknown');
+});
+
+test('CI freshness names required checks that no pull_request run reported', () => {
+  const pr = { baseTipOid: base, ciRuns: [ciRun(safe, base)], ciRunsTruncated: false };
+  const required = { contexts: ['gate'], missing: [], optional: ['Docs reviewer'] };
+  expect(facts(safe, { ...pr, ciRequired: required }).data.terms['ci-fresh']).toMatchObject({ status: 'pass',
+    evidence: { optionalWorkflows: ['Docs reviewer'] } });
+  expect(facts(safe, { ...pr, ciRequired: null }).data.terms['ci-fresh'].status).toBe('pass');
+  for (const ciRunsTruncated of [true, false]) {
+    const term = facts(safe, { ...pr, ciRunsTruncated, ciRequired: { ...required, missing: ['gate'] } }).data.terms['ci-fresh'];
+    expect(term).toMatchObject({ status: 'unknown', evidence: { missing: ['gate'],
+      reason: 'required checks without a pull_request CI run for this head' } });
+  }
+  for (const ciRequired of [[], 'none', {}, { ...required, missing: 'gate' }, { ...required, contexts: 123 }, { missing: [], optional: [] }]) {
+    expect(facts(safe, { ...pr, ciRequired }).data.terms['ci-fresh'].status, JSON.stringify(ciRequired)).toBe('unknown');
+  }
+});
+
 test('CI freshness rejects malformed runs before filtering by event or head', () => {
   for (const change of [
     { workflow: '' }, { workflow: false }, { event: 3 }, { id: '1' }, { id: 0 },

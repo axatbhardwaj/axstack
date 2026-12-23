@@ -85,6 +85,7 @@ valid if CI passes on the new base. When proof is impossible, ask
 ## Forge snapshot
 
 For `ci-fresh` collect `baseTipOid` and `ciRuns` with `forge-collect collect --ci-runs`, because a re-run reuses the old event's merge commit.
+It leaves out workflows without a required check, because an optional workflow cannot block a merge.
 Collect complete paginated JSON per `axstack pr facts --help`, because
 partial evidence cannot prove green. For own PRs, the driver verifies two
 actual `APPROVE` receipts against two distinct completed T3 review runs and

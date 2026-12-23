@@ -45,16 +45,23 @@ Live and offline reads use the same CheckRun fields.
 --ci-runs     Live mode only. Include CI evidence required by pr facts.
               Between GraphQL reads, gh api --method GET reads
               repos/<owner>/<name>/actions/runs?event=pull_request&head_sha=<head>&per_page=100
-              for a valid head. For the highest run id per workflow name it also
-              reads actions/runs/<id>/attempts/<attempt>/jobs?per_page=100 and
-              actions/jobs/<jobId>/logs for completed non-skipped jobs. A log that
+              for a valid head, then rules/branches/<base>?per_page=100 and
+              branches/<base> for the status checks the base branch requires. For
+              the highest run id per workflow, any other run that reports a
+              required check and every run of a workflow it may leave out, it
+              also reads
+              actions/runs/<id>/attempts/<attempt>/jobs?per_page=100. For the
+              workflows that count it reads
+              actions/jobs/<jobId>/logs for completed non-skipped jobs that carry
+              that run id and attempt. A log that
               gh refuses for terminal codes is read once more with its
               --allow-escape-sequences flag.
               It reads at most three logs per workflow, because each log
               costs a separate API request.
 --input FILE  Offline mode. Reads strict UTF-8 JSON without BOM (- for stdin):
               {pullRequest: <first read>, recheck: <re-read>, actions?: {
-                runs: <runs listing>, jobs: {"<runId>": <attempt jobs listing>},
+                runs: <runs listing>, rules: <branch rules>, branch: <branch>,
+                jobs: {"<runId>": <attempt jobs listing>},
                 logs: {"<jobId>": "<job log text>"}}}. Other keys are
               ignored. A failed call is saved as its error body plus
               {"httpStatus": N} from gh's stderr, and an unreachable one as
@@ -69,15 +76,30 @@ Output: {schemaVersion: 1, tool: "forge-collect", mode: "collect",
 reads names each failed read (null when it succeeded).
 prFile is the --pr-file JSON for pr-gate.js facts, built from the first read.
 It adds baseTipOid (the current base ref target or null), ciRuns (rows of
-{workflow, event, id, attempt, headSha, testedBaseSha}) and ciRunsTruncated
-(true if a complete valid runs listing was unavailable). Live mode without
---ci-runs and offline mode without Actions input set ciRuns to null.
+{workflow, workflowId?, event, id, attempt, headSha, testedBaseSha}) and
+ciRunsTruncated (true if no complete valid runs listing was available, a check
+at head names a pull_request run that the listing lacks, a required check has no
+pull_request run, or the checks at head that would show it were not read). Live
+mode without --ci-runs and offline mode without Actions input set ciRuns to null.
+With Actions data it adds ciRequired {contexts, missing, optional}: the required
+checks, those that no latest pull_request run reports, and the optional workflows
+left out of ciRuns. A check that only other apps report at head needs no run.
+A workflow is left out only when all of this is proven, and any doubt keeps it:
+- the branch rules, protection, run listing and checks at head were all read
+- each workflow reporting a required check has a latest run that reports it, and
+  every such report is a job of the pull_request run it names. A commit status or
+  another app's check that is or could be required keeps every workflow
+- each run of the workflow finished, and its latest run reported checks that all
+  finished, all name this workflow and are not required by name or isRequired
+- the complete job lists of its runs hold no job without a check at head
+Saved input is trusted as GitHub's own bytes. Nothing here authenticates it.
 testedBaseSha comes from matching checkout Merge lines in the latest attempt's
 sampled job logs. It is null if no log proves the base or the logs disagree.
 Only stable reads checked against a request supply prFile.url, because offline
 input alone cannot verify the intended PR. Author labs are not forge facts, so
-prFile omits authorLabs and adds bodyHTML, or null when a saved read lacks it. Truncated lists keep their truncation flag, checks from a commit
-other than the head become null, and incomplete queue evidence sets
+prFile omits authorLabs and adds bodyHTML, or null when a saved read lacks it.
+Truncated lists keep their truncation flag, checks from a commit other than the
+head become null, and incomplete queue evidence sets
 mergeQueueEnabled null, so pr-gate holds too.
 Terms, in this fixed order (state pass|fail|unknown|n/a):
   pagination    Every connection reports hasNextPage false, and every field
@@ -124,7 +146,7 @@ review commit that no longer exists, autoMergeRequest.enabledAt, and a deleted
 requested reviewer, which prFile.requestedReviewers skips.
 blockers lists every fail or unknown term in that order. The first is the real
 blocker, because an unproven term blocks a merge as much as a failed one.
-Branch rules, repository merge settings and approval counts are not read;
+No term reads branch rules, repository merge settings or approval counts;
 GitHub's CLEAN verdict covers them, and an unexplained block says its cause was
 not read.
 Effects: live mode runs the two gh api graphql queries. --ci-runs adds the
@@ -308,6 +330,12 @@ function decode(response, request) {
   return { failed: null, pr, byTerm };
 }
 
+// The checks reported at head, or null unless the whole list was read for that commit.
+function reportedAtHead(pr, byTerm) {
+  const { checks } = connections(pr);
+  return !byTerm?.checks && complete(checks) && nodes(pr.commits).at(-1)?.commit?.oid === pr.headRefOid ? checks.nodes : null;
+}
+
 // The last commit is the head; its rollup is null when no check has reported.
 function connections(pr) {
   const rollup = nodes(pr.commits).at(-1)?.commit?.statusCheckRollup;
@@ -449,12 +477,102 @@ function testedBaseFromLog(log, headSha) {
   let mergeLine;
   for (const line of log.replace(/^\uFEFF/, '').split(/\r?\n/)) {
     const candidate = checkout.exec(line)?.[1];
-    if (!candidate) continue;
+    // An ordinary merge title belongs to another repository, because GitHub's test merge names two commits.
+    if (!candidate || /^\S+ Merge (?:pull request #\d+ from |branch '|remote-tracking branch ')/.test(candidate)) continue;
     if (mergeLine && candidate !== mergeLine) return null;
     mergeLine = candidate;
   }
   const merge = /^[a-f0-9]{4,40} Merge ([a-f0-9]{40}) into ([a-f0-9]{40})$/.exec(mergeLine ?? '');
   return merge?.[1] === headSha ? merge[2] : undefined;
+}
+
+const RULES_PAGE_SIZE = 100;
+// Rules that no workflow can satisfy. Any other type may need a workflow that no check names.
+const PLAIN_RULES = ['creation', 'update', 'deletion', 'non_fast_forward', 'required_linear_history', 'required_signatures',
+  'pull_request', 'merge_queue', 'commit_message_pattern', 'commit_author_email_pattern', 'committer_email_pattern',
+  'branch_name_pattern', 'file_path_restriction', 'max_file_path_length', 'file_extension_restriction', 'max_file_size'];
+
+// The status checks the base branch requires as {context, app}, from rulesets and classic branch protection.
+// A null app is any reporter. No named app meets an unreadable one. complete is false when more could be required, and what was read still counts.
+function requiredChecks(rules, branch, baseRefName) {
+  const checks = [];
+  let complete = true;
+  const add = (listed, appOf) => {
+    if (!Array.isArray(listed)) complete = false;
+    else for (const check of listed) {
+      const pin = appOf(check) ?? null;
+      if (PREDICATES.string(check?.context)) checks.push({ context: check.context, app: pin === -1 ? null : pin });
+      else complete = false;
+    }
+  };
+  if (failure(rules) || !Array.isArray(rules) || rules.length >= RULES_PAGE_SIZE) complete = false;
+  for (const rule of Array.isArray(rules) ? rules : []) {
+    if (PLAIN_RULES.includes(rule?.type)) continue;
+    if (rule?.type === 'required_status_checks') add(rule.parameters?.required_status_checks, check => check?.integration_id);
+    else complete = false;
+  }
+  const { contexts, checks: classic } = branch?.protection?.required_status_checks ?? {};
+  // GitHub answers for a renamed branch under its new name, so check whose protection this is.
+  if (failure(branch) || branch?.name !== baseRefName || typeof branch?.protection?.enabled !== 'boolean') complete = false;
+  add(classic, check => check?.app_id);
+  // Both classic lists name the same checks, so a check in only one of them counts but is not understood.
+  const named = Array.isArray(classic) ? classic.map(check => check?.context) : [];
+  add(Array.isArray(contexts) ? contexts.filter(context => !named.includes(context)).map(context => ({ context })) : contexts, () => null);
+  if (Array.isArray(contexts) && (contexts.some(context => !named.includes(context)) || named.some(name => !contexts.includes(name)))) complete = false;
+  return { checks, complete };
+}
+
+// Who reported one check at head: a workflow run, another app, a commit status, or nothing that can be named.
+function reportOf(node) {
+  if (node.__typename === 'StatusContext') return { name: node.context, by: 'status', isRequired: node.isRequired };
+  const { app, workflowRun } = node.checkSuite ?? {};
+  // GitHub hides a private app. Its check names no app and no run, just as a commit status does.
+  if (app === null && workflowRun === null) return { name: node.name, by: 'status', isRequired: node.isRequired };
+  const slug = PREDICATES.string(app?.slug) ? app.slug.trim().toLowerCase() : null;
+  const report = { name: node.name, id: node.databaseId, isRequired: node.isRequired, status: node.status, app: positiveInteger(app?.databaseId) ? app.databaseId : null };
+  const runId = workflowRun?.databaseId, workflowId = workflowRun?.workflow?.databaseId;
+  if (report.app !== null && positiveInteger(runId) && positiveInteger(workflowId)) return { ...report, by: 'run', runId, workflowId, event: workflowRun.event };
+  // A reporter that cannot be named could be any app, so no app pin rules it out.
+  return workflowRun === null && report.app !== null && slug !== null && slug !== 'github-actions' ? { ...report, by: 'app' } : { ...report, by: 'unknown', app: null };
+}
+
+/**
+ * Name the required checks that no latest run reports, and the workflows that may be left out.
+ * A workflow is left out only when every input was read, every required check comes from a latest run, and its own
+ * runs all finished, reported checks and never reported a required one. Anything else keeps every workflow.
+ * reporters lists every run's report of a required check, so the caller can match each one to a job.
+ */
+function selectWorkflows({ checks, complete }, { runs, latest, listed }, reports, unread) {
+  const latestIds = new Set(latest.map(({ id }) => id));
+  // A pinned check is reported only by its app, or by an app that cannot be named. A commit status names no app, so it
+  // meets a pin only when GitHub marks it required and the name has no second pin that it could belong to.
+  const onePin = context => new Set(checks.filter(check => check.context === context).map(({ app }) => app)).size === 1;
+  const reportsOf = ({ context, app }) => reports.filter(report => report.name === context
+    && (app === null || report.app === app || report.app === null
+      || (report.by === 'status' && report.isRequired === true && positiveInteger(app) && onePin(context))));
+  // GitHub's own mark counts even when the rules were not read. An unreadable mark could be one, and only saved reads lack it.
+  // A report that meets a rule adds nothing, because the rule already names the check with its app.
+  const ruled = new Set(checks.flatMap(reportsOf)), marked = reports.filter(report => !ruled.has(report)
+    && report.isRequired !== false && (report.isRequired !== undefined || report.by === 'run'));
+  const known = [...checks, ...marked.map(({ name, app }) => ({ context: name, app: app ?? null }))];
+  const inside = known.map(check => ({ check, own: reportsOf(check) })).filter(({ own }) => !own.length || own.some(({ by }) => by === 'run' || by === 'unknown'));
+  // Every workflow that reports a required check needs a latest run that reports it, so each reporter must be named.
+  const bound = own => {
+    const by = own.filter(report => report.by === 'run'), ran = new Set(by.filter(({ runId }) => latestIds.has(runId)).map(({ workflowId }) => workflowId));
+    return by.length > 0 && by.every(({ workflowId }) => ran.has(workflowId)) && !own.some(report => report.by === 'unknown');
+  };
+  const unique = list => [...new Set(list.map(({ context }) => context))];
+  const missing = unread ? [] : unique(inside.filter(({ own }) => !bound(own)).map(({ check }) => check));
+  const required = new Set(inside.flatMap(({ own }) => own).map(({ workflowId }) => workflowId).filter(positiveInteger));
+  // Any workflow can post a commit status, or a check as another app, so one that is or could be required keeps every workflow.
+  const contexts = unique(known), posted = reports.some(({ by, name, isRequired }) => (by === 'status' || by === 'app') && (isRequired !== false || contexts.includes(name)));
+  // GitHub may mark no check that no rule names.
+  const explained = reports.every(report => report.by === 'status' || report.isRequired === false || ruled.has(report));
+  const clear = complete && listed && required.size > 0 && !missing.length && !posted && explained;
+  const finished = ({ id, workflowId }) => runs.every(run => run.workflowId !== workflowId || run.status === 'completed')
+    && reports.every(report => report.runId !== id || (report.workflowId === workflowId && report.status === 'COMPLETED'));
+  const optional = latest.filter(run => clear && !required.has(run.workflowId) && finished(run));
+  return { contexts, missing, optional, reporters: inside.flatMap(({ own }) => own) };
 }
 
 function testedBaseForRun(response, run, logFor) {
@@ -475,27 +593,50 @@ function testedBaseForRun(response, run, logFor) {
 
 const ACTIONS_PAGE_SIZE = 100;
 
-function ciEvidence(head, listing, jobsFor, logFor) {
+// Two workflow files can share a display name, so prefer the id.
+const workflowKey = run => run.workflowId ?? run.workflow;
+
+function ciEvidence(head, baseRefName, reported, { listing, protectionFor, jobsFor, logFor }) {
   if (!githubSha(head) || failure(listing) || !Array.isArray(listing?.workflow_runs)) return NO_CI_RUNS;
   const { workflow_runs: rows, total_count: total } = listing;
-  const ciRuns = [], latest = new Map(), ids = new Set();
+  const ciRuns = [], latest = new Map(), statuses = new Map();
   let ciRunsTruncated = total !== rows.length || rows.length > ACTIONS_PAGE_SIZE;
   for (const row of rows.slice(0, ACTIONS_PAGE_SIZE)) {
-    if (!record(row) || !positiveInteger(row.id) || !positiveInteger(row.run_attempt) || ids.has(row.id)
-      || !PREDICATES.string(row.name) || row.event !== 'pull_request' || row.head_sha !== head) {
+    if (!record(row) || !positiveInteger(row.id) || !positiveInteger(row.run_attempt) || statuses.has(row.id)
+      || !PREDICATES.string(row.name) || (Object.hasOwn(row, 'workflow_id') && !positiveInteger(row.workflow_id)) || row.event !== 'pull_request' || row.head_sha !== head) {
       ciRunsTruncated = true;
       continue;
     }
-    const run = { workflow: row.name, event: row.event, id: row.id, attempt: row.run_attempt,
+    const run = { workflow: row.name, ...(Object.hasOwn(row, 'workflow_id') && { workflowId: row.workflow_id }), event: row.event, id: row.id, attempt: row.run_attempt,
       headSha: row.head_sha, testedBaseSha: null };
     ciRuns.push(run);
-    ids.add(run.id);
-    if ((latest.get(run.workflow)?.id ?? 0) < run.id) latest.set(run.workflow, run);
+    statuses.set(run.id, row.status);
+    const key = workflowKey(run);
+    if ((latest.get(key)?.id ?? 0) < run.id) latest.set(key, run);
   }
-  for (const run of latest.values()) {
-    run.testedBaseSha = testedBaseForRun(jobsFor(run), run, logFor);
-  }
-  return { ciRuns, ciRunsTruncated };
+  const { rules, branch } = protectionFor();
+  const required = requiredChecks(rules, branch, baseRefName);
+  const reports = (reported ?? []).map(reportOf), unread = reported === null;
+  // A check can show a pull_request run before the listing does, and that run may be newer.
+  if (reports.some(({ by, event, runId }) => by === 'run' && event === 'pull_request' && !statuses.has(runId))) ciRunsTruncated = true;
+  const withStatus = runs => [...runs].map(run => ({ ...run, status: statuses.get(run.id) }));
+  const { contexts, missing, reporters, optional } = selectWorkflows(required,
+    { runs: withStatus(ciRuns), latest: withStatus(latest.values()), listed: !ciRunsTruncated }, reports, unread);
+  // A workflow token can post a check under any workflow's run. Only a job with its id proves who reported it.
+  const lists = new Map(), jobsOf = run => (lists.has(run.id) ? lists : lists.set(run.id, jobsFor(run))).get(run.id);
+  const jobIds = run => (!failure(jobsOf(run)) && Array.isArray(jobsOf(run)?.jobs) ? jobsOf(run).jobs.map(job => job?.id) : []);
+  const proven = optional.length > 0 && reporters.every(({ id, runId }) => {
+    const run = ciRuns.find(row => row.id === runId);
+    return run !== undefined && positiveInteger(id) && jobIds(run).includes(id);
+  });
+  // A job can finish before its check shows, so a workflow is left out only when the complete job lists of its runs have no other job.
+  const shown = new Set(reports.map(({ id }) => id));
+  const covered = run => jobsOf(run)?.total_count === jobIds(run).length && jobIds(run).every(id => positiveInteger(id) && shown.has(id));
+  const omitted = optional.filter(run => proven && jobIds(run).length > 0 && ciRuns.every(row => row.workflowId !== run.workflowId || covered(row))), left = new Set(omitted.map(workflowKey)), counts = run => !left.has(workflowKey(run));
+  for (const run of [...latest.values()].filter(counts)) run.testedBaseSha = testedBaseForRun(jobsOf(run), run, logFor);
+  // Without the checks at head nothing shows whether the required ones ran.
+  if (missing.length || (unread && contexts.length)) ciRunsTruncated = true;
+  return { ciRuns: ciRuns.filter(counts), ciRunsTruncated, ciRequired: { contexts, missing, optional: omitted.map(({ workflow }) => workflow) } };
 }
 
 function prFileOf(pr, lists, truncated, checks, ci) {
@@ -564,8 +705,9 @@ export function collect(reads, request = null) {
   }
   const { pullRequest, recheck, actions } = record(reads) ? reads : {};
   const first = decode(pullRequest, wanted), second = decode(recheck, wanted);
-  const ci = first.failed ? NO_CI_RUNS : ciEvidence(first.pr.headRefOid, actions?.runs,
-    run => actions?.jobs?.[run.id], jobId => actions?.logs?.[jobId]);
+  const ci = first.failed ? NO_CI_RUNS : ciEvidence(first.pr.headRefOid, first.pr.baseRefName, reportedAtHead(first.pr, first.byTerm), {
+    listing: actions?.runs, protectionFor: () => ({ rules: actions?.rules, branch: actions?.branch }),
+    jobsFor: run => actions?.jobs?.[run.id], logFor: jobId => actions?.logs?.[jobId] });
   return collectDecoded(first, second, ci, wanted);
 }
 
@@ -629,9 +771,9 @@ const QUERY = `query($owner: String!, $name: String!, $number: Int!) { repositor
   comments(first: 100) { ${PAGE} nodes { body ${ACTOR} } }
   reviewThreads(first: 100) { ${PAGE} nodes { isResolved } }
   commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { ${PAGE} nodes { __typename
-    ... on CheckRun { name status conclusion startedAt databaseId
-      checkSuite { app { slug } workflowRun { workflow { id } } } }
-    ... on StatusContext { context state } } } } } } }
+    ... on CheckRun { name status conclusion startedAt databaseId isRequired(pullRequestNumber: $number)
+      checkSuite { app { slug databaseId } workflowRun { databaseId event workflow { id databaseId } } } }
+    ... on StatusContext { context state isRequired(pullRequestNumber: $number) } } } } } } }
 } } }`;
 
 /**
@@ -686,11 +828,17 @@ function collectLive(wanted, includeCiRuns) {
   const head = first.pr?.headRefOid;
   let ci = NO_CI_RUNS;
   if (includeCiRuns && githubSha(head)) {
-    // Only the parsed repository and validated head, run and job values reach REST paths.
-    const actions = `repos/${owner}/${name}/actions`;
-    ci = ciEvidence(head, readActions(`${actions}/runs?event=pull_request&head_sha=${head}&per_page=${ACTIONS_PAGE_SIZE}`),
-      ({ id, attempt }) => readActions(`${actions}/runs/${id}/attempts/${attempt}/jobs?per_page=${ACTIONS_PAGE_SIZE}`),
-      jobId => readActions(`${actions}/jobs/${jobId}/logs`, true));
+    // Only the parsed repository and validated head, branch, run and job values reach REST paths.
+    const repository = `repos/${owner}/${name}`, actions = `${repository}/actions`;
+    const base = branchName(first.pr.baseRefName);
+    const baseBranch = base === null ? null : encodeURIComponent(base);
+    ci = ciEvidence(head, first.pr.baseRefName, reportedAtHead(first.pr, first.byTerm), {
+      listing: readActions(`${actions}/runs?event=pull_request&head_sha=${head}&per_page=${ACTIONS_PAGE_SIZE}`),
+      protectionFor: () => (baseBranch === null ? {} : {
+        rules: readActions(`${repository}/rules/branches/${baseBranch}?per_page=${RULES_PAGE_SIZE}`),
+        branch: readActions(`${repository}/branches/${baseBranch}`) }),
+      jobsFor: ({ id, attempt }) => readActions(`${actions}/runs/${id}/attempts/${attempt}/jobs?per_page=${ACTIONS_PAGE_SIZE}`),
+      logFor: jobId => readActions(`${actions}/jobs/${jobId}/logs`, true) });
   }
   return collectDecoded(first, decode(read(variables), wanted), ci, wanted);
 }

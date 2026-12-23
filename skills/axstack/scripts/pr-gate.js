@@ -137,11 +137,18 @@ const positiveInt = value => Number.isSafeInteger(value) && value > 0;
 
 function validCiRun(run) {
   return run && typeof run.workflow === 'string' && run.workflow.trim() !== ''
-    && typeof run.event === 'string' && positiveInt(run.id) && positiveInt(run.attempt)
+    && (run.workflowId === undefined || positiveInt(run.workflowId)) && typeof run.event === 'string' && positiveInt(run.id) && positiveInt(run.attempt)
     && fullSha(run.headSha) && (run.testedBaseSha == null || fullSha(run.testedBaseSha));
 }
 
-function ciFresh({ baseTipOid, ciRuns, ciRunsTruncated, truncated }, base, head) {
+const names = value => Array.isArray(value) && value.every(name => typeof name === 'string' && name.trim() !== '');
+
+function ciFresh({ baseTipOid, ciRuns, ciRunsTruncated, ciRequired, truncated }, base, head) {
+  if (ciRequired != null) {
+    const { contexts, missing, optional } = ciRequired;
+    if (![contexts, missing, optional].every(names)) return fact('unknown', { reason: 'malformed ciRequired' });
+    if (missing.length) return fact('unknown', { missing, reason: 'required checks without a pull_request CI run for this head' });
+  }
   if (truncated === true || ciRunsTruncated !== false || !Array.isArray(ciRuns)) {
     return fact('unknown', { reason: 'incomplete CI run list. Collect with forge-collect collect --ci-runs' });
   }
@@ -153,9 +160,10 @@ function ciFresh({ baseTipOid, ciRuns, ciRunsTruncated, truncated }, base, head)
 
   const runs = ciRuns.filter(run => run.event === 'pull_request' && run.headSha === head);
   if (!runs.length) return fact('unknown', { head, reason: 'no pull_request CI run for this head' });
-  const latestIds = new Map();
-  for (const { workflow, id } of runs) latestIds.set(workflow, Math.max(id, latestIds.get(workflow) ?? 0));
-  const latestRuns = runs.filter(({ workflow, id }) => latestIds.get(workflow) === id)
+  // Two workflow files can share a display name, so prefer the id.
+  const latestIds = new Map(), key = run => run.workflowId ?? run.workflow;
+  for (const run of runs) latestIds.set(key(run), Math.max(run.id, latestIds.get(key(run)) ?? 0));
+  const latestRuns = runs.filter(run => latestIds.get(key(run)) === run.id)
     .map(({ workflow, id, attempt, testedBaseSha }) => ({ workflow, id, attempt, testedBaseSha }));
   if (latestRuns.some(run => run.testedBaseSha == null)) {
     return fact('unknown', { baseTipOid, latestRuns, reason: 'missing testedBaseSha for latest CI run' });
@@ -166,7 +174,7 @@ function ciFresh({ baseTipOid, ciRuns, ciRunsTruncated, truncated }, base, head)
     hint: "wait until the PR's merge_commit_sha has the current base tip as first parent"
       + " (if it does not within a few minutes, retarget the base away and back), then close and reopen"
       + " the PR to get a fresh event; a re-run reuses the old event's merge commit" });
-  return fact('pass', { baseTipOid, latestRuns });
+  return fact('pass', { baseTipOid, latestRuns, ...(ciRequired && { optionalWorkflows: ciRequired.optional }) });
 }
 
 export { parseMarkers } from './review-marker.js';
@@ -466,8 +474,9 @@ Collect complete, current, paginated evidence. Include these fields in a JSON ob
   repository.ref(qualifiedName: "refs/heads/<baseRefName>").target.oid.
   PR baseRefOid and REST run pull_requests[].base.sha reflect the PR's last
   event. A run's pull_requests[] reflects current PR state and can change.
-- ciRuns lists required CI workflow runs as {workflow, event, id, attempt,
-  headSha, testedBaseSha}. Each workflow name must contain non-whitespace.
+- ciRuns lists required CI workflow runs as {workflow, workflowId?, event, id,
+  attempt, headSha, testedBaseSha}. Each workflow name must contain non-whitespace.
+  workflowId is GitHub's numeric id and tells apart workflows that share a name.
   Read the run's own head and the first parent of
   the checked-out merge commit (the base in the checkout log's "Merge <head>
   into <base>"). Set ciRunsTruncated to false only for a complete list,
@@ -475,6 +484,9 @@ Collect complete, current, paginated evidence. Include these fields in a JSON ob
   or if top-level truncated is true.
   ci-fresh requires the latest pull_request run per workflow at this exact
   head to have tested baseTipOid. Run id orders events. Re-runs keep the id.
+- ciRequired from forge-collect names the required checks, those missing a
+  pull_request run and the optional workflows left out of ciRuns. A missing
+  check makes ci-fresh unknown. Null or omitted means every run counts.
 - authorLabs from all actual writers, integrators who edited and repairers.
   Include comments and reviews with bodies and real review states. For
   bot classification retain author identity and type, commit SHA, submission
