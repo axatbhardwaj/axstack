@@ -155,8 +155,8 @@ const escaped = value => shown(plain(value));
 const entity = char => `&#${char.codePointAt(0)};`;
 // Markdown decodes the entities, so the link opens exactly the recorded address.
 const anchor = (label, url) => `[${escaped(label)}](${url.replace(/[^\w.:/?#@+%=,;~-]/g, entity)})`;
-// A path keeps every character: spacing that Markdown would drop is written as an escape.
-const exactPath = value => value.replace(/^ | $|(?<= ) |(?! )[\s\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/gu,
+// A path or id keeps every character: a backslash and spacing that Markdown would drop are written as escapes.
+const exactPath = value => value.replace(/^ | $|(?<= ) |(?! )[\\\s\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/gu,
   char => `\\u{${char.codePointAt(0).toString(16)}}`);
 const code = value => /^[\w./@+-]+$/.test(value) ? `\`${value}\`` : escaped(exactPath(value));
 // Like GitHub, leave out closing punctuation and any closing bracket that the address did not open.
@@ -212,7 +212,7 @@ export function writeTable({ ticket, record }) {
   const rows = plan(ticket).map(({ requirement, name, laterPr }) => {
     const entry = record.requirements.find(item => item.requirement === requirement);
     const cells = laterPr
-      ? ['-', `Delivered later in ${link(laterPr) ? anchor(laterPr, laterPr) : cell(laterPr)}`, '-', 'Not in this PR']
+      ? ['-', `Delivered later in ${link(laterPr) ? anchor(laterPr, laterPr) : code(laterPr)}`, '-', 'Not in this PR']
       : [entry.builtIn.map(code).join('<br>'), proofCell(entry, missing[requirement]),
         code(entry.commit.slice(0, 7)), cell(entry.result)];
     return `| ${[cell(name), ...cells].join(' | ')} |`;
