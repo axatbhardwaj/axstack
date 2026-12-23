@@ -299,7 +299,7 @@ const wholeHistory = repo => git(repo, 'rev-parse', '--is-shallow-repository').t
   && !existsSync(resolve(repo, git(repo, 'rev-parse', '--git-path', 'info/grafts').trim()));
 
 function proofTerm({ repo, reviewed, base, head, pr, evidence, terms }) {
-  const { proofRecord: record, proofExceptions: exceptions = [], scopeAudit } = evidence ?? {};
+  const { proofRecord: record, proofBlockHtml: blockHtml, proofExceptions: exceptions = [], scopeAudit } = evidence ?? {};
   if (!pr || !record) return fact('unknown', { reason: `missing ${pr ? 'proofRecord in --evidence' : '--pr-file'}` });
   if (terms['scope-audit'].status !== 'pass') return fact('unknown', { reason: 'needs a passing scope-audit term' });
   const { ticket } = scopeAudit;
@@ -313,7 +313,7 @@ function proofTerm({ repo, reviewed, base, head, pr, evidence, terms }) {
   const applied = applyExceptions({ record, exceptions, head, missing });
   result.excused = applied.excused;
   errors.push(...applied.errors);
-  const table = compareTable({ ticket, record, body: pr.body, html: pr.bodyHTML });
+  const table = compareTable({ ticket, record, body: pr.body, html: pr.bodyHTML, blockHtml });
   if (table) errors.push(table);
   // The table links every attachment itself, so only text outside it shows that the file was posted.
   const outside = (pr.body ?? '').replace(/<!-- axstack-proof [\s\S]*?<!-- \/axstack-proof -->/, '');
@@ -424,7 +424,9 @@ ${scopeHelp.replace(/^/gm, '           ')}
 ${sweeperBrief.replace(/^/gm, '             ')}
            proofRecord: one axstack-proof/1 record. proofExceptions: Council evidence for each exception a
            record names (optional). receipts: exactly two reviewer receipts made with pr review --requirements.
-           Any of these three keys turns on the proof and receipts terms, so a draft can be checked early.
+           proofBlockHtml: GitHub's rendering of the text that proof-record.js table prints from this record.
+           Render that output (see proof-table.js --help), never a copy from the PR, which may be edited.
+           proofRecord, proofExceptions or receipts turns on the proof and receipts terms, so a draft can be checked early.
 --ready    Require proof and receipts to pass. Use it before marking a PR Ready and again before merging.
            Prints ready: pass, hold or not-checked (without the flag). Missing evidence holds.
            Requirements come from scopeAudit.ticket, never PR text. Post each public attachment in a PR
