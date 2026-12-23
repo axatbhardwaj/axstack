@@ -1,14 +1,10 @@
 import { afterAll, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { gitArgv, gitEnv } from '../../skills/axstack/scripts/git-argv.js';
-import {
-  PROOF_ROLES, checkRecord, fingerprint, samePatch, writeTable,
-} from '../../skills/axstack/scripts/proof-record.js';
+import { PROOF_ROLES, checkRecord, fingerprint, writeTable } from '../../skills/axstack/scripts/proof-record.js';
 import { ticketDigest } from '../../skills/axstack/scripts/scope-audit.js';
 
 const scratch = mkdtempSync(`${process.env.TMPDIR || '/tmp'}/proof-record-`);
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
-const env = { ...gitEnv(), GIT_CONFIG_GLOBAL: `${scratch}/.gitconfig`, GIT_CONFIG_NOSYSTEM: '1' };
 const BASE = 'a'.repeat(40), HEAD = 'b'.repeat(40), OTHER = 'c'.repeat(40), HASH = 'd'.repeat(64);
 const link = 'https://github.com/user-attachments/assets/one';
 
@@ -171,59 +167,6 @@ test('proof from another commit is refused and a moved base needs an identical p
   refused(value, 'base', { base: OTHER, samePatch: undefined });
 });
 
-function repository() {
-  const repo = mkdtempSync(`${scratch}/repo-`);
-  const git = (...args) => {
-    const r = Bun.spawnSync(gitArgv('-C', repo, '-c', 'user.name=T', '-c', 'user.email=t@example.test', ...args), { env });
-    expect(r.exitCode, r.stderr.toString()).toBe(0);
-    return r.stdout.toString().trim();
-  };
-  const commit = (file, text) => {
-    if (file) writeFileSync(`${repo}/${file}`, text);
-    git('add', '.');
-    git('commit', '-qm', 'fixture', '--allow-empty');
-    return git('rev-parse', 'HEAD');
-  };
-  git('init', '-qb', 'main');
-  const root = commit('app', 'one\n');
-  const empty = commit();
-  git('checkout', '-qb', 'pr');
-  const first = commit('app', 'two\n');
-  const head = commit('extra', 'new\n');
-  git('checkout', '-q', 'main');
-  const unrelated = commit('docs', 'moved\n');
-  return { repo, git, commit, root, empty, first, head, unrelated };
-}
-
-test('a moved base passes only while Git shows the same PR changes', () => {
-  const { repo, root, empty, first, head, unrelated } = repository();
-  const same = (oldBase, base, where = repo) => samePatch(where, { oldBase, base, head });
-  expect(same(empty, unrelated)).toBe(true);
-  expect(same(root, empty)).toBe(true); // The merge base moved while the changes did not.
-  expect(same(empty, first)).toBe(false); // Part of the PR landed, so its own diff shrank.
-  expect(same(unrelated, empty)).toBe(false); // The new base does not contain the old one.
-  for (const bad of [OTHER, 'main', '--all', undefined]) expect(same(bad, unrelated)).toBe(false);
-  expect(same(empty, unrelated, `${scratch}/absent`)).toBe(false);
-});
-
-test('missing history never counts as an unchanged PR', () => {
-  const { repo, git, commit, root } = repository();
-  git('checkout', '-qb', 'work', root);
-  const landed = commit('landed', 'a\n');
-  commit('second', 'b\n');
-  commit('third', 'c\n');
-  git('checkout', '-qb', 'candidate', root);
-  git('merge', '-q', '--no-ff', '-m', 'all', 'work');
-  const head = git('rev-parse', 'HEAD');
-  git('checkout', '-qb', 'target', root);
-  git('merge', '-q', '--no-ff', '-m', 'part', landed);
-  const base = git('rev-parse', 'HEAD');
-  git('branch', '-qD', 'work');
-  const shallow = `${repo}-shallow`;
-  git('clone', '-q', '--depth=2', '--no-single-branch', `file://${repo}`, shallow);
-  for (const where of [repo, shallow]) expect(samePatch(where, { oldBase: root, base, head }), where).toBe(false);
-});
-
 const row = (value, name) => writeTable(value).split('\n').find(line => line.startsWith(`| ${name}`));
 
 test('the table states plainly what was and was not proven', () => {
@@ -263,8 +206,8 @@ test('record text cannot add rows, columns, markup or markers', () => {
   const html = Bun.markdown.html(table);
   expect(html.match(/<tr>/g)).toHaveLength(3);
   expect(html.match(/<td>/g)).toHaveLength(10);
-  expect(html.match(/<a /g)).toHaveLength(1);
-  expect(html).toContain('a|b | c `d` \\| &lt;!-- /axstack-proof --&gt; &lt;img src=x&gt; [e](https://x.test) &amp;lt;');
+  expect([...html.matchAll(/<a href="([^"]*)"/g)].map(([, href]) => href)).toEqual(['https://x.test', link, 'https://x.test']);
+  expect(html.replace(/<\/?a[^>]*>/g, '')).toContain('a|b | c `d` \\| &lt;!-- /axstack-proof --&gt; &lt;img src=x&gt; [e](https://x.test) &amp;lt;');
 });
 
 test('ordinary requirement names and paths never break their own table', () => {
@@ -296,6 +239,18 @@ test('links open exactly the recorded address', () => {
   }
 });
 
+test('a web address in text becomes a link, because GitHub garbles escaped ones', () => {
+  const says = result => row(fixture(['ui'], { result }), 'Expired').split(' | ').at(-1).slice(0, -2);
+  expect(says('See https://example.org/a_b?x=1&y=2.')).toBe('See [https://example.org/a&#95;b?x=1&#38;y=2](https://example.org/a_b?x=1&#38;y=2).');
+  expect(says('(https://example.org/a_b), then http://ci/x_y')).toBe('([https://example.org/a&#95;b](https://example.org/a_b)), then [http://ci/x&#95;y](http://ci/x_y)');
+  expect(says('https://user@example.org/a_b')).toBe('https://user@example.org/a&#95;b');
+  for (const result of ['See https://example.org/a_b?x=1&y=2.', '<https://example.org/~a_b*c>']) {
+    expect(Bun.markdown.html(`x ${says(result)}`)).toContain(`href="${/https[^>]*?(?=[.>]?$)/.exec(result)[0].replaceAll('&', '&amp;')}"`);
+  }
+  const labelled = fixture(['ui'], { proof: [{ ...item('screenshot'), summary: 'At https://example.org/a_b' }] });
+  expect(Bun.markdown.html(row(labelled, 'Expired')).match(/<a /g)).toHaveLength(1);
+});
+
 test('bad arguments are errors, never exceptions or a pass', () => {
   const value = fixture();
   for (const input of [undefined, null, 1]) {
@@ -310,19 +265,11 @@ test('bad arguments are errors, never exceptions or a pass', () => {
     expect(check(value, { base: OTHER, samePatch: answer })).toMatchObject({ errors: [expect.stringContaining('base')], moved: false });
   }
   for (const base of ['not-a-sha', undefined]) refused(value, 'base', { base, samePatch: () => true });
-  const { repo, empty, head, unrelated } = repository();
-  expect(samePatch(repo, null)).toBe(false);
-  const script = `${import.meta.dir}/../../skills/axstack/scripts/proof-record.js`;
-  const revisions = JSON.stringify({ oldBase: empty, base: unrelated, head });
-  const r = Bun.spawnSync([process.execPath, '-e',
-    `const { samePatch } = await import(${JSON.stringify(script)}); console.log(samePatch('', ${revisions}), samePatch('.', ${revisions}))`],
-  { cwd: repo, env });
-  expect(r.stdout.toString()).toBe('false true\n');
 });
 
 function cli(...args) {
   const script = `${import.meta.dir}/../../skills/axstack/scripts/proof-record.js`;
-  const { exitCode, stdout, stderr } = Bun.spawnSync([process.execPath, '--no-env-file', script, ...args], { env });
+  const { exitCode, stdout, stderr } = Bun.spawnSync([process.execPath, '--no-env-file', script, ...args]);
   return { exitCode, out: stdout.toString(), err: stderr.toString() };
 }
 function save(name, value) {
@@ -331,24 +278,22 @@ function save(name, value) {
   return file;
 }
 
-test('the CLI writes, fingerprints and checks one record against a real repository', () => {
-  const { repo, empty, first, head, unrelated } = repository();
-  const value = fixture(['ui'], {}, { base: empty, head });
+test('the CLI writes, fingerprints and checks one record', () => {
+  const value = fixture();
   const ticket = save('ticket', value.ticket), record = save('record', value.record);
   const table = cli('table', '--ticket', ticket, '--record', record);
   expect(table).toEqual({ exitCode: 0, out: `${writeTable(value)}\n`, err: '' });
   expect(cli('fingerprint', '--record', record)).toEqual({ exitCode: 0, out: `${fingerprint(value.record)}\n`, err: '' });
   const run = (base, at, file) => {
-    const r = cli('check', '--repo', repo, '--base', base, '--head', at, '--ticket', ticket, '--record', file);
+    const r = cli('check', '--base', base, '--head', at, '--ticket', ticket, '--record', file);
     return { exitCode: r.exitCode, ...JSON.parse(r.out) };
   };
   const passed = { ...valid, exitCode: 0, fingerprint: fingerprint(value.record) };
-  expect(run(empty, head, record)).toEqual(passed);
-  expect(run(unrelated, head, record)).toEqual({ ...passed, moved: true });
-  expect(run(first, head, record).exitCode).toBe(2);
-  expect(run(empty, first, record).exitCode).toBe(2);
-  const bare = save('bare', fixture(['ui'], { proof: [] }, { base: empty, head }).record);
-  expect(run(empty, head, bare)).toMatchObject({ exitCode: 2, missing: { 'expired-invite': ['screenshot'] } });
+  expect(run(BASE, HEAD, record)).toEqual(passed);
+  expect(run(BASE, OTHER, record)).toMatchObject({ exitCode: 2, errors: ['record head is not the PR head'] });
+  expect(run(OTHER, HEAD, record)).toMatchObject({ exitCode: 2, moved: false, errors: [expect.stringContaining('base differs')] });
+  const bare = save('bare', fixture(['ui'], { proof: [] }).record);
+  expect(run(BASE, HEAD, bare)).toMatchObject({ exitCode: 2, missing: { 'expired-invite': ['screenshot'] } });
 });
 
 test('the CLI rejects unreadable, non-UTF-8 and unknown input with exit 1', () => {
@@ -360,6 +305,7 @@ test('the CLI rejects unreadable, non-UTF-8 and unknown input with exit 1', () =
     ['fingerprint', '--record', file, '--ticket', file], ['fingerprint', '--record', `${scratch}/absent`],
     ['fingerprint', '--record', save('latin', Uint8Array.of(0x22, 0xff, 0x22))], ['fingerprint', '--record', save('shape', {})],
     ['table', '--ticket', save('other-ticket', { ...ticket, outcome: 'changed' }), '--record', file],
-    ['check', '--repo', scratch, '--base', BASE, '--head', HEAD, '--ticket', save('ticket', ticket), '--record', file],
+    ['check', '--base', 'main', '--head', HEAD, '--ticket', save('ticket', ticket), '--record', file],
+    ['check', '--base', BASE, '--head', 'HEAD', '--ticket', save('ticket', ticket), '--record', file],
   ]) expect(cli(...args), args.join(' ')).toMatchObject({ exitCode: 1, out: '', err: expect.stringMatching(/\S/) });
 });

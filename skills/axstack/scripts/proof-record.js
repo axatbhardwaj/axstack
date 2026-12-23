@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs';
-import { gitArgv, gitEnv } from './git-argv.js';
 import { decodeUtf8 } from './lib/strict-input.js';
 import { ticketDigest } from './scope-audit.js';
 
@@ -126,7 +125,10 @@ function inspect({ ticket, record }) {
 
 export const fingerprint = record => ticketDigest(record);
 
-/** Absent roles are listed in `missing` only, because the PR check may subtract a Council exception. */
+/**
+ * Absent roles are listed in `missing` only, because the PR check may subtract a Council exception.
+ * A record made on another base needs `samePatch(oldBase)` to return true, which this module leaves to its caller.
+ */
 export function checkRecord(input) {
   const { ticket, record, base, head, samePatch } = input ?? {};
   const { errors, missing } = inspect({ ticket, record });
@@ -143,46 +145,21 @@ export function checkRecord(input) {
   return { errors, missing, moved };
 }
 
-function git(repo, ...args) {
-  const { exitCode, stdout } = Bun.spawnSync(gitArgv('-C', repo, ...args), {
-    env: { ...gitEnv(), GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1' }, stdin: 'ignore', stderr: 'ignore',
-  });
-  if (exitCode !== 0) throw Error(`git ${args[0]} failed`);
-  return stdout.toString('latin1');
-}
-
-/** True only when `base` contains `oldBase` and the raw PR changes to `head` are identical from both. */
-export function samePatch(repo, revisions) {
-  const { oldBase, base, head } = revisions ?? {};
-  // Git reads an empty path as the current directory.
-  if (typeof repo !== 'string' || !repo.trim() || ![oldBase, base, head].every(revision)) return false;
-  const raw = from => {
-    const bases = git(repo, 'merge-base', '--all', from, head).trim().split('\n');
-    if (bases.length !== 1) throw Error('ambiguous merge base');
-    return git(repo, 'diff', '--raw', '--no-abbrev', '-z', '--no-renames', '--no-relative', '--no-ext-diff',
-      '--no-textconv', '--ignore-submodules=none', bases[0], head, '--');
-  };
-  try {
-    // A shallow clone hides merges, so part of the PR could have landed unseen.
-    if (git(repo, 'rev-parse', '--is-shallow-repository').trim() !== 'false') return false;
-    git(repo, 'merge-base', '--is-ancestor', oldBase, base);
-    return raw(oldBase) === raw(base);
-  } catch {
-    return false; // Missing history cannot prove that the changes are identical.
-  }
-}
-
 const HEADER = '| Requirement | Built in | Proof | Commit | Result |';
 const plain = value => value.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim();
 // Numeric entities show the character but never act as Markdown, HTML or a cell border.
-const cell = value => plain(value).replace(/[&<>|\\`*_[\]~$]/g, entity);
+const shown = value => value.replace(/[&<>|\\`*_[\]~$]/g, entity);
+const escaped = value => shown(plain(value));
 const entity = char => `&#${char.codePointAt(0)};`;
 // Markdown decodes the entities, so the link opens exactly the recorded address.
-const anchor = (label, url) => `[${cell(label)}](${url.replace(/[^\w.:/?#@+%=,;~-]/g, entity)})`;
+const anchor = (label, url) => `[${escaped(label)}](${url.replace(/[^\w.:/?#@+%=,;~-]/g, entity)})`;
 // A path keeps every character: spacing that Markdown would drop is written as an escape.
 const exactPath = value => value.replace(/^ | $|(?<= ) |(?! )[\s\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/gu,
   char => `\\u{${char.codePointAt(0).toString(16)}}`);
-const code = value => /^[\w./@+-]+$/.test(value) ? `\`${value}\`` : cell(exactPath(value));
+const code = value => /^[\w./@+-]+$/.test(value) ? `\`${value}\`` : escaped(exactPath(value));
+// GitHub turns a bare address into a link before it decodes entities, so an escaped one would show garbled.
+const cell = value => plain(value).split(/(https?:\/\/[^\s<>"|`\\[\]]*[^\s<>"|`\\[\].,;:!?)'])/i).map((part, i) =>
+  i % 2 && link(part.replace(/^http:/i, 'https:')) ? anchor(part, part) : shown(part)).join('');
 
 function proofCell(entry, absent = []) {
   const { web3, provider, afterMerge, exception } = entry;
@@ -221,27 +198,27 @@ export function writeTable({ ticket, record }) {
 
 const HELP = `Usage: bun proof-record.js table --ticket FILE --record FILE
        bun proof-record.js fingerprint --record FILE
-       bun proof-record.js check --repo R --base B --head H --ticket FILE --record FILE
+       bun proof-record.js check --base SHA --head SHA --ticket FILE --record FILE
        bun proof-record.js --help
 
 table prints the Markdown block for the PR body and refuses a record that lacks
-proof without a Council exception. fingerprint prints the SHA-256
-of the recursively key-sorted record. check prints JSON {errors, missing, moved,
-fingerprint}. It refuses proof from another head. A moved base passes only
-when it contains the recorded base and Git shows identical PR changes in a full
-clone.
+proof without a Council exception. fingerprint prints the SHA-256 of the
+recursively key-sorted record. check prints JSON {errors, missing, moved,
+fingerprint} and refuses proof from any other head or base. After only the base
+moved, axstack pr facts decides whether the PR changes are still identical.
 missing lists the absent proof roles by requirement. It does not read the PR text.
 
 --ticket: approved ticket JSON with proof. --record: axstack-proof/1 JSON.
 All files are strict UTF-8 without BOM.
-Read-only: reads those files and Git objects in R. No writes or network.
+--base and --head: full lower-case commit SHAs of the PR.
+Read-only: reads those files. No Git, writes or network.
 It cannot judge whether an attachment is honest. It grants no approval.
-Exit 0 pass, 1 input or Git error, 2 hold (any error or missing role).`;
+Exit 0 pass, 1 input error, 2 hold (any error or missing role).`;
 
 const COMMANDS = {
   table: ['--ticket', '--record'],
   fingerprint: ['--record'],
-  check: ['--repo', '--base', '--head', '--ticket', '--record'],
+  check: ['--base', '--head', '--ticket', '--record'],
 };
 
 function options([command, ...argv]) {
@@ -278,10 +255,9 @@ function run(argv) {
     console.log(writeTable({ ticket, record }));
     return 0;
   }
-  const repo = args['--repo'];
-  const [base, head] = [args['--base'], args['--head']].map(ref =>
-    git(repo, 'rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`).trim());
-  const checked = checkRecord({ ticket, record, base, head, samePatch: oldBase => samePatch(repo, { oldBase, base, head }) });
+  const [base, head] = [args['--base'], args['--head']];
+  if (![base, head].every(revision)) throw Error('--base and --head must be full commit SHAs');
+  const checked = checkRecord({ ticket, record, base, head });
   console.log(JSON.stringify({ ...checked, fingerprint: fingerprint(record) }));
   const held = checked.errors.length || Object.keys(checked.missing).length;
   return held ? 2 : 0;
