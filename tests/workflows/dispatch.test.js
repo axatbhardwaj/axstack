@@ -316,6 +316,17 @@ describe('dispatch.js CLI', () => {
     expect(runDispatch([...args, after]).exitCode).toBe(1);
     expect(runDispatch(['--council', after, ...fx.baseArgs]).exitCode).toBe(1);
     expect(runDispatch(['--help']).stdout).toContain(after);
+    for (const huge of ['9007199254740993', '9'.repeat(320)]) {
+      expect(review(huge, after).exitCode).toBe(1);
+      expect(runDispatch(['--race', 'standard', '--round', huge, after, ...fx.baseArgs]).exitCode).toBe(1);
+    }
+  });
+
+  test('the installed reviewer role states no final round limit', () => {
+    const preset = readFileSync(join(import.meta.dir, '../../profiles/presets/mixed.json'), 'utf8');
+    const notes = [...preset.matchAll(/"notes": "([^"]*)"/g)].map((m) => m[1]).filter((n) => n.includes('--after-council'));
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toContain('Cap 2 rounds (3 with --security) until verified --after-council recovery, then no round limit.');
   });
 
   test('axstack-scout dispatches the scouting panel and verifier pins Astra medium, video Astra high', () => {
