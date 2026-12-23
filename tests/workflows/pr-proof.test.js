@@ -104,7 +104,7 @@ function build({ proof = plan, to = head, forge = base, drop = [], items = [shot
     pr: {
       url, headRefOid: to, baseRefOid: forge, baseTipOid: forge, authorLabs: ['openai'], unresolvedThreads: 0,
       body: proof ? `Refuse expired invites\n\n${table}\n` : 'Refuse expired invites', bodyHTML: `<p dir="auto">Refuse expired invites</p>\n${html}`,
-      comments: [`Proof\n${items.map(item => `![proof](${item.url})`).join('\n')}`, marker('google'), marker('anthropic')].map(body => ({ body })),
+      comments: [`Proof\n${items.map(item => `![proof](${item.url})`).join('\n')}`, marker('google'), marker('claude')].map(body => ({ body })),
       ciRuns: [{ workflow: 'ci', event: 'pull_request', id: 1, attempt: 1, headSha: to, testedBaseSha: forge }], ciRunsTruncated: false,
       checks: [{ name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }],
     },
@@ -114,7 +114,7 @@ function build({ proof = plan, to = head, forge = base, drop = [], items = [shot
         tests: [{ path: 'invites.test.js', start: 1, end: 1 }], command: 'bun test', result: { head: to, exitCode: 0 } }],
       logicalScope: { digest, run: 'run-1', status: 'completed', provider: 'claudeAgent', model: 'claude-haiku-5-5', effort: 'medium',
         verdict: 'one', splitPoints: [], reason: 'one deliverable' },
-      proofRecord: record, proofBlockHtml: html, receipts: [receipt('google'), receipt('anthropic')], ...(exception && { proofExceptions: [council(exception)] }),
+      proofRecord: record, proofBlockHtml: html, receipts: [receipt('google'), receipt('claude')], ...(exception && { proofExceptions: [council(exception)] }),
     },
   };
 }
@@ -140,6 +140,11 @@ const ready = state => {
 const passes = { code: 0, ready: 'pass', proof: 'pass', receipts: 'pass' };
 const held = (proof, receipts = 'unknown') => ({ code: 2, ready: 'hold', proof, receipts });
 const errors = (term, ...found) => ({ seen: { [term]: { errors: expect.arrayContaining(found.map(text => expect.stringContaining(text))) } } });
+
+test('the help names every field that the proof terms read', () => {
+  const { stdout } = Bun.spawnSync([process.execPath, '--no-env-file', cli, 'pr', 'facts', '--help'], { env });
+  for (const name of ['--ready', 'proofRecord', 'proofBlockHtml', 'proofExceptions', 'receipts', 'bodyHTML']) expect(stdout.toString()).toContain(name);
+});
 
 test('without the new evidence every earlier term, count and exit code stays the same', () => {
   const { pr, evidence } = build();
@@ -168,7 +173,7 @@ test('a complete PR passes and leaving out any part of the evidence holds Ready'
   const state = build(), { pr, evidence } = state;
   expect(ready(state)).toMatchObject({ ...passes, seen: {
     proof: { ticket: 'invites', fingerprint: fingerprint(evidence.proofRecord), moved: false, missing: {}, excused: [], errors: [] },
-    receipts: { round: 1, reviews: [{ lab: 'google', run: 'run-google' }, { lab: 'anthropic', run: 'run-anthropic' }], flags: [], errors: [] },
+    receipts: { round: 1, reviews: [{ lab: 'google', run: 'run-google' }, { lab: 'claude', run: 'run-claude' }], flags: [], errors: [] },
   } });
   for (const partial of [{}, { pr }, { evidence }, { pr, evidence: older(evidence) }, { pr, evidence: without(evidence, 'proofRecord') },
     { pr, evidence: without(evidence, 'scopeAudit') }]) expect(ready(partial)).toMatchObject(held('unknown'));
@@ -240,6 +245,18 @@ test('each public attachment must be posted at its exact URL', () => {
   };
   expect(ready(linked(''))).toMatchObject(passes);
   for (const more of ['?old', '.jpg', '/2']) expect(ready(linked(more)), more).toMatchObject({ ...held('fail'), ...errors('proof', odd) });
+  // Only a link or image that opens the exact file counts, and the generated table never does.
+  const file = asset('screenshot');
+  for (const text of [`![p](https://example.org/preview?url=${file})`, `![p](${file}.)`, `<!-- ${file} -->`, `\`${file}\``, `~~~\n${file}\n~~~`]) {
+    expect(ready(swap(`![proof](${file})`, text)), text).toMatchObject({ ...held('fail'), ...errors('proof', file) });
+  }
+  for (const text of [`See ${file}.`, `(<${file}>)`, `<img src="${file}" width="400">`, `[p](${file} "Title")`]) expect(ready(swap(`![proof](${file})`, text)), text).toMatchObject(passes);
+  for (const extra of ['', '<!-- axstack-proof placeholder -->\n<!-- /axstack-proof -->\n\n']) {
+    const bare = build();
+    bare.pr.comments.shift();
+    bare.pr.body = (extra + bare.pr.body).replaceAll('\n', '\r\n');
+    expect(ready(bare)).toMatchObject({ ...held('fail'), ...errors('proof', file) });
+  }
   const cut = build();
   cut.pr.commentsTruncated = true;
   expect(ready(cut)).toMatchObject(held('unknown'));
@@ -301,7 +318,7 @@ test('an identical PR on a moved base keeps its proof only when CI passes there'
 test('replacing a screenshot after approval cancels both receipts', () => {
   const approved = build(), replaced = build({ items: [shot('screenshot', { sha256: sha('new') }), shot('video')] });
   replaced.evidence.receipts = approved.evidence.receipts;
-  expect(ready(replaced)).toMatchObject({ ...held('pass', 'fail'), ...errors('receipts', 'google: proof mismatch', 'anthropic: proof mismatch') });
+  expect(ready(replaced)).toMatchObject({ ...held('pass', 'fail'), ...errors('receipts', 'google: proof mismatch', 'claude: proof mismatch') });
 });
 
 test('approval needs two current receipts from separate independent reviewers', () => {
@@ -315,17 +332,27 @@ test('approval needs two current receipts from separate independent reviewers', 
   failed([first, second, second], 'exactly two');
   failed([first, { ...second, lab: 'Google' }], 'distinct labs');
   failed([first, { ...second, run: first.run }], 'distinct runs');
+  // A model id names its lab, so one lab never counts twice and an author never reviews.
+  const named = (lab, changes) => {
+    const [proof, one, two] = pr.comments;
+    failed([first, { ...second, lab }], changes.message, { comments: [proof, one, { body: two.body.replace('lab=claude', `lab=${lab}`) }], ...changes.pr });
+  };
+  named('gemini-4-neon', { message: 'distinct labs' });
+  named('gpt-6.3-astra', { message: 'openai is an author lab' });
+  named('claude-fable-5-2', { message: 'claude is an author lab', pr: { authorLabs: ['claude-opus-5-6'] } });
+  named('someone', { message: 'invalid lab someone' });
+  failed([first, second], 'invalid lab mystery', { authorLabs: ['openai', 'mystery'] });
   failed([first, second], 'google: no accepted review marker', { authorLabs: ['google'] });
-  failed([first, second], 'anthropic: no accepted review marker', { comments: pr.comments.slice(0, 2) });
+  failed([first, second], 'claude: no accepted review marker', { comments: pr.comments.slice(0, 2) });
   const [, ...markers] = build({ round: 2 }).pr.comments;
   failed([first, second], 'google: no accepted review marker', { comments: [...pr.comments, ...markers] });
-  failed([first, { ...second, digest: sha('other') }], 'anthropic: no accepted review marker');
-  failed([first, { ...second, paths: {} }], 'anthropic: missing or invalid paths');
-  failed([first, { ...second, verdict: 'REQUEST_CHANGES' }], 'anthropic: does not approve');
+  failed([first, { ...second, digest: sha('other') }], 'claude: no accepted review marker');
+  failed([first, { ...second, paths: {} }], 'claude: missing or invalid paths');
+  failed([first, { ...second, verdict: 'REQUEST_CHANGES' }], 'claude: does not approve');
   failed([first, null], 'no accepted review marker');
   const flagged = { ...second, unrequested: [{ change: 'Renamed a file', note: 'Harmless' }] };
   expect(ready({ pr, evidence: { ...evidence, receipts: [first, flagged] } }))
-    .toMatchObject({ ...passes, seen: { receipts: { flags: ['anthropic: unrequested change: Renamed a file'] } } });
+    .toMatchObject({ ...passes, seen: { receipts: { flags: ['claude: unrequested change: Renamed a file'] } } });
 });
 
 test('malformed evidence holds instead of crashing or passing', () => {
