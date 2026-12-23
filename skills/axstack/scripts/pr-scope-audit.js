@@ -69,20 +69,19 @@ export function validateProof(ticket) {
   return issues;
 }
 
-const proofOf = (ticket, requirement) => Array.isArray(ticket?.proof)
-  ? ticket.proof.find(entry => entry?.requirement === requirement) : undefined;
+const proofEntries = ticket => Array.isArray(ticket?.proof) ? ticket.proof : [];
 
 /** Returns the requirements in a map that are left to a ticket which does not prove them itself. */
 export function laterIssues(tickets) {
   const all = Array.isArray(tickets) ? tickets : [];
-  return all.flatMap((ticket, index) => (Array.isArray(ticket?.proof) ? ticket.proof : []).flatMap(entry => {
+  // Where each requirement is proven, by ticket id.
+  const proven = new Map(all.map(ticket => [ticket?.id, new Set(proofEntries(ticket)
+    .filter(entry => entry && !Object.hasOwn(entry, 'laterPr')).map(entry => entry.requirement))]));
+  return all.flatMap((ticket, index) => proofEntries(ticket).flatMap(entry => {
     if (!text(entry?.laterPr)) return [];
-    const at = `tickets[${index}]: requirement ${JSON.stringify(entry.requirement)}`;
-    const target = all.find(other => other !== ticket && other?.id === entry.laterPr);
-    if (!target) return [`${at}: laterPr must be the exact id of another ticket in this map`];
-    const delivered = proofOf(target, entry.requirement);
-    return delivered && !Object.hasOwn(delivered, 'laterPr') ? []
-      : [`${at}: ticket ${JSON.stringify(target.id)} must prove it itself`];
+    const { requirement, laterPr } = entry, at = `tickets[${index}]: requirement ${JSON.stringify(requirement)}`;
+    if (laterPr === ticket.id || !proven.has(laterPr)) return [`${at}: laterPr must be the exact id of another ticket in this map`];
+    return proven.get(laterPr).has(requirement) ? [] : [`${at}: ticket ${JSON.stringify(laterPr)} must prove it itself`];
   }));
 }
 
