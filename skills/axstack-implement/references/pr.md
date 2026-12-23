@@ -54,10 +54,14 @@ because reviewers and Ready checks compare spec, code and proof.
    render a copy from the PR, because someone may have edited it.
 5. Add `proofRecord`, that HTML as `proofBlockHtml` and the Council evidence of
    each named exception as `proofExceptions` to the evidence. Collect a fresh
-   snapshot and run `axstack pr facts`. Its proof term must pass on the draft
-   before review, because it also judges exceptions and a moved base.
-6. After review add both `receipts` and run `axstack pr facts --ready` on a
-   fresh snapshot.
+   snapshot and run `axstack pr facts`. Its proof term must pass on the draft,
+   because it also judges exceptions and a moved base.
+6. Add both `receipts` and run `axstack pr facts --ready` on a fresh
+   snapshot. When attached files change the record after review, run a fresh
+   review pair on the draft first, because receipts bind the finished record.
+
+Write the record and table on the branch before review when no file needs
+attaching, so that the approvals still hold once the PR opens.
 
 When only the base moves and the PR changes stay identical, the proof stays
 valid if CI passes on the new base. When proof is impossible, ask
