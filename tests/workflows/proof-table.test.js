@@ -43,7 +43,7 @@ const cells = (result = '410, as expected', first = 'Requirement') => `<table ro
 const wrap = inner => `<markdown-accessiblity-table>${inner}</markdown-accessiblity-table>`;
 const shown = wrap(cells());
 const forged = wrap(cells('200, as expected'));
-const compare = (html, body = table) => compareTable({ ticket, record, body, html });
+const compare = (html, body = table) => compareTable({ ticket, record, body, html, blockHtml: shown });
 const refused = (html, reason, body) => expect(compare(html, body) ?? 'accepted', html).toMatch(reason);
 
 test('the exact block passes when GitHub shows its table, and any edit fails', () => {
@@ -54,7 +54,7 @@ test('the exact block passes when GitHub shows its table, and any edit fails', (
   expect(compare(shown, `${table}\n\nSee axstack-proof/1 and \`<!-- axstack-proof-exception -->\`.`)).toBeNull();
   const replaced = structuredClone(record);
   replaced.requirements[0].proof[0].sha256 = 'e'.repeat(64);
-  expect(compareTable({ ticket, record: replaced, body: table, html: shown })).toMatch(/differs/);
+  expect(compareTable({ ticket, record: replaced, body: table, html: shown, blockHtml: shown })).toMatch(/differs/);
 });
 
 test('readers must see that table, once and outside every other element', () => {
@@ -89,14 +89,16 @@ test('a second table with the same headings fails, and disguised ones are left t
   for (const copy of [forged, shown, plain, `<details><summary>x</summary>${forged}</details>`, `<section data-footnotes="" class="footnotes">${forged}</section>`, `<blockquote>${forged}</blockquote>`,
     `<table role="table"><tbody><tr><td>${forged}</td></tr></tbody></table>`, forged.replace('<th>Proof</th>', '<th><strong>Proof</strong></th>'),
     plain.replace('<tbody>', '<tbody><tr></tr><tr><td> </td><td></td></tr>'), plain.replace('<tbody>', '<tbody><tr><td>\u200b</td></tr><tr><td>Proof of the fix</td></tr>'), forged.replace('<thead>', '<thead><tr><th></th></tr>'), forged.replace('<thead>', '<thead><tr><th>Old</th></tr>'),
-    forged.replace(/(<thead>[\s\S]*<\/thead>)\n(<tbody>[\s\S]*<\/tbody>)/, '$2\n$1')]) {
+    forged.replace(/(<thead>[\s\S]*<\/thead>)\n(<tbody>[\s\S]*<\/tbody>)/, '$2\n$1'), forged.replace('<thead>', '<thead><tr></tr></thead><tbody>').replace('</thead>\n<tbody>', ''),
+    plain.replace('<tbody>', '<thead><tr></tr></thead><tbody>'), forged.replace('<thead>', '<thead><tr><th colspan="5">Summary</th></tr></thead><tbody>').replace('</thead>\n<tbody>', ''), plain.replace(/<td>( Requirement\n)<\/td>/, '<th>$1</th>'), forged.replace('<th>Proof</th>', '<th>&nbsp;Proof</th>')]) {
     for (const html of [`${copy}\n${shown}`, `${shown}\n${copy}`]) refused(html, /second table with the same headings/);
   }
   // The ticket excludes headings that only look the same, tables with other columns, and formulas.
   for (const copy of [...['requirement', '"Requirement"', 'Requirement:', 'Req\u200buirement', '<details><summary>Require</summary>notes</details>ment', 'Anything'].map(name => wrap(cells('200', name))),
     forged.replace('<th>Commit</th>', '<th>Owner</th>\n<th>Commit</th>'), forged.replace('<th>Requirement</th>\n<th>Built in</th>', '<th>Built in</th>\n<th>Requirement</th>'),
     '<p dir="auto"><math-renderer class="js-inline-math">$\\text{Requirement}$</math-renderer></p>', '<table role="table"><tbody><tr><td rowspan="2">Notes</td></tr></tbody></table>',
-    '<table role="table"><thead><tr><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th></tr></thead><tbody><tr><td>Requirement</td><td>Built in</td><td>Proof</td><td>Commit</td><td>Result</td></tr></tbody></table>']) {
+    '<table role="table"><thead><tr><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th></tr></thead><tbody><tr><td>Requirement</td><td>Built in</td><td>Proof</td><td>Commit</td><td>Result</td></tr></tbody></table>',
+    '<table role="table"><tbody><tr><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th></tr><tr><td>Requirement</td><td>Built in</td><td>Proof</td><td>Commit</td><td>Result</td></tr></tbody></table>']) {
     for (const html of [`${copy}\n${shown}`, `${shown}\n${copy}`]) expect(compare(html), html).toBeNull();
   }
 });
@@ -123,61 +125,30 @@ test('ordinary PR text is accepted', () => {
   for (const html of [`${before}\n${shown}`, `${shown}\n${after}`, `${before}\n${shown}\n${after}`]) expect(compare(html), html).toBeNull();
 });
 
-test('text that GitHub rewrites still matches', () => {
-  for (const [result, html] of [
-    ['Seen in https://github.com/o/r/pull/7 & fine', 'Seen in <a class="issue-link js-issue-link" href="https://github.com/o/r/pull/7">o/r#7</a> &amp; fine'],
-    ['See https://github.com/o/r/issues/7', 'See <a class="issue-link js-issue-link" href="https://github.com/o/r/issues/7">#7</a>'],
-    ['By @someone in #12', 'By <a class="user-mention notranslate" href="https://github.com/someone">@someone</a> in <a class="issue-link js-issue-link" href="https://github.com/o/r/pull/12">#12</a>'],
-    [`Built ${'c'.repeat(40)}`, `Built <a class="commit-link" href="https://github.com/o/r/commit/${'c'.repeat(40)}"><tt>ccccccc</tt></a>`],
-    [`Built https://github.com/o/r/commit/${'c'.repeat(40)}`, `Built <a class="commit-link" href="https://github.com/o/r/commit/${'c'.repeat(40)}">o/r@<tt>ccccccc</tt></a>`],
-    ['Done \u{1f389} at 12:30:45', 'Done \u{1f389} at 12:30:45'], ['See https://example.org/a?b=1&c=2.', 'See <a href="https://example.org/a?b=1&amp;c=2" rel="nofollow">https://example.org/a?b=1&amp;c=2</a>.'],
-    ['Built 3242849', `Built <a class="commit-link" href="https://github.com/o/r/commit/3242849${'c'.repeat(33)}"><tt>3242849</tt></a>`],
-    ['On www.example.org/a now', 'On <a href="http://www.example.org/a" rel="nofollow">www.example.org/a</a> now'], ['See o/r#12 and other/repo#3', 'See <a class="issue-link js-issue-link" href="https://github.com/o/r/pull/12">#12</a> and <a class="issue-link js-issue-link" href="https://github.com/other/repo/issues/3">other/repo#3</a>'],
-    ['See O/R#12 and O/r@135e6ee120', `See <a class="issue-link js-issue-link" href="https://github.com/o/r/pull/12">#12</a> and <a class="commit-link" href="https://github.com/o/r/commit/135e6ee120${'c'.repeat(30)}"><tt>135e6ee120</tt></a>`],
-    ['By @org/Team', 'By <a class="team-mention js-team-mention notranslate" href="https://github.com/orgs/org/teams/team">@org/team</a>'], ['Mail a.b+c@mail.example.org', 'Mail <a href="mailto:a.b+c@mail.example.org">a.b+c@mail.example.org</a>'],
-    ['Full https://github.com/o/r/commit/135e6ee120#diff', `Full <a class="commit-link" href="https://github.com/o/r/commit/135e6ee120#diff">o/r@135e6ee120#diff</a>`],
-    ['By @MixedCase now', 'By <a class="user-mention notranslate" href="https://github.com/mixedcase">@mixedcase</a> now'],
-    ['Built 135e6ee120 ok', `Built <a class="commit-link" href="https://github.com/o/r/commit/135e6ee120${'c'.repeat(30)}"><tt>135e6ee</tt></a> ok`],
-    ['Built o/r@135e6ee120', `Built <a class="commit-link" href="https://github.com/o/r/commit/135e6ee120${'c'.repeat(30)}"><tt>135e6ee120</tt></a>`],
-    ['With $i$ set', 'With <math-renderer class="js-inline-math">$i$</math-renderer> set\n'], ['A &amp;lt; b', 'A &amp;amp;lt; b'],
-    ['Mail me@example.org', 'Mail <a href="mailto:me@example.org">me@example.org</a>'], ['On https://github.com/o/r/pull/7#issuecomment-1', 'On <a class="issue-link js-issue-link" href="https://github.com/o/r/pull/7#issuecomment-1">o/r#7 (comment)</a>'],
-    ['See https://github.com/Own/Repo/pull/7 ok', 'See <a class="issue-link js-issue-link" href="https://github.com/own/repo/pull/7">own/repo#7</a> ok'], ['Mail mailto:me@example.org ok', 'Mail <a href="mailto:me@example.org">mailto:me@example.org</a> ok'],
-    [`Built https://github.com/Own/Repo/commit/${'c'.repeat(40)}`, `Built <a class="commit-link" href="https://github.com/own/repo/commit/${'c'.repeat(40)}">own/repo@<tt>ccccccc</tt></a>`],
-    ['See Own/Repo#12', 'See <a class="issue-link js-issue-link" href="https://github.com/own/repo/pull/12">own/repo#12</a>'], ['$i$ set', '\n<math-renderer class="js-inline-math">$i$</math-renderer> set'],
-    ['a <b> "c" \'d\' | `e`', 'a &lt;b&gt; "c" \'d\' | `e`'],
-  ]) {
-    const value = fixture(result);
-    expect(compareTable({ ...value, body: value.table, html: wrap(cells(html)) }), result).toBeNull();
+test('links and formulas that GitHub makes must be the ones it makes from the generated table', () => {
+  // GitHub gives every rendering of a formula a new id.
+  const run = id => `data-run-id="${id.repeat(32)}"`;
+  const made = (id = '0') => wrap(cells(`<a href="http://www.example.org/run/42" rel="nofollow">www.example.org/run/42</a> <a class="issue-link js-issue-link" href="https://github.com/o/r/issues/12">GH-12</a> <a class="user-mention notranslate" href="https://github.com/someone">@someone</a> <math-renderer class="js-inline-math" style="display: inline-block" ${run(id)}>$i$</math-renderer> \u{1f389}`));
+  const value = fixture('www.example.org/run/42 GH-12 @someone $i$ :tada:');
+  const check = html => compareTable({ ...value, body: value.table, html, blockHtml: made() });
+  expect(check(made('1'))).toBeNull();
+  const swap = (from, to) => made('1').replace(from, () => to);
+  for (const html of [swap('org/run/42" rel="nofollow">www.example.org/run/42</a>', 'org" rel="nofollow">www.example.org</a>/run/42'), swap(/<a href="http:[^>]*>([^<]*)<\/a>/, 'www.example.org/run/42'), swap('issues/12"', 'issues/12#issuecomment-1"'),
+    swap('github.com/someone"', 'github.com/other"'), swap(/<a class="issue[^>]*>GH-12<\/a>/, '<code class="notranslate">GH-12</code>'), swap('$i$', '$j$'), swap(run('1'), 'data-run-id="x" dir="rtl"'), swap('Refusal page</a>', 'Refusal<br> page</a>'), swap('<br>', '\n')]) {
+    expect(html).not.toBe(made('1'));
+    expect(check(html), html).toMatch(/does not show/);
   }
-  const issue = (repo, number, text) => `See <a class="issue-link js-issue-link" href="https://github.com/${repo}/pull/${number}">${text}</a>`;
-  for (const [result, html] of [['See #12', 'See #13'], ['See #12', issue('o/r', 13, '#13')], ['See https://github.com/o/r/pull/7', issue('x/r', 7, '#7')], ['See https://github.com/o/r/pull/7', issue('o/r', 77, '#7')],
-    [`Built ${'c'.repeat(40)}`, `Built <a class="commit-link" href="https://github.com/o/r/commit/${'d'.repeat(40)}"><tt>ccccccc</tt></a>`], ['Done :tada:', 'Done \u274c'],
-    ['See o/r#12', issue('x/r', 12, '#12')], ['See #12', issue('x/r', 12, 'x/r#12')], ['See #12', issue('fork/r', 12, 'fork#12')], ['Built 135e6ee120', `Built <a class="commit-link" href="https://github.com/fork/r/commit/135e6ee120${'c'.repeat(30)}">fork@<tt>135e6ee120</tt></a>`], ['Built 135e6ee120', `Built <a class="commit-link" href="https://github.com/x/r/commit/135e6ee120${'c'.repeat(30)}">x/r@<tt>135e6ee120</tt></a>`], ['See o/r#12', issue('o/r', 120, '#120')], ['By @someone', 'By <a class="user-mention notranslate" href="https://github.com/other">@other</a>'],
-    ['Built 135e6ee120', `Built <a class="commit-link" href="https://github.com/o/r/commit/135e6ee999${'c'.repeat(30)}"><tt>135e6ee</tt></a>`], ['Built x/r@135e6ee120', `Built <a class="commit-link" href="https://github.com/o/r/commit/135e6ee120${'c'.repeat(30)}"><tt>135e6ee</tt></a>`],
-    ['See o/r#12', 'See <a class="issue-link js-issue-link" href="https://github.com/o/r/pull/12#issuecomment-1">#12 (comment)</a>'], ['See #12', 'See <a class="issue-link js-issue-link" href="https://github.com/o/r/pull/12#issuecomment-1">#12</a>'],
-    ['Built 135e6ee120', `Built <a class="commit-link" href="https://github.com/o/r/commit/135e6ee120${'c'.repeat(30)}#commitcomment-1"><tt>135e6ee</tt></a>`],
-    ['By @someone', 'By <a href="mailto:@someone">@someone</a>'], ['On build@local', 'On <a href="mailto:build@local">build@local</a>'], ['By @someone', 'By <a class="user-mention notranslate" href="https://github.com/other">@someone</a>'],
-    ['See #12', 'See <code class="notranslate">#12</code>'], ['By @someone', 'By <code class="notranslate">@someone</code>'], ['Mail me@example.org', 'Mail <code class="notranslate">me@example.org</code>'],
-    ['With $i$', 'With <math-renderer>$j$</math-renderer>'], ['a b', 'a\nb'], ['ab', '\n\nab'], ['ab', 'ab\n\n'], ['Mail mailto:me@example.org', 'Mail <a href="mailto:you@example.org">mailto:me@example.org</a>'],
-    ['See https://github.com/Own/Repo/pull/7#Note', 'See <a class="issue-link js-issue-link" href="https://github.com/own/repo/pull/7#note">own/repo#7</a>']]) {
-    const value = fixture(result);
-    expect(compareTable({ ...value, body: value.table, html: wrap(cells(html)) }), html).toMatch(/does not show/);
-  }
-});
-
-test('a table that GitHub writes again for a formula still matches', () => {
-  // GitHub then puts a line break around cells that start or end with an element.
-  const value = fixture('With $i$ set');
-  const html = wrap(cells('With <math-renderer class="js-inline-math">$i$</math-renderer> set')).replace(/<td>(<code[\s\S]*?<\/code>)<\/td>/g, '<td>\n$1\n</td>').replace('Refusal page</a></td>', 'Refusal page</a>\n</td>');
-  expect(html).toContain('<td>\n<code class="notranslate">src/invites.ts</code><br>');
-  expect(compareTable({ ...value, body: value.table, html })).toBeNull();
 });
 
 test('bad input returns a reason instead of throwing', () => {
-  for (const input of [undefined, null, 1, {}, { ticket, record }, { ticket, record, body: 1, html: shown }]) expect(compareTable(input)).toBe('PR body is missing');
-  for (const html of [undefined, null, 1, '', ' ']) expect(compareTable({ ticket, record, body: table, html })).toBe('GitHub rendering of the PR body is missing');
+  for (const input of [undefined, null, 1, {}, { ticket, record }, { ticket, record, body: 1, html: shown, blockHtml: shown }]) expect(compareTable(input)).toBe('PR body is missing');
+  for (const html of [undefined, null, 1, '', ' ']) expect(compareTable({ ticket, record, body: table, html, blockHtml: shown })).toBe('GitHub rendering of the PR body is missing');
+  for (const blockHtml of [undefined, null, 1, '', '<p dir="auto">x</p>', `${shown}\n${shown}`, `<details>${shown}</details>`, wrap(cells('x', 'Other'))]) {
+    expect(compareTable({ ticket, record, body: table, html: shown, blockHtml })).toMatch(/^GitHub rendering of the proof block/);
+  }
+  expect(compareTable({ ticket, record, body: table, html: shown.replace('410', '<constructor title="x">410</constructor>'), blockHtml: shown })).toMatch(/does not show/);
   for (const change of [{ ticket: null }, { record: null }, { record: { ...record, head: base } }, { ticket: { ...ticket, outcome: 'changed' } }]) {
-    expect(compareTable({ ticket, record, body: table, html: shown, ...change })).toMatch(/^no table can be written: /);
+    expect(compareTable({ ticket, record, body: table, html: shown, blockHtml: shown, ...change })).toMatch(/^no table can be written: /);
   }
 });
 
@@ -190,7 +161,11 @@ test('the command line prints a match or the reason', () => {
     const r = Bun.spawnSync([process.execPath, '--no-env-file', `${import.meta.dir}/../../skills/axstack/scripts/proof-table.js`, ...args]);
     return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
   };
-  const files = ['--ticket', save('ticket', ticket), '--record', save('record', record)];
+  const html = name => {
+    writeFileSync(`${scratch}/${name}`, shown);
+    return `${scratch}/${name}`;
+  };
+  const files = ['--ticket', save('ticket', ticket), '--record', save('record', record), '--block', html('block')];
   expect(run(...files, '--pr', save('pr', { number: 1, body: table, body_html: shown }))).toEqual({ code: 0, out: 'match\n', err: '' });
   expect(run(...files, '--pr', save('forged', { body: table, body_html: forged })).code).toBe(2);
   expect(run(...files, '--pr', save('source', { body: table }))).toEqual({ code: 2, out: 'GitHub rendering of the PR body is missing\n', err: '' });
@@ -198,7 +173,7 @@ test('the command line prints a match or the reason', () => {
   // Text from the files cannot add lines or control the terminal.
   const hostile = structuredClone(record);
   hostile['x\n\u001b[2Jmatch\u202e'] = 1;
-  const held = run('--ticket', files[1], '--record', save('hostile', hostile), '--pr', save('pr', { body: table, body_html: shown }));
+  const held = run('--ticket', files[1], '--record', save('hostile', hostile), '--block', files[5], '--pr', save('pr', { body: table, body_html: shown }));
   expect(held).toMatchObject({ code: 2, err: '' });
   expect(held.out).toMatch(/^no table can be written: [^\p{C}]+\n$/u);
   expect(run(...files, '--pr', `${scratch}/a\nmatch`).err).toMatch(/^proof table: [^\p{C}]+\n$/u);
