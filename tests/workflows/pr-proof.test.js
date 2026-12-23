@@ -228,44 +228,13 @@ test('a later commit and an edited visible table fail', () => {
   expect(ready({ pr, evidence: stale })).toMatchObject({ ...held('fail'), ...errors('proof', 'GitHub does not show the proof table') });
 });
 
-test('each public attachment must be posted at its exact URL', () => {
-  const swap = (from, to) => {
-    const state = build();
-    state.pr.comments[0].body = state.pr.comments[0].body.replace(from, to);
-    return state;
-  };
-  for (const other of ['', asset('screenshot2'), `${asset('screenshot')}?old`]) {
-    expect(ready(swap(asset('screenshot'), other))).toMatchObject({ ...held('fail'), ...errors('proof', asset('screenshot')) });
-  }
-  const odd = 'https://example.org/a(1)$x!.png';
-  const linked = more => {
-    const state = build({ items: [shot('screenshot', { url: odd }), shot('video')] });
-    state.pr.comments[0].body = `[file](${odd}${more})\n${asset('video')}.`;
-    return state;
-  };
-  expect(ready(linked(''))).toMatchObject(passes);
-  for (const more of ['?old', '.jpg', '/2']) expect(ready(linked(more)), more).toMatchObject({ ...held('fail'), ...errors('proof', odd) });
-  // Only a link or image that opens the exact file counts, and the generated table never does.
-  const file = asset('screenshot');
-  for (const text of [`![p](https://example.org/preview?url=${file})`, `![p](${file}.)`, `<!-- ${file} -->`, `\`${file}\``, `~~~\n${file}\n~~~`]) {
-    expect(ready(swap(`![proof](${file})`, text)), text).toMatchObject({ ...held('fail'), ...errors('proof', file) });
-  }
-  for (const text of [`See ${file}.`, `(<${file}>)`, `<img src="${file}" width="400">`, `[p](${file} "Title")`]) expect(ready(swap(`![proof](${file})`, text)), text).toMatchObject(passes);
-  const old = build({ to: later }).pr.body.split('\n\n').slice(1).join('\n\n');
-  for (const extra of ['', '<!-- axstack-proof placeholder -->\n<!-- /axstack-proof -->\n\n', `${old}\n\n`]) {
-    const bare = build();
-    bare.pr.comments.shift();
-    bare.pr.body = (extra + bare.pr.body).replaceAll('\n', '\r\n');
-    expect(ready(bare)).toMatchObject({ ...held('fail'), ...errors('proof', file) });
-  }
-  const both = items => items.map(item => `![p](${asset(item)})`).join('\n');
-  const named = build();
-  named.pr.comments.shift();
-  named.pr.body = `See \`<!-- axstack-proof fingerprint=... -->\`.\n\n${both(['screenshot', 'video'])}\n\n${named.pr.body}`;
-  expect(ready(named)).toMatchObject(passes);
-  const cut = build();
-  cut.pr.commentsTruncated = true;
-  expect(ready(cut)).toMatchObject(held('unknown'));
+test('the table links each public attachment, and the driver checks the file itself', () => {
+  const { pr, evidence } = build();
+  for (const role of ['screenshot', 'video']) expect(pr.bodyHTML).toContain(`href="${asset(role)}"`);
+  // GitHub shows attachments at signed addresses, so the script does not judge how a comment shows them.
+  expect(ready({ pr: { ...pr, comments: pr.comments.slice(1) }, evidence })).toMatchObject(passes);
+  const help = Bun.spawnSync([process.execPath, '--no-env-file', cli, 'pr', 'facts', '--help'], { env }).stdout.toString().replace(/\s+/g, ' ');
+  expect(help).toContain('must download each one and compare its SHA-256 with the record');
   const kept = build({ items: [shot('screenshot', { url: undefined, private: true }), shot('video')] });
   expect(ready(kept)).toMatchObject(passes);
 });
@@ -319,6 +288,10 @@ test('an identical PR on a moved base keeps its proof only when CI passes there'
     expect(ready(build()), file).toMatchObject(passes);
     rmSync(`${repo}/.git/${file}`);
   }
+  git('replace', '--graft', head, movedBase);
+  expect(moved()).toMatchObject(unproven);
+  git('replace', '-d', head);
+  expect(moved()).toMatchObject(passes);
 });
 
 test('replacing a screenshot after approval cancels both receipts', () => {
@@ -338,6 +311,8 @@ test('approval needs two current receipts from separate independent reviewers', 
   failed([first, second, second], 'exactly two');
   failed([first, { ...second, lab: 'Google' }], 'distinct labs');
   failed([first, { ...second, run: first.run }], 'distinct runs');
+  // A receipt may name the model while its marker names the lab.
+  expect(ready({ pr, evidence: { ...evidence, receipts: [{ ...first, lab: 'gemini-4-neon' }, second] } })).toMatchObject(passes);
   // A model id names its lab, so one lab never counts twice and an author never reviews.
   const named = (lab, changes) => {
     const [proof, one, two] = pr.comments;
@@ -356,6 +331,7 @@ test('approval needs two current receipts from separate independent reviewers', 
   failed([first, { ...second, paths: {} }], 'claude: missing or invalid paths');
   failed([first, { ...second, verdict: 'REQUEST_CHANGES' }], 'claude: does not approve');
   failed([first, null], 'no accepted review marker');
+  expect(ready({ pr: { ...pr, reviewsTruncated: true, unresolvedThreads: 1 }, evidence })).toMatchObject(held('pass'));
   // Missing review data is unknown, so nobody repeats a review that was never missing.
   expect(ready({ pr: { ...pr, reviewsTruncated: true }, evidence })).toMatchObject(held('pass'));
   // Open feedback holds the PR on its own, and the receipts still say what is wrong with them.
