@@ -759,13 +759,15 @@ test.each([
 
 test('transport: a log that gh refuses for terminal codes is read again with permission', () => {
   const refusal = { code: 1, err: 'the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway' };
-  const read = (first, second) => live({ runs: jsonReply(runs(ciRun())), 'jobs-50378633557': jsonReply({ jobs: [job] }),
+  const snapshot = jsonReply(liveRead({ baseRef: { target: { oid: BASE_TIP } } }));
+  const read = (first, second) => live({ pr: snapshot, recheck: snapshot, runs: jsonReply(runs(ciRun())), 'jobs-50378633557': jsonReply({ jobs: [job] }),
     [`log-${job.id}`]: first, ...(second && { [`escaped-log-${job.id}`]: second }) }, ciRequest);
   const again = `${logCall(job.id)} --allow-escape-sequences`;
-  const colored = read(refusal, { out: `\u001b[36;1mrun\u001b[0m\n${mergeLine()}` });
-  expect(colored.data.prFile.ciRuns[0].testedBaseSha).toBe(BASE_TIP);
+  const colored = read(refusal, { out: `\u001b[36;1mrun\u001b[0m\n${mergeLine(HEAD, STALE_BASE)}` });
+  // The base moved after this run, and the snapshot keeps the one that CI tested.
+  expect(colored.data.prFile).toMatchObject({ baseTipOid: BASE_TIP, ciRuns: [{ testedBaseSha: STALE_BASE }] });
   expect(colored.calls.slice(-3)).toEqual([logCall(job.id), again, 'api graphql']);
-  expect(read(refusal, failed(404)).data.prFile.ciRuns[0].testedBaseSha).toBeNull();
+  expect(read(refusal, failed(404)).data.prFile).toMatchObject({ baseTipOid: BASE_TIP, ciRuns: [{ testedBaseSha: null }] });
   // Any other failure is final, so older gh versions never see the flag.
   expect(read(failed(404)).calls).not.toContain(again);
 });
