@@ -176,7 +176,7 @@ test('the table states plainly what was and was not proven', () => {
     `<!-- axstack-proof fingerprint=${fingerprint(value.record)} -->`, '',
     '| Requirement | Built in | Proof | Commit | Result |', '|---|---|---|---|---|',
     `| Expired invite is refused | \`src/invites.ts\` | screenshot: [Shows screenshot](${link}) | \`bbbbbbb\` | 410, as expected |`,
-    '| Email is sent | - | Delivered later in email-ticket | - | Not in this PR |', '',
+    '| Email is sent | - | Delivered later in `email-ticket` | - | Not in this PR |', '',
     '<!-- /axstack-proof -->',
   ].join('\n'));
   const says = (kinds, entry, words) => expect(row(fixture(kinds, entry), 'Expired')).toContain(words);
@@ -247,6 +247,21 @@ test('whatever the ticket check accepts can have a table', () => {
   }
   for (const path of ['', ' ', 7, '/a', 'a//b', '../a', 'a\\b', '\ud800']) refused(fixture(['ui'], { builtIn: [path] }), 'builtIn');
   expect(checkRecord({ record: null }).missing.constructor).toBeUndefined();
+});
+
+test('different later tickets never look the same in the table', () => {
+  const shown = laterPr => {
+    const { ticket, record } = fixture();
+    ticket.proof[0].laterPr = laterPr;
+    record.ticketDigest = ticketDigest(ticket);
+    return row({ ticket, record }, 'Email').split(' | ')[2];
+  };
+  expect(shown('email-ticket')).toBe('Delivered later in `email-ticket`');
+  expect(shown('next\u034f')).toBe('Delivered later in next&#92;u{34f}');
+  expect(shown('\u200b')).toBe('Delivered later in &#92;u{200b}');
+  expect(shown(link)).toBe(`Delivered later in [${link}](${link})`);
+  const ids = ['next', 'next\u034f', 'next\u200b', 'next ', 'ne  xt', 'ne xt', 'next\\u{34f}', 'next\\', '\u200b', '\u2800', '\u{1f6d2}'];
+  expect(new Set(ids.map(shown)).size).toBe(ids.length);
 });
 
 test('invalid requirement ids are refused', () => {
