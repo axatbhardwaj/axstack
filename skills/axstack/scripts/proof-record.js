@@ -157,9 +157,28 @@ const anchor = (label, url) => `[${escaped(label)}](${url.replace(/[^\w.:/?#@+%=
 const exactPath = value => value.replace(/^ | $|(?<= ) |(?! )[\s\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/gu,
   char => `\\u{${char.codePointAt(0).toString(16)}}`);
 const code = value => /^[\w./@+-]+$/.test(value) ? `\`${value}\`` : escaped(exactPath(value));
+// Like GitHub, leave out closing punctuation and any closing bracket that the address did not open.
+function addressIn(found) {
+  let end = found.length, extra = found.split(')').length - found.split('(').length;
+  for (;;) {
+    const last = found[end - 1];
+    if (last === ')' && extra > 0) extra--;
+    else if (!".,;:!?'".includes(last)) return found.slice(0, end);
+    end--;
+  }
+}
 // GitHub turns a bare address into a link before it decodes entities, so an escaped one would show garbled.
-const cell = value => plain(value).split(/(https?:\/\/[^\s<>"|`\\[\]]*[^\s<>"|`\\[\].,;:!?)'])/i).map((part, i) =>
-  i % 2 && link(part.replace(/^http:/i, 'https:')) ? anchor(part, part) : shown(part)).join('');
+function cell(value) {
+  const line = plain(value);
+  let written = '', from = 0;
+  for (const { 0: found, index } of line.matchAll(/https?:\/\/[^\s<>"|`\\[\]]+/gi)) {
+    const address = addressIn(found);
+    if (!link(address.replace(/^http:/i, 'https:'))) continue;
+    written += shown(line.slice(from, index)) + anchor(address, address);
+    from = index + address.length;
+  }
+  return written + shown(line.slice(from));
+}
 
 function proofCell(entry, absent = []) {
   const { web3, provider, afterMerge, exception } = entry;
