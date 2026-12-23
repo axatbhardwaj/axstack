@@ -18,7 +18,7 @@ export function renderInstructionBlock() {
     'Finish safe reviews after a High and block approval and merge on genuine findings, because CI can miss defects.',
     'Automatically use Council at review caps with open findings, stalls, early High stops or adoption of stalled work, because recovery needs a changed approach.',
     'Verify three proposals and three judgments against T3 history and prove the repair before using --after-council on both dispatch and pr facts, because the cap of 2 rounds (security 3) marks when the approach must change.',
-    'Then keep running rounds until both reviewers approve and you or Council are satisfied. Never stop or ask the user because of the round count, because waiting costs more than another round. Count every round across restarts and replacement PRs, and run Council again after two rounds without progress.',
+    'Then keep running rounds until you or Council are satisfied. Never stop or ask the user because of the round count, because waiting costs more than another round. Count every round across restarts and replacement PRs, and run Council again on any later stall.',
     'Auto-merge authorized green own PRs below staging after all checks and explicit repository restrictions clear, because sensitive paths alone trigger enhanced review.',
     'Verify actual effects and investigate unknowns, because branch names cannot prove deployment. Require human consent for staging or higher merges or promotions, live effects including releases on any branch and irreversible acts, because they affect shared state.',
     'Use `t3_thread_launch` only for an explicitly requested separate top-level chat. Check existing work before retrying an uncertain launch.',
