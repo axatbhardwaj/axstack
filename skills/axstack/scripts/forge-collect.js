@@ -19,7 +19,7 @@ Live and offline reads use the same CheckRun fields.
 --repo, --pr  Live mode. Runs the same read-only gh api graphql query twice:
               repository nameWithOwner and repository.pullRequest(number) with
               number, url, head, base and base branch, current baseRef target
-              oid, body, state, isDraft, mergeable, mergeStateStatus,
+              oid, body, bodyHTML, state, isDraft, mergeable, mergeStateStatus,
               reviewDecision, isMergeQueueEnabled, autoMergeRequest,
               mergeQueueEntry, reviewRequests, reviews, comments, reviewThreads
               and the last commit's statusCheckRollup contexts (first 100 of
@@ -47,7 +47,9 @@ Live and offline reads use the same CheckRun fields.
               repos/<owner>/<name>/actions/runs?event=pull_request&head_sha=<head>&per_page=100
               for a valid head. For the highest run id per workflow name it also
               reads actions/runs/<id>/attempts/<attempt>/jobs?per_page=100 and
-              actions/jobs/<jobId>/logs for completed non-skipped jobs.
+              actions/jobs/<jobId>/logs for completed non-skipped jobs. A log that
+              gh refuses for terminal codes is read once more with its
+              --allow-escape-sequences flag.
               It reads at most three logs per workflow, because each log
               costs a separate API request.
 --input FILE  Offline mode. Reads strict UTF-8 JSON without BOM (- for stdin):
@@ -74,7 +76,7 @@ testedBaseSha comes from matching checkout Merge lines in the latest attempt's
 sampled job logs. It is null if no log proves the base or the logs disagree.
 Only stable reads checked against a request supply prFile.url, because offline
 input alone cannot verify the intended PR. Author labs are not forge facts, so
-prFile omits authorLabs. Truncated lists keep their truncation flag, checks from a commit
+prFile omits authorLabs and adds bodyHTML, or null when a saved read lacks it. Truncated lists keep their truncation flag, checks from a commit
 other than the head become null, and incomplete queue evidence sets
 mergeQueueEnabled null, so pr-gate holds too.
 Terms, in this fixed order (state pass|fail|unknown|n/a):
@@ -505,6 +507,8 @@ function prFileOf(pr, lists, truncated, checks, ci) {
   const tip = pr.baseRef?.target?.oid;
   return {
     headRefOid: pr.headRefOid, baseRefOid: pr.baseRefOid, body: pr.body,
+    // The page GitHub rendered from this body, or null when a saved read lacks it.
+    bodyHTML: PREDICATES.text(pr.bodyHTML) ? pr.bodyHTML : null,
     baseTipOid: githubSha(tip) ? tip : null, ...ci,
     requestedReviewers: cut('reviewRequests') ? null : people.map(reviewer => reviewer?.login ?? null),
     requestedTeams: cut('reviewRequests') ? null : teams.map(team => team.slug ?? null),
@@ -525,7 +529,8 @@ const canonical = value => JSON.stringify(value, (_key, inner) => (record(inner)
 
 function gate(first, second) {
   if (second.failed) return `re-read failed: ${second.failed}`;
-  const changed = Object.keys({ ...first.pr, ...second.pr }).filter(key =>
+  // GitHub writes new ids into each rendering, so only the body itself shows a change.
+  const changed = Object.keys({ ...first.pr, ...second.pr }).filter(key => key !== 'bodyHTML').filter(key =>
     Object.hasOwn(first.pr, key) !== Object.hasOwn(second.pr, key) || canonical(first.pr[key]) !== canonical(second.pr[key]));
   return changed.length ? `pull request changed during collection: ${changed.join(', ')}` : null;
 }
@@ -615,7 +620,7 @@ const PAGE = 'pageInfo { hasNextPage }';
 const ACTOR = 'author { login __typename }';
 const QUERY = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
   nameWithOwner pullRequest(number: $number) {
-  number url headRefOid baseRefOid baseRefName body state isDraft reviewDecision mergeable mergeStateStatus
+  number url headRefOid baseRefOid baseRefName body bodyHTML state isDraft reviewDecision mergeable mergeStateStatus
   baseRef { target { oid } }
   isMergeQueueEnabled autoMergeRequest { enabledAt } mergeQueueEntry { state position }
   reviewRequests(first: 100) { ${PAGE} nodes { requestedReviewer { __typename
@@ -661,7 +666,10 @@ function read(variables) {
 
 function readActions(path, log = false) {
   try {
-    const result = Bun.spawnSync(['gh', 'api', '--method', 'GET', path], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+    const get = (...flags) => Bun.spawnSync(['gh', 'api', '--method', 'GET', path, ...flags], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+    let result = get();
+    // Newer gh refuses colored job logs without this flag, and older gh does not know it.
+    if (log && result.exitCode === 1 && /^the response contains terminal escape sequences; pass --allow-escape-sequences\b/m.test(result.stderr.toString())) result = get('--allow-escape-sequences');
     if (result.signalCode || result.exitCode !== 0) return null;
     // Logs can start with a BOM, because GitHub serves valid UTF-8 logs with that marker.
     if (log) return new TextDecoder('utf-8', { fatal: true }).decode(result.stdout);
