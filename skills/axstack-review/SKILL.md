@@ -67,6 +67,9 @@ ticket is flagged, reviewed against its description and can still be approved.
 The owner collects both receipts and verifies the distinct T3 runs before
 sharing findings. Deduplicate findings by defect and check disagreements
 against primary evidence, because a proven blocker survives any approval.
+Share them only in T3, never on the forge, because internal review stays
+private. Only the [hidden marker](../axstack-implement/references/pr.md#forge-snapshot)
+and an authorized [peer verdict](#peer-mode) are posted.
 Route validated defects to the writer and run a fresh blind pair if the base,
 head or review digest changes. Give both fresh reviewers prior findings,
 responses, delta and affected contracts, because a changed candidate needs
