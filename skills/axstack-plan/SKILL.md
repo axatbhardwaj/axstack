@@ -163,6 +163,27 @@ proof traces to the spec. Set one `designDiagram` per map from `--mermaid`,
 so that it reflects scope. Run `ticket-check` until it passes, because errors
 block handoff. Check proof excludes false success.
 
+Give every ticket a `proof` list with one entry per requirement, naming it
+readably with its kinds and expected result, so that its PR knows what to
+show. Name every kind that applies, because each one adds its own proof:
+
+| Kind | Use when | The PR must show |
+|---|---|---|
+| `ui` | the screen changes | a screenshot |
+| `ui-motion` | something moves or is clicked | a screenshot and a video |
+| `web3` | wallet core or a chain is involved | the verification result with network, expected and actual, plus the transaction link if one ran |
+| `endpoint` | a caller of the backend would notice | a real request and response, plus one failure |
+| `bug-fix` | a bug is fixed | the same steps before and after |
+| `background` | a job or webhook changes | one trigger, then the log or saved result |
+| `migration` | the database structure changes | a run on a copy with test data and the new structure |
+| `provider` | an outside provider is needed | a sandbox or recorded response, marked as not live |
+| `infra` | infrastructure or CI changes | the link to the successful run. Only when it can run solely after merge, a dry or test run before and the real run added after |
+| `no-visible-change` | docs or cleanup keep behavior | passing checks and the reason, never beside another kind |
+
+Leave a requirement to a later PR only by setting `laterPr` to another ticket in
+the map that proves it itself. Settle proof before scope votes, because later
+edits make them stale.
+
 One authorized publisher files tickets and verifies links, scope, owners
 and dependency direction against draft. Return full URLs. Give
 [Implement](../axstack-implement/SKILL.md) the accepted revision, glossary
