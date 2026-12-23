@@ -82,8 +82,8 @@ const EMAIL = /^[\w.+-]+@[a-z\d-]+(?:\.[a-z\d-]+)+$/i;
 /** Lists what an author may have written where GitHub shows this link, given the written text that is still unmatched. */
 function origins(part, rest) {
   const { href, kind } = part, text = decode(part.text), options = [written(part)];
-  const bare = /^https?:/i.test(text) ? href === text : text.startsWith('www.') ? href === `http://${text}` : EMAIL.test(text) && href === `mailto:${text}`;
-  if (bare) options.push(text);
+  const linked = /^https?:/i.test(text) ? href === text : text.startsWith('www.') ? href === `http://${text}` : EMAIL.test(text) && href === `mailto:${text}`;
+  if (linked) options.push(text);
   // Only GitHub can set these classes. It shortens the text, and the address keeps the full target.
   const [, repo, type, id, more] = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/(pull|issues|commit)\/([\da-f]+)(.*)$/.exec(href) ?? [];
   const start = rest.slice(0, text.length), name = text.slice(1).split('/');
@@ -96,7 +96,8 @@ function origins(part, rest) {
     const short = more ? null : type === 'commit' ? /^([\w.-]+\/[\w.-]+@)?([\da-f]{7,40})(?![\da-f])/.exec(rest) : /^([\w.-]+\/[\w.-]+)?#(\d+)(?!\d)/.exec(rest);
     const [found, prefix = '', number] = short ?? [];
     // GitHub leaves the repository out only for its own, so a bare reference must be shown bare.
-    const mine = prefix === '' ? !text.includes('/') : fold(prefix.replace(/@$/, '')) === fold(repo);
+    const bare = type === 'commit' ? /^[\da-f]{7,40}$/.test(text) && id.startsWith(text) : text === `#${id}`;
+    const mine = prefix === '' ? bare : fold(prefix.replace(/@$/, '')) === fold(repo);
     if (found && mine && (type === 'commit' ? id.startsWith(number) : id === number)) options.push(found);
   }
   // The longest first, because one spelling can be the start of another.
@@ -138,8 +139,8 @@ export function compareTable(input) {
   if (source.match(/<!--\s*\/?\s*axstack-proof(?![\w./-])/gi).length !== 2) return 'PR body must hold exactly one proof block';
 
   const [own] = read(Bun.markdown.html(table));
-  // Readers take the first row with text for the headings when a table marks none.
-  const proof = read(html).filter(({ headers, rows }) => [...headers, rows.find(row => words(row).some(Boolean)) ?? []]
+  // A table that marks no heading row was written by hand, so any of its rows could hold the headings.
+  const proof = read(html).filter(({ headers, rows }) => (headers.length ? headers : rows)
     .some(row => sameWords(row, own.headers[0])));
   if (proof.length > 1) return 'PR body shows a second table with the same headings as the proof table';
   return proof.length === 1 && !proof[0].inside && !proof[0].altered && sameRows(proof[0].rows, own.rows) ? null
