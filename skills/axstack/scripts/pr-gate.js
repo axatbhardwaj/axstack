@@ -248,6 +248,7 @@ function crossLabReview(pr, head, budget) {
   const evidence = { ...requestEvidence, authorLabs: [...labs], reviews };
   if (!labs.size) return fact('unknown', { ...evidence, reason: 'missing author labs' });
   if (!reviews.length) return fact('unknown', evidence);
+  if (!Number.isSafeInteger(highestRound)) return fact('fail', { ...evidence, reason: 'review round is too large' });
   const overrun = reviewOverrun(highestRound, budget);
   if (overrun) return fact('fail', { ...evidence, ...overrun });
   const current = reviews.filter(({ sha }) => atHead(sha));
