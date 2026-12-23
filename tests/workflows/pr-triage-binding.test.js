@@ -162,6 +162,13 @@ test.each([
   expect(out).toEqual({ status: 'unknown', reason: HELD });
 });
 
+test('a model that T3 marks without text generation still holds', async () => {
+  const models = AGENT_ONLY.models.map((model) => ({ ...model, supportsTextGeneration: false }));
+  const { exitCode, out } = await binding({ providers: [{ ...AGENT_ONLY, models }] });
+  expect(exitCode).toBe(2);
+  expect(out).toEqual({ status: 'unknown', reason: HELD });
+});
+
 test('Neon fallback resolves when it is the only report model', async () => {
   const { exitCode, out } = await binding({ models: ['gemini-4-neon'] });
   expect(exitCode).toBe(0);
