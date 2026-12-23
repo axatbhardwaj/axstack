@@ -42,6 +42,9 @@ test('the guide ticket map passes the checker with the commands the guide gives'
     const orphan = mutate(data => { data.requirements.push('unlinked-need'); });
     expect(orphan.code).toBe(1);
     expect(orphan.out).toContain('orphaned requirement "unlinked-need"');
+    const unproven = mutate(data => { delete data.tickets[1].proof; });
+    expect(unproven.code).toBe(1);
+    expect(unproven.out).toContain('tickets[1]: requirement "aliases-resolve" has no proof entry');
     const swapped = mutate(data => {
       data.proposedTerms = data.glossary.map((entry, index, all) => ({ term: entry.term, definition: all[1 - index].definition }));
     });
