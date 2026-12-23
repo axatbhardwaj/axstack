@@ -76,6 +76,13 @@ actual high-effort bindings against the coordinator model and all writing
 labs, because duplicate sessions cannot establish independence. A passing
 `pr facts` term may accept one marker or patch equivalence. Verify the pair
 separately, because only approvals at the exact current revision count.
+Post the marker comment with one hidden line per reviewer and no visible text:
+`<!-- axstack-review r=N sha=FULLHEAD lab=L base=B scope=full digest=D -->`.
+Never put internal review findings, verdicts, reviewer names or
+round summaries in any comment, review, PR body, commit or issue on the forge,
+clean passes included, because other people read them there. Keep them in T3
+and the private receipts. When a fix needs explaining, describe the change
+itself without citing the internal review.
 Before Ready, record the `axstack-sweeper` verdict as `logicalScope` evidence,
 because one PR ships one deliverable.
 For either snapshot, use the verified forge `url` and private
