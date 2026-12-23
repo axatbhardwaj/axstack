@@ -163,6 +163,8 @@ export function samePatch(repo, revisions) {
       '--no-textconv', '--ignore-submodules=none', bases[0], head, '--');
   };
   try {
+    // A shallow clone hides merges, so part of the PR could have landed unseen.
+    if (git(repo, 'rev-parse', '--is-shallow-repository').trim() !== 'false') return false;
     git(repo, 'merge-base', '--is-ancestor', oldBase, base);
     return raw(oldBase) === raw(base);
   } catch {
@@ -194,14 +196,16 @@ function proofCell(entry, absent = []) {
   if (provider) lines.push(`${provider} response, not live`);
   if (afterMerge) lines.push(`real run added after merge by ${cell(afterMerge)}`);
   if (exception) lines.push(['Not proven, Council exception', ...(absent.length ? [absent.join(', ')] : [])].join(': '));
-  else if (absent.length) lines.push(`Not proven yet: ${absent.join(', ')}`);
   return lines.join('<br>');
 }
 
-/** Returns the exact PR block. Throws when the record is invalid or belongs to another ticket. */
+/** Returns the exact PR block. Throws when the record is invalid, incomplete or belongs to another ticket. */
 export function writeTable({ ticket, record }) {
   const { errors, missing } = inspect({ ticket, record });
   if (errors.length) throw Error(errors.join('; '));
+  for (const { requirement, exception } of record.requirements) {
+    if (missing[requirement] && !exception) throw Error(`${requirement} is not proven yet: ${missing[requirement].join(', ')}`);
+  }
   const rows = plan(ticket).map(({ requirement, name, laterPr }) => {
     const entry = record.requirements.find(item => item.requirement === requirement);
     const cells = laterPr
@@ -220,10 +224,12 @@ const HELP = `Usage: bun proof-record.js table --ticket FILE --record FILE
        bun proof-record.js check --repo R --base B --head H --ticket FILE --record FILE
        bun proof-record.js --help
 
-table prints the Markdown block for the PR body. fingerprint prints the SHA-256
+table prints the Markdown block for the PR body and refuses a record that lacks
+proof without a Council exception. fingerprint prints the SHA-256
 of the recursively key-sorted record. check prints JSON {errors, missing, moved,
 fingerprint}. It refuses proof from another head. A moved base passes only
-when it contains the recorded base and Git shows identical PR changes.
+when it contains the recorded base and Git shows identical PR changes in a full
+clone.
 missing lists the absent proof roles by requirement. It does not read the PR text.
 
 --ticket: approved ticket JSON with proof. --record: axstack-proof/1 JSON.

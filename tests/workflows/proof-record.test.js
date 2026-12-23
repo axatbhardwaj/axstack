@@ -192,7 +192,7 @@ function repository() {
   const head = commit('extra', 'new\n');
   git('checkout', '-q', 'main');
   const unrelated = commit('docs', 'moved\n');
-  return { repo, root, empty, first, head, unrelated };
+  return { repo, git, commit, root, empty, first, head, unrelated };
 }
 
 test('a moved base passes only while Git shows the same PR changes', () => {
@@ -204,6 +204,24 @@ test('a moved base passes only while Git shows the same PR changes', () => {
   expect(same(unrelated, empty)).toBe(false); // The new base does not contain the old one.
   for (const bad of [OTHER, 'main', '--all', undefined]) expect(same(bad, unrelated)).toBe(false);
   expect(same(empty, unrelated, `${scratch}/absent`)).toBe(false);
+});
+
+test('missing history never counts as an unchanged PR', () => {
+  const { repo, git, commit, root } = repository();
+  git('checkout', '-qb', 'work', root);
+  const landed = commit('landed', 'a\n');
+  commit('second', 'b\n');
+  commit('third', 'c\n');
+  git('checkout', '-qb', 'candidate', root);
+  git('merge', '-q', '--no-ff', '-m', 'all', 'work');
+  const head = git('rev-parse', 'HEAD');
+  git('checkout', '-qb', 'target', root);
+  git('merge', '-q', '--no-ff', '-m', 'part', landed);
+  const base = git('rev-parse', 'HEAD');
+  git('branch', '-qD', 'work');
+  const shallow = `${repo}-shallow`;
+  git('clone', '-q', '--depth=2', '--no-single-branch', `file://${repo}`, shallow);
+  for (const where of [repo, shallow]) expect(samePatch(where, { oldBase: root, base, head }), where).toBe(false);
 });
 
 const row = (value, name) => writeTable(value).split('\n').find(line => line.startsWith(`| ${name}`));
@@ -223,7 +241,8 @@ test('the table states plainly what was and was not proven', () => {
   says(['web3'], { web3: { ...extras.web3.web3, mode: 'live', transaction: link } }, `live on Sepolia: [transaction](${link})`);
   says(['ui'], { proof: [{ ...item('screenshot'), url: undefined, private: true }] }, 'Shows screenshot (kept private)');
   says(['web3'], { proof: [], web3: undefined, exception: HASH }, 'Not proven, Council exception: verification');
-  says(['bug-fix'], { proof: [item('before')] }, 'Not proven yet: after');
+  expect(() => writeTable(fixture(['bug-fix'], { proof: [item('before')] }))).toThrow('expired-invite is not proven yet: after');
+  expect(() => writeTable(fixture(['ui'], { proof: [] }))).toThrow('expired-invite is not proven yet: screenshot');
   says(['infra'], { proof: [{ role: 'dry-run', summary: 'Plan' }], afterMerge: 'Owner' }, 'real run added after merge by Owner');
   expect(() => writeTable(fixture(['ui'], { commit: OTHER }))).toThrow('commit');
 });
