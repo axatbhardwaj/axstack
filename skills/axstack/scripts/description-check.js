@@ -109,6 +109,7 @@ Flag only real problems:
 - missing-section: the description never states the problem and fix, the proof, the limits or how to undo it.
 Style, wording and small omissions are not problems. Sections need no particular heading.
 Lock files and binary files are listed without content. That is not a problem by itself.
+When no proof record was supplied, a report of tests or runs is a problem only when the packet contradicts it.
 ${MARKER} stands for a table that another check covers. It counts as the proof section.
 
 Reply with one JSON object and nothing else, with exactly these keys:
