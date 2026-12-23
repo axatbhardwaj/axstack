@@ -72,6 +72,14 @@ test('a large map is checked quickly', () => {
 
 test('bad maps return issues instead of throwing', () => {
   for (const tickets of [undefined, null, 7, [], [null], [{}], [{ proof: 'x' }], [{ proof: [null, 1] }]]) expect(laterIssues(tickets)).toEqual([]);
+  // The requirement itself is checked elsewhere, so an unusable one must not hide those messages.
+  const nested = JSON.parse('['.repeat(50_000) + ']'.repeat(50_000));
+  for (const requirement of [nested, null, 7, '', { a: 1 }]) {
+    const broken = store('page');
+    broken.proof[1].requirement = requirement;
+    expect(laterIssues([broken, page()])).toEqual([]);
+    expect(validateProof(broken)).toEqual(['proof[1].requirement must be nonempty text', 'requirement "refused" has no proof entry']);
+  }
   for (const second of [null, {}, { id: 'page' }, { id: 'page', proof: [null] }]) expect(laterIssues([store('page'), second])).toHaveLength(1);
 });
 
