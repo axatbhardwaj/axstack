@@ -33,6 +33,18 @@ function hasHtml(markdown) {
   return /<[a-z/!?]/i.test(shown.replace(/<!--(?!-?>)(?:(?!--)[^<>])*-->|<br ?\/?>/gi, ' '));
 }
 
+/** True when the text may hold a formula with a TeX command, which GitHub can draw as any heading or a whole table. */
+function hasFormula(markdown) {
+  if (/(?:`{3,}|~{3,})[ \t]*math\b/i.test(markdown)) return true;
+  const block = part => `${part}\n\n`;
+  // A dollar sign inside code starts no formula, but one right before code does.
+  const shown = Bun.markdown.render(markdown, {
+    paragraph: block, heading: block, listItem: block, th: block, td: block, html: block, code: () => '',
+    codespan: part => `\`${part.replaceAll('$', '')}\``,
+  });
+  return /\$(?:[^$\n]|\n(?!\n))*\\[a-z](?:[^$\n]|\n(?!\n))*\$/i.test(shown);
+}
+
 // A raw image label can still hold character references. Only those go through Markdown, one at a time, without
 // leading zeros, because Markdown limits their length and browsers do not.
 const decoded = label => label.replace(/&(?:#x0*([\da-f]+)|#0*(\d+)|(\w+));?/gi, (_, hex, decimal, name) =>
@@ -57,9 +69,8 @@ function read(html) {
   return found;
 }
 
-// A small image or a formula can split a heading that readers still see whole, so each cell is read with and without
-// image labels, and without TeX commands.
-const readings = ({ text, labelled }) => [text, labelled, text.replace(/\\(?:[a-z]+|.)/gi, '')].map(letters);
+// A small image can split a heading that readers still see whole, so each cell is read with and without image labels.
+const readings = ({ text, labelled }) => [text, labelled].map(letters);
 
 // Another order, more columns or extra words make a copy no less convincing.
 const isProofHeading = row => row.length >= HEADINGS.length
@@ -80,6 +91,7 @@ export function compareTable(input) {
   if (source.match(/<!--\s*\/?\s*axstack-proof(?![\w./-])/gi).length !== 2) return 'PR body must hold exactly one proof block';
 
   if (/\[\^[^\]\n]+\]:/.test(source)) return 'PR body must not define footnotes, because only GitHub reads them';
+  if (hasFormula(source)) return 'PR body must not use formulas with TeX commands, because GitHub can draw a table with them';
   const refused = refusedHtml(source);
   if (refused) return `PR body uses HTML that is not allowed beside the proof table: ${refused}`;
   // With no HTML above the block, only Markdown could wrap it, and Markdown would change how it renders.
@@ -101,7 +113,8 @@ blank line before and after it.
 Above the block the body may use Markdown, complete comments and br. Below it
 may also use details, summary and img with src, alt, title, width and height.
 Any other HTML outside code is refused, also inside a comment. So are footnote
-definitions and a second table with the five proof headings in any order.
+definitions, formulas with TeX commands and a second table with the five proof
+headings in any order.
 
 --ticket: approved ticket JSON with proof. --record: axstack-proof/1 JSON.
 --body: PR body text. All files are strict UTF-8 without BOM.
