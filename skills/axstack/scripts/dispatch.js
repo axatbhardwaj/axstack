@@ -98,7 +98,7 @@ Output: every pick names a sanitized reason (preference, pacing, pin or incumben
   Owner and driver Opus targets use medium, including a driver pin. --security keeps these targets at high.
   Reviewer --round counts all attempts. Cap 2, or 3 for --security (including sensitive paths).
   --after-council requires --round and owner verification of three proposals and three judgments against T3 history.
-  One extra window only (absolute 4 or 5). Recovery never grants approval.
+  Later rounds then have no limit. Recovery never grants approval.
 Read-only: reads settings, quota cache (90s fresh / 6h stale fallback and holds),
   catalogs, capabilities and re-read capabilities JSON. Without --usage-file, may query the cliproxy hub
   and run agy usage --json in the T3 usage home (10s timeout). No cache writes.
