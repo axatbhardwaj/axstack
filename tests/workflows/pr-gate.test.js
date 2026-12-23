@@ -370,6 +370,8 @@ test.each([[[], 2], [['--security'], 3]])('facts accept any later round only aft
   const lateFacts = (...args) => facts(safe, late.pr, ...late.flags, ...below, ...flags, ...args);
   expect(lateFacts().data.terms['cross-lab-review'].evidence.circuitBreaker).toBe('escalate-to-council');
   expect(lateFacts(after).code).toBe(0);
+  const huge = complete(base, safe, '99999999999999999999', 'google');
+  expect(facts(safe, huge.pr, ...huge.flags, ...below, ...flags, after).data.terms['cross-lab-review'].status).toBe('fail');
   const stale = review({ ...pr, comments: [marker(base, 'google', cap + 3), marker(safe)] }, after);
   expect(stale.data.terms['cross-lab-review'].evidence.reason).toBe('round predates review history');
   expect(review(pr, after, after).code).toBe(1);
