@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { PROOF_ROLES, checkRecord, fingerprint, writeTable } from '../../skills/axstack/scripts/proof-record.js';
+import { validateProof } from '../../skills/axstack/scripts/pr-scope-audit.js';
 import { ticketDigest } from '../../skills/axstack/scripts/scope-audit.js';
 
 const scratch = mkdtempSync(`${process.env.TMPDIR || '/tmp'}/proof-record-`);
@@ -175,7 +176,7 @@ test('the table states plainly what was and was not proven', () => {
     `<!-- axstack-proof fingerprint=${fingerprint(value.record)} -->`, '',
     '| Requirement | Built in | Proof | Commit | Result |', '|---|---|---|---|---|',
     `| Expired invite is refused | \`src/invites.ts\` | screenshot: [Shows screenshot](${link}) | \`bbbbbbb\` | 410, as expected |`,
-    '| Email is sent | - | Delivered later in email-ticket | - | Not in this PR |', '',
+    '| Email is sent | - | Delivered later in `email-ticket` | - | Not in this PR |', '',
     '<!-- /axstack-proof -->',
   ].join('\n'));
   const says = (kinds, entry, words) => expect(row(fixture(kinds, entry), 'Expired')).toContain(words);
@@ -214,7 +215,7 @@ test('record text cannot add rows, columns, markup or markers', () => {
 });
 
 test('ordinary requirement names and paths never break their own table', () => {
-  for (const id of ['constructor', 'hasOwnProperty', '__proto__']) {
+  for (const id of ['constructor', 'hasOwnProperty', '__proto__', '\u{1f6d2}', '++', '-']) {
     const { ticket, record } = fixture(['ui'], { requirement: id, builtIn: ['Built in UI/a.ts'] });
     ticket.requirementIds[0] = id;
     Object.assign(ticket.proof[1], { requirement: id, name: 'Show one requirement' });
@@ -223,6 +224,53 @@ test('ordinary requirement names and paths never break their own table', () => {
     expect(writeTable({ ticket, record }), id).toContain('| Show one requirement | Built in UI/a.ts |');
     record.requirements[0].proof = [];
     expect(Object.entries(check({ ticket, record }).missing), id).toEqual([[id, ['screenshot']]]);
+  }
+});
+
+test('whatever the ticket check accepts can have a table', () => {
+  for (const [id, later, name] of [['\u{1f6d2}', '++', 'Cart 1'], ['++', '\u{1f6d2}', '\u6210'], ['~/$', '-', 'x']]) {
+    const { ticket, record } = fixture(['ui'], { requirement: id });
+    ticket.requirementIds[0] = id;
+    Object.assign(ticket.proof[1], { requirement: id, name, expected: '410' });
+    Object.assign(ticket.proof[0], { laterPr: later, expected: 'Sent' });
+    record.ticketDigest = ticketDigest(ticket);
+    // The ticket check learns laterPr in its own ticket, so only the rest is compared here.
+    const proof = ticket.proof.map(({ laterPr, ...entry }) => entry);
+    expect(validateProof({ ...ticket, proof }), id).toEqual([]);
+    expect(check({ ticket, record }), id).toEqual(valid);
+    expect(writeTable({ ticket, record }), id).toContain('Delivered later in');
+  }
+  for (const [path, shown] of [['_', '`_`'], ['-', '`-`'], ['~/$', '&#126;/&#36;'], ['\u200b', '&#92;u{200b}'], ['a\nb', 'a&#92;u{a}b'], ['\u001b[2J', '&#92;u{1b}&#91;2J']]) {
+    const value = fixture(['ui'], { builtIn: [path] });
+    expect(check(value), path).toEqual(valid);
+    expect(row(value, 'Expired').split(' | ')[1], path).toBe(shown);
+  }
+  for (const path of ['', ' ', 7, '/a', 'a//b', '../a', 'a\\b', '\ud800']) refused(fixture(['ui'], { builtIn: [path] }), 'builtIn');
+  expect(checkRecord({ record: null }).missing.constructor).toBeUndefined();
+});
+
+test('different later tickets never look the same in the table', () => {
+  const shown = laterPr => {
+    const { ticket, record } = fixture();
+    ticket.proof[0].laterPr = laterPr;
+    record.ticketDigest = ticketDigest(ticket);
+    return row({ ticket, record }, 'Email').split(' | ')[2];
+  };
+  expect(shown('email-ticket')).toBe('Delivered later in `email-ticket`');
+  expect(shown('next\u034f')).toBe('Delivered later in next&#92;u{34f}');
+  expect(shown('\u200b')).toBe('Delivered later in &#92;u{200b}');
+  expect(shown(link)).toBe(`Delivered later in [${link}](${link})`);
+  const ids = ['next', 'next\u034f', 'next\u200b', 'next ', 'ne  xt', 'ne xt', 'next\\u{34f}', 'next\\', '\u200b', '\u2800', '\u{1f6d2}'];
+  expect(new Set(ids.map(shown)).size).toBe(ids.length);
+});
+
+test('invalid requirement ids are refused', () => {
+  for (const id of ['', ' ', '\ud800', 7]) {
+    const { ticket, record } = fixture(['ui'], { requirement: id });
+    ticket.requirementIds[0] = id;
+    ticket.proof[1].requirement = id;
+    record.ticketDigest = ticketDigest(ticket);
+    expect(check({ ticket, record }).errors, String(id)).not.toEqual([]);
   }
 });
 

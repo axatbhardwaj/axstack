@@ -21,6 +21,8 @@ const ROLES = new Set(Object.values(PROOF_ROLES).flat());
 const matches = pattern => value => typeof value === 'string' && pattern.test(value);
 // At least one visible letter or digit, because many other characters can look blank.
 const text = value => matches(/(?!\p{Default_Ignorable_Code_Point})[\p{L}\p{N}]/u)(value) && value.isWellFormed();
+// Ids and paths are exact values that may hold only symbols. The table shows invisible characters as escapes.
+const identifier = value => typeof value === 'string' && value.trim() !== '' && value.isWellFormed();
 const revision = matches(/^[a-f\d]{40}$/);
 const digest = matches(/^[a-f\d]{64}$/);
 // No userinfo, spaces or characters that a renderer rewrites, so that the link stays exact.
@@ -28,7 +30,7 @@ const linkText = matches(/^https:\/\/[\w.-]+(?::\d+)?(?:[/?#][\w.@:+~#%?&=/,;!$'
 // The host must also stay as written, because browsers read 2130706433 as 127.0.0.1.
 const link = value => linkText(value) && URL.canParse(value)
   && new URL(value).hostname === value.split(/[/:?#]+/)[1].toLowerCase();
-const repoPath = value => text(value) && !/[\\\0]/.test(value)
+const repoPath = value => identifier(value) && !/[\\\0]/.test(value)
   && value.split('/').every(part => part && part !== '.' && part !== '..');
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 // Array methods skip holes or read them from a prototype, so every item must be the list's own.
@@ -62,7 +64,7 @@ function itemErrors(item, at, afterMerge) {
 
 function entryErrors(entry, at, head) {
   const errors = shape(entry, at, {
-    requirement: text, builtIn: paths => list(paths, repoPath) && unique(paths), commit: commit => commit === head,
+    requirement: identifier, builtIn: paths => list(paths, repoPath) && unique(paths), commit: commit => commit === head,
     result: text, proof: dense, web3: optional(object), provider: optional(oneOf('sandbox', 'recorded')),
     afterMerge: optional(text), exception: optional(digest),
   });
@@ -88,9 +90,9 @@ function recordErrors(record) {
 // Ticket entries in requirement order. The ticket check owns the full rules.
 function plan(ticket) {
   const { requirementIds: ids, proof } = ticket ?? {};
-  if (!list(ids, text) || !unique(ids) || !list(proof, object) || proof.length !== ids.length) return null;
+  if (!list(ids, identifier) || !unique(ids) || !list(proof, object) || proof.length !== ids.length) return null;
   const entries = ids.map(id => proof.find(entry => entry.requirement === id));
-  return entries.every(entry => entry && text(entry.name) && optional(text)(entry.laterPr)
+  return entries.every(entry => entry && text(entry.name) && optional(identifier)(entry.laterPr)
     && list(entry.kinds, kind => typeof kind === 'string' && Object.hasOwn(PROOF_ROLES, kind))) ? entries : null;
 }
 
@@ -98,7 +100,7 @@ function plan(ticket) {
 function inspect({ ticket, record }) {
   const errors = recordErrors(record), entries = plan(ticket), missing = [];
   if (!entries) errors.push('ticket proof is missing or invalid');
-  if (errors.length) return { errors, missing: {} };
+  if (errors.length) return { errors, missing: Object.create(null) };
   if (record.ticketDigest !== ticketDigest(ticket)) errors.push('ticketDigest does not match the approved ticket');
   for (const { requirement } of record.requirements) {
     if (!ticket.requirementIds.includes(requirement)) errors.push(`unknown requirement: ${requirement}`);
@@ -153,8 +155,8 @@ const escaped = value => shown(plain(value));
 const entity = char => `&#${char.codePointAt(0)};`;
 // Markdown decodes the entities, so the link opens exactly the recorded address.
 const anchor = (label, url) => `[${escaped(label)}](${url.replace(/[^\w.:/?#@+%=,;~-]/g, entity)})`;
-// A path keeps every character: spacing that Markdown would drop is written as an escape.
-const exactPath = value => value.replace(/^ | $|(?<= ) |(?! )[\s\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/gu,
+// A path or id keeps every character: a backslash and spacing that Markdown would drop are written as escapes.
+const exactPath = value => value.replace(/^ | $|(?<= ) |(?! )[\\\s\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/gu,
   char => `\\u{${char.codePointAt(0).toString(16)}}`);
 const code = value => /^[\w./@+-]+$/.test(value) ? `\`${value}\`` : escaped(exactPath(value));
 // Like GitHub, leave out closing punctuation and any closing bracket that the address did not open.
@@ -195,7 +197,10 @@ function proofCell(entry, absent = []) {
   return lines.join('<br>');
 }
 
-/** Returns the exact PR block. Throws when the record is invalid, incomplete or belongs to another ticket. */
+/**
+ * Returns the exact PR block. Throws when the record is invalid, incomplete or belongs to another ticket.
+ * It does not know the PR's current head and base. The Ready check compares those through checkRecord.
+ */
 export function writeTable({ ticket, record }) {
   const { errors, missing } = inspect({ ticket, record });
   if (errors.length) throw Error(errors.join('; '));
@@ -207,7 +212,7 @@ export function writeTable({ ticket, record }) {
   const rows = plan(ticket).map(({ requirement, name, laterPr }) => {
     const entry = record.requirements.find(item => item.requirement === requirement);
     const cells = laterPr
-      ? ['-', `Delivered later in ${link(laterPr) ? anchor(laterPr, laterPr) : cell(laterPr)}`, '-', 'Not in this PR']
+      ? ['-', `Delivered later in ${link(laterPr) ? anchor(laterPr, laterPr) : code(laterPr)}`, '-', 'Not in this PR']
       : [entry.builtIn.map(code).join('<br>'), proofCell(entry, missing[requirement]),
         code(entry.commit.slice(0, 7)), cell(entry.result)];
     return `| ${[cell(name), ...cells].join(' | ')} |`;
