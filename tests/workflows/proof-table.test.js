@@ -50,8 +50,8 @@ test('the exact block passes when GitHub shows its table, and any edit fails', (
   for (const body of [table, `Text\n\n${table}\n\nMore`, table.replaceAll('\n', '\r\n')]) expect(compare(`<p dir="auto">Text</p>\n${shown}`, body), body).toBeNull();
   for (const body of ['', table.replace('410', '200'), table.replace('Expired', 'Old'), table.replace(link, `${link}2`),
     table.replace(/fingerprint=\w+/, `fingerprint=${'e'.repeat(64)}`), table.replace('<!-- /axstack-proof -->', '')]) refused(shown, /differs from the proof record/, body);
-  for (const copy of [table, '<!-- axstack-proof -->', '<!--/AXSTACK-PROOF -->']) refused(shown, /exactly one/, `${table}\n\n${copy}`);
-  expect(compare(shown, `${table}\n\nSee axstack-proof/1 and \`<!-- axstack-proof-exception -->\`.`)).toBeNull();
+  // Naming a marker in the text is fine, because only the visible tables count.
+  expect(compare(shown, `${table}\n\nSee \`<!-- axstack-proof -->\` and \`<!-- /axstack-proof -->\`.`)).toBeNull();
   const replaced = structuredClone(record);
   replaced.requirements[0].proof[0].sha256 = 'e'.repeat(64);
   expect(compareTable({ ticket, record: replaced, body: table, html: shown, blockHtml: shown })).toMatch(/differs/);
@@ -90,7 +90,9 @@ test('a second table with the same headings fails, and disguised ones are left t
     `<table role="table"><tbody><tr><td>${forged}</td></tr></tbody></table>`, forged.replace('<th>Proof</th>', '<th><strong>Proof</strong></th>'),
     plain.replace('<tbody>', '<tbody><tr></tr><tr><td> </td><td></td></tr>'), plain.replace('<tbody>', '<tbody><tr><td>\u200b</td></tr><tr><td>Proof of the fix</td></tr>'), forged.replace('<thead>', '<thead><tr><th></th></tr>'), forged.replace('<thead>', '<thead><tr><th>Old</th></tr>'),
     forged.replace(/(<thead>[\s\S]*<\/thead>)\n(<tbody>[\s\S]*<\/tbody>)/, '$2\n$1'), forged.replace('<thead>', '<thead><tr></tr></thead><tbody>').replace('</thead>\n<tbody>', ''),
-    plain.replace('<tbody>', '<thead><tr></tr></thead><tbody>'), forged.replace('<thead>', '<thead><tr><th colspan="5">Summary</th></tr></thead><tbody>').replace('</thead>\n<tbody>', ''), plain.replace(/<td>( Requirement\n)<\/td>/, '<th>$1</th>'), forged.replace('<th>Proof</th>', '<th>&nbsp;Proof</th>')]) {
+    plain.replace('<tbody>', '<thead><tr></tr></thead><tbody>'), forged.replace('<thead>', '<thead><tr><th colspan="5">Summary</th></tr></thead><tbody>').replace('</thead>\n<tbody>', ''), plain.replace(/<td>( Requirement\n)<\/td>/, '<th>$1</th>'), forged.replace('<th>Proof</th>', '<th>&nbsp;Proof</th>'),
+    ...['Built  in', 'Built\nin', 'Built<br>in', 'Built&nbsp;in', 'Built\u00a0in'].map(name => forged.replace('Built in', name)),
+    plain.replace('<tbody>', '<tbody><tr><th colspan="5">Summary</th></tr>'), plain.replace('<tbody>', '<thead><tr><th colspan="5">Summary</th></tr></thead><tbody>')]) {
     for (const html of [`${copy}\n${shown}`, `${shown}\n${copy}`]) refused(html, /second table with the same headings/);
   }
   // The ticket excludes headings that only look the same, tables with other columns, and formulas.
@@ -98,7 +100,9 @@ test('a second table with the same headings fails, and disguised ones are left t
     forged.replace('<th>Commit</th>', '<th>Owner</th>\n<th>Commit</th>'), forged.replace('<th>Requirement</th>\n<th>Built in</th>', '<th>Built in</th>\n<th>Requirement</th>'),
     '<p dir="auto"><math-renderer class="js-inline-math">$\\text{Requirement}$</math-renderer></p>', '<table role="table"><tbody><tr><td rowspan="2">Notes</td></tr></tbody></table>',
     '<table role="table"><thead><tr><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th></tr></thead><tbody><tr><td>Requirement</td><td>Built in</td><td>Proof</td><td>Commit</td><td>Result</td></tr></tbody></table>',
-    '<table role="table"><tbody><tr><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th></tr><tr><td>Requirement</td><td>Built in</td><td>Proof</td><td>Commit</td><td>Result</td></tr></tbody></table>']) {
+    '<table role="table"><tbody><tr><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th></tr><tr><td>Requirement</td><td>Built in</td><td>Proof</td><td>Commit</td><td>Result</td></tr></tbody></table>',
+    '<table role="table"><thead><tr><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th></tr></thead><tbody><tr><th scope="row">Requirement</th><td>Built in</td><td>Proof</td><td>Commit</td><td>Result</td></tr></tbody></table>',
+    '<table role="table"><tbody><tr><td>1</td><td>2</td><td>3</td><td>4</td><td>5</td></tr><tr><td>Requirement</td><td>Built in</td><td>Proof</td><td>Commit</td><td>Result</td></tr></tbody></table>']) {
     for (const html of [`${copy}\n${shown}`, `${shown}\n${copy}`]) expect(compare(html), html).toBeNull();
   }
 });
@@ -138,6 +142,16 @@ test('links and formulas that GitHub makes must be the ones it makes from the ge
     expect(html).not.toBe(made('1'));
     expect(check(html), html).toMatch(/does not show/);
   }
+});
+
+test('text that looks like a formula id is still compared', () => {
+  const id = ' data-run-id="0123456789abcdef0123456789abcdef"';
+  const value = fixture(`log${id}`);
+  const check = html => compareTable({ ...value, body: value.table, html, blockHtml: wrap(cells(`log${id}`)) });
+  expect(check(wrap(cells(`log${id}`)))).toBeNull();
+  expect(check(wrap(cells('log')))).toMatch(/does not show/);
+  // The exact table inside an attribute is not a table that readers see.
+  expect(compare(`<p title='${shown}'>x</p>\n${forged}`)).toMatch(/does not show/);
 });
 
 test('bad input returns a reason instead of throwing', () => {
