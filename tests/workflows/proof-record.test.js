@@ -186,6 +186,9 @@ test('the table states plainly what was and was not proven', () => {
   says(['web3'], { proof: [], web3: undefined, exception: HASH }, 'Not proven, Council exception: verification');
   expect(() => writeTable(fixture(['bug-fix'], { proof: [item('before')] }))).toThrow('expired-invite is not proven yet: after');
   expect(() => writeTable(fixture(['ui'], { proof: [] }))).toThrow('expired-invite is not proven yet: screenshot');
+  // Council can excuse other proof, but never a missing UI screenshot.
+  for (const kind of ['ui', 'ui-motion']) expect(() => writeTable(fixture([kind], { proof: [], exception: HASH }))).toThrow('expired-invite is not proven yet: screenshot');
+  says(['ui-motion'], { proof: [item('screenshot')], exception: HASH }, 'Not proven, Council exception: video');
   says(['infra'], { proof: [{ role: 'dry-run', summary: 'Plan' }], afterMerge: 'Owner' }, 'real run added after merge by Owner');
   expect(() => writeTable(fixture(['ui'], { commit: OTHER }))).toThrow('commit');
 });
