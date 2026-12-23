@@ -200,7 +200,9 @@ export function writeTable({ ticket, record }) {
   const { errors, missing } = inspect({ ticket, record });
   if (errors.length) throw Error(errors.join('; '));
   for (const { requirement, exception } of record.requirements) {
-    if (missing[requirement] && !exception) throw Error(`${requirement} is not proven yet: ${missing[requirement].join(', ')}`);
+    // The spec never lets Council excuse a missing UI screenshot.
+    const unproven = (missing[requirement] ?? []).filter(role => !exception || role === 'screenshot');
+    if (unproven.length) throw Error(`${requirement} is not proven yet: ${unproven.join(', ')}`);
   }
   const rows = plan(ticket).map(({ requirement, name, laterPr }) => {
     const entry = record.requirements.find(item => item.requirement === requirement);
@@ -221,7 +223,7 @@ const HELP = `Usage: bun proof-record.js table --ticket FILE --record FILE
        bun proof-record.js --help
 
 table prints the Markdown block for the PR body and refuses a record that lacks
-proof without a Council exception. fingerprint prints the SHA-256 of the
+proof without a Council exception, which never covers a UI screenshot. fingerprint prints the SHA-256 of the
 recursively key-sorted record. check prints JSON {errors, missing, moved,
 fingerprint} and refuses proof from any other head or base. After only the base
 moved, axstack pr facts decides whether the PR changes are still identical.
