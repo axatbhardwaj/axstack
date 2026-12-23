@@ -324,8 +324,9 @@ function proofTerm({ repo, reviewed, base, head, pr, evidence, terms }) {
   errors.push(...applied.errors);
   const table = compareTable({ ticket, record, body: pr.body, html: pr.bodyHTML, blockHtml });
   if (table) errors.push(table);
-  // The generated table links every attachment itself, so only a link outside it shows that the file was posted.
-  const outside = table ? '' : (pr.body ?? '').replace(/\r\n?/g, '\n').replaceAll(writeTable({ ticket, record }), '');
+  // The generated table links every attachment itself, so only a link outside it and older copies shows that the file was posted.
+  const outside = table ? '' : (pr.body ?? '').replace(/\r\n?/g, '\n').replaceAll(writeTable({ ticket, record }), '')
+    .replace(/<!-- axstack-proof fingerprint=[a-f\d]{64} -->[\s\S]*?<!-- \/axstack-proof -->/g, '');
   const posted = new Set([outside, ...(pr.comments ?? []).map(entry => String(entry?.body ?? entry))].flatMap(targets));
   const attached = record.requirements.flatMap(entry => entry.proof).filter(item => item.url && item.sha256);
   if (attached.length && (pr.commentsTruncated === true || pr.truncated === true)) {
@@ -343,6 +344,7 @@ function receiptsTerm({ repo, head, evidence, terms, proof }) {
   const { receipts, scopeAudit } = evidence ?? {};
   if (receipts === undefined) return fact('unknown', { reason: 'missing receipts in --evidence' });
   if (proof.status !== 'pass') return fact('unknown', { reason: 'needs a passing proof term' });
+  if (terms['full-review'].status === 'unknown') return fact('unknown', { reason: 'needs complete review data for full-review' });
   if (!Array.isArray(receipts) || receipts.length !== 2) return fact('fail', { errors: ['expected exactly two receipts'] });
   const { highestRound: round, markers = [] } = terms['full-review'].evidence;
   const reviews = receipts.map(receipt => ({ lab: String(receipt?.lab).toLowerCase(), run: receipt?.run }));
@@ -364,7 +366,7 @@ function receiptsTerm({ repo, head, evidence, terms, proof }) {
   for (const [i, receipt] of receipts.entries()) {
     const { lab } = reviews[i];
     const marker = markers.find(item => !item.reasons.length && item.lab === lab
-      && item.round === receipt.round && item.digest === receipt.digest);
+      && item.round === receipt?.round && item.digest === receipt?.digest);
     if (!marker) {
       errors.push(`${lab}: no accepted review marker for this round and digest`);
       continue;
