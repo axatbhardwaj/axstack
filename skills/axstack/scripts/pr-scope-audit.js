@@ -34,13 +34,16 @@ function entryIssues(entry, ticketId) {
   return issues;
 }
 
-/** Returns the issues with a ticket's proof plan, or an empty array when it covers every requirement. */
+/**
+ * Returns the issues with a ticket's proof plan, or an empty array when it covers every requirement.
+ * The ticket is parsed JSON. Other JavaScript values are not supported.
+ */
 export function validateProof(ticket) {
   const required = Array.isArray(ticket?.requirementIds) ? ticket.requirementIds : [];
   const entries = Array.isArray(ticket?.proof) ? ticket.proof : [];
   const all = `requirements ${required.filter(text).map(id => JSON.stringify(id)).join(', ')}`;
   const issues = entries.length ? [] : [`${all}: proof must be a nonempty array`];
-  const seen = new Set();
+  const known = new Set(required), seen = new Set(), listed = new Set();
   for (const [index, entry] of entries.entries()) {
     if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
       issues.push(`proof[${index}] must be an object`);
@@ -52,15 +55,16 @@ export function validateProof(ticket) {
       continue;
     }
     const label = `requirement ${JSON.stringify(requirement)}`;
-    if (!required.includes(requirement)) issues.push(`${label} is not in requirementIds`);
+    if (!known.has(requirement)) issues.push(`${label} is not in requirementIds`);
     if (seen.has(requirement)) issues.push(`${label} has more than one proof entry`);
     seen.add(requirement);
     for (const issue of entryIssues(entry, ticket.id)) issues.push(`${label}: ${issue}`);
   }
   for (const [index, id] of required.entries()) {
     if (!text(id)) issues.push(`requirementIds[${index}] must be nonempty text`);
-    else if (required.indexOf(id) < index) issues.push(`requirementIds[${index}] repeats ${JSON.stringify(id)}`);
+    else if (listed.has(id)) issues.push(`requirementIds[${index}] repeats ${JSON.stringify(id)}`);
     else if (!seen.has(id)) issues.push(`requirement ${JSON.stringify(id)} has no proof entry`);
+    listed.add(id);
   }
   return issues;
 }

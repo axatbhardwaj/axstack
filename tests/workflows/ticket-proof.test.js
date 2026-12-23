@@ -151,6 +151,18 @@ test('a very long list of problems still names the missing requirement', () => {
   expect(err.endsWith('requirement "refusal-logged" has no proof entry\n')).toBe(true);
 }, 30_000);
 
+test('many requirements are checked quickly and in order', () => {
+  const ids = Array.from({ length: 100_000 }, (_, i) => `need-${i}`);
+  const proof = ids.map(requirement => ({ ...refused, requirement }));
+  const started = performance.now();
+  expect(validateProof({ requirementIds: ids, proof })).toEqual([]);
+  expect(validateProof({ requirementIds: [...ids, 'need-5', 'late'], proof: [...proof, proof[0], { ...refused, requirement: 'other' }] })).toEqual([
+    'requirement "need-0" has more than one proof entry', 'requirement "other" is not in requirementIds',
+    'requirementIds[100000] repeats "need-5"', 'requirement "late" has no proof entry',
+  ]);
+  expect(performance.now() - started).toBeLessThan(5_000);
+}, 60_000);
+
 test('tickets without proof keep every earlier result, even with a hole in a list', () => {
   const evidence = Array(1);
   expect(facts({ ...ticket, evidence }).status).toBe('pass');
