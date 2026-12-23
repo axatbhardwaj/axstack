@@ -251,12 +251,18 @@ test('each public attachment must be posted at its exact URL', () => {
     expect(ready(swap(`![proof](${file})`, text)), text).toMatchObject({ ...held('fail'), ...errors('proof', file) });
   }
   for (const text of [`See ${file}.`, `(<${file}>)`, `<img src="${file}" width="400">`, `[p](${file} "Title")`]) expect(ready(swap(`![proof](${file})`, text)), text).toMatchObject(passes);
-  for (const extra of ['', '<!-- axstack-proof placeholder -->\n<!-- /axstack-proof -->\n\n']) {
+  const old = build({ to: later }).pr.body.split('\n\n').slice(1).join('\n\n');
+  for (const extra of ['', '<!-- axstack-proof placeholder -->\n<!-- /axstack-proof -->\n\n', `${old}\n\n`]) {
     const bare = build();
     bare.pr.comments.shift();
     bare.pr.body = (extra + bare.pr.body).replaceAll('\n', '\r\n');
     expect(ready(bare)).toMatchObject({ ...held('fail'), ...errors('proof', file) });
   }
+  const both = items => items.map(item => `![p](${asset(item)})`).join('\n');
+  const named = build();
+  named.pr.comments.shift();
+  named.pr.body = `See \`<!-- axstack-proof fingerprint=... -->\`.\n\n${both(['screenshot', 'video'])}\n\n${named.pr.body}`;
+  expect(ready(named)).toMatchObject(passes);
   const cut = build();
   cut.pr.commentsTruncated = true;
   expect(ready(cut)).toMatchObject(held('unknown'));
@@ -350,6 +356,8 @@ test('approval needs two current receipts from separate independent reviewers', 
   failed([first, { ...second, paths: {} }], 'claude: missing or invalid paths');
   failed([first, { ...second, verdict: 'REQUEST_CHANGES' }], 'claude: does not approve');
   failed([first, null], 'no accepted review marker');
+  // Missing review data is unknown, so nobody repeats a review that was never missing.
+  expect(ready({ pr: { ...pr, reviewsTruncated: true }, evidence })).toMatchObject(held('pass'));
   const flagged = { ...second, unrequested: [{ change: 'Renamed a file', note: 'Harmless' }] };
   expect(ready({ pr, evidence: { ...evidence, receipts: [first, flagged] } }))
     .toMatchObject({ ...passes, seen: { receipts: { flags: ['claude: unrequested change: Renamed a file'] } } });
