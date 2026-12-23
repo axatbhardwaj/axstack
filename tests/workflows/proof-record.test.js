@@ -247,6 +247,9 @@ test('a web address in text becomes a link, because GitHub garbles escaped ones'
   for (const result of ['See https://example.org/a_b?x=1&y=2.', '<https://example.org/~a_b*c>']) {
     expect(Bun.markdown.html(`x ${says(result)}`)).toContain(`href="${/https[^>]*?(?=[.>]?$)/.exec(result)[0].replaceAll('&', '&amp;')}"`);
   }
+  const image = Bun.markdown.html(`x ${says('Failed!https://example.org/a.png')}`);
+  expect(image).toContain('Failed!<a href="https://example.org/a.png">');
+  expect(image).not.toContain('<img');
   const labelled = fixture(['ui'], { proof: [{ ...item('screenshot'), summary: 'At https://example.org/a_b' }] });
   expect(Bun.markdown.html(row(labelled, 'Expired')).match(/<a /g)).toHaveLength(1);
 });
