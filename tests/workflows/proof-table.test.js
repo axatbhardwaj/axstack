@@ -87,7 +87,8 @@ test('a second table with the same headings fails, and disguised ones are left t
   // The ticket excludes headings that only look the same, tables with other columns, and formulas.
   for (const copy of [...['requirement', '"Requirement"', 'Requirement:', 'Req\u200buirement', '<details><summary>Require</summary>notes</details>ment', 'Anything'].map(name => wrap(cells('200', name))),
     forged.replace('<th>Commit</th>', '<th>Owner</th>\n<th>Commit</th>'), forged.replace('<th>Requirement</th>\n<th>Built in</th>', '<th>Built in</th>\n<th>Requirement</th>'),
-    '<p dir="auto"><math-renderer class="js-inline-math">$\\text{Requirement}$</math-renderer></p>', '<table role="table"><tbody><tr><td rowspan="2">Notes</td></tr></tbody></table>']) {
+    '<p dir="auto"><math-renderer class="js-inline-math">$\\text{Requirement}$</math-renderer></p>', '<table role="table"><tbody><tr><td rowspan="2">Notes</td></tr></tbody></table>',
+    '<table role="table"><thead><tr><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th></tr></thead><tbody><tr><td>Requirement</td><td>Built in</td><td>Proof</td><td>Commit</td><td>Result</td></tr></tbody></table>']) {
     for (const html of [`${copy}\n${shown}`, `${shown}\n${copy}`]) expect(compare(html), html).toBeNull();
   }
 });
@@ -124,6 +125,9 @@ test('text that GitHub rewrites still matches', () => {
     ['Done \u{1f389} at 12:30:45', 'Done \u{1f389} at 12:30:45'], ['See https://example.org/a?b=1&c=2.', 'See <a href="https://example.org/a?b=1&amp;c=2" rel="nofollow">https://example.org/a?b=1&amp;c=2</a>.'],
     ['Built 3242849', `Built <a class="commit-link" href="https://github.com/o/r/commit/3242849${'c'.repeat(33)}"><tt>3242849</tt></a>`],
     ['On www.example.org/a now', 'On <a href="http://www.example.org/a" rel="nofollow">www.example.org/a</a> now'], ['See o/r#12 and other/repo#3', 'See <a class="issue-link js-issue-link" href="https://github.com/o/r/pull/12">#12</a> and <a class="issue-link js-issue-link" href="https://github.com/other/repo/issues/3">other/repo#3</a>'],
+    ['See O/R#12 and O/r@135e6ee120', `See <a class="issue-link js-issue-link" href="https://github.com/o/r/pull/12">#12</a> and <a class="commit-link" href="https://github.com/o/r/commit/135e6ee120${'c'.repeat(30)}"><tt>135e6ee120</tt></a>`],
+    ['By @org/Team', 'By <a class="team-mention js-team-mention notranslate" href="https://github.com/orgs/org/teams/team">@org/team</a>'], ['Mail a.b+c@mail.example.org', 'Mail <a href="mailto:a.b+c@mail.example.org">a.b+c@mail.example.org</a>'],
+    ['Full https://github.com/o/r/commit/135e6ee120#diff', `Full <a class="commit-link" href="https://github.com/o/r/commit/135e6ee120#diff">o/r@135e6ee120#diff</a>`],
     ['By @MixedCase now', 'By <a class="user-mention notranslate" href="https://github.com/mixedcase">@mixedcase</a> now'],
     ['Built 135e6ee120 ok', `Built <a class="commit-link" href="https://github.com/o/r/commit/135e6ee120${'c'.repeat(30)}"><tt>135e6ee</tt></a> ok`],
     ['Built o/r@135e6ee120', `Built <a class="commit-link" href="https://github.com/o/r/commit/135e6ee120${'c'.repeat(30)}"><tt>135e6ee120</tt></a>`],
@@ -139,6 +143,10 @@ test('text that GitHub rewrites still matches', () => {
     [`Built ${'c'.repeat(40)}`, `Built <a class="commit-link" href="https://github.com/o/r/commit/${'d'.repeat(40)}"><tt>ccccccc</tt></a>`], ['Done :tada:', 'Done \u274c'],
     ['See o/r#12', issue('x/r', 12, '#12')], ['See o/r#12', issue('o/r', 120, '#120')], ['By @someone', 'By <a class="user-mention notranslate" href="https://github.com/other">@other</a>'],
     ['Built 135e6ee120', `Built <a class="commit-link" href="https://github.com/o/r/commit/135e6ee999${'c'.repeat(30)}"><tt>135e6ee</tt></a>`], ['Built x/r@135e6ee120', `Built <a class="commit-link" href="https://github.com/o/r/commit/135e6ee120${'c'.repeat(30)}"><tt>135e6ee</tt></a>`],
+    ['See o/r#12', 'See <a class="issue-link js-issue-link" href="https://github.com/o/r/pull/12#issuecomment-1">#12 (comment)</a>'], ['See #12', 'See <a class="issue-link js-issue-link" href="https://github.com/o/r/pull/12#issuecomment-1">#12</a>'],
+    ['Built 135e6ee120', `Built <a class="commit-link" href="https://github.com/o/r/commit/135e6ee120${'c'.repeat(30)}#commitcomment-1"><tt>135e6ee</tt></a>`],
+    ['By @someone', 'By <a href="mailto:@someone">@someone</a>'], ['On build@local', 'On <a href="mailto:build@local">build@local</a>'], ['By @someone', 'By <a class="user-mention notranslate" href="https://github.com/other">@someone</a>'],
+    ['See #12', 'See <code class="notranslate">#12</code>'], ['By @someone', 'By <code class="notranslate">@someone</code>'], ['Mail me@example.org', 'Mail <code class="notranslate">me@example.org</code>'],
     ['With $i$', 'With <math-renderer>$j$</math-renderer>'], ['a b', 'a\nb'], ['ab', '\nab']]) {
     const value = fixture(result);
     expect(compareTable({ ...value, body: value.table, html: wrap(cells(html)) }), html).toMatch(/does not show/);
