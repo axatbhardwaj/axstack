@@ -91,6 +91,7 @@ test('a second table with the same headings fails, and disguised ones are left t
     plain.replace('<tbody>', '<tbody><tr></tr><tr><td> </td><td></td></tr>'), plain.replace('<tbody>', '<tbody><tr><td>\u200b</td></tr><tr><td>Proof of the fix</td></tr>'), forged.replace('<thead>', '<thead><tr><th></th></tr>'), forged.replace('<thead>', '<thead><tr><th>Old</th></tr>'),
     forged.replace(/(<thead>[\s\S]*<\/thead>)\n(<tbody>[\s\S]*<\/tbody>)/, '$2\n$1'), forged.replace('<thead>', '<thead><tr></tr></thead><tbody>').replace('</thead>\n<tbody>', ''),
     plain.replace('<tbody>', '<thead><tr></tr></thead><tbody>'), forged.replace('<thead>', '<thead><tr><th colspan="5">Summary</th></tr></thead><tbody>').replace('</thead>\n<tbody>', ''), plain.replace(/<td>( Requirement\n)<\/td>/, '<th>$1</th>'), forged.replace('<th>Proof</th>', '<th>&nbsp;Proof</th>'),
+    forged.replaceAll('<tr>', '<tr><td></td>'), forged.replaceAll('</tr>', '<th>\n</th></tr>'),
     // Browsers show a head first and a foot last, wherever they are written.
     plain.replace('<tbody>', '<tfoot><tr><td>Summary</td><td>All pass</td></tr></tfoot><tbody>'), plain.replace('</tbody>', '</tbody><tfoot><tr><th>Summary</th><th>All pass</th></tr></tfoot>'),
     plain.replace('</tbody>', '<tr><th>Fake</th><th>a.ts</th><th>ok</th><th>bbbbbbb</th><th>200</th></tr></tbody>'), plain.replace('</tbody>', '<tr><th>Fake</th><th>a.ts</th></tr></tbody>').replace(/<td>( Requirement\n)<\/td>/, '<th>$1</th>'),
