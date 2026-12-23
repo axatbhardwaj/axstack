@@ -20,14 +20,13 @@ function read(html) {
   let table, link;
   const enter = {
     table: () => {
-      table = { rows: [], header: null, altered: false, inside: open.some(tag => tag !== 'markdown-accessiblity-table') };
+      table = { rows: [], headers: [], altered: false, inside: open.some(tag => tag !== 'markdown-accessiblity-table') };
       tables.push(table);
       all.push(table);
     },
     tr: () => {
       table?.rows.push([]);
-      // Markdown writes one heading row. Without one, readers take the first row for it.
-      if (table && (open.at(-1) === 'thead' || table.rows.length === 1)) table.header ??= table.rows.at(-1);
+      if (open.at(-1) === 'thead') table?.headers.push(table.rows.at(-1));
     },
     td: () => {
       cells.push({ parts: [], tags: new Set() });
@@ -71,7 +70,8 @@ function read(html) {
 }
 
 // The same words in the same order, apart from space around them. Headings that only look the same are for reviewers.
-const headings = (row = []) => JSON.stringify(row.map(cell => cell.parts.map(part => decode(part.text)).join('').trim()));
+const words = row => row.map(cell => cell.parts.map(part => decode(part.text)).join('').trim());
+const sameWords = (row, other) => row.length === other.length && words(row).every((word, i) => word === words(other)[i]);
 
 // One string per part, so that a link, code and plain text never match each other.
 const mark = (text, href) => `\u0001${text}\u0002${href}\u0003`;
@@ -95,7 +95,8 @@ function origins(part, rest) {
     }
     const short = more ? null : type === 'commit' ? /^([\w.-]+\/[\w.-]+@)?([\da-f]{7,40})(?![\da-f])/.exec(rest) : /^([\w.-]+\/[\w.-]+)?#(\d+)(?!\d)/.exec(rest);
     const [found, prefix = '', number] = short ?? [];
-    const mine = prefix === '' || fold(prefix.replace(/@$/, '')) === fold(repo);
+    // GitHub leaves the repository out only for its own, so a bare reference must be shown bare.
+    const mine = prefix === '' ? !text.includes('/') : fold(prefix.replace(/@$/, '')) === fold(repo);
     if (found && mine && (type === 'commit' ? id.startsWith(number) : id === number)) options.push(found);
   }
   // The longest first, because one spelling can be the start of another.
@@ -137,7 +138,9 @@ export function compareTable(input) {
   if (source.match(/<!--\s*\/?\s*axstack-proof(?![\w./-])/gi).length !== 2) return 'PR body must hold exactly one proof block';
 
   const [own] = read(Bun.markdown.html(table));
-  const proof = read(html).filter(({ header }) => headings(header ?? []) === headings(own.header));
+  // Readers take the first row with text for the headings when a table marks none.
+  const proof = read(html).filter(({ headers, rows }) => [...headers, rows.find(row => words(row).some(Boolean)) ?? []]
+    .some(row => sameWords(row, own.headers[0])));
   if (proof.length > 1) return 'PR body shows a second table with the same headings as the proof table';
   return proof.length === 1 && !proof[0].inside && !proof[0].altered && sameRows(proof[0].rows, own.rows) ? null
     : 'GitHub does not show the proof table; keep it outside lists, quotes and details, with blank lines around it';
