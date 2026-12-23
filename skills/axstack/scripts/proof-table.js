@@ -11,6 +11,8 @@ const decode = html => html.replace(/&(?:#x([\da-f]+)|#(\d+)|(amp|lt|gt|quot|apo
 
 // What GitHub writes inside a Markdown table. Others, such as dir, came from an author and can change how a cell reads.
 const TABLE_ATTRIBUTES = { table: /^role$/, code: /^class$/, 'math-renderer': /^(?:class|style|data-run-id)$/, a: /^(?:href|rel|class|data-[\w-]+)$/ };
+// Browsers move or add text for the others, such as a footer or caption.
+const TABLE_PARTS = ['table', 'thead', 'tbody', 'tr', 'th', 'td'];
 const untouched = ({ tagName, attributes }) => [...attributes].every(([name]) => TABLE_ATTRIBUTES[tagName]?.test(name) ?? false);
 
 /** Reads the tables from the well-formed page that GitHub writes. */
@@ -28,18 +30,23 @@ function read(html) {
       table?.rows.push([]);
       if (open.at(-1) === 'thead') table?.headers.push(table.rows.at(-1));
     },
-    td: () => {
-      cells.push({ parts: [], tags: new Set() });
+    td: ({ tagName }) => {
+      cells.push({ parts: [], tags: new Set(), tagName });
       table?.rows.at(-1)?.push(cells.at(-1));
     },
     a: element => {
       link = { text: '', href: decode(element.getAttribute('href') ?? ''), kind: element.getAttribute('class') ?? '' };
       cells.at(-1)?.parts.push(link);
     },
-    br: () => cells.at(-1)?.parts.push({ text: '\n' }),
+    br: () => cells.at(-1)?.parts.push({ text: '\n', br: true }),
   };
   enter.th = enter.td;
-  const leaveCell = () => void cells.pop();
+  const leaveCell = () => {
+    // GitHub can put one line break at each end of a cell, and browsers do not show it.
+    const { parts } = cells.pop();
+    if (parts[0]?.code === false) parts[0].text = parts[0].text.replace(/^\n/, '');
+    if (parts.at(-1)?.code === false) parts.at(-1).text = parts.at(-1).text.replace(/\n$/, '');
+  };
   const leaveTable = () => {
     tables.pop();
     table = tables.at(-1);
@@ -49,7 +56,7 @@ function read(html) {
     const { tagName } = element;
     for (const cell of cells) cell.tags.add(tagName);
     if (Object.hasOwn(enter, tagName)) enter[tagName](element);
-    if (table && !untouched(element)) table.altered = true;
+    if (table && (!untouched(element) || (!cells.length && !TABLE_PARTS.includes(tagName)))) table.altered = true;
     if (!element.canHaveContent) return;
     open.push(tagName);
     element.onEndTag(() => {
@@ -75,14 +82,16 @@ const sameWords = (row, other) => row.length === other.length && words(row).ever
 
 // One string per part, so that a link, code and plain text never match each other.
 const mark = (text, href) => `\u0001${text}\u0002${href}\u0003`;
-const written = ({ text, href, code }) => href !== undefined ? mark(decode(text), href) : code ? `\u0004${decode(text)}\u0005` : decode(text);
+const written = ({ text, href, code, br }) => href !== undefined ? mark(decode(text), href) : br ? '\u0006' : code ? `\u0004${decode(text)}\u0005` : decode(text);
 const fold = text => text.replace(/[A-Z]/g, letter => letter.toLowerCase());
+// GitHub ignores capitals in its own host, owner and repository names, and writes them small.
+const canonical = text => text.replace(/https:\/\/github\.com\/[^/\s\p{C}]+\/[^/\s\p{C}]+\//giu, fold);
 const EMAIL = /^[\w.+-]+@[a-z\d-]+(?:\.[a-z\d-]+)+$/i;
 
 /** Lists what an author may have written where GitHub shows this link, given the written text that is still unmatched. */
 function origins(part, rest) {
   const { href, kind } = part, text = decode(part.text), options = [written(part)];
-  const linked = /^https?:/i.test(text) ? href === text : text.startsWith('www.') ? href === `http://${text}` : EMAIL.test(text) && href === `mailto:${text}`;
+  const linked = /^https?:/i.test(text) ? href === text : text.startsWith('www.') ? href === `http://${text}` : EMAIL.test(text.replace(/^mailto:/, '')) && href === `mailto:${text.replace(/^mailto:/, '')}`;
   if (linked) options.push(text);
   // Only GitHub can set these classes. It shortens the text, and the address keeps the full target.
   const [, repo, type, id, more] = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/(pull|issues|commit)\/([\da-f]+)(.*)$/.exec(href) ?? [];
@@ -91,7 +100,10 @@ function origins(part, rest) {
   if (/\b(?:user|team)-mention\b/.test(kind) && fold(start) === fold(text) && fold(href) === fold(`https://github.com/${profile}`)) options.push(start);
   if (repo && (type === 'commit' ? /\bcommit-link\b/ : /\bissue-link\b/).test(kind)) {
     for (const target of type === 'commit' ? [href] : [href, href.replace('/pull/', '/issues/'), href.replace('/issues/', '/pull/')]) {
-      options.push(target, mark(target, target));
+      for (const option of [target, mark(target, target)]) {
+        const found = rest.slice(0, option.length);
+        if (canonical(found) === canonical(option)) options.push(found);
+      }
     }
     const short = more ? null : type === 'commit' ? /^([\w.-]+\/[\w.-]+@)?([\da-f]{7,40})(?![\da-f])/.exec(rest) : /^([\w.-]+\/[\w.-]+)?#(\d+)(?!\d)/.exec(rest);
     const [found, prefix = '', number] = short ?? [];
@@ -106,13 +118,12 @@ function origins(part, rest) {
 
 /** True when a cell shows exactly what was written, apart from the links and formulas that GitHub makes of it. */
 function sameCell(shown, own) {
-  if ([...shown.tags].some(tag => !['code', 'br', 'a', 'tt', 'math-renderer'].includes(tag))) return false;
+  if (shown.tagName !== own.tagName || [...shown.tags].some(tag => !['code', 'br', 'a', 'tt', 'math-renderer'].includes(tag))) return false;
   let rest = own.parts.map(written).join('');
   for (const part of shown.parts) {
     const options = part.href === undefined ? [written(part)] : origins(part, rest);
     const match = options.find(option => rest.startsWith(option));
-    // GitHub can end a cell with a line break that is not shown.
-    if (match === undefined) return part.code === false && part === shown.parts.at(-1) && options[0] === `${rest}\n`;
+    if (match === undefined) return false;
     rest = rest.slice(match.length);
   }
   return rest === '';
@@ -143,7 +154,8 @@ export function compareTable(input) {
   const proof = read(html).filter(({ headers, rows }) => (headers.length ? headers : rows)
     .some(row => sameWords(row, own.headers[0])));
   if (proof.length > 1) return 'PR body shows a second table with the same headings as the proof table';
-  return proof.length === 1 && !proof[0].inside && !proof[0].altered && sameRows(proof[0].rows, own.rows) ? null
+  const [{ headers, rows, inside, altered } = {}] = proof;
+  return proof.length && !inside && !altered && headers.length === 1 && headers[0] === rows[0] && sameRows(rows, own.rows) ? null
     : 'GitHub does not show the proof table; keep it outside lists, quotes and details, with blank lines around it';
 }
 
