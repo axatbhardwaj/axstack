@@ -85,7 +85,7 @@ for (const [label, proof, message] of [
   ['blank reason', [{ ...quiet, reason: ' ' }, logged], 'no-visible-change needs a reason'],
   ['stray reason', [refused, { ...logged, reason: 'None' }], '"refusal-logged": reason is only for no-visible-change'],
   ['a typo', [refused, { ...logged, expect: '410' }], '"refusal-logged": unknown field "expect"'],
-  ['a later ticket that is not in the map', [refused, { ...logged, laterPr: ticket.id }], '"refusal-logged": laterPr must be the id of another ticket'],
+  ['its own id as the later ticket', [refused, { ...logged, laterPr: ticket.id }], '"refusal-logged": laterPr must be the id of another ticket'],
 ]) {
   test(`reject proof with ${label}`, () => {
     const issues = validateProof({ ...ticket, proof });
