@@ -67,7 +67,7 @@ test('a stale CI re-run records its checkout base and the current base tip separ
   const reads = responses({ pr: { headRefOid: STALE_HEAD, baseRefOid: STALE_BASE, baseRef: { target: { oid: BASE_TIP } } } });
   const actions = {
     runs: runs(ciRun({ head_sha: STALE_HEAD, pull_requests: [{ base: { sha: BASE_TIP } }] })),
-    jobs: { 50378633557: { jobs: [job] } },
+    jobs: { 50378633557: { jobs: [{ ...job, head_sha: STALE_HEAD }] } },
     logs: { [job.id]: `\uFEFF2026-12-18T20:56:53.1912922Z ${mergeLine(STALE_HEAD, STALE_BASE)}\r\n` },
   };
   const { code, data } = collect({ ...reads, actions });
@@ -86,6 +86,15 @@ test('a fresh checkout matches the base tip with identical repeated log lines', 
   expect(prFile).toMatchObject({ baseTipOid: BASE_TIP, ciRunsTruncated: false, ciRuns: [{ testedBaseSha: BASE_TIP }] });
 });
 
+test('a second repository checked out by the same job is no evidence about this base', () => {
+  for (const title of ['Merge pull request #821 from org/feat/x', "Merge branch 'main' into feat/x", "Merge remote-tracking branch 'origin/main'"]) {
+    for (const lines of [[mergeLine(), `HEAD is now at 188576c ${title}`], [`HEAD is now at 188576c ${title}`, mergeLine()]]) {
+      expect(evaluate(withCi({ logs: { [job.id]: lines.join('\n') } })).prFile.ciRuns[0].testedBaseSha, title).toBe(BASE_TIP);
+    }
+    expect(evaluate(withCi({ logs: { [job.id]: `HEAD is now at 188576c ${title}` } })).prFile.ciRuns[0].testedBaseSha).toBeNull();
+  }
+});
+
 for (const [label, log] of [
   ['missing', undefined], ['unparsable', 'no checkout'], ['unanchored', `echo ${mergeLine()}`],
   ['wrong head', mergeLine(STALE_HEAD)], ['mixed heads', `${mergeLine()}\n${mergeLine(STALE_HEAD)}`],
@@ -97,6 +106,281 @@ for (const [label, log] of [
     expect([prFile.ciRuns[0].testedBaseSha, prFile.ciRunsTruncated]).toEqual([null, false]);
   });
 }
+
+// Two workflows at head: Rust reports the required check "gate", and Docs reviewer proves no base.
+const actionsOnly = 15368;
+const requiredRule = (...checks) => ({ type: 'required_status_checks', parameters: { required_status_checks: checks } });
+const gateRule = requiredRule({ context: 'gate', integration_id: actionsOnly });
+const protection = (change = {}) => ({ name: 'main', protection: { enabled: false,
+  required_status_checks: { contexts: [], checks: [] }, ...change } });
+const classic = (contexts, checks) => protection({ enabled: true, required_status_checks: { contexts, checks } });
+const workflowRow = (name, id, workflow_id, change = {}) => ciRun({ name, id, workflow_id, run_attempt: 1, status: 'completed', ...change });
+const reportedBy = (name, id, runId, workflowId, change = {}) => ({ ...run(name), databaseId: id, isRequired: false,
+  checkSuite: { app: { slug: 'github-actions', databaseId: actionsOnly }, workflowRun: { databaseId: runId, event: runId === 99 ? 'push' : 'pull_request', workflow: { id: `W${workflowId}`, databaseId: workflowId } } }, ...change });
+const fromApp = (name, id, slug = 'other-app', databaseId = 99) => reportedBy(name, id, 0, 0, { checkSuite: { app: { slug, databaseId }, workflowRun: null } });
+const ownedJob = (id, name, run_id, change = {}) => ({ id, name, run_id, run_attempt: 1, head_sha: HEAD, status: 'completed', conclusion: 'success', ...change });
+const jobList = (...jobs) => ({ total_count: jobs.length, jobs });
+const GATE = reportedBy('gate', 1, 10, 7, { isRequired: true }), DOCS = reportedBy('review docs', 2, 20, 8);
+const RUST = workflowRow('Rust', 10, 7), REVIEWER = workflowRow('Docs reviewer', 20, 8);
+const headChecks = (nodes, more = false, oid = HEAD) => ({ commits: { nodes: [{ commit: { oid, statusCheckRollup: { contexts: page(nodes, more) } } }] } });
+const twoWorkflows = (actions = {}, nodes = [GATE, DOCS], pr = {}) => ({
+  ...responses({ pr: { baseRef: { target: { oid: BASE_TIP } }, ...headChecks(nodes), ...pr } }),
+  actions: { runs: runs(RUST, REVIEWER), rules: [gateRule], branch: protection(),
+    jobs: { 10: jobList(ownedJob(1, 'gate', 10)), 20: jobList(ownedJob(2, 'review docs', 20)) },
+    logs: { 1: mergeLine(), 2: 'no checkout' }, ...actions },
+});
+const ciOf = input => {
+  const { ciRuns, ciRunsTruncated, ciRequired } = evaluate(input).prFile;
+  return { runs: (ciRuns ?? []).map(({ id, testedBaseSha }) => [id, testedBaseSha]), ciRunsTruncated, ciRequired };
+};
+const EVERY = [[10, BASE_TIP], [20, null]];
+const kept = (input, label, missing = []) => expect(ciOf(input), label).toMatchObject({ runs: EVERY,
+  ciRunsTruncated: missing.length > 0, ciRequired: { missing, optional: [] } });
+
+test('a finished workflow without a required check is named and supplies no CI run', () => {
+  expect(ciOf(twoWorkflows())).toEqual({ runs: [[10, BASE_TIP]], ciRunsTruncated: false,
+    ciRequired: { contexts: ['gate'], missing: [], optional: ['Docs reviewer'] } });
+  const plain = ['creation', 'update', 'deletion', 'non_fast_forward', 'pull_request', 'merge_queue'].map(type => ({ type }));
+  expect(ciOf(twoWorkflows({ rules: [...plain, gateRule] })).ciRequired.optional).toEqual(['Docs reviewer']);
+  kept(twoWorkflows({ rules: plain }, [{ ...GATE, isRequired: false }, DOCS]), 'nothing required');
+});
+
+test('a required workflow keeps its stale or missing base', () => {
+  expect(ciOf(twoWorkflows({ logs: { 1: mergeLine(HEAD, STALE_BASE) } })).runs).toEqual([[10, STALE_BASE]]);
+  expect(ciOf(twoWorkflows({ logs: { 1: 'no checkout' } })).runs).toEqual([[10, null]]);
+});
+
+test('only a finished latest run with reported checks can be left out', () => {
+  for (const change of [{ status: 'queued' }, { status: 'in_progress' }, { status: undefined }]) {
+    kept(twoWorkflows({ runs: runs(RUST, workflowRow('Docs reviewer', 20, 8, change)) }), JSON.stringify(change));
+  }
+  kept(twoWorkflows({}, [GATE]), 'no check from the run');
+  const older = workflowRow('Docs reviewer', 19, 8), jobs = { ...twoWorkflows().actions.jobs, 19: jobList() };
+  expect(ciOf(twoWorkflows({ runs: runs(older, RUST, REVIEWER), jobs })).runs).toEqual([[10, BASE_TIP]]);
+  expect(ciOf(twoWorkflows({ runs: runs(older, RUST, REVIEWER) }, [GATE, { ...DOCS, checkSuite: { ...DOCS.checkSuite,
+    workflowRun: { databaseId: 19, workflow: { databaseId: 8 } } } }])).ciRequired.optional).toEqual([]);
+});
+
+test('every workflow that ever reported a required check at head counts', () => {
+  // GitHub's own mark counts even when the rules name no such check.
+  for (const isRequired of [true, null, undefined, 'false']) kept(twoWorkflows({}, [GATE, { ...DOCS, isRequired }]), String(isRequired));
+  const twice = reportedBy('gate', 3, 20, 8);
+  kept(twoWorkflows({}, [GATE, DOCS, twice]), 'two workflows report the name');
+});
+
+test('a required check that no latest pull_request run reports is missing', () => {
+  const at = (runId, workflowId) => reportedBy('gate', 1, runId, workflowId, { isRequired: true });
+  for (const [label, nodes, actions] of [
+    ['never reported', [DOCS]], ['another spelling', [{ ...GATE, name: 'Gate' }, DOCS]],
+    ['only by an older run', [at(9, 7), DOCS], { runs: runs(workflowRow('Rust', 9, 7), RUST, REVIEWER) }],
+    ['only by a run of another event', [at(99, 7), DOCS]], ['only by another app', [fromApp('gate', 1), DOCS]],
+    ['only by a commit status', [status('gate', 'SUCCESS'), DOCS]],
+  ]) {
+    expect(ciOf(twoWorkflows(actions, nodes)), label).toMatchObject({ ciRunsTruncated: true, ciRequired: { missing: ['gate'], optional: [] } });
+  }
+});
+
+test('a pinned commit status that GitHub marks required is not missing', () => {
+  const cla = isRequired => ({ ...status('license/cla', 'SUCCESS'), isRequired }), pin = integration_id => ({ context: 'license/cla', integration_id });
+  const at = (isRequired, ...pins) => twoWorkflows({ rules: [gateRule, requiredRule(...pins.map(pin))] }, [GATE, DOCS, cla(isRequired)]);
+  kept(at(true, 99), 'marked');
+  // GitHub shows a private app's check without its app.
+  const hidden = isRequired => ({ ...fromApp('license/cla', 3), checkSuite: { app: null, workflowRun: null }, isRequired });
+  const seen = isRequired => twoWorkflows({ rules: [gateRule, requiredRule(pin(99))] }, [GATE, DOCS, hidden(isRequired)]);
+  kept(seen(true), 'hidden app');
+  kept(seen(false), 'hidden app, not marked', ['license/cla']);
+  // An unrelated workflow may have a job of the same name.
+  for (const node of [cla(true), hidden(true)]) {
+    kept(twoWorkflows({ rules: [gateRule, requiredRule(pin(99))] }, [GATE, DOCS, node, reportedBy('license/cla', 4, 99, 9)]), 'beside a push job');
+  }
+  // Another app's status is not the required one, and with two pins nothing shows whose status it is.
+  for (const isRequired of [false, undefined, null]) kept(at(isRequired, 99), `marked ${isRequired}`, ['license/cla']);
+  kept(at(true, 99, 98), 'two pins', ['license/cla']);
+  kept(at(true, '99'), 'unreadable pin', ['license/cla']);
+});
+
+test('every workflow that reports a required check needs its own latest run', () => {
+  const second = (runId, workflowId) => reportedBy('gate', 3, runId, workflowId);
+  // The second workflow reported it from another event, from an older run, or without a run that can be named.
+  for (const [label, node, listing] of [['another event', second(99, 9)], ['an older run', second(30, 9), runs(RUST, REVIEWER, workflowRow('Second', 30, 9), workflowRow('Second', 31, 9))],
+    ['no run id', second(null, 9)], ['no workflow id', second(10, null)], ['no ids', second(null, null)], ['no app', { ...second(10, 7), checkSuite: { ...second(10, 7).checkSuite, app: null } }],
+    ['no workflow run', { ...second(1, 1), checkSuite: { app: { slug: 'github-actions', databaseId: actionsOnly }, workflowRun: null } }]]) {
+    expect(ciOf(twoWorkflows(listing && { runs: listing }, [GATE, DOCS, node])), label).toMatchObject({ ciRunsTruncated: true, ciRequired: { missing: ['gate'], optional: [] } });
+  }
+  // The same workflow may also run on push, but that run's jobs are not read, so its report could be posted.
+  kept(twoWorkflows({}, [GATE, DOCS, second(99, 7)]), 'also on push');
+});
+
+test('a check that GitHub marks required holds without a run, even when the rules are unread', () => {
+  const marked = reportedBy('lost', 3, 99, 9, { isRequired: true });
+  for (const rules of [{ httpStatus: 403 }, undefined, [], [gateRule]]) kept(twoWorkflows({ rules }, [GATE, DOCS, marked]), JSON.stringify(rules), ['lost']);
+  kept(twoWorkflows({ rules: { httpStatus: 403 } }), 'marked and run');
+  // A run's check without a readable mark could be required.
+  for (const isRequired of [undefined, null, 'false', 0]) kept(twoWorkflows({ rules: undefined }, [GATE, DOCS, { ...marked, isRequired }]), String(isRequired), ['lost']);
+  const unnamed = { ...marked, checkSuite: { app: { slug: 'github-actions', databaseId: actionsOnly }, workflowRun: null } };
+  for (const isRequired of [null, 'false', 0, true]) kept(twoWorkflows({ rules: undefined }, [GATE, DOCS, { ...unnamed, isRequired }]), `unnamed ${isRequired}`, ['lost']);
+  kept(twoWorkflows({ rules: undefined }, [GATE, DOCS, { ...marked, isRequired: false }]), 'not required');
+});
+
+test('a pinned check is matched only by its own app', () => {
+  const rules = [requiredRule({ context: 'gate', integration_id: actionsOnly }, { context: 'deploy', integration_id: 99 })];
+  const job = reportedBy('deploy', 3, 20, 8), at = nodes => twoWorkflows({ rules }, [GATE, DOCS, ...nodes]);
+  // Another app's check of the same name is not the required one.
+  kept(at([job]), 'only a workflow job', ['deploy']);
+  kept(at([job, fromApp('deploy', 4)]), 'beside its app');
+  // A pin that cannot be read is met by no named app, and a reporter that cannot be named is ruled out by no pin.
+  for (const integration_id of ['15368', -7, 0]) kept(twoWorkflows({ rules: [requiredRule({ context: 'gate', integration_id })] }, [fromApp('gate', 1), DOCS]), `pin ${integration_id}`, ['gate']);
+  kept(twoWorkflows({ rules: [], branch: classic(['gate'], [{ context: 'gate', app_id: -7 }]) }, [fromApp('gate', 1), DOCS]), 'classic pin', ['gate']);
+  // Minus one means any app.
+  expect(ciOf(twoWorkflows({ rules: [requiredRule({ context: 'gate', integration_id: -1 })] })).ciRequired.optional).toEqual(['Docs reviewer']);
+  const partial = { ...reportedBy('gate', 3, 20, null), checkSuite: { app: { slug: 'other-app', databaseId: 99 }, workflowRun: { databaseId: 20, event: 'pull_request', workflow: { id: 'W8', databaseId: null } } } };
+  kept(twoWorkflows({}, [GATE, DOCS, partial]), 'partly named', ['gate']);
+  // GitHub must say that the job is not required, because its name alone does not.
+  for (const isRequired of [true, undefined, null, 'false']) {
+    expect(ciOf(at([{ ...job, isRequired }, fromApp('deploy', 4)])).ciRequired.optional, `job ${isRequired}`).toEqual([]);
+    expect(ciOf(at([job, fromApp('deploy', 4), { ...fromApp('deploy', 5, 'third-app', 98), isRequired }])).ciRequired.optional, `app ${isRequired}`).toEqual([]);
+  }
+  // An outside app without an id could be any app.
+  for (const databaseId of [undefined, null, 0, '99']) {
+    kept(at([{ ...fromApp('deploy', 4), checkSuite: { app: { slug: 'other-app', databaseId }, workflowRun: null } }]), `outside ${databaseId}`, ['deploy']);
+  }
+});
+
+test('a check that only another app reports needs no run and keeps every workflow', () => {
+  const rules = external => [requiredRule({ context: 'gate', integration_id: actionsOnly }, external)];
+  for (const external of [{ context: 'deploy' }, { context: 'deploy', integration_id: 99 }]) {
+    const label = JSON.stringify(external), at = nodes => twoWorkflows({ rules: rules(external) }, [GATE, DOCS, ...nodes]);
+    // A workflow may have posted it with that app's token.
+    kept(at([fromApp('deploy', 3)]), label);
+    kept(at([]), label, ['deploy']);
+    // A workflow, or a reporter nobody can name, wins over the other app.
+    for (const inside of [...(external.integration_id ? [] : [reportedBy('deploy', 4, 99, 9), ...['GitHub-Actions', ' github-actions '].map(slug => fromApp('deploy', 4, slug, actionsOnly))]),
+      fromApp('deploy', 4, ' '), fromApp('deploy', 4, 7), { ...fromApp('deploy', 4), checkSuite: null },
+      ...[undefined, { databaseId: null, workflow: null }].map(workflowRun => ({ ...fromApp('deploy', 4), checkSuite: { app: { slug: 'other-app', databaseId: 99 }, workflowRun } })), { ...run('deploy'), databaseId: 4 }]) {
+      kept(at([fromApp('deploy', 3), inside]), `${label} ${JSON.stringify(inside.checkSuite)}`, ['deploy']);
+    }
+  }
+  kept(twoWorkflows({ rules: rules({ context: 'deploy', integration_id: 98 }) }, [GATE, DOCS, fromApp('deploy', 3)]), 'wrong app', ['deploy']);
+  // A branch that requires only outside checks cannot tell which workflow matters.
+  kept(twoWorkflows({ rules: [requiredRule({ context: 'deploy', integration_id: 99 })] }, [{ ...GATE, isRequired: false }, DOCS, fromApp('deploy', 3)]), 'outside only');
+});
+
+test('a commit status that is or could be required keeps every workflow', () => {
+  // A workflow token can post one, so it proves no outside origin.
+  const rules = [requiredRule({ context: 'gate' }, { context: 'deploy' })];
+  kept(twoWorkflows({ rules }, [GATE, DOCS, status('deploy', 'SUCCESS')]), 'only a status');
+  kept(twoWorkflows({ rules: [requiredRule({ context: 'gate' })] }, [GATE, DOCS, status('gate', 'SUCCESS')]), 'beside a run');
+  // The token posts as GitHub Actions itself, so a pin to Actions does not rule it out.
+  kept(twoWorkflows({}, [GATE, DOCS, { ...status('gate', 'SUCCESS'), isRequired: false }]), 'pinned');
+  for (const isRequired of [true, undefined, null]) kept(twoWorkflows({}, [GATE, DOCS, { ...status('other', 'SUCCESS'), isRequired }]), `marked ${isRequired}`);
+  // A marked status stands for no missing run of its own.
+  kept(twoWorkflows({ rules: { httpStatus: 403 } }, [GATE, DOCS, { ...status('other', 'SUCCESS'), isRequired: true }]), 'marked without rules');
+  kept(twoWorkflows({}, [GATE, DOCS, { ...status('other', 'SUCCESS'), isRequired: true }, reportedBy('other', 3, 99, 9)]), 'marked beside a run', ['other']);
+  expect(ciOf(twoWorkflows({}, [GATE, DOCS, { ...status('other', 'SUCCESS'), isRequired: false }])).ciRequired.optional).toEqual(['Docs reviewer']);
+});
+
+// The cases below are ones GitHub can return.
+test('a required check that is no job of its run keeps every workflow', () => {
+  // A workflow token can post a check, and GitHub may file it under another workflow's run.
+  const jobs = list => ({ jobs: { ...twoWorkflows().actions.jobs, 10: list } });
+  const posted = ciOf(twoWorkflows({ ...jobs({ jobs: [ownedJob(5, 'other', 10)] }), logs: { 5: mergeLine() } }));
+  expect(posted).toMatchObject({ runs: EVERY, ciRunsTruncated: false, ciRequired: { missing: [], optional: [] } });
+  for (const list of [{ jobs: [] }, { httpStatus: 502 }, undefined]) {
+    expect(ciOf(twoWorkflows(jobs(list))), JSON.stringify(list)).toMatchObject({ runs: [[10, null], [20, null]], ciRequired: { optional: [] } });
+  }
+  const unnamed = twoWorkflows({ ...jobs({ jobs: [ownedJob(1, 'gate', 10), {}] }) }, [{ ...GATE, databaseId: undefined }, DOCS]);
+  kept(unnamed, 'no check id');
+});
+
+test('a required check posted under an older run keeps every workflow', () => {
+  const older = workflowRow('Rust', 9, 7), both = [GATE, DOCS, reportedBy('gate', 3, 9, 7, { isRequired: true })];
+  const at = job => ciOf(twoWorkflows({ runs: runs(older, RUST, REVIEWER), jobs: { ...twoWorkflows().actions.jobs, 9: jobList(job) } }, both));
+  expect(at(ownedJob(3, 'gate', 9))).toMatchObject({ runs: [[9, null], [10, BASE_TIP]], ciRequired: { optional: ['Docs reviewer'] } });
+  expect(at(ownedJob(5, 'other', 9))).toMatchObject({ runs: [[9, null], ...EVERY], ciRequired: { missing: [], optional: [] } });
+});
+
+test('a workflow with a job that no check shows yet is not left out', () => {
+  const docs = ownedJob(2, 'review docs', 20), at = list => twoWorkflows({ jobs: { ...twoWorkflows().actions.jobs, 20: list } });
+  for (const [label, list] of [['a delayed check', jobList(docs, ownedJob(4, 'gate', 20))], ['a cut-off list', { total_count: 101, jobs: [docs] }],
+    ['no total', { jobs: [docs] }], ['a job without an id', jobList(docs, {})], ['no jobs', jobList()], ['a failed read', { httpStatus: 502, ...jobList(docs) }], ['no list', undefined]]) {
+    kept(at(list), label);
+    // An older run of the workflow can lag in the same way.
+    if (label !== 'no jobs') {
+      expect(ciOf(twoWorkflows({ runs: runs(workflowRow('Docs reviewer', 19, 8), RUST, REVIEWER), jobs: { ...twoWorkflows().actions.jobs, 19: list } })), `older ${label}`)
+        .toMatchObject({ runs: [[19, null], ...EVERY], ciRequired: { optional: [] } });
+    }
+    kept(twoWorkflows({ jobs: at(list).actions.jobs }, [GATE, DOCS, { ...status('note', 'SUCCESS'), isRequired: false }]), `${label} beside a status`);
+  }
+});
+
+test('a pull_request run that only a check shows may be newer, so the listing is incomplete', () => {
+  for (const [name, workflowId] of [['gate', 7], ['lint', 7], ['lint', 9]]) {
+    expect(ciOf(twoWorkflows({}, [GATE, DOCS, reportedBy(name, 3, 40, workflowId)])), `${name} ${workflowId}`).toMatchObject({ runs: EVERY, ciRunsTruncated: true, ciRequired: { optional: [] } });
+  }
+  expect(ciOf(twoWorkflows({}, [GATE, DOCS, reportedBy('lint', 3, 99, 9)]))).toMatchObject({ ciRunsTruncated: false, ciRequired: { optional: ['Docs reviewer'] } });
+});
+
+test('a workflow with an unfinished check or run is not left out', () => {
+  for (const state of ['IN_PROGRESS', 'QUEUED']) kept(twoWorkflows({}, [GATE, { ...DOCS, status: state, conclusion: null }]), `check ${state}`);
+  const older = workflowRow('Docs reviewer', 19, 8, { status: 'in_progress' });
+  expect(ciOf(twoWorkflows({ runs: runs(older, RUST, REVIEWER) }))).toMatchObject({ runs: [[19, null], ...EVERY], ciRequired: { optional: [] } });
+});
+
+test('a run is left out only when each of its checks names the workflow in the listing', () => {
+  const listed = (rust, reviewer) => ({ runs: runs(rust, reviewer) }), { workflow_id: _rust, ...unnamedRust } = RUST, { workflow_id: _docs, ...unnamedDocs } = REVIEWER;
+  kept(twoWorkflows(listed(RUST, unnamedDocs)), 'optional row without a workflow id');
+  kept(twoWorkflows(listed(RUST, workflowRow('Docs reviewer', 20, 9))), 'optional row of another workflow');
+  kept(twoWorkflows({}, [GATE, DOCS, reportedBy('extra', 3, 20, 9)]), 'one run with two workflows');
+  for (const row of [unnamedRust, workflowRow('Rust', 10, 9)]) {
+    expect(ciOf(twoWorkflows(listed(row, REVIEWER))).runs[0], JSON.stringify(row)).toEqual([10, BASE_TIP]);
+  }
+});
+
+test('a saved read from before the run ids were asked for keeps its answer', () => {
+  const older = ({ isRequired: _mark, ...node }) => ({ ...node, checkSuite: { app: { slug: 'github-actions' }, workflowRun: { workflow: { id: node.checkSuite.workflowRun.workflow.id } } } });
+  const { rules: _rules, branch: _branch, ...actions } = twoWorkflows().actions;
+  const input = { ...twoWorkflows({}, [GATE, DOCS].map(older)), actions: { ...actions, logs: { 1: mergeLine(), 2: mergeLine() } } };
+  expect(ciOf(input)).toEqual({ runs: [[10, BASE_TIP], [20, BASE_TIP]], ciRunsTruncated: false, ciRequired: { contexts: [], missing: [], optional: [] } });
+});
+
+test('an unread check list proves nothing and holds when checks are required', () => {
+  for (const pr of [headChecks([GATE, DOCS], true), headChecks([GATE, DOCS], false, STALE_HEAD), headChecks([GATE, { ...DOCS, name: null }])]) {
+    expect(ciOf(twoWorkflows({}, [], pr))).toMatchObject({ runs: EVERY, ciRunsTruncated: true, ciRequired: { missing: [], optional: [] } });
+    expect(ciOf(twoWorkflows({ rules: [] }, [], pr))).toMatchObject({ runs: EVERY, ciRunsTruncated: false });
+  }
+});
+
+test('an incomplete run listing leaves no workflow out', () => {
+  const listing = runs(RUST, REVIEWER);
+  for (const change of [{ total_count: 3 }, runs(RUST, REVIEWER, null), runs(RUST, REVIEWER, workflowRow('x', 30, 0))]) {
+    expect(ciOf(twoWorkflows({ runs: { ...listing, ...change } })), JSON.stringify(change)).toMatchObject({ runs: EVERY, ciRunsTruncated: true });
+  }
+});
+
+test('required checks that were not fully read keep every workflow', () => {
+  for (const change of [
+    { rules: undefined }, { rules: { httpStatus: 403 } }, { rules: {} }, { rules: [gateRule, null] }, { rules: [gateRule, {}] },
+    { rules: [gateRule, { type: 'required_status_checks' }] }, { rules: [gateRule, requiredRule(null)] }, { rules: [gateRule, requiredRule({ context: ' ' })] },
+    ...['workflows', 'code_scanning', 'required_deployments', 'new_rule'].map(type => ({ rules: [gateRule, { type }] })),
+    { rules: Array.from({ length: 100 }, () => gateRule) }, { rules: [{ type: 'deletion' }] },
+    ...[undefined, { httpStatus: 404 }, {}, { name: 'main' }, { ...protection(), name: 'other' }, { ...protection(), name: undefined },
+      protection({ enabled: undefined }), protection({ required_status_checks: undefined }), classic(['gate'], []), classic(['gate'], undefined), classic([], [{ context: 3 }]),
+      classic([], [{ context: 'gate', app_id: null }])].map(branch => ({ branch })),
+  ]) kept(twoWorkflows(change), JSON.stringify(change).slice(0, 200));
+});
+
+test('a known required check still holds when the rest of the list is unclear', () => {
+  const lost = requiredRule({ context: 'lost', integration_id: actionsOnly }), pinned = requiredRule({ context: 'deploy', integration_id: 99 });
+  for (const change of [{ rules: [lost], branch: undefined }, { rules: [lost, { type: 'required_deployments' }] },
+    { rules: undefined, branch: classic(['lost'], [{ context: 'lost', app_id: -1 }]) }]) kept(twoWorkflows(change), JSON.stringify(change), ['lost']);
+  // A ruleset pin of the same name does not answer for classic protection.
+  kept(twoWorkflows({ rules: [gateRule, pinned], branch: classic(['deploy'], []) }, [GATE, DOCS]), 'classic only', ['deploy']);
+});
+
+test('workflows that share a display name are judged apart', () => {
+  const twins = runs(workflowRow('CI', 10, 7), workflowRow('CI', 20, 8));
+  expect(evaluate(twoWorkflows({ runs: twins })).prFile).toMatchObject({ ciRequired: { optional: ['CI'] }, ciRuns: [{ workflow: 'CI', workflowId: 7, id: 10 }] });
+});
 
 for (const baseRef of [null, { target: null }, { target: { oid: 'deadbeef' } }, { target: { oid: BASE_TIP.toUpperCase() } }]) {
   test(`baseTipOid is null for ${JSON.stringify(baseRef)}`, () => {
@@ -338,13 +622,13 @@ test('help names the read-only gh endpoints, the input schema and no writes', ()
   const help = result.stdout.toString();
   expect(result.exitCode).toBe(0);
   for (const text of ['gh api graphql', 'gh api --method GET', 'actions/runs?event=pull_request', 'actions/jobs/<jobId>/logs',
-    '--ci-runs', 'pr facts', '--input FILE', 'actions?:', 'baseTipOid', 'ciRuns', 'ciRunsTruncated', 'httpStatus', 'unavailable',
+    'rules/branches/<base>', 'ciRequired', '--ci-runs', 'pr facts', '--input FILE', 'actions?:', 'baseTipOid', 'ciRuns', 'ciRunsTruncated', 'httpStatus', 'unavailable',
     'No writes', 'never grants authority',
     'unexplained', 'isMergeQueueEnabled', 'cause not read', 'startedAt', 'databaseId', 'app slug', 'workflow id',
     'No REST call is made', ...TERM_NAMES]) {
     expect(help).toContain(text);
   }
-  for (const text of ['rules/branches', 'repos/OWNER/NAME', 'merge-method', 'rulesets']) expect(help).not.toContain(text);
+  for (const text of ['repos/OWNER/NAME', 'merge-method']) expect(help).not.toContain(text);
 });
 
 for (const args of [
@@ -567,6 +851,8 @@ case "$1 $2" in
     case "$4" in
       */actions/runs\\?*) kind=runs ;;
       */actions/runs/*/attempts/*/jobs\\?*) kind=jobs-$(printf '%s' "$4" | cut -d/ -f6) ;;
+      */rules/branches/*) kind=rules ;;
+      */branches/*) kind=branch ;;
       */actions/jobs/*/logs) kind=log-$(printf '%s' "$4" | cut -d/ -f6)
         if [ "$5" = --allow-escape-sequences ]; then kind=escaped-$kind; fi ;;
       *) kind=rest ;;
@@ -614,8 +900,21 @@ test('latest checks: both live reads request bounded run ordering and workflow i
   expect([result.code, result.calls]).toEqual([0, ['api graphql', 'api graphql']]);
   expect(result.queries.match(/contexts\(first: 100\)/g)?.length).toBe(2);
   expect(result.queries.match(
-    /startedAt databaseId\s+checkSuite \{ app \{ slug \} workflowRun \{ workflow \{ id \} \} \}/g,
+    /startedAt databaseId isRequired\(pullRequestNumber: \$number\)\s+checkSuite \{ app \{ slug databaseId \} workflowRun \{ databaseId event workflow \{ id databaseId \} \} \}/g,
   )?.length).toBe(2);
+});
+
+test('transport: the live query is well formed and asks GitHub which checks and statuses are required', () => {
+  const query = live().queries.split('query=')[1];
+  let depth = 0, closed = 0;
+  for (const letter of query.trim()) {
+    if (letter === '{') depth++;
+    else if (letter === '}' && --depth === 0) closed++;
+    expect(depth).toBeGreaterThanOrEqual(0);
+  }
+  // One operation, closed exactly once at the end. GitHub rejects anything else.
+  expect([depth, closed, query.trim().at(-1)]).toEqual([0, 1, '}']);
+  expect(query.match(/isRequired\(pullRequestNumber: \$number\)/g)).toHaveLength(2);
 });
 
 // Characterization: a matching response keeps the exact output and exit code, live and offline.
@@ -693,6 +992,7 @@ const reset = { code: 1, err: 'gh: connection reset by peer' };
 
 const runsCall = `api --method GET repos/example/repo/actions/runs?event=pull_request&head_sha=${HEAD}&per_page=100`;
 const jobsCall = (id, attempt) => `api --method GET repos/example/repo/actions/runs/${id}/attempts/${attempt}/jobs?per_page=100`;
+const protectionCalls = ['api --method GET repos/example/repo/rules/branches/main?per_page=100', 'api --method GET repos/example/repo/branches/main'];
 const logCall = id => `api --method GET repos/example/repo/actions/jobs/${id}/logs`;
 const jsonReply = value => ({ out: JSON.stringify(value) });
 
@@ -729,7 +1029,7 @@ test('transport: --ci-runs fetches logs for the highest id per workflow using on
     { workflow: 'ci', id: 111, attempt: 99, testedBaseSha: null },
     { workflow: 'lint', id: 333, attempt: 2, testedBaseSha: STALE_BASE },
   ] });
-  expect([code, calls]).toEqual([0, ['api graphql', runsCall, jobsCall(222, 1), logCall(job.id), jobsCall(333, 2),
+  expect([code, calls]).toEqual([0, ['api graphql', runsCall, ...protectionCalls, jobsCall(222, 1), logCall(job.id), jobsCall(333, 2),
     logCall(lintJob.id), 'api graphql']]);
 });
 
@@ -754,7 +1054,18 @@ test.each([
   const logReplies = Object.fromEntries(jobs.map(({ id }, index) => [`log-${id}`, logs[index]]));
   const { data, calls } = live({ runs: jsonReply(runs(run)), [`jobs-${run.id}`]: jsonReply({ jobs }), ...logReplies }, ciRequest);
   expect(data.prFile.ciRuns[0].testedBaseSha).toBe(testedBaseSha);
-  expect(calls).toEqual(['api graphql', runsCall, jobsCall(run.id, run.run_attempt), ...logIds.map(logCall), 'api graphql']);
+  expect(calls).toEqual(['api graphql', runsCall, ...protectionCalls, jobsCall(run.id, run.run_attempt), ...logIds.map(logCall), 'api graphql']);
+});
+
+test('transport: --ci-runs reads the jobs but no log of an optional workflow and encodes the base branch', () => {
+  const read = jsonReply(liveRead({ baseRefName: 'release/1.0', baseRef: { target: { oid: BASE_TIP } }, ...headChecks([GATE, DOCS]) }));
+  const { runs: listing, jobs, rules, branch } = twoWorkflows().actions;
+  const { data, calls } = live({ pr: read, recheck: read, runs: jsonReply(listing), rules: jsonReply(rules), branch: jsonReply({ ...branch, name: 'release/1.0' }),
+    'jobs-10': jsonReply(jobs[10]), 'jobs-20': jsonReply(jobs[20]), 'log-1': { out: mergeLine() } }, ciRequest);
+  expect(data.prFile).toMatchObject({ ciRunsTruncated: false, ciRuns: [{ workflow: 'Rust', testedBaseSha: BASE_TIP }],
+    ciRequired: { contexts: ['gate'], missing: [], optional: ['Docs reviewer'] } });
+  expect(calls).toEqual(['api graphql', runsCall, ...protectionCalls.map(call => call.replace('/main', '/release%2F1.0')),
+    jobsCall(10, 1), jobsCall(20, 1), logCall(1), 'api graphql']);
 });
 
 test('transport: a log that gh refuses for terminal codes is read again with permission', () => {
@@ -786,7 +1097,7 @@ test('transport: invalid UTF-8 anywhere in the job log leaves checkout evidence 
 
 test('transport: malformed runs cannot generate job paths', () => {
   const { data, calls } = live({ runs: jsonReply(runs(ciRun({ id: '1/logs?x=1' }), ciRun({ run_attempt: -1 }))) }, ciRequest);
-  expect(calls).toEqual(['api graphql', runsCall, 'api graphql']);
+  expect(calls).toEqual(['api graphql', runsCall, ...protectionCalls, 'api graphql']);
   expect(data.prFile).toMatchObject({ ciRunsTruncated: true, ciRuns: [] });
 });
 
@@ -970,9 +1281,9 @@ for (const request of [
   });
 }
 
-test('request: an opted-in request with no matching runs makes one GET between GraphQL reads', () => {
+test('request: an opted-in request with no matching runs reads no job or log', () => {
   const { calls, data } = live({ runs: jsonReply(runs()) }, ciRequest);
-  expect(calls).toEqual(['api graphql', runsCall, 'api graphql']);
+  expect(calls).toEqual(['api graphql', runsCall, ...protectionCalls, 'api graphql']);
   expect(data.prFile).toMatchObject({ ciRunsTruncated: false, ciRuns: [] });
 });
 
