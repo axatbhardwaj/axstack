@@ -247,6 +247,14 @@ test('a web address in text becomes a link, because GitHub garbles escaped ones'
   for (const result of ['See https://example.org/a_b?x=1&y=2.', '<https://example.org/~a_b*c>']) {
     expect(Bun.markdown.html(`x ${says(result)}`)).toContain(`href="${/https[^>]*?(?=[.>]?$)/.exec(result)[0].replaceAll('&', '&amp;')}"`);
   }
+  for (const [result, address] of [['GET https://api.example.org/Products(42) returned 200', 'https://api.example.org/Products(42)'], ['(https://api.example.org/Products(42))', 'https://api.example.org/Products(42)'],
+    ['See https://example.org/a_(b)_c(d)).', 'https://example.org/a_(b)_c(d)'], ["It's 'https://example.org/a(b'!?", 'https://example.org/a(b'], ['https://example.org/x)))', 'https://example.org/x']]) {
+    expect([...Bun.markdown.html(`x ${says(result)}`).matchAll(/href="([^"]*)"/g)].map(([, href]) => href), result).toEqual([address]);
+    expect(Bun.markdown.html(`x ${says(result)}`).replace(/<[^>]*>/g, '').replaceAll('&#x27;', "'").trim(), result).toBe(`x ${result}`);
+  }
+  const started = performance.now();
+  says(`https://example.org/${')'.repeat(200_000)}`);
+  expect(performance.now() - started).toBeLessThan(2_000);
   const image = Bun.markdown.html(`x ${says('Failed!https://example.org/a.png')}`);
   expect(image).toContain('Failed!<a href="https://example.org/a.png">');
   expect(image).not.toContain('<img');
