@@ -1015,10 +1015,11 @@ test('transport: default live reads use only GraphQL and still select the curren
   expect(data.prFile).toMatchObject({ baseTipOid: BASE_TIP, ciRuns: null, ciRunsTruncated: true });
 });
 
-// The head has three checks, one per page. Each page names the cursor of the next.
+// The head has three checks, one per page. Each page names the cursor of the next, and GitHub gives each check an id.
 const checkPage = (nodes, endCursor, change = {}) => {
-  const { headRefOid = HEAD, oid = HEAD, totalCount = 3 } = change;
-  const contexts = { totalCount, pageInfo: { hasNextPage: endCursor !== undefined, endCursor: endCursor ?? 'end' }, nodes };
+  const { headRefOid = HEAD, oid = HEAD, totalCount = 3, last = 'end' } = change;
+  const contexts = { totalCount, pageInfo: { hasNextPage: endCursor !== undefined, endCursor: endCursor ?? last },
+    nodes: nodes.map(node => ({ id: `id ${node.name ?? node.context}`, ...node })) };
   return { headRefOid, commits: { nodes: [{ commit: { oid, statusCheckRollup: { contexts } } }] } };
 };
 const first = jsonReply(liveRead(checkPage([run('one')], 'c1')));
@@ -1044,9 +1045,12 @@ test.each([
   ['has a blank cursor', { 'page-c1': later([run('two')], ' ') }], ['is empty', { 'page-c2': later([]) }],
   ['belongs to another head', { 'page-c2': later([run('three')], undefined, { headRefOid: STALE_HEAD }) }],
   ['belongs to another commit', { 'page-c2': later([run('three')], undefined, { oid: STALE_HEAD }) }],
-  ['repeats a check', { 'page-c2': later([run('one')]) }], ['falls short of the count', { 'page-c2': later([run('three')], undefined, { totalCount: 4 }) }],
+  ['ends on a cursor already used', { 'page-c2': later([run('three')], undefined, { last: 'c2' }) }], ['ends on an earlier cursor', { 'page-c2': later([run('three')], undefined, { last: 'c1' }) }],
+  ['repeats a check', { 'page-c2': later([run('one')]) }], ['repeats a check with another result', { 'page-c2': later([run('one', 'NEUTRAL')]) }],
+  ['repeats an id under another name', { 'page-c2': later([{ ...run('three'), id: 'id one' }]) }],
+  ...[undefined, null, ' ', 7].map(id => [`has a check with the id ${id}`, { 'page-c2': later([{ ...run('three'), id }]) }]), ['falls short of the count', { 'page-c2': later([run('three')], undefined, { totalCount: 4 }) }],
   ['has no page info', { 'page-c2': jsonReply({ data: { repository: { pullRequest: { headRefOid: HEAD, commits: { nodes: [{ commit: { oid: HEAD,
-    statusCheckRollup: { contexts: { totalCount: 3, nodes: [run('three')] } } } }] } } } } }) }],
+    statusCheckRollup: { contexts: { totalCount: 3, nodes: [{ ...run('three'), id: 'id three' }] } } } }] } } } } }) }],
 ])('transport: a page of checks that %s leaves the list incomplete', (_label, calls) => {
   const { code, data, state } = pages(calls);
   expect([code, state.checks, state.pagination, data.prFile.checksTruncated]).toEqual([2, 'unknown', 'unknown', true]);
