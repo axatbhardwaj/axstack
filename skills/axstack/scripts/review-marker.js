@@ -1,3 +1,14 @@
+// Reads the markers that older Axstack versions left on pull requests. Nothing writes them now. Remove this
+// reader once no open own PR was created before MARKER_CUTOFF.
+import { privateReviews } from './private-review.js';
+
+export const MARKER_CUTOFF = '2027-01-01T00:00:00Z';
+const CUTOFF = Date.parse(MARKER_CUTOFF);
+// Only a real UTC time counts, because Date.parse also accepts text such as "0" or 30 February.
+function createdTime(value) {
+  const time = typeof value === 'string' && value.endsWith('Z') ? Date.parse(value) : NaN;
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 19) === value.replace(/(?:\.\d+)?Z$/, '') ? time : null;
+}
 const fact = (status, evidence) => ({ status, evidence });
 export function parseMarkers(body) {
   const reviews = [], authorLabs = [];
@@ -15,7 +26,36 @@ export function parseMarkers(body) {
   return { reviews, authorLabs };
 }
 
-export function reviewHistory(pr) {
+/** The one source of reviews for every gate term: private evidence, or markers on an older PR. */
+export function reviewHistory(pr, evidence, scope) {
+  const created = createdTime(pr.createdAt);
+  if (created === null) return fact('unknown', { reason: 'createdAt is missing or not a UTC time' });
+  if (!Object.hasOwn(evidence ?? {}, 'reviewRuns')) {
+    return created < CUTOFF ? markerHistory(pr)
+      : fact('unknown', { reason: `markers count only on a PR created before ${MARKER_CUTOFF}; use receipts and reviewRuns` });
+  }
+  if (!scope?.digest) return fact('unknown', { reason: 'no unique review scope', bases: scope?.bases });
+  const texts = everyText(pr);
+  if (!texts) return fact('unknown', { reason: 'private evidence needs the PR body and complete, valid comments and reviews' });
+  // Text on a newer PR is never read for markers, because anyone could then change the outcome.
+  const old = created < CUTOFF ? texts.map(parseMarkers) : [];
+  const found = privateReviews(pr, evidence, scope, old.flatMap(({ authorLabs }) => authorLabs));
+  const highest = Math.max(0, ...old.flatMap(({ reviews }) => reviews.map(({ round }) => round)));
+  if (found.status || highest < found.highestRound) return found;
+  return fact('fail', { reason: `private round ${found.highestRound} must be higher than marker round ${highest}` });
+}
+
+const STATES = ['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED', 'PENDING'];
+/** The body and every comment and review text whatever its state, or null when any of them is missing or malformed. */
+function everyText(pr) {
+  const { body, comments, reviews } = pr;
+  const complete = Array.isArray(comments) && Array.isArray(reviews) && [pr.commentsTruncated, pr.reviewsTruncated, pr.truncated ?? false].every(cut => cut === false);
+  if (!complete || !reviews.every(review => STATES.includes(review?.state))) return null;
+  const texts = [body, ...[...comments, ...reviews].map(entry => entry?.body)];
+  return texts.every(text => typeof text === 'string') ? texts : null;
+}
+
+function markerHistory(pr) {
   if (pr.reviewsTruncated === true || pr.commentsTruncated === true || pr.truncated === true) {
     return fact('unknown', { reason: 'incomplete review or comment list' });
   }
@@ -44,7 +84,7 @@ export function reviewHistory(pr) {
   return { labs, reviews, highestRound };
 }
 
-export function fullReview(pr, scope, reviewedPatch) {
+export function fullReview(pr, scope, reviewedPatch, evidence) {
   if (!pr) return fact('unknown', { reason: 'missing PR snapshot' });
   if (!scope?.digest) return fact('unknown', { reason: 'no unique review scope', bases: scope?.bases });
   const { base, head, digest } = scope;
@@ -53,12 +93,11 @@ export function fullReview(pr, scope, reviewedPatch) {
     return fact('unknown', { reason: 'missing or invalid baseRefOid' });
   }
   if (baseRefOid.toLowerCase() !== base) return fact('fail', { reason: 'forge base mismatch', baseRefOid, base });
-  const history = reviewHistory(pr);
+  const history = reviewHistory(pr, evidence, scope);
   if (history.status) return history;
-  const { labs, reviews, highestRound } = history;
-  if (!labs.size || !reviews.length) {
-    return fact('unknown', { reason: !labs.size ? 'missing author labs' : 'missing review markers' });
-  }
+  const { labs, reviews, highestRound, required = 1, problems, unknownT3Fields } = history;
+  if (!labs.size) return fact('unknown', { reason: 'missing author labs' });
+  if (!reviews.length && !problems) return fact('unknown', { reason: 'missing review evidence' });
   const markers = reviews.map(marker => {
     const reasons = [];
     if (!Number.isSafeInteger(marker.round) || marker.round < 1 || marker.round !== highestRound) reasons.push('round');
@@ -71,6 +110,6 @@ export function fullReview(pr, scope, reviewedPatch) {
     if (labs.has(marker.lab)) reasons.push('author lab');
     return { ...marker, reasons, ...(patchEquivalent && { patchEquivalent }) };
   });
-  const pass = markers.some(marker => !marker.reasons.length);
-  return fact(pass ? 'pass' : 'fail', { base, head, digest, highestRound, markers });
+  const approving = new Set(markers.filter(marker => !marker.reasons.length).map(marker => marker.lab));
+  return fact(approving.size >= required ? 'pass' : 'fail', { base, head, digest, highestRound, markers, ...(problems && { problems, unknownT3Fields }) });
 }
