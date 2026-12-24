@@ -8,7 +8,6 @@ import { ticketDigest as digest } from './scope-audit.js';
 // Raise this when the instructions or the packet layout change, so that older replies go out of date.
 const VERSION = 1;
 const LIMIT = 240 * 1024, PART = 16 * 1024, FOOTER = 64, MIN_QUOTE = 8;
-const MARKER = '[Generated proof table: checked separately against the proof record]';
 const SECTIONS = ['problemAndFix', 'proof', 'limits', 'undo'];
 // Which field each kind of problem must fill. The other two stay null.
 const TARGETS = { 'unsupported-claim': 'quote', 'missing-change': 'file', 'missing-section': 'section' };
@@ -44,6 +43,35 @@ function git(repo, ...args) {
   return r.stdout;
 }
 
+const latin = bytes => Buffer.from(bytes).toString('latin1');
+const utf8 = text => decodeUtf8(Buffer.from(text, 'latin1'));
+const unreadable = text => text.includes('\0') ? 'Binary file' : utf8(text) === null ? 'File that is not UTF-8' : null;
+
+/** Label, text and changed lines of one patch, given with one character per byte. Unreadable halves are left out. */
+function readPatch(patch, lock) {
+  // Git picks the words after the second @@ by local attributes, so they are left out.
+  const [header, ...hunks] = patch.split(/(?<=\n)(?=@@ )/).map(part => part.replace(/^(@@ [^@]* @@)[^\n]*/, '$1'));
+  const all = hunks.join('').split('\n');
+  const half = sign => all.filter(line => line[0] === sign).join('\n');
+  const whole = lock ? 'Lock file' : unreadable(half(' '));
+  const hide = { '-': whole ?? unreadable(half('-')), '+': whole ?? unreadable(half('+')) };
+  const reason = hide['-'] ?? hide['+'];
+  if (reason && ['-', '+'].every(sign => hide[sign] || !half(sign))) {
+    return { label: `${reason}, content omitted`, text: utf8(header), lines: [], omitted: true };
+  }
+  let sign = '';
+  const kept = all.filter(line => {
+    // The note about a missing last newline belongs to the line above it.
+    if (line[0] !== '\\') sign = line[0];
+    return !hide[sign];
+  });
+  return {
+    label: reason ? `${reason}, ${hide['-'] ? 'removed' : 'added'} lines omitted` : 'File',
+    text: utf8(header + kept.join('\n')), omitted: false,
+    lines: kept.filter(line => /^[+-]/.test(line)).map(line => utf8(line).slice(1).trim()).filter(Boolean),
+  };
+}
+
 /** Every changed file with its paths, its packet text and the set of added and removed lines it shows. */
 function changedFiles(repo, range) {
   const raw = decodeUtf8(git(repo, 'diff', ...RAW, ...SAFE, ...RENAMES, ...range));
@@ -51,7 +79,7 @@ function changedFiles(repo, range) {
   const fields = raw.split('\0');
   // Every content line starts with a space, +, - or \, so only a header can start with these words.
   // No m flag, because it also matches after a carriage return inside a line.
-  const patches = git(repo, 'diff', '--patch', ...PATCH, ...SAFE, ...RENAMES, ...range).toString()
+  const patches = latin(git(repo, 'diff', '--patch', ...PATCH, ...SAFE, ...RENAMES, ...range))
     .split(/(?<=\n)(?=diff --git )/).filter(Boolean);
   const files = [];
   for (let i = 0; i < fields.length - 1;) {
@@ -59,22 +87,13 @@ function changedFiles(repo, range) {
     const paths = fields.slice(i, i + (status === 'R' ? 2 : 1));
     i += paths.length;
     // Git writes a changed file type as one deletion and one addition.
-    const own = patches.splice(0, status === 'T' ? 2 : 1);
+    const own = patches.splice(0, status === 'T' ? 2 : 1).map(patch => readPatch(patch, paths.every(lockfile)));
     if (!own.length) throw Error('incomplete Git patch');
-    const omitted = paths.every(lockfile) ? 'Lock' : own.some(patch => patch.includes('\0')) ? 'Binary' : null;
-    const lines = new Set(), body = [];
-    for (const patch of own) {
-      const [header, ...hunks] = patch.split(/(?<=\n)(?=@@ )/);
-      body.push(header);
-      if (omitted) continue;
-      for (const hunk of hunks) {
-        // Git picks the words after the second @@ by local attributes, so they are left out.
-        body.push(hunk.replace(/^(@@ [^@]* @@)[^\n]*/, '$1'));
-        for (const line of hunk.split('\n')) if (/^[+-]/.test(line) && flat(line.slice(1))) lines.add(flat(line.slice(1)));
-      }
-    }
-    const title = omitted ? `${omitted} file, content omitted` : 'File';
-    files.push({ paths, omitted, lines, text: `${title}: ${STATUS[status]} ${paths.map(path => JSON.stringify(path)).join(' to ')}\n${body.join('')}` });
+    const name = `${STATUS[status]} ${paths.map(path => JSON.stringify(path)).join(' to ')}`;
+    files.push({
+      paths, omitted: own.every(patch => patch.omitted), lines: new Set(own.flatMap(patch => patch.lines)),
+      text: own.map(({ label, text }) => `${label}: ${name}\n${text}`).join(''),
+    });
   }
   if (patches.length) throw Error('Git patch does not match its file list');
   return files;
@@ -84,18 +103,18 @@ function changedFiles(repo, range) {
 const coveredProof = ({ base, ...record }) => ({ ...record, requirements: record.requirements.map(entry => ({ ...entry,
   proof: entry.proof.map(({ url, private: kept, ...item }) => item.sha256 ? item : { ...item, url, private: kept }) })) });
 
-function coveredDescription(description, ticket, record) {
+/** The description as the pieces around the generated proof table, or whole without a record. */
+function descriptionPieces(description, ticket, record) {
   const text = description.replace(/\r\n?/g, '\n');
-  if (flat(text).includes(MARKER)) throw new Hold('the description already contains the text that stands for the proof table');
-  if (!record) return text;
+  if (!record) return [text];
   let table;
   try { table = writeTable({ ticket, record }); } catch (error) { throw new Hold(`no proof table can be written: ${error.message}`); }
-  const around = text.split(table);
-  if (around.length !== 2) throw new Hold(`the description must hold the generated proof table exactly once, found ${around.length - 1}`);
-  return around.join(MARKER);
+  const pieces = text.split(table);
+  if (pieces.length !== 2) throw new Hold(`the description must hold the generated proof table exactly once, found ${pieces.length - 1}`);
+  return pieces;
 }
 
-const instructions = fingerprint => `Compare a pull request description with the code changes, ticket and proof below. The rule:
+const instructions = (fingerprint, marker) => `Compare a pull request description with the code changes, ticket and proof below. The rule:
 
 > **The description must be true.** Before review is requested on one of our own PRs, one low-cost model from a different lab than the author compares the description with the code, ticket and proof. It flags claims that are not supported, risky changes left out, and a missing problem and fix, proof, limits or way to undo. The author fixes these before asking for review. A pass is not an approval. Changing the code or the description means checking again.
 
@@ -112,11 +131,9 @@ Flag only real problems:
 - missing-change: a risky or behavior-changing edit that the description leaves out.
 - missing-section: the description never states the problem and fix, the proof, the limits or how to undo it.
 Style, wording and small omissions are not problems. Sections need no particular heading.
-Lock files and binary files are listed without content. That is not a problem by itself.
-When no proof record was supplied, a report of tests or runs is a problem only when the packet contradicts it.
-${MARKER} stands for a table that another check covers. It counts as the proof section.
-
-Reply with one JSON object and nothing else, with exactly these keys:
+Lock files, binary files and files that are not UTF-8 are listed without content. That is not a problem by itself.
+${marker ? `${marker} stands for a table that another check covers. It counts as the proof section.\n` : ''}
+Reply with one JSON object and nothing else, with exactly these keys, each once:
 {
   "fingerprint": "${fingerprint}",
   "codes": [the code at the end of every part, in order],
@@ -126,8 +143,10 @@ Reply with one JSON object and nothing else, with exactly these keys:
   "problems": [{"kind": one of the three kinds, "quote": null, "file": null, "section": null, "explanation": one sentence}]
 }
 - Copy quotes exactly from the description, with at least ${MIN_QUOTE} letters or digits. Include the heading when the text is shorter.
+- Give each section its own quote. No section quote may be the same as another or lie inside it.
 - A section is null only when it is missing, and then it needs a missing-section problem.
-- Copy "line" without its leading + or -. Use null only when the file shows no added or removed lines.
+- Copy "line" without its leading + or -, and keep the spacing inside it. Use null only when no file in
+  the packet shows an added or removed line.
 - A problem fills one field and leaves the other two null: "quote" for unsupported-claim, "file" for
   missing-change, "section" (problemAndFix, proof, limits or undo) for missing-section.
 - pass needs all four sections, a comparison and an empty problems list. problems needs at least one
@@ -154,6 +173,7 @@ function split(text) {
 
 /**
  * Builds the packet from local Git objects and parsed inputs. `record` may be left out.
+ * `marker` is the text that stands for the generated proof table, or null without a record.
  * Throws when the input is unusable, has no unique merge-base or makes a packet over the limit.
  */
 export function buildPacket({ repo, base, head, description, ticket, record = null }) {
@@ -163,15 +183,17 @@ export function buildPacket({ repo, base, head, description, ticket, record = nu
   const [from, to] = [base, head].map(ref => git(repo, 'rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`).toString().trim());
   const bases = git(repo, 'merge-base', '--all', from, to).toString().split('\n').filter(Boolean);
   if (bases.length !== 1) throw new Hold(`base and head need one unique merge-base, found ${bases.length}`);
-  const text = coveredDescription(description, ticket, record);
+  const pieces = descriptionPieces(description, ticket, record);
   if (record && record.head !== to) throw new Hold('the proof record is for another head');
   const proof = record && coveredProof(record), range = [bases[0], to, '--'];
   const code = new Bun.CryptoHasher('sha256').update(git(repo, 'diff', ...RAW, '--no-renames', ...SAFE, ...range)).digest('hex');
-  const fingerprint = digest({ version: VERSION, code, description: digest(text), ticket: digest(ticket), proof: digest(proof) });
+  const fingerprint = digest({ version: VERSION, code, description: digest(pieces), ticket: digest(ticket), proof: digest(proof) });
   const files = changedFiles(repo, range);
-  // No input can hold this line, because the fingerprint covers every input.
+  // No input can hold these texts, because the fingerprint covers every input.
+  const marker = record && `[Generated proof table ${fingerprint}: checked separately against the proof record]`;
+  const text = pieces.join(marker ?? '');
   const mark = name => `===== ${fingerprint} ${name} =====`;
-  const data = [instructions(fingerprint), mark('DESCRIPTION'), text, mark('TICKET'), show(ticket), mark('PROOF'),
+  const data = [instructions(fingerprint, marker), mark('DESCRIPTION'), text, mark('TICKET'), show(ticket), mark('PROOF'),
     proof ? show(proof) : 'No proof record was supplied.', mark('CODE CHANGES'), ...files.map(file => file.text), mark('END'), ''].join('\n');
   // Fixed width, so that writing the count never changes the count.
   const packet = count => `Fingerprint: ${fingerprint}\nParts: ${String(count).padEnd(2)}\n\n${data}`;
@@ -182,7 +204,7 @@ export function buildPacket({ repo, base, head, description, ticket, record = nu
     throw new Hold(`the packet is ${size} bytes, over the limit of ${LIMIT}; split the PR. Largest files: ${largest.join(', ') || 'none'}`);
   }
   const full = packet(split(packet(0)).length);
-  return { fingerprint, text: full, codes: split(full).map(part => part.code), description: text, files };
+  return { fingerprint, marker, text: full, codes: split(full).map(part => part.code), description: text, files };
 }
 
 function bindingErrors(binding) {
@@ -199,7 +221,7 @@ function bindingErrors(binding) {
 function replyErrors(reply, packet) {
   const { codes, verdict, sections, comparison, problems } = reply, errors = [];
   const need = (valid, message) => { if (!valid) errors.push(message); return valid; };
-  const whole = flat(packet.description), written = flat(packet.description.replace(MARKER, '\0'));
+  const whole = flat(packet.description), written = packet.marker ? flat(packet.description.replace(packet.marker, '\0')) : whole;
   function quoted(value, at, source = written) {
     if (!need(typeof value === 'string' && (value.match(/[\p{L}\p{N}]/gu) ?? []).length >= MIN_QUOTE, `${at} is too short to be a quote`)) return;
     need(source.includes(flat(value)), `${at} is not in the description`);
@@ -238,19 +260,26 @@ function replyErrors(reply, packet) {
         need(!missing.has(name), `${at} is quoted but also reported missing`);
       }
     }
+    const quotes = SECTIONS.filter(name => typeof sections[name] === 'string').map(name => ({ name, text: flat(sections[name]) }));
+    for (const [i, one] of quotes.entries()) for (const other of quotes.slice(0, i)) {
+      need(!one.text.includes(other.text) && !other.text.includes(one.text), `sections.${one.name} and sections.${other.name} need different quotes`);
+    }
     need(verdict !== 'pass' || SECTIONS.every(name => sections[name] !== null), 'pass needs all four sections');
   }
   if (comparison === null) need(verdict !== 'pass', 'pass needs a comparison');
   else if (need(exact(comparison, ['quote', 'file', 'line']), 'comparison must have exactly quote, file and line')) {
     quoted(comparison.quote, 'comparison.quote');
     const { line } = comparison, found = changed(comparison.file, 'comparison.file');
-    if (found) need(line === null ? found.some(file => !file.lines.size) : typeof line === 'string' && found.some(file => file.lines.has(flat(line))),
-      'comparison.line is not an added or removed line of that file');
+    if (line === null) need(packet.files.every(file => !file.lines.size), 'comparison.line is null although the packet shows changed lines');
+    else if (found) need(typeof line === 'string' && found.some(file => file.lines.has(line.trim())), 'comparison.line is not an added or removed line of that file');
   }
   if (verdict === 'pass') need(!problems.length, 'pass cannot list problems');
   else if (need(verdict === 'problems', 'verdict must be pass or problems')) need(problems.length, 'problems needs at least one problem');
   return errors;
 }
+
+const countKeys = value => value === null || typeof value !== 'object' ? 0
+  : Object.values(value).reduce((sum, item) => sum + countKeys(item), Array.isArray(value) ? 0 : Object.keys(value).length);
 
 /**
  * Checks a checker's reply text against a packet from buildPacket and the run that wrote it. Never throws.
@@ -265,6 +294,9 @@ export function validateResult(input) {
     if (typeof text !== 'string') return refuse(['the reply must be text']);
     let reply;
     try { reply = JSON.parse(text); } catch { return refuse(['the reply is not strict JSON']); }
+    // JSON.parse keeps only the last of two equal keys. Outside strings, each key has one colon.
+    const colons = text.replace(/"[^"\\]*(?:\\.[^"\\]*)*"/g, '').split(':').length - 1;
+    if (colons !== countKeys(reply)) return refuse(['the reply repeats a key']);
     const keys = ['fingerprint', 'codes', 'verdict', 'sections', 'comparison', 'problems'];
     if (!exact(reply, keys)) return refuse([`the reply must have exactly ${keys.join(', ')}`]);
     // The other errors would only repeat that the reply belongs to another version.
@@ -287,8 +319,8 @@ Compares nothing itself. It builds the text that a checker model reads and
 accepts only a complete reply for exactly that version.
 
 packet prints the packet: instructions, description, ticket, proof and the full
-patch from the unique merge-base to the head. Lock files and binary files are
-listed without content. A packet over 240 KB (${LIMIT} bytes) is refused.
+patch from the unique merge-base to the head. Lock files, binary files and files
+that are not UTF-8 are listed without content. A packet over 240 KB (${LIMIT} bytes) is refused.
 part prints part N, counted from 1, of a saved packet. Each part is at most
 16 KB and ends in a code that the reply must return.
 check rebuilds the packet from the same inputs and prints JSON
