@@ -52,7 +52,7 @@ See [Seven roles plus Council](workflows.md#seven-roles-plus-council) for exact 
 
 A hold stops only the affected action when authority, provider availability, cross-lab independence, or verification evidence is missing.
 
-- `axstack pr facts` checks the driver’s explicit `--effect` evidence, sensitive paths and repository stops across both rename endpoints, Merge Queue safety, `--merge` method, commit hygiene, PR body length, reviewer limits, and cross-lab review markers.
+- `axstack pr facts` checks the driver’s explicit `--effect` evidence, sensitive paths and repository stops across both rename endpoints, Merge Queue safety, `--merge` method, commit hygiene, PR body length, reviewer limits, and cross-lab reviews.
 - Sensitive globs call for enhanced review. Explicit repository limits still block. The driver investigates unknown deployment effects, using Council if stuck. Merges or promotions to staging or higher and live effects on any branch require human consent.
 - Helpers report `pass`, `fail`, `unknown`, or `n/a` and exit `2` on holds; they never merge, dispatch, or grant aggregate authority.
 
