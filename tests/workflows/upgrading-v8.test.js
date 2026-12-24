@@ -61,6 +61,7 @@ test('PR facts holds an otherwise green v7 snapshot until both proofs pass', () 
     '--repo', '.', '--base', base, '--head', head), 0));
   const pr = { url, headRefOid: head, baseRefOid: base, authorLabs: ['openai'], unresolvedThreads: 0,
     checks: [{ name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }],
+    createdAt: '2026-12-01T00:00:00Z',
     comments: [{ body: `<!-- axstack-review r=1 sha=${head} lab=anthropic base=${base} scope=full digest=${digest} -->` }],
   };
   const evidence = {
