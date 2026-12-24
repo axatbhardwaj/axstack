@@ -64,6 +64,7 @@ const marker = (fields = {}) => {
 };
 const url = 'https://github.com/example/repo/pull/7';
 const snapshot = () => ({
+  createdAt: '2026-12-01T00:00:00Z',
   url,
   baseRefOid: base, baseTipOid: base, headRefOid: head, comments: [marker()], authorLabs: ['openai'],
   ciRuns: [{ workflow: 'ci', event: 'pull_request', id: 1, attempt: 1, headSha: head, testedBaseSha: base }],
