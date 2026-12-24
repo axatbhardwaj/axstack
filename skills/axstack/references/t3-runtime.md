@@ -71,7 +71,10 @@ native agents or provider CLIs.
    Before launching either, verify two available high-effort bindings with
    distinct models and labs. Hold and report a gap if either is unavailable,
    because one review cannot complete the pair.
-4. Launch both fresh read-only delegates in parallel on the same immutable
+4. For own work count the round from your own T3 history and put the
+   `bindingLine` of `axstack pr review --round N` in both prompts, because the
+   gate accepts only a pair bound to one round and revision.
+   Launch both fresh read-only delegates in parallel on the same immutable
    review packet and round. Give each a private result path and withhold the
    other result, because seeing another verdict can bias the review. Verify
    both actual T3 bindings and distinct completed run IDs against their
