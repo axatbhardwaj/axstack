@@ -19,7 +19,7 @@ Live and offline reads use the same CheckRun fields.
 --repo, --pr  Live mode. Runs the same read-only gh api graphql query twice:
               repository nameWithOwner and repository.pullRequest(number) with
               number, url, head, base and base branch, current baseRef target
-              oid, body, bodyHTML, state, isDraft, mergeable, mergeStateStatus,
+              oid, body, bodyHTML, createdAt, state, isDraft, mergeable, mergeStateStatus,
               reviewDecision, isMergeQueueEnabled, autoMergeRequest,
               mergeQueueEntry, reviewRequests, reviews, comments, reviewThreads
               and the last commit's statusCheckRollup contexts (first 100 of
@@ -100,7 +100,8 @@ testedBaseSha comes from matching checkout Merge lines in the latest attempt's
 sampled job logs. It is null if no log proves the base or the logs disagree.
 Only stable reads checked against a request supply prFile.url, because offline
 input alone cannot verify the intended PR. Author labs are not forge facts, so
-prFile omits authorLabs and adds bodyHTML, or null when a saved read lacks it.
+prFile omits authorLabs and adds bodyHTML and createdAt, or null when a saved
+read lacks one.
 Truncated lists keep their truncation flag, checks from a commit other than the
 head become null, and incomplete queue evidence sets
 mergeQueueEnabled null, so pr-gate holds too.
@@ -653,6 +654,7 @@ function prFileOf(pr, lists, truncated, checks, ci) {
     headRefOid: pr.headRefOid, baseRefOid: pr.baseRefOid, body: pr.body,
     // The page GitHub rendered from this body, or null when a saved read lacks it.
     bodyHTML: PREDICATES.text(pr.bodyHTML) ? pr.bodyHTML : null,
+    createdAt: PREDICATES.text(pr.createdAt) ? pr.createdAt : null,
     baseTipOid: githubSha(tip) ? tip : null, ...ci,
     requestedReviewers: cut('reviewRequests') ? null : people.map(reviewer => reviewer?.login ?? null),
     requestedTeams: cut('reviewRequests') ? null : teams.map(team => team.slug ?? null),
@@ -770,7 +772,7 @@ const headChecks = after => `commits(last: 1) { nodes { commit { oid statusCheck
     ... on StatusContext { id context state isRequired(pullRequestNumber: $number) } } } } } } }`;
 const QUERY = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
   nameWithOwner pullRequest(number: $number) {
-  number url headRefOid baseRefOid baseRefName body bodyHTML state isDraft reviewDecision mergeable mergeStateStatus
+  number url createdAt headRefOid baseRefOid baseRefName body bodyHTML state isDraft reviewDecision mergeable mergeStateStatus
   baseRef { target { oid } }
   isMergeQueueEnabled autoMergeRequest { enabledAt } mergeQueueEntry { state position }
   reviewRequests(first: 100) { ${PAGE} nodes { requestedReviewer { __typename
