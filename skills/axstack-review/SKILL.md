@@ -22,7 +22,14 @@ and verify. Authors repair.
    the coordinator's model, because repeated model judgments can share blind
    spots. Hold and report the missing seat if two eligible bindings are
    unavailable, because one review cannot complete the pair.
-3. Give both the same immutable packet and round with exact revisions and
+3. For own work take the round from your own T3 history and count every
+   attempted pair across restarts and replacement PRs, because no command
+   stores or checks the count. Include rounds under older markers. Run
+   `axstack pr review --round N` and put its `bindingLine` unchanged on its own
+   line in both prompts, because it ties both seats to one round and revision.
+   Never rerun reviewers on an unchanged revision to get a different verdict,
+   because the gate cannot see a rejection that nobody supplied.
+   Give both the same immutable packet and round with exact revisions and
    the `axstack pr review` digest, the request, approved scope, diff, check
    evidence, CI and prior-round feedback, because differing inputs can explain
    differing findings. Use separate private output locations and keep each
@@ -56,9 +63,10 @@ and verify. Authors repair.
    findings, because green CI cannot clear them.
 
 Each seat returns its receipt with exact base, head, digest, round, model, lab,
-checks and limits. Use `REQUEST_CHANGES` for proven blockers and `INCOMPLETE`
-for missing evidence. Reserve `APPROVE` and the
-[marker](../axstack-implement/references/pr.md#forge-snapshot) for verified
+checks and limits. On own work its final message ends with the `receiptLine`
+that `axstack pr review --requirements FILE --receipt FILE` prints, because that
+ties the receipt to the T3 run. Use `REQUEST_CHANGES` for proven blockers and `INCOMPLETE`
+for missing evidence. Reserve `APPROVE` for verified
 clean passes, because a finding or evidence gap prevents approval. Approve only
 when every requirement is Met, or Not proven with a verified Council exception
 or a named later ticket. Not met always blocks. A colleague's PR without a
@@ -68,8 +76,8 @@ The owner collects both receipts and verifies the distinct T3 runs before
 sharing findings. Deduplicate findings by defect and check disagreements
 against primary evidence, because a proven blocker survives any approval.
 Share them only in T3, never on the forge, because internal review stays
-private. Only the [hidden marker](../axstack-implement/references/pr.md#forge-snapshot)
-and an authorized [peer verdict](#peer-mode) are posted.
+private. Post nothing about our own reviews. Only an authorized
+[peer verdict](#peer-mode) is posted.
 Route validated defects to the writer and run a fresh blind pair if the base,
 head or review digest changes. Give both fresh reviewers prior findings,
 responses, delta and affected contracts, because a changed candidate needs
