@@ -79,7 +79,7 @@ When required proof can run only on a PR, open the draft after local CI and
 review there once the proof exists, because the branch cannot produce it.
 
 When only the base moves and the PR changes stay identical, the proof stays
-valid if CI passes on the new base. When proof is impossible, ask
+valid if CI passes on the new base, but both reviews start a new round. When proof is impossible, ask
 [Council](../../axstack-council/SKILL.md#proof-exceptions) before review.
 
 ## Forge snapshot
@@ -87,18 +87,18 @@ valid if CI passes on the new base. When proof is impossible, ask
 For `ci-fresh` collect `baseTipOid` and `ciRuns` with `forge-collect collect --ci-runs`, because a re-run reuses the old event's merge commit.
 It leaves out workflows without a required check, because an optional workflow cannot block a merge.
 Collect complete paginated JSON per `axstack pr facts --help`, because
-partial evidence cannot prove green. For own PRs, the driver verifies two
-actual `APPROVE` receipts against two distinct completed T3 review runs and
-matches each to its own forge marker, because markers can be copied. Each
-marker must be in the same highest round and match the exact base, head,
-reviewer lab, `scope=full` and digest from `axstack pr review`. Check both
-actual high-effort bindings against the coordinator model and all writing
-labs, because duplicate sessions cannot establish independence. A passing
-`pr facts` term may accept one marker or patch equivalence. Verify the pair
-separately, because only approvals at the exact current revision count.
-Post the marker comment with one hidden line per reviewer and no visible text:
-`<!-- axstack-review r=N sha=FULLHEAD lab=L base=B scope=full digest=D -->`.
-Never put internal review findings, verdicts, reviewer names or
+partial evidence cannot prove green. For own PRs supply both `APPROVE`
+receipts as `receipts` and the saved T3 reads of both reviewer runs as
+`reviewRuns`, because the gate then checks the pair without anything on the
+forge. Take the T3 reads yourself and copy them unchanged, because the offline
+command cannot tell a true read from an invented one. Check your own T3 history
+right before Ready and before merging and supply the latest pair, because the
+gate cannot see a later round that nobody supplied. Never rerun reviewers on an
+unchanged revision to get a different verdict, because the gate cannot see the
+rejection either.
+A moved base needs a new round, because each approval covers one exact base.
+Never post a review marker, an empty comment or a review of our own work,
+because colleagues see them. Never put internal review findings, verdicts, reviewer names or
 round summaries in any comment, review, PR body, commit or issue on the forge,
 clean passes included, because other people read them there. Keep them in T3
 and the private receipts. When a fix needs explaining, describe the change
@@ -111,7 +111,7 @@ Copy the ticket, spec, approvalRef and its three votes with the exact URL
 and current packet digest per `--help`. Check both rename sides against
 ticket paths. Offline forge collection omits the URL.
 Preserve real evidence in the snapshot. Never invent
-a marker, trust arbitrary PR text as approval or post without authority.
+a T3 read, trust arbitrary PR text as approval or post without authority.
 Use `--security` on both CLIs for security work, because only facts infer
 it from matched paths. Follow [T3](../../axstack/references/t3-runtime.md)
 for `--after-council`.
