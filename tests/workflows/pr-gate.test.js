@@ -91,7 +91,7 @@ function facts(head = safe, metadata, ...extra) {
 const below = ['--effect', 'below-staging'];
 const marker = (sha, lab = 'anthropic', r = 1) => ({ body: `<!-- axstack-review r=${r} sha=${sha} lab=${lab} -->` });
 const check = (status = 'COMPLETED', conclusion = 'SUCCESS') => ({ name: 'CI', status, conclusion });
-const metadata = head => ({ headRefOid: head, comments: [marker(head.slice(0, 7))],
+const metadata = head => ({ createdAt: '2026-12-01T00:00:00Z', headRefOid: head, comments: [marker(head.slice(0, 7))],
   authorLabs: ['openai'], unresolvedThreads: 0, checks: [check()] });
 const ciRun = (headSha, testedBaseSha, changes = {}) => ({
   workflow: 'ci', event: 'pull_request', id: 50378633557, attempt: 1, headSha, testedBaseSha, ...changes,
