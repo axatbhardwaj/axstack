@@ -407,6 +407,25 @@ test('a packet over 240 KB is refused with its size, limit and largest files', (
   }
 });
 
+test('a large file is named even when only a blank line changed near its long lines', () => {
+  const bundle = `${'x'.repeat(250000)}\n`;
+  const value = scene({ from: { ...before, 'bundle.js': bundle }, to: { ...after, 'bundle.js': `${bundle}\n` } });
+  const { code, out, err } = run('packet', ...value.inputs());
+  expect(code).toBe(2);
+  expect(out + err).toMatch(/Largest files: "bundle\.js"/);
+});
+
+test('a change of only blank space must be compared too', () => {
+  const blank = { ...before, 'layout.txt': 'one\n   \n' }, lock = { ...blank, 'bun.lock': 'locked-content\n' };
+  const value = scene({ from: { ...before, 'layout.txt': 'one\n' }, to: lock }), reply = passing(read(value));
+  const compare = (file, line) => ({ ...reply, comparison: { ...reply.comparison, file, line } });
+  refused(value, compare('bun.lock', null), /comparison\.line is null although/);
+  expect(check(value, compare('layout.txt', '   ')).status).toBe('pass');
+  // A blank line proves nothing when a line with content changed.
+  const both = scene({ from: { ...before, 'layout.txt': 'one\n' }, to: { ...after, 'layout.txt': 'one\n   \n' } }), other = passing(read(both));
+  refused(both, { ...other, comparison: { ...other.comparison, file: 'layout.txt', line: '   ' } }, /comparison\.line is blank although/);
+});
+
 test('lock files and binary files are listed by name and everything else is shown', () => {
   const value = scene({ to: {
     ...after, 'bun.lock': 'locked-content\n', 'logo.png': Buffer.from([137, 80, 0, 1, 2]), 'caf\u00e9.txt': 'plain words\n',
