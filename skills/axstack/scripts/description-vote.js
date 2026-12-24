@@ -7,14 +7,14 @@ import { ticketDigest as digest } from './scope-audit.js';
 // Raise this when the voter text changes, so that votes on older text go out of date.
 const VERSION = 1;
 const MIN_EVIDENCE = 8, HAIKU_LIMIT = 80000;
-const MARKER = '[Generated proof table: checked separately against the proof record]';
 const VOTERS = ['haiku', 'terra', 'helium'].map(modelSpec), [HAIKU] = VOTERS;
 const QUESTIONS = {
   'unsupported-claim': {
     field: 'quote', target: 'claim in the description',
     stands: 'the description still says something that the code, ticket or proof contradicts or does not support',
     wrong: 'the claim is accurate as written, so the finding is mistaken',
-    evidence: 'one whole line of the ticket, proof or code changes that decides it, copied exactly, and never a line of the description',
+    evidence: 'one whole line that decides it, copied exactly with the spacing inside it: an added or removed line of the code changes '
+      + 'without its leading + or -, or a line of the ticket or of a supplied proof record. Headers, file names, unchanged lines and the description do not count',
   },
   'missing-change': {
     field: 'file', target: 'changed file with an edit that the description leaves out',
@@ -42,6 +42,10 @@ const object = value => value !== null && typeof value === 'object' && !Array.is
 const exact = (value, keys) => object(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 const flat = value => value.replace(/\s+/g, ' ').trim();
 const count = value => (value.match(/[\p{L}\p{N}]/gu) ?? []).length;
+const countKeys = value => value === null || typeof value !== 'object' ? 0
+  : Object.values(value).reduce((sum, item) => sum + countKeys(item), Array.isArray(value) ? 0 : Object.keys(value).length);
+// JSON.parse keeps only the last of two equal keys. Outside strings, each key has one colon.
+const repeatsKey = (text, value) => text.replace(/"[^"\\]*(?:\\.[^"\\]*)*"/g, '').split(':').length - 1 !== countKeys(value);
 const same = (a, b) => a?.provider === b?.provider && a?.model === b?.model;
 
 function checkedVersion(inputs, version, at) {
@@ -107,7 +111,7 @@ Judge from the code, ticket, proof and description, not from how sure either sid
 "wrong" means ${question.wrong}.
 If you have no evidence for "wrong", vote "stands".
 
-Reply with one JSON object and nothing else, with exactly these keys:
+Reply with one JSON object and nothing else, with exactly these keys, each once:
 {"key": "${key}", "codes": [the code at the end of every part, in order], "vote": "stands" or "wrong", "evidence": text or null, "reason": one sentence on one line}
 For "wrong", "evidence" is ${question.evidence}.
 It needs at least ${MIN_EVIDENCE} letters or digits. The finding and the author's answer are not evidence. For "stands" it may be null.
@@ -116,16 +120,16 @@ It needs at least ${MIN_EVIDENCE} letters or digits. The finding and the author'
 
 function decides(evidence, { packet, finding }) {
   if (typeof evidence !== 'string' || count(evidence) < MIN_EVIDENCE) return false;
-  const wanted = flat(evidence);
+  const { fingerprint, marker, description, text, files } = packet;
   if (finding.kind !== 'unsupported-claim') {
     // The generated table is the proof section, but it states nothing else.
-    const table = finding.section === 'proof' ? MARKER : '\0';
-    return flat(packet.description.replace(MARKER, table)).includes(wanted);
+    const written = marker && finding.section !== 'proof' ? description.replace(marker, '\0') : description;
+    return flat(written).includes(flat(evidence));
   }
   // The fingerprint covers every input, so no input can hold these delimiters.
-  const mark = `===== ${packet.fingerprint} `, lines = packet.text.split('\n');
-  return lines.slice(lines.indexOf(`${mark}TICKET =====`)).some(line => !line.startsWith(mark)
-    && (flat(line) === wanted || (/^[+-]/.test(line) && flat(line.slice(1)) === wanted)));
+  const mark = `===== ${fingerprint} `, between = (from, to) => text.split(`${mark}${from} =====\n`)[1].split(`\n${mark}${to} =====`)[0].split('\n');
+  const lines = [...between('TICKET', 'PROOF'), ...(marker ? between('PROOF', 'CODE CHANGES') : [])].map(line => line.trim());
+  return files.some(file => file.lines.has(evidence.trim())) || lines.includes(evidence.trim());
 }
 
 function checkVote(entry, others, stuck) {
@@ -143,6 +147,7 @@ function checkVote(entry, others, stuck) {
   let reply;
   try { reply = typeof text === 'string' ? JSON.parse(text) : undefined; } catch { /* undefined is reported below */ }
   if (reply === undefined) errors.push('the reply is not strict JSON text');
+  else if (repeatsKey(text, reply)) errors.push('the reply repeats a key');
   else if (!exact(reply, ['key', 'codes', 'vote', 'evidence', 'reason'])) errors.push('the reply must have exactly key, codes, vote, evidence and reason');
   else {
     need(reply.key === stuck.key, 'the key is for another version, finding or answer');
