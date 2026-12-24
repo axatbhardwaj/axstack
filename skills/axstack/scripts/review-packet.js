@@ -1,10 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { gitArgv, gitEnv } from './git-argv.js';
 import { decodeUtf8 } from './lib/strict-input.js';
+import { bindingLine, receiptLine } from './private-review.js';
 import rubric from './review-rubric.json';
 
 const help = `Usage: axstack pr review --repo R --base B --head H [--receipt FILE]
-       [--requirements FILE] [--json]
+       [--requirements FILE] [--round N] [--json]
 Read only Git objects in R from the unique merge-base of B and H through H.
 No writes, network calls or approval. --json compacts the default indented JSON.
 --receipt reads JSON {digest, round (positive integer), lab, run (T3 run ID),
@@ -22,6 +23,12 @@ No writes, network calls or approval. --json compacts the default indented JSON.
   requirement from the PR description. The comparison term reports errors,
   approves and flags. APPROVE needs every result Met. Only an excused or
   laterPr requirement may be Not proven. INCOMPLETE never completes a receipt.
+  A complete receipt also prints receiptLine. End the reviewer's final message
+  with that exact line and do not change the receipt afterwards except its run.
+--round N (positive integer) prints bindingLine, which names the round, base,
+  head and digest. Put it unchanged on its own line in both launch prompts.
+  Take N from your own T3 history and count every attempted pair across
+  restarts and replacement PRs, because nothing here stores it.
 Signals are heuristic prompts only. Exit 0 for complete supplied terms,
 1 for input or Git errors, 2 for unknown ancestry or incomplete receipts.
 --help shows this text.`;
@@ -32,13 +39,16 @@ function options(argv) {
     const key = argv[i];
     if (Object.hasOwn(args, key)) throw Error(`duplicate argument: ${key}`);
     if (key === '--json') args[key] = true;
-    else if (['--repo', '--base', '--head', '--receipt', '--requirements'].includes(key)) {
+    else if (['--repo', '--base', '--head', '--receipt', '--requirements', '--round'].includes(key)) {
       const value = argv[++i];
       if (!value || value.startsWith('-')) throw Error(`missing value for ${key}`);
       args[key] = value;
     } else throw Error(`unexpected argument: ${key}`);
   }
   for (const key of ['--repo', '--base', '--head']) if (!args[key]) throw Error(`missing ${key}`);
+  const round = args['--round'];
+  const valid = !round || (/^[1-9]\d*$/.test(round) && Number.isSafeInteger(Number(round)));
+  if (!valid) throw Error('invalid --round: expected a positive integer');
   return args;
 }
 
@@ -321,6 +331,9 @@ export function main(argv) {
         ({ requirement: id, name, kinds, expected, laterPr }) => ({ id, name, kinds, expected, laterPr })) ?? null,
       proof: requirements.proof,
     };
+    const round = args['--round'];
+    const binding = round && bindingLine({ ...packet, round });
+    let line;
     const terms = { ancestry: term('pass', { bases: [packet.mergeBase] }), receipt: term('n/a', { reason: 'no --receipt supplied' }) };
     if (args['--receipt']) {
       // Plain receipts keep lenient decoding, because their output must not change.
@@ -329,9 +342,10 @@ export function main(argv) {
       if (requirements) {
         const comparison = validateResults({ ...requirements, receipt });
         terms.comparison = term(comparison.errors.length ? 'fail' : 'pass', comparison);
+        if ([terms.receipt, terms.comparison].every(({ status }) => status === 'pass')) line = receiptLine(receipt);
       }
     }
-    print({ ...packet, ...compared, terms });
+    print({ ...packet, ...compared, ...(binding && { bindingLine: binding }), ...(line && { receiptLine: line }), terms });
     return Object.values(terms).some(({ status }) => status === 'fail') ? 2 : 0;
   } catch (error) {
     console.error(`pr review: ${error.message}`);
