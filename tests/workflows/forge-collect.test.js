@@ -422,7 +422,7 @@ test('a clean snapshot passes every term in order, exits 0 and grants nothing', 
 test('prFile carries the pr-gate --pr-file fields from the forge', () => {
   const { data } = collect(responses());
   expect(data.prFile).toEqual({
-    headRefOid: HEAD, baseRefOid: BASE, body: 'Synthetic change.', bodyHTML: null,
+    headRefOid: HEAD, baseRefOid: BASE, body: 'Synthetic change.', bodyHTML: null, createdAt: null,
     baseTipOid: null, ciRuns: null, ciRunsTruncated: true,
     requestedReviewers: ['reviewer-two'], requestedTeams: [],
     checks: [{ name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }], checksTruncated: false,
@@ -686,7 +686,8 @@ const atFixture = (nodes, oid) => {
 };
 
 test('prFile loads in pr-gate facts --pr-file with no schema error', () => {
-  const terms = gate(collect(responses({ pr: atFixture([run('ci')]) })).data.prFile);
+  const pr = { ...atFixture([run('ci')]), createdAt: '2026-12-01T00:00:00Z' };
+  const terms = gate(collect(responses({ pr })).data.prFile);
   for (const term of ['head-match', 'checks', 'reviewers', 'merge-queue', 'pr-body']) expect(terms[term].status).toBe('pass');
   expect(terms['cross-lab-review'].evidence.reason).toBe('missing author labs');
 });
@@ -945,7 +946,7 @@ const CLEAN_OUTPUT = {
   ],
   grantsAuthority: false, blockers: [], reads: { pullRequest: null, recheck: null },
   prFile: {
-    headRefOid: HEAD, baseRefOid: BASE, body: 'Synthetic change.', bodyHTML: null,
+    headRefOid: HEAD, baseRefOid: BASE, body: 'Synthetic change.', bodyHTML: null, createdAt: null,
     baseTipOid: null, ciRuns: null, ciRunsTruncated: true, requestedReviewers: ['reviewer-two'], requestedTeams: [],
     checks: [{ name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }], checksTruncated: false, unresolvedThreads: 0,
     reviews: [{ id: 'r1', state: 'APPROVED', body: 'ok', submittedAt: '2026-01-01T00:00:00Z', author: user, commit: { oid: HEAD } }],
