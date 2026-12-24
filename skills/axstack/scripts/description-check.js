@@ -61,7 +61,7 @@ function readPatch(patch, lock) {
   return {
     label: reason ? `${reason}, ${bare ? 'content' : hide['-'] ? 'removed lines' : 'added lines'} omitted` : 'File',
     text: utf8(header + kept.join('\n')),
-    lines: kept.filter(line => /^[+-]/.test(line)).map(line => utf8(line).slice(1).trim()).filter(Boolean),
+    lines: kept.filter(line => /^[+-]/.test(line)).map(line => utf8(line).slice(1).trim()),
   };
 }
 
@@ -136,7 +136,7 @@ Reply with one JSON object and nothing else, with exactly these keys, each once:
 - Take each section quote from its own place in the description. Section quotes never overlap.
 - A section is null only when it is missing, and then it needs a missing-section problem.
 - Copy "line" without its leading + or -, and keep the spacing inside it. Use null only when no file in
-  the packet shows an added or removed line.
+  the packet shows an added or removed line, and a blank line only when every changed line is blank.
 - A problem fills one field and leaves the other two null: "quote" for unsupported-claim, "file" for
   missing-change, "section" (problemAndFix, proof, limits or undo) for missing-section.
 - pass needs all four sections, a comparison and an empty problems list. problems needs at least one
@@ -190,7 +190,7 @@ export function buildPacket({ repo, base, head, description, ticket, record = nu
   const fingerprint = digest([write('', 0).text, pieces, ticket, proof, raw]);
   const draft = write(fingerprint, 0).text, size = Buffer.byteLength(draft);
   if (size > LIMIT) {
-    const largest = files.filter(file => file.lines.size).map(file => [Buffer.byteLength(file.text), file.paths.at(-1)])
+    const largest = files.filter(file => /^@@ /m.test(file.text)).map(file => [Buffer.byteLength(file.text), file.paths.at(-1)])
       .sort(([a], [b]) => Number(b) - Number(a)).slice(0, 5).map(([bytes, path]) => `${JSON.stringify(path)} (${bytes})`);
     throw new Hold(`the packet is ${size} bytes, over the limit of ${LIMIT}; split the PR. Largest files: ${largest.join(', ') || 'none'}`);
   }
@@ -260,7 +260,9 @@ function replyErrors(reply, packet, binding) {
     quoted(comparison.quote, 'comparison.quote');
     const { line } = comparison, found = changed(comparison.file, 'comparison.file');
     if (line === null) need(packet.files.every(file => !file.lines.size), 'comparison.line is null although the packet shows changed lines');
-    else if (found) need(typeof line === 'string' && found.some(file => file.lines.has(line.trim())), 'comparison.line is not an added or removed line of that file');
+    else if (found && need(typeof line === 'string' && found.some(file => file.lines.has(line.trim())), 'comparison.line is not an added or removed line of that file')) {
+      need(line.trim() || packet.files.every(file => [...file.lines].every(text => !text)), 'comparison.line is blank although the packet shows changed lines with content');
+    }
   }
   if (verdict === 'pass') need(!problems.length, 'pass cannot list problems');
   else if (need(verdict === 'problems', 'verdict must be pass or problems')) need(problems.length, 'problems needs at least one problem');
