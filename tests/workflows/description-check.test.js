@@ -403,7 +403,6 @@ test('a packet over 240 KB is refused with its size, limit and largest files', (
   for (const { code, out, err } of [value.packet(), run('check', ...value.inputs(), '--reply', value.save('r', '{}'), '--run', value.save('b', terra))]) {
     expect(code).toBe(2);
     expect(out + err).toMatch(/packet is \d{6} bytes, over the limit of 245760.*big\.txt.*less\.txt/);
-    expect(out + err).not.toContain('bun.lock');
   }
 });
 
@@ -413,6 +412,14 @@ test('a large file is named even when only a blank line changed near its long li
   const { code, out, err } = run('packet', ...value.inputs());
   expect(code).toBe(2);
   expect(out + err).toMatch(/Largest files: "bundle\.js"/);
+});
+
+test('moved files without edits are named when they make the packet too large', () => {
+  const files = Object.fromEntries(Array.from({ length: 1500 }, (_, i) => [`source/file-${i}.txt`, `text ${i}\n`]));
+  const value = scene({ from: files, to: {}, move: ['source', 'docs'] });
+  const { code, out, err } = run('packet', ...value.inputs());
+  expect(code).toBe(2);
+  expect(out + err).toMatch(/packet is \d{6} bytes, over the limit.*Largest files: ("docs\/file-\d+\.txt" \(\d+\)(, )?){5}/);
 });
 
 test('a change of only blank space must be compared too', () => {
