@@ -11,7 +11,6 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 // An empty home, because the command drops GIT_* and would read this machine's own Git settings.
 const env = { ...gitEnv(), HOME: scratch, XDG_CONFIG_HOME: scratch };
 const cli = `${import.meta.dir}/../../skills/axstack/scripts/description-vote.js`;
-const MARKER = '[Generated proof table: checked separately against the proof record]';
 
 function run(...args) {
   const r = Bun.spawnSync([process.execPath, '--no-env-file', cli, ...args], { env });
@@ -79,8 +78,8 @@ function scene({ problems = claim => [claimed(claim)], texts = CLAIMS.map(claim 
   }
   /** One version whose check reported these problems, with the given one in dispute. */
   value.version = (description, found, i, finding = 0) => {
-    const { fingerprint, codes } = buildPacket({ ...value, description });
-    const quotes = { problemAndFix: 'Slow uploads failed.', proof: record ? MARKER : 'Ran the upload test by hand.',
+    const { fingerprint, codes, marker } = buildPacket({ ...value, description });
+    const quotes = { problemAndFix: 'Slow uploads failed.', proof: marker ?? 'Ran the upload test by hand.',
       limits: 'Uploads over 60 seconds still fail.', undo: 'Revert this commit.' };
     for (const { section } of found) if (section) quotes[section] = null;
     return { description, finding, run: { ...terra, run: `check-${i + 1}` }, reply: JSON.stringify({
@@ -125,12 +124,12 @@ function refused(value, reason) {
 }
 
 test('two valid wrong votes of three clear one finding for one version', () => {
-  const value = scene(), votes = value.votes({ haiku: {}, terra: stands, helium: { evidence: '+export  const timeout = 60;' } });
+  const value = scene(), votes = value.votes({ haiku: {}, terra: stands, helium: { evidence: ' export const timeout = 60;\n' } });
   const [haiku, , helium] = [voters.haiku, null, voters.helium];
   expect(value.settle(votes)).toEqual({
     code: 0, status: 'cleared', fingerprint: value.packet().fingerprint, finding: claimed(CLAIMS[2]),
     evidence: [{ run: haiku.run, model: haiku.model, line: 'export const timeout = 60;' },
-      { run: helium.run, model: helium.model, line: '+export  const timeout = 60;' }],
+      { run: helium.run, model: helium.model, line: ' export const timeout = 60;\n' }],
     votes: [{ run: haiku.run, model: haiku.model, vote: 'wrong', reason: 'The code shows it, says haiku.', errors: [] },
       { run: voters.terra.run, model: voters.terra.model, vote: 'stands', reason: stands.reason, errors: [] },
       { run: helium.run, model: helium.model, vote: 'wrong', reason: 'The code shows it, says helium.', errors: [] }],
@@ -138,8 +137,11 @@ test('two valid wrong votes of three clear one finding for one version', () => {
   });
   // A missing model is not replaced, and the other two can still decide.
   expect(value.settle(votes.with(1, votes[0]).slice(1))).toMatchObject({ code: 0, status: 'cleared' });
-  // The ticket is evidence too.
-  expect(value.settle(value.votes({ haiku: {}, terra: {} }, '"outcome": "Slow uploads finish.",')).status).toBe('cleared');
+  // A removed line, the ticket and a supplied proof record are evidence too.
+  const proven = scene({ record: true });
+  for (const [from, line] of [[value, 'export const timeout = 30;'], [value, '"outcome": "Slow uploads finish.",'], [proven, '"summary": "All tests pass",']]) {
+    expect(from.settle(from.votes({ haiku: {}, terra: {} }, line)).status, line).toBe('cleared');
+  }
 });
 
 test('fewer than two wrong votes leave the finding standing', () => {
@@ -161,6 +163,25 @@ test('a wrong vote needs a real line of the code, ticket or proof', () => {
     'a delimiter, a part code or a reply. Read every part to its end before you answer.', 'const timeout = 60;', '}', '', null, 7,
   ].map(evidence => [{ evidence }, /evidence/]));
 }, 20000);
+
+test('a header, label, unchanged line or note about a missing record decides nothing', () => {
+  const lines = ['diff --git a/src/upload.js b/src/upload.js', '+++ b/src/upload.js', '++ b/src/upload.js', 'File: changed "src/upload.js"', 'export const retries = 2;'];
+  const value = scene(), { text, fingerprint } = value.packet();
+  lines.push(/^index .*$/m.exec(text)[0], `===== ${fingerprint} CODE CHANGES =====`, 'No proof record was supplied.');
+  for (const line of lines) if (!line.startsWith('++ ')) expect(text).toContain(line);
+  uncounted(value, lines.map(evidence => [{ evidence }, /evidence/]));
+}, 20000);
+
+test('spacing inside a line of evidence must match', () => {
+  uncounted(scene(), [[{ evidence: 'export  const timeout = 60;' }, /evidence/], [{ evidence: '"outcome":  "Slow uploads finish.",' }, /evidence/]]);
+});
+
+test('a vote that repeats a key does not count', () => {
+  const value = scene(), [{ reply }] = value.votes({ haiku: {} });
+  uncounted(value, [[{ raw: reply.replace('{', '{"vote":"stands",') }, /repeats a key/], [{ raw: reply.replace('{', '{"vo\\u0074e":"stands",') }, /repeats a key/]]);
+  // Colons and quotes inside text are not keys.
+  expect(value.settle(value.votes({ haiku: { reason: 'It says "timeout": 60, see C:\\ here: yes.' }, terra: {} })).status).toBe('cleared');
+});
 
 test('a careless or outdated vote does not count', () => {
   const value = scene(), { codes } = value.packet(), [{ reply }] = value.votes({ haiku: {} });
@@ -195,9 +216,9 @@ test('a missing change or section needs a quote from the description', () => {
 
   // The generated table counts as the proof section and as nothing else.
   const proof = scene({ record: true, problems: () => [problem({ kind: 'missing-section', section: 'proof' })] });
-  expect(proof.settle(proof.votes(all, MARKER))).toMatchObject({ code: 0, status: 'cleared' });
+  expect(proof.settle(proof.votes(all, proof.packet().marker))).toMatchObject({ code: 0, status: 'cleared' });
   const limits = scene({ record: true, problems: () => [problem({ kind: 'missing-section', section: 'limits' })] });
-  uncounted(limits, [[{ evidence: MARKER }, /evidence/]], 'Uploads over 60 seconds still fail.');
+  uncounted(limits, [[{ evidence: limits.packet().marker }, /evidence/]], 'Uploads over 60 seconds still fail.');
 }, 20000);
 
 test('a finding is stuck only after three changed and checked versions', () => {
