@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { existsSync, readFileSync } from 'node:fs';
-import { reviewHistory, fullReview } from './review-marker.js';
+import { fullReview, MARKER_CUTOFF, reviewHistory } from './review-marker.js';
 import { entrypointEvidence } from './entrypoint-evidence.js';
 import { authorIsolation, HELP as isolationHelp } from './author-isolation.js';
 import { logicalScope, HELP as scopeHelp, BRIEF as sweeperBrief } from './logical-scope.js';
@@ -9,7 +9,7 @@ import { validateDecision } from './council-evidence.js';
 import { prScopeAudit, validateProof } from './pr-scope-audit.js';
 import { checkRecord, fingerprint } from './proof-record.js';
 import { compareTable } from './proof-table.js';
-import { labOf } from './quota-pick.js';
+import { labName } from './private-review.js';
 import { checkReceipts, packetScope, validateResults } from './review-packet.js';
 import { ticketDigest } from './scope-audit.js';
 import { reviewBudget, reviewOverrun } from './review-budget.js';
@@ -237,7 +237,7 @@ function changeRequests(entries, atHead) {
     staleBotDismissable, dismissRequiresComment: staleBotDismissable };
 }
 
-function crossLabReview(pr, head, budget) {
+function crossLabReview(pr, head, budget, privateEvidence, scope) {
   if (pr.reviewsTruncated === true || pr.commentsTruncated === true || pr.truncated === true) {
     return fact('unknown', { reason: 'incomplete review or comment list' });
   }
@@ -250,11 +250,12 @@ function crossLabReview(pr, head, budget) {
   if (savedReviews.some(entry => entry?.state === 'CHANGES_REQUESTED')) return fact('fail', requestEvidence);
   if (!Number.isSafeInteger(unresolvedThreads) || unresolvedThreads < 0) return fact('unknown', { reason: 'invalid unresolvedThreads' });
   if (unresolvedThreads > 0) return fact('fail', requestEvidence);
-  const history = reviewHistory(pr);
+  const history = reviewHistory(pr, privateEvidence, scope);
   if (history.status) return history;
-  const { labs, reviews, highestRound } = history;
+  const { labs, reviews, highestRound, problems } = history;
   const evidence = { ...requestEvidence, authorLabs: [...labs], reviews };
   if (!labs.size) return fact('unknown', { ...evidence, reason: 'missing author labs' });
+  if (problems?.some(seat => seat.length)) return fact('fail', { ...evidence, reason: 'a private review is not accepted', problems });
   if (!reviews.length) return fact('unknown', evidence);
   if (!Number.isSafeInteger(highestRound)) return fact('fail', { ...evidence, reason: 'review round is too large' });
   const overrun = reviewOverrun(highestRound, budget);
@@ -331,23 +332,15 @@ function proofTerm({ repo, reviewed, base, head, pr, evidence, terms }) {
   return fact(ci.includes('fail') ? 'fail' : 'unknown', { ...result, reason: 'the base moved, so checks and ci-fresh must pass' });
 }
 
-const labName = value => {
-  try {
-    return labOf(value);
-  } catch {
-    return null;
-  }
-};
-
-/** An accepted full-review marker already proves an independent lab, this head and the highest round. */
-function receiptsTerm({ repo, head, pr, evidence, terms, proof }) {
+/** An accepted full review already proves an independent lab, this head and the highest round. */
+function receiptsTerm({ repo, scope, head, pr, evidence, terms, proof }) {
   const { receipts, scopeAudit } = evidence ?? {};
   if (receipts === undefined) return fact('unknown', { reason: 'missing receipts in --evidence' });
   if (proof.status !== 'pass') return fact('unknown', { reason: 'needs a passing proof term' });
   if (terms['full-review'].status === 'unknown') return fact('unknown', { reason: 'needs complete review data for full-review' });
   if (!Array.isArray(receipts) || receipts.length !== 2) return fact('fail', { errors: ['expected exactly two receipts'] });
   const { highestRound: round, markers = [] } = terms['full-review'].evidence;
-  const history = reviewHistory(pr);
+  const history = reviewHistory(pr, evidence, scope);
   if (history.status) return history;
   // Names and model ids resolve to one lab, so that no lab counts twice or reviews its own work.
   const authors = [...history.labs].map(labName), labs = receipts.map(receipt => labName(String(receipt?.lab).toLowerCase()));
@@ -363,7 +356,7 @@ function receiptsTerm({ repo, head, pr, evidence, terms, proof }) {
     const marker = markers.find(item => !item.reasons.length && labName(item.lab) === lab
       && item.round === receipt?.round && item.digest === receipt?.digest);
     if (!marker) {
-      errors.push(`${lab}: no accepted review marker for this round and digest`);
+      errors.push(`${lab}: no accepted review for this round and digest`);
       continue;
     }
     const { fingerprint: judged, excused } = proof.evidence;
@@ -397,17 +390,17 @@ export function evaluatePrGate({ paths, base, head, repo, scope, evidence, pr = 
     'head-match': pr ? headMatch(head, pr.headRefOid) : noMetadata(),
     checks: pr ? checkRuns(pr) : noMetadata(),
     'ci-fresh': pr ? ciFresh(pr, base, head) : noMetadata(),
-    'full-review': local ?? fullReview(pr, scope, oldBase => reviewedPatch(repo, scope, oldBase)),
+    'full-review': local ?? fullReview(pr, scope, oldBase => reviewedPatch(repo, scope, oldBase), evidence),
     'entrypoint-evidence': local ?? ambiguous ?? unknownPaths ?? entrypointEvidence(repo, head, paths, evidence?.entrypoints),
     'author-isolation': local ?? authorIsolation({ repo, roster: evidence?.isolation }),
     'scope-audit': local ?? ambiguous ?? unknownPaths ?? prScopeAudit(pr, scope, evidence?.scopeAudit),
     'logical-scope': local ?? logicalScope({ result: evidence?.logicalScope, digest: scope?.digest }),
-    'cross-lab-review': pr ? (unknownRoundBudget ?? crossLabReview(pr, head, budget)) : noMetadata(),
+    'cross-lab-review': pr ? (unknownRoundBudget ?? crossLabReview(pr, head, budget, evidence, scope)) : noMetadata(),
   };
   const proving = ready || proofKeys.some(key => Object.hasOwn(evidence ?? {}, key));
   const unchecked = proving ? null : fact('n/a', { reason: 'not checked without --ready or new proof evidence' });
   const proof = unchecked ?? attempt(() => proofTerm({ repo, reviewed: oldBase => reviewedPatch(repo, scope, oldBase), base, head, pr, evidence, terms }));
-  const receipts = unchecked ?? attempt(() => receiptsTerm({ repo, head, pr, evidence, terms, proof }));
+  const receipts = unchecked ?? attempt(() => receiptsTerm({ repo, scope, head, pr, evidence, terms, proof }));
   Object.assign(terms, { proof, receipts });
   const summary = { pass: 0, fail: 0, unknown: 0, na: 0 };
   for (const { status } of Object.values(terms)) summary[status === 'n/a' ? 'na' : status]++;
@@ -494,13 +487,32 @@ Collect complete, current, paginated evidence. Include these fields in a JSON ob
 - mergeQueueEnabled, autoMergeEnabled and mergeQueueEntry from current
   repository rules and the PR. Missing queue visibility blocks enqueue.
 
-A passing independent review is represented in comments or reviews by
-<!-- axstack-review r=N sha=FULLHEAD lab=L base=B scope=full digest=D -->
-Use the highest round N, independent lab L, full head and forge base SHAs
-and digest D from axstack pr review. Legacy and short markers count for history.
-An earlier base qualifies at the same head only when the new base contains it,
+Axstack's own reviews stay off GitHub. Supply them in --evidence and never in a comment, review or PR body:
+- receipts: both reviewer receipts.
+- reviewRuns: one {task, thread} per receipt in the same order, saved from task_status and from
+  t3_thread_read with limit 100, runLimit 50 and maxCharsPerItem 20000. Copy both results unchanged. Leave
+  out afterPosition, because such a read lists no runs. Read both again after asking a reviewer anything.
+  A reviewer on another host needs the same two reads. Take task_status here, then t3_thread_read with the
+  environmentId and threadId that task_status shows in remoteChild.
+  The reads must show one reviewer that an agent delegated and that answered in its own words, all runs finished with
+  nothing open, every message uncut, and no echo of a request. An open question, a thread wait or a running background
+  task holds. Other known T3 fields are not checked against each other.
+  full-review lists unknownT3Fields, the fields a newer T3 added. They never decide the result.
+Both runs must be completed at high effort on two permitted reviewer models from different labs outside every
+author lab. Each first prompt must hold the Axstack-Review line from axstack pr review --round once, for one
+round and the exact base, head and digest judged now. Each final message must end with the receipt's
+Receipt-SHA256 line. Both must approve. A moved base needs a new round. A receipt edited later or a missing
+read holds.
+Take the round from your own T3 history and count every attempted pair across restarts and replacement PRs.
+Supply the latest pair. Never rerun reviewers on an unchanged revision to get a different verdict.
+This command cannot detect a later round nobody supplied, including one that rejected the same revision, a wrong
+round number, a round that never finished or a reviewer on the coordinator's model.
+Markers left by older versions still count on a PR created before ${MARKER_CUTOFF}. createdAt comes from
+forge-collect. Once such a PR moves to private evidence, its round must be higher than every marker round on it. With
+private evidence every PR needs its body and complete comments and reviews, as forge-collect saves them.
+For markers only, an earlier base qualifies at the same head only when the new base contains it,
 with its own verified digest and identical raw changes from both merge-bases.
-The driver verifies the actual T3 run, because markers can be copied.
+The driver takes the T3 reads itself, because this offline command cannot tell a true read from an invented one.
 
 See axstack pr review --help for the review packet and receipt.
 Read-only Git via git-argv.js and optional JSON input files. Writes nothing and retains no state.
