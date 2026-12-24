@@ -190,7 +190,7 @@ export function buildPacket({ repo, base, head, description, ticket, record = nu
   const fingerprint = digest([write('', 0).text, pieces, ticket, proof, raw]);
   const draft = write(fingerprint, 0).text, size = Buffer.byteLength(draft);
   if (size > LIMIT) {
-    const largest = files.filter(file => /^@@ /m.test(file.text)).map(file => [Buffer.byteLength(file.text), file.paths.at(-1)])
+    const largest = files.map(file => [Buffer.byteLength(file.text), file.paths.at(-1)])
       .sort(([a], [b]) => Number(b) - Number(a)).slice(0, 5).map(([bytes, path]) => `${JSON.stringify(path)} (${bytes})`);
     throw new Hold(`the packet is ${size} bytes, over the limit of ${LIMIT}; split the PR. Largest files: ${largest.join(', ') || 'none'}`);
   }
