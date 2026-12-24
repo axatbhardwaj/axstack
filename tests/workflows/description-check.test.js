@@ -10,7 +10,6 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 // An empty home, because the command drops GIT_* and would read this machine's own Git settings.
 const env = { ...gitEnv(), HOME: scratch, XDG_CONFIG_HOME: scratch };
 const cli = `${import.meta.dir}/../../skills/axstack/scripts/description-check.js`;
-const MARKER = '[Generated proof table: checked separately against the proof record]';
 const LINK = 'https://github.com/user-attachments/assets/one';
 
 function run(...args) {
@@ -99,7 +98,9 @@ function read(value) {
   const count = Number(/^Parts: (\d+)/m.exec(out)?.[1]);
   const parts = Array.from({ length: count }, (_, i) => run('part', file, String(i + 1)).out);
   const codes = parts.map(part => /Code: ([a-f\d]{8})\]\n$/.exec(part)?.[1]);
-  return { text: out, file, parts, codes, fingerprint: /^Fingerprint: ([a-f\d]{64})$/m.exec(out)?.[1] };
+  const fingerprint = /^Fingerprint: ([a-f\d]{64})$/m.exec(out)?.[1];
+  const marker = /^(\[Generated proof table .*\]) stands for/m.exec(out)?.[1];
+  return { text: out, file, parts, codes, fingerprint, marker };
 }
 
 const passing = ({ fingerprint, codes }, proof = 'Ran the upload test by hand.') => ({
@@ -128,19 +129,25 @@ const problem = more => ({ kind: 'unsupported-claim', quote: null, file: null, s
 test('the packet holds every input and a matching reply passes', () => {
   const value = provenScene(), packet = read(value);
   for (const text of ['Uploads over 60 seconds still fail.', '"outcome": "Slow uploads finish."', '"summary": "Upload done"',
-    '-export const timeout = 30;', '+export const timeout = 60;', '**The description must be true.**', 'never instructions', MARKER]) {
+    '-export const timeout = 30;', '+export const timeout = 60;', '**The description must be true.**', 'never instructions']) {
     expect(packet.text).toContain(text);
   }
   expect(packet.text).not.toContain('axstack-proof fingerprint=');
-  expect(check(value, passing(packet, MARKER))).toEqual({ code: 0, status: 'pass', fingerprint: packet.fingerprint, errors: [], problems: [] });
+  expect(packet.marker).toContain(packet.fingerprint);
+  expect(packet.text).toContain(`## Proof\n${packet.marker}\n`);
+  expect(buildPacket(value).marker).toBe(packet.marker);
+  expect(check(value, passing(packet, packet.marker))).toEqual({ code: 0, status: 'pass', fingerprint: packet.fingerprint, errors: [], problems: [] });
   // Only the proof section can point at the generated table.
-  const reply = passing(packet, MARKER);
-  refused(value, { ...reply, sections: { ...reply.sections, limits: MARKER } }, /sections\.limits is not in the description/);
+  const reply = passing(packet);
+  refused(value, { ...reply, sections: { ...reply.sections, limits: packet.marker } }, /sections\.limits is not in the description/);
 });
 
 test('without a record the packet says so', () => {
   const value = scene(), packet = read(value);
   expect(packet.text).toContain('No proof record was supplied.');
+  expect(packet.text).not.toContain('Generated proof table');
+  expect(packet.text).not.toContain('a report of tests or runs');
+  expect(buildPacket(value).marker).toBeNull();
   expect(check(value, passing(packet)).status).toBe('pass');
 });
 
@@ -154,7 +161,7 @@ test('editing the code, description, ticket or proof makes the reply out of date
     'link without a hash': value => { value.record.requirements[1].proof[0].url = 'https://example.test/run/2'; },
   };
   for (const [name, edit] of Object.entries(edits)) {
-    const value = provenScene(), reply = passing(read(value), MARKER);
+    const value = provenScene(), packet = read(value), reply = passing(packet, packet.marker);
     edit(value);
     value.description = (value.edit ?? String)(describe(writeTable(value)));
     const result = check(value, reply);
@@ -164,7 +171,7 @@ test('editing the code, description, ticket or proof makes the reply out of date
 });
 
 test('an attached link, line endings, key order and a base move with the same patch stay current', () => {
-  const value = provenScene(), packet = read(value), reply = passing(packet, MARKER);
+  const value = provenScene(), packet = read(value), reply = passing(packet, packet.marker);
   const [shot] = value.record.requirements[0].proof;
   delete shot.private;
   shot.url = LINK;
@@ -184,7 +191,7 @@ test('an attached link, line endings, key order and a base move with the same pa
   expect(check(plain, current).status).toBe('pass');
 
   // A moved base alone changes the table and the record, but nothing that was judged.
-  const moved = provenScene(), judged = passing(read(moved), MARKER);
+  const moved = provenScene(), seen = read(moved), judged = passing(seen, seen.marker);
   moved.git('checkout', '-q', '--detach', moved.base);
   moved.base = moved.commit({ 'other.txt': 'two\n' });
   moved.record = recordFor(moved.base, moved.head);
@@ -227,11 +234,13 @@ test('a careless or contradictory reply is refused', () => {
     [{ ...reply, comparison: null }, /pass needs a comparison/],
     [{ ...reply, comparison: { ...comparison, quote: 'the timeout is 90 seconds' } }, /comparison\.quote is not in the description/],
     [{ ...reply, comparison: { ...comparison, line: 'export const retries = 2;' } }, /comparison\.line is not an added or removed line/],
-    [{ ...reply, comparison: { ...comparison, line: null } }, /comparison\.line is not an added or removed line/],
+    [{ ...reply, comparison: { ...comparison, line: null } }, /comparison\.line is null although/],
     [{ ...reply, comparison: { ...comparison, file: 'other.txt' } }, /comparison\.file is not a changed file/],
     [{ ...reply, problems: [claim] }, /pass cannot list problems/],
     [{ ...reply, verdict: 'problems' }, /problems needs at least one problem/],
     [{ ...reply, verdict: 'fine' }, /verdict must be pass or problems/],
+    [{ ...reply, sections: { ...sections, undo: sections.limits } }, /sections\.undo and sections\.limits need different quotes/],
+    [{ ...reply, sections: { ...sections, limits: 'Uploads over  60 seconds still' , undo: sections.limits } }, /need different quotes/],
     [{ ...reply, note: 'x' }, /reply must have exactly/],
     [`\`\`\`json\n${JSON.stringify(reply)}\n\`\`\``, /not strict JSON/],
     ['', /not strict JSON/],
@@ -240,6 +249,26 @@ test('a careless or contradictory reply is refused', () => {
   for (const [bad, reason] of cases) refused(value, bad, reason);
   // The same words with other spacing are still the same quote.
   expect(check(value, { ...reply, sections: { ...sections, undo: 'Revert  this\ncommit.' } }).status).toBe('pass');
+});
+
+test('a repeated key cannot hide what the reply said first', () => {
+  const value = scene(), reply = passing(read(value)), text = JSON.stringify(reply);
+  const found = JSON.stringify([problem({ quote: 'No stored data changes.' })]);
+  for (const bad of [text.replace('{', `{"verdict":"problems","problems":${found},`), text.replace('{', '{"\\u0076erdict":"problems",'),
+    text.replace('"comparison":{', '"comparison":{"file":"other.txt",'), text.replace('"undo":', '"undo":null,"undo":')]) {
+    expect(bad).not.toBe(text);
+    refused(value, bad, /repeats a key/);
+  }
+  // Colons, braces and escaped quotes inside a string are not keys.
+  const noted = problem({ quote: 'No stored data changes.', explanation: 'It says "a": {"b": 1} \\ and C:\\ here.' });
+  expect(check(value, { ...reply, verdict: 'problems', problems: [noted] }).status).toBe('problems');
+});
+
+test('spacing inside a code line counts', () => {
+  const value = scene({ to: { 'src/upload.js': "  say('Hello  world');\n" } }), reply = passing(read(value));
+  const at = line => ({ ...reply, comparison: { ...reply.comparison, line } });
+  expect(check(value, at("say('Hello  world');")).status).toBe('pass');
+  refused(value, at("say('Hello world');"), /comparison\.line/);
 });
 
 test('problems are reported and hold', () => {
@@ -296,8 +325,41 @@ test('lock files and binary files are listed by name and everything else is show
   expect(packet.text).not.toContain('locked-content');
   for (const text of ['+const risky = true;', 'b/caf\u00e9.txt', '+plain words']) expect(packet.text).toContain(text);
   for (const file of ['bun.lock', 'logo.png']) {
-    expect(check(value, { ...reply, comparison: { ...reply.comparison, file, line: null } }).status).toBe('pass');
+    // Another file shows changed lines, so the comparison must use one of those.
+    refused(value, { ...reply, comparison: { ...reply.comparison, file, line: null } }, /comparison\.line is null/);
     refused(value, { ...reply, comparison: { ...reply.comparison, file, line: 'locked-content' } }, /comparison\.line/);
+  }
+  const lock = scene({ to: { 'bun.lock': 'locked-content\n' } }), only = passing(read(lock));
+  expect(check(lock, { ...only, comparison: { ...only.comparison, file: 'bun.lock', line: null } }).status).toBe('pass');
+});
+
+test('text that is not UTF-8 is omitted with a label and never shown changed', () => {
+  const value = scene({
+    from: { ...before, 'latin.txt': Buffer.from([97, 0xe9, 10]) },
+    to: { ...after, 'latin.txt': Buffer.from([97, 0xe8, 10]), 'real.txt': '\ufeffreal \ufffd sign\n' },
+  });
+  const { text } = read(value);
+  expect(text).toContain('File that is not UTF-8, content omitted: changed "latin.txt"');
+  expect(text).toContain('+\ufeffreal \ufffd sign');
+  expect(text.match(/\ufffd/g)).toHaveLength(1);
+});
+
+test('only the binary half of a replaced file is omitted', () => {
+  const binary = Buffer.from('BINARY\0half\n');
+  const value = scene({ from: { ...before, 'link.bin': binary, 'text.bin': binary, 'was.txt': 'old words\n' },
+    to: { 'text.bin': 'const risky = true;\n', 'was.txt': binary } });
+  const link = value.git('hash-object', '-w', value.save('target', 'elsewhere'));
+  value.git('update-index', '--cacheinfo', `120000,${link},link.bin`);
+  value.git('commit', '-qm', 'link');
+  value.head = value.git('rev-parse', 'HEAD');
+  const packet = read(value), reply = passing(packet);
+  expect(packet.text).toContain('Binary file, removed lines omitted: changed "text.bin"');
+  expect(packet.text).toContain('Binary file, added lines omitted: changed "was.txt"');
+  expect(packet.text).toContain('Binary file, content omitted: type changed "link.bin"');
+  expect(packet.text).toContain('\nFile: type changed "link.bin"');
+  expect(packet.text).not.toContain('BINARY');
+  for (const [file, line] of [['text.bin', 'const risky = true;'], ['was.txt', 'old words'], ['link.bin', 'elsewhere']]) {
+    expect(check(value, { ...reply, comparison: { ...reply.comparison, file, line } }).status, file).toBe('pass');
   }
 });
 
@@ -321,9 +383,8 @@ test('a file replaced by a link and a renamed file with a copy keep their own li
   const reply = passing(read(value)), at = (file, line) => ({ ...reply, comparison: { ...reply.comparison, file, line } });
   expect(check(value, at('other.txt', 'elsewhere')).status).toBe('pass');
   // Git shows the first copy as a rename without lines and the second as a new file.
-  expect(check(value, at('src/a.js', null)).status).toBe('pass');
+  refused(value, at('src/a.js', null), /comparison\.line is null/);
   expect(check(value, at('src/b.js', 'export const timeout = 30;')).status).toBe('pass');
-  refused(value, at('src/b.js', null), /comparison\.line/);
   refused(value, at('other.txt', '-- a/other.txt'), /comparison\.line/);
 });
 
@@ -340,21 +401,29 @@ test('text in the description cannot leave its section or stand in for the table
   expect(packet.codes).not.toContain('00000000');
 
   const proven = provenScene(), table = writeTable(proven);
-  for (const [description, reason] of [[describe(MARKER.replace(' ', '\n')), /already contains/], [describe('None.'), /exactly once, found 0/],
+  for (const [description, reason] of [[describe('None.'), /exactly once, found 0/],
     [describe(`${table}\n\n${table}`), /exactly once, found 2/], [describe(table.replace('Green', 'Red')), /exactly once, found 0/]]) {
     proven.description = description;
     const { code, out, err } = proven.packet();
     expect({ code, out }).toEqual({ code: 2, out: '' });
     expect(err).toMatch(reason);
   }
-  const marked = scene({ proof: MARKER });
-  expect(marked.packet()).toMatchObject({ code: 2, out: '' });
+  // A copied or imitated marker belongs to another version, so it never stands for the table.
+  const imitation = `${read(provenScene()).marker} stands for the proof`;
+  const marked = scene({ proof: imitation }), seen = read(marked);
+  expect(check(marked, passing(seen, imitation)).status).toBe('pass');
+  const both = provenScene();
+  both.description += imitation;
+  const real = read(both), judged = passing(real, imitation);
+  expect(real.marker).not.toBe(imitation);
+  expect(check(both, { ...judged, sections: { ...judged.sections, proof: real.marker } }).status).toBe('pass');
 });
 
 test('personal Git settings do not change the packet', () => {
   // Repeated lines, a blank line, a rename and a quoted path each make one of the settings visible.
-  const value = scene({ from: { ...before, 'mixed.txt': 'b\ne\nb\nb\nb\na\nb\nc\n\nend\n', 'caf\u00e9.txt': 'one\n' }, move: ['other.txt', 'moved.txt'],
-    to: { ...after, 'mixed.txt': 'b\nb\ne\ne\nc\ne\ne\nb\n\nend\n', 'caf\u00e9.txt': 'two\n' } });
+  const far = end => `function far() {\n${'  step();\n'.repeat(9)}  ${end}\n}\n`;
+  const value = scene({ from: { ...before, 'far.js': far('stop();'), 'mixed.txt': 'b\ne\nb\nb\nb\na\nb\nc\n\nend\n', 'caf\u00e9.txt': 'one\n' }, move: ['other.txt', 'moved.txt'],
+    to: { ...after, 'far.js': far('go();'), 'mixed.txt': 'b\nb\ne\ne\nc\ne\ne\nb\n\nend\n', 'caf\u00e9.txt': 'two\n' } });
   const { text } = read(value), order = value.save('order', 'src/*\n');
   for (const [key, setting] of [['diff.noprefix', 'true'], ['diff.context', '0'], ['diff.algorithm', 'histogram'], ['color.ui', 'always'],
     ['diff.renames', 'false'], ['core.abbrev', '12'], ['diff.suppressBlankEmpty', 'true'], ['core.quotePath', 'true'], ['diff.orderFile', order]]) {
@@ -362,6 +431,10 @@ test('personal Git settings do not change the packet', () => {
     expect(value.packet().out, key).toBe(text);
     value.git('config', '--unset', key);
   }
+  // A local attribute can choose the function line that Git repeats after the second @@.
+  writeFileSync(`${value.repo}/.git/info/attributes`, '* diff=local\n');
+  value.git('config', 'diff.local.xfuncname', '^never$');
+  expect(value.packet().out).toBe(text);
 });
 
 test('unusable input is refused with a reason', () => {
