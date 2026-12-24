@@ -1,8 +1,8 @@
 import { afterAll, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { buildPacket, validateResult } from '../../skills/axstack/scripts/description-check.js';
 import { gitArgv, gitEnv } from '../../skills/axstack/scripts/git-argv.js';
-import { writeTable } from '../../skills/axstack/scripts/proof-record.js';
+import { PROOF_ROLES, writeTable } from '../../skills/axstack/scripts/proof-record.js';
 import { ticketDigest } from '../../skills/axstack/scripts/scope-audit.js';
 
 const scratch = mkdtempSync(`${process.env.TMPDIR || '/tmp'}/description-check-`);
@@ -199,6 +199,59 @@ test('an attached link, line endings, key order and a base move with the same pa
   expect(check(moved, judged).status).toBe('pass');
 });
 
+test('the fingerprint covers the instructions and the layout around the inputs', () => {
+  const value = scene(), { fingerprint } = read(value), copy = mkdtempSync(`${scratch}/copy-`);
+  cpSync(cli.replace(/[^/]*$/, ''), copy, { recursive: true });
+  const source = readFileSync(cli, 'utf8');
+  for (const words of ['Flag only real problems', 'No proof record was supplied']) {
+    expect(source.split(words)).toHaveLength(2);
+    writeFileSync(`${copy}/description-check.js`, source.replace(words, 'Changed words'));
+    const { stdout } = Bun.spawnSync([process.execPath, '--no-env-file', `${copy}/description-check.js`, 'packet', ...value.inputs()], { env });
+    expect(stdout.toString()).toContain('Changed words');
+    expect(stdout.toString()).not.toContain(fingerprint);
+  }
+});
+
+test('a rename that Git shows differently makes the reply out of date', () => {
+  const lines = Array.from({ length: 20 }, (_, i) => `line number ${i}`);
+  const value = scene({ from: { ...before, 'notes.txt': `${lines.join('\r\n')}\r\n` }, move: ['notes.txt', 'renamed.txt'],
+    to: { ...after, 'renamed.txt': `${lines.join('\n')}\n` } });
+  const first = read(value);
+  expect(first.text).toContain('rename from notes.txt');
+  writeFileSync(`${value.repo}/.git/info/attributes`, '*.txt -diff\n');
+  const second = read(value);
+  expect(second.text).not.toContain('rename from notes.txt');
+  for (const { text } of [first, second]) for (const line of lines) expect(text).toContain(`-${line}\r\n`);
+  for (const { text } of [first, second]) for (const line of lines) expect(text).toContain(`+${line}\n`);
+  expect(second.fingerprint).not.toBe(first.fingerprint);
+  refused(value, passing(first), /^the reply is out of date[^\n]*$/);
+  expect(check(value, passing(second)).status).toBe('pass');
+});
+
+test('only the later link of a hashed screenshot or video is left out of the fingerprint', () => {
+  const value = scene(), attached = ['screenshot', 'video'], roles = Object.values(PROOF_ROLES).flat();
+  value.ticket = { ...ticket, requirementIds: ['all'], proof: [{ requirement: 'all', name: 'All', kinds: Object.keys(PROOF_ROLES), expected: 'Done' }] };
+  const fingerprint = (hashed, change = proof => proof) => {
+    const proof = roles.map(role => ({ role, summary: `Shows ${role}`, url: 'https://example.test/runs/123',
+      ...((hashed || attached.includes(role)) && { sha256: 'd'.repeat(64) }) }));
+    const record = { ...recordFor(value.base, value.head, value.ticket), requirements: [{
+      requirement: 'all', builtIn: ['src/upload.js'], commit: value.head, result: 'Done', proof: change(proof), provider: 'recorded', afterMerge: 'Owner',
+      web3: { network: 'Sepolia', expected: '1', actual: '1', mode: 'simulated' },
+    }] };
+    return buildPacket({ ...value, record, description: describe(writeTable({ ticket: value.ticket, record })) }).fingerprint;
+  };
+  const changes = { url: item => ({ ...item, url: 'https://example.test/runs/456' }), private: ({ url, ...item }) => ({ ...item, private: true }) };
+  const current = [];
+  for (const hashed of [true, false]) for (const [name, change] of Object.entries(changes)) for (const role of roles) {
+    // The record rules never let a run go without its link.
+    if (role === 'run' && name === 'private') continue;
+    const changed = fingerprint(hashed, proof => proof.map(item => item.role === role ? change(item) : item));
+    if (changed === fingerprint(hashed) && hashed) current.push(`${role} ${name}`);
+    else if (!attached.includes(role)) expect(changed, `${role} ${name}`).not.toBe(fingerprint(hashed));
+  }
+  expect([...new Set(current)].sort()).toEqual(['screenshot private', 'screenshot url', 'video private', 'video url']);
+});
+
 test('parts are small, whole and end in codes that the reply must return in order', () => {
   // Three-byte characters on one long line, so that a cut by bytes would split one.
   const value = scene({ to: { ...after, 'src/long.js': `${'\u20ac'.repeat(9000)}\n${'const a = 1;\n'.repeat(1500)}` } });
@@ -239,8 +292,6 @@ test('a careless or contradictory reply is refused', () => {
     [{ ...reply, problems: [claim] }, /pass cannot list problems/],
     [{ ...reply, verdict: 'problems' }, /problems needs at least one problem/],
     [{ ...reply, verdict: 'fine' }, /verdict must be pass or problems/],
-    [{ ...reply, sections: { ...sections, undo: sections.limits } }, /sections\.undo and sections\.limits need different quotes/],
-    [{ ...reply, sections: { ...sections, limits: 'Uploads over  60 seconds still' , undo: sections.limits } }, /need different quotes/],
     [{ ...reply, note: 'x' }, /reply must have exactly/],
     [`\`\`\`json\n${JSON.stringify(reply)}\n\`\`\``, /not strict JSON/],
     ['', /not strict JSON/],
@@ -249,6 +300,49 @@ test('a careless or contradictory reply is refused', () => {
   for (const [bad, reason] of cases) refused(value, bad, reason);
   // The same words with other spacing are still the same quote.
   expect(check(value, { ...reply, sections: { ...sections, undo: 'Revert  this\ncommit.' } }).status).toBe('pass');
+});
+
+test('section quotes come from four separate places', () => {
+  const clauses = ['Uploads failed so we wait longer,', 'the test ran by hand today,', 'only very long files still fail,', 'and reverting this commit undoes it.'];
+  const value = scene(), sentence = clauses.join(' ');
+  value.description = `${sentence}\n\nNothing else changes here.\n\nNothing else changes here.\n`;
+  const packet = read(value), reply = passing(packet);
+  const quoting = (...quotes) => ({ ...reply, comparison: { ...reply.comparison, quote: sentence },
+    sections: Object.fromEntries(Object.keys(reply.sections).map((name, i) => [name, quotes[i]])) });
+  const twice = 'Nothing else changes here.';
+  for (const quotes of [
+    [0, 10, 20, 30].map(from => sentence.slice(from, from + 40)),
+    [clauses[0], `, ${clauses[1]}`, clauses[2], clauses[3]],
+    [sentence, clauses[1], clauses[2], clauses[3]],
+    [twice, twice, twice, clauses[0]],
+    [clauses[0], clauses[0], clauses[2], clauses[3]],
+  ]) refused(value, quoting(...quotes), /section quotes must come from separate places/);
+  // Neighbors, any order, and one phrase used at two places.
+  for (const quotes of [clauses, [...clauses].reverse(), [twice, clauses[1], twice, clauses[0]]]) expect(check(value, quoting(...quotes)).status).toBe('pass');
+});
+
+test('no quote crosses the proof table and only the proof section can use it, whole', () => {
+  const value = provenScene(), packet = read(value), reply = passing(packet, packet.marker);
+  const section = (name, quote) => ({ ...reply, sections: { ...reply.sections, [name]: quote } });
+  const across = ['## Proof ## Limits', '## Proof \0 ## Limits', `## Proof ${packet.marker}`, `${packet.marker} ## Limits`];
+  for (const quote of [...across, 'Generated proof table', packet.marker.slice(1), 'checked separately against the proof record']) {
+    refused(value, section('proof', quote), /sections\.proof is not in the description/);
+  }
+  for (const quote of [...across, packet.marker, 'Generated proof table']) {
+    refused(value, section('undo', quote), /sections\.undo is not in the description/);
+    refused(value, { ...reply, comparison: { ...reply.comparison, quote } }, /comparison\.quote is not in the description/);
+    refused(value, { ...reply, verdict: 'problems', problems: [problem({ quote })] }, /problems\[0\]\.quote is not in the description/);
+  }
+});
+
+test('a repeated key in an input file is refused', () => {
+  const value = provenScene(), packet = read(value), twice = (key, object) => JSON.stringify(object).replace('{', `{"${key}":"first",`);
+  const inputs = [...value.inputs(), '--reply', value.save('reply.json', passing(packet, packet.marker)), '--run', value.save('run.json', terra)];
+  expect(run('check', ...inputs).code).toBe(0);
+  for (const [key, content] of [['--ticket', twice('outcome', ticket)], ['--record', twice('head', value.record)], ['--run', twice('model', terra)]]) {
+    const args = inputs.with(inputs.indexOf(key) + 1, value.save('twice.json', content));
+    expect(run('check', ...args), key).toMatchObject({ code: 1, out: '', err: `description check: the ${key} file repeats a key\n` });
+  }
 });
 
 test('a repeated key cannot hide what the reply said first', () => {
@@ -408,6 +502,10 @@ test('text in the description cannot leave its section or stand in for the table
     expect({ code, out }).toEqual({ code: 2, out: '' });
     expect(err).toMatch(reason);
   }
+  // The marker as it looks before a fingerprint exists cannot swap places with the real table.
+  const empty = '[Generated proof table : checked separately against the proof record]';
+  const [one, other] = [[table, empty], [empty, table]].map(both => ({ ...proven, description: describe(both.join('\n\n')) }));
+  expect(buildPacket(one).fingerprint).not.toBe(buildPacket(other).fingerprint);
   // A copied or imitated marker belongs to another version, so it never stands for the table.
   const imitation = `${read(provenScene()).marker} stands for the proof`;
   const marked = scene({ proof: imitation }), seen = read(marked);
@@ -454,7 +552,8 @@ test('unusable input is refused with a reason', () => {
   }
   const help = run('--help');
   expect(help.code).toBe(0);
-  for (const word of ['packet', 'part', 'check', '--record', '--reply', '--run', 'Read-only', 'Exit 0']) expect(help.out).toContain(word);
+  for (const word of ['packet', 'part', 'check', '--record', '--reply', '--run', 'Read-only', 'Exit 0',
+    'attribute', 'neighboring clauses', 'named like a lock file', 'NUL', 'trivial line']) expect(help.out).toContain(word);
 });
 
 test('validateResult never throws', () => {
