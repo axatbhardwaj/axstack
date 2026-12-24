@@ -293,6 +293,7 @@ axstack pr review --repo $REPO --base $BASE --head $HEAD --json
   "authorLabs": ["claude"],
   "unresolvedThreads": 0,
   "checks": [{"name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS"}],
+  "createdAt": "2026-12-01T00:00:00Z",
   "comments": [{"body": "<!-- axstack-review r=1 sha=$HEAD lab=openai base=$BASE scope=full digest=$DIGEST -->"}]
 }
 ```
