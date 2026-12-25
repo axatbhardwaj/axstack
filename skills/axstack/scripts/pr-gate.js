@@ -371,7 +371,7 @@ export function evaluatePrGate({ paths, base, head, repo, scope, evidence, pr = 
   const planned = Array.isArray(evidence?.ticket?.proof) ? evidence.ticket.proof.flatMap(entry => entry?.kinds ?? []) : [];
   const raisedBy = [...(own ? ["Axstack's own repository"] : []), ...(planned.includes('migration') ? ['planned migration'] : []), ...new Set([...always, ...(stopped.evidence.matches ?? []).map(({ path }) => path)]),
     ...(['staging-or-higher', 'live'].includes(effect) ? [`effect ${effect}`] : []), ...(security ? ['--security'] : [])];
-  const lane = local ?? ambiguous ?? unknownPaths ?? prLane({ ticket: evidence?.ticket, laneVote: evidence?.laneVote, paths, raisedBy });
+  const lane = local ?? ambiguous ?? unknownPaths ?? prLane({ ticket: evidence?.ticket, laneVote: evidence?.laneVote, paths, raisedBy, requireProof: true });
   const outside = local ?? attempt(() => outsideReviewTerm({ repo, base, head, scope, pr, evidence, laneTerm: lane, raisedBy, waiver, readReview }));
   const terms = {
     'stop-paths': stopped,
