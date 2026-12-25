@@ -47,7 +47,7 @@ export function parseReview(id, payload) {
   if (typeof thread.status !== 'string' || !Number.isSafeInteger(thread.pendingRequestCount)
     || !Number.isSafeInteger(thread.runCount) || !Object.hasOwn(thread, 'activeRunId')
     || !Object.hasOwn(thread, 'createdBy') || !Object.hasOwn(thread, 'relationshipToParent')
-    || !Object.hasOwn(thread, 'model')) {
+    || !Object.hasOwn(thread, 'model') || !Object.hasOwn(thread, 'latestRunId')) {
     return unknown(id, 't3 payload missing required thread fields');
   }
   if (!messages.every((m) => plainObject(m) && typeof m.role === 'string' && typeof m.text === 'string')) {
@@ -76,7 +76,10 @@ export function parseReview(id, payload) {
   if (thread.relationshipToParent !== 'subagent') {
     return fail(`review thread relationshipToParent is ${thread.relationshipToParent}, expected subagent`);
   }
-  if (thread.runCount !== 1) return fail(`review thread runCount is ${thread.runCount}, expected 1`);
+  if (thread.runCount < 1) return fail(`review thread runCount is ${thread.runCount}, expected at least 1`);
+  if (typeof thread.latestRunId !== 'string' || thread.latestRunId.trim() === '') {
+    return fail('review thread missing latestRunId');
+  }
   if (!lab) return fail(`unknown reviewer model: ${String(thread.model)}`);
 
   const userMessages = messages.filter((m) => m.role === 'user');
@@ -92,6 +95,8 @@ export function parseReview(id, payload) {
 
   const last = messages.at(-1);
   if (last?.role !== 'assistant') return fail('last message is not from the assistant');
+  if (typeof last.runId !== 'string' || last.runId.trim() === '') return fail('last message missing runId');
+  if (last.runId !== thread.latestRunId) return fail('last message does not belong to latestRunId');
   const nonblank = last.text.split(/\r?\n/).filter((line) => line.trim() !== '');
   if (!nonblank.length) return fail('last assistant message is blank');
 
@@ -123,6 +128,7 @@ export function readReview(id, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   let result;
   try {
     result = Bun.spawnSync(['t3', 'thread', 'show', id, '--messages', String(MAX_MESSAGES), '--json'], {
+      cwd: '/',
       stdin: 'ignore',
       stdout: 'pipe',
       stderr: 'pipe',
