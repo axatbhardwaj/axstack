@@ -62,9 +62,9 @@ export function rebalanceLab(driver, model) {
     .find(([, provider, slug]) => provider === driver && slug === model)?.[0];
 }
 
-// The models that dispatch gives formal review seats, one per lab.
+// The three models that dispatch chooses among for formal review seats, one per lab.
 const REVIEWER_KEYS = ['neon', 'astra', 'opus'];
-// Exact model IDs permitted to sign an outside review: dispatch's reviewer seats plus Claude's judge model.
+// Four exact model IDs count for an outside review: dispatch chooses among the three above, and Fable also counts because it holds Claude's judge seat and a driver can pick it by hand.
 export const REVIEWER_MODELS = Object.freeze(
   [...new Set([...REVIEWER_KEYS, JUDGES.claude])].map((key) => MODELS[key][2]),
 );
