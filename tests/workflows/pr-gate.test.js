@@ -682,6 +682,10 @@ test('human and bot requests block until dismissal, with stale evidence only aft
   const approved = { ...clean, author: 'scanner', isBot: true, state: 'APPROVED' };
   expect(review([explicit, approved])).toMatchObject({ status: 'fail', evidence: { staleBotDismissable: true } });
   expect(review([{ ...explicit, state: 'DISMISSED' }, approved]).status).toBe('pass');
+  expect(review([{ state: 'PENDING' }, { state: 'COMMENTED' }, { state: 'APPROVED' }, { state: 'DISMISSED' }]).status).toBe('pass');
+  for (const bad of [[null], [7], ['APPROVED'], [[]], [{}], [{ state: '' }], [{ state: 'UNKNOWN' }], [{ state: 'approved' }]]) {
+    expect(review(bad).status, JSON.stringify(bad)).toBe('unknown');
+  }
   for (const entries of [
     [clean, bot], [bot, { ...clean, author: 'otherbot' }], [bot, { ...clean, findings: 1 }],
     [bot, { ...clean, blockers: ['open'] }], [bot, { ...clean, commit: { oid: base } }],
