@@ -1,4 +1,4 @@
-// Only the official CLI accesses the T3-managed Antigravity account.
+// Google readings come from the official CLI or from T3's own published probe. Neither path reads a login file.
 import * as fs from 'node:fs';
 import { isGoogleId, normalizeWindow } from './quota-pace.js';
 
@@ -26,6 +26,26 @@ export function normalizeAntigravity(s, now) {
     usageLimits: { checkedAt: s.checkedAt ?? new Date(now).toISOString(), windows: readings } };
 }
 
+// Five minutes between T3 or timer refreshes plus the 90-second cache reuse.
+export const RECENT_READING_MS = 390_000;
+
+/** The Google windows T3 publishes for one instance, or null unless they are dated, recent and complete. */
+export function publishedAntigravity(id, usageLimits, now) {
+  const { checkedAt, windows: published } = usageLimits ?? {};
+  const age = now - Date.parse(checkedAt);
+  if (!(age >= 0 && age <= RECENT_READING_MS) || !Array.isArray(published)) return null;
+  const buckets = published.map((w) => ({ id: w?.id, window: w?.kind === 'session' ? '5h' : w?.kind,
+    remaining_fraction: typeof w?.usedPercent === 'number' ? 1 - w.usedPercent / 100 : Number.NaN, reset_time: w?.resetsAt }));
+  return normalizeAntigravity({ id, checkedAt, buckets }, now);
+}
+
+function readPublished(settingsPath, instanceId, now) {
+  try {
+    const path = `${settingsPath.slice(0, settingsPath.lastIndexOf('/'))}/../caches/${instanceId}.json`;
+    return publishedAntigravity(instanceId, JSON.parse(fs.readFileSync(path, 'utf8')).usageLimits, now);
+  } catch { return null; }
+}
+
 function usageHome(settingsPath, instanceId) {
   const hash = new Bun.CryptoHasher('sha256').update(instanceId).digest('hex');
   const absolute = settingsPath.startsWith('/') ? settingsPath : `${process.cwd()}/${settingsPath}`;
@@ -40,13 +60,21 @@ function usageHome(settingsPath, instanceId) {
   return fs.realpathSync(home);
 }
 
+// T3 0.1.17 removes the login from its usage home before each probe, so that only a keyring login still works there.
+// Fall back to the reading T3 publishes, because T3 keeps its own signed-in probe.
 export function readAgy(settings, now = Date.now(), settingsPath) {
+  const instances = Object.entries(settings?.providerInstances ?? {})
+    .filter(([, p]) => p?.enabled === true && p.driver === 'antigravity');
+  if (instances.length !== 1 || !settingsPath) return { accounts: [], error: 'antigravity usage unavailable' };
+  const [instanceId, instance] = instances[0];
+  const probe = probeCli(instanceId, instance, now, settingsPath);
+  const published = probe.error && /^[a-zA-Z0-9_-]+$/.test(instanceId) ? readPublished(settingsPath, instanceId, now) : null;
+  return published ? { accounts: [published] } : probe;
+}
+
+function probeCli(instanceId, instance, now, settingsPath) {
   const unavailable = { accounts: [], error: 'antigravity usage unavailable' };
   try {
-    const instances = Object.entries(settings.providerInstances ?? {})
-      .filter(([, p]) => p?.enabled === true && p.driver === 'antigravity');
-    if (instances.length !== 1 || !settingsPath) return unavailable;
-    const [instanceId, instance] = instances[0];
     const binary = instance.config?.binaryPath;
     if (typeof binary !== 'string' || !binary.startsWith('/') || !fs.statSync(binary).isFile()) return unavailable;
     fs.accessSync(binary, fs.constants.X_OK);

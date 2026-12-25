@@ -29,8 +29,8 @@ Prepare a mode-`0600` private binding outside the repository and T3 base:
 ```
 
 - `registryTokenFile` (mode `0600`) holds a T3 token scoped to `orchestration:read` for local registry and binding readback.
-- The server's `gh` login determines which author's open PRs are reported. The report checks the installed `axstack-sweeper` role and uses a separate read-only classification binding. It prefers Helium medium and falls back to Neon medium only with current Google quota in the local cache.
-- Keep the server’s quota cache recent, because nightly reports never probe Google. Each Google observation must be at most 390 seconds old (five minutes between syncs plus 90 seconds of cache reuse). A recent cache fetch alone is insufficient. The optional `axstack-default-sync.timer` can refresh the cache. Changing live defaults is unnecessary. Manual holds still apply in `$XDG_CACHE_HOME/axstack/quota.json` (default `~/.cache/axstack/quota.json`).
+- The server's `gh` login determines which author's open PRs are reported. The report checks the installed `axstack-sweeper` role and uses a separate read-only classification binding. It prefers Helium medium and falls back to Neon medium only with current Google quota.
+- Keep one Google reading recent, because nightly reports never probe Google. The report prefers the reading T3 publishes for its Antigravity provider and falls back to the server’s quota cache. Each Google observation must be at most 390 seconds old (five minutes between refreshes plus 90 seconds of cache reuse). T3 refreshes its reading only while a client is connected. The optional `axstack-default-sync.timer` can refresh the cache where the CLI probe is signed in. Changing live defaults is unnecessary. Manual holds still apply in `$XDG_CACHE_HOME/axstack/quota.json` (default `~/.cache/axstack/quota.json`).
 - Partial nights pause before dispatch. Inspect the `collect-facts` step for repository coverage and observed PRs. Verify any uncertain ranking or effective binding mismatch before trusting the report, because an incomplete list can hide work.
 
 ```sh

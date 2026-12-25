@@ -186,6 +186,37 @@ test('a Google reading four minutes into the sync interval still resolves', asyn
   expect((await binding({ quota: { quotaAge: 240_000 } })).exitCode).toBe(0);
 });
 
+// T3 probes Google with its own login and publishes the result, including third-party windows.
+const publishedLimits = (age, { weekly = 10, windows = null } = {}) => ({ checkedAt: new Date(Date.now() - age).toISOString(), windows: windows ?? [
+  { id: 'gemini-5h', kind: 'session', label: 'Session', usedPercent: 10, windowDurationMins: 300 },
+  { id: 'gemini-weekly', kind: 'weekly', label: 'Weekly', usedPercent: weekly, windowDurationMins: 10080 },
+  { id: '3p-weekly', kind: 'weekly', label: 'Claude and GPT', usedPercent: 100, windowDurationMins: 10080 },
+] });
+
+test.each([['stale', { quota: { quotaAge: 3600_000 } }], ['missing', { noQuota: true }]])(
+  'a recent T3 Google reading resolves the report seat when the quota cache is %s', async (_label, cache) => {
+    const { exitCode, out, unchanged } = await binding({ ...cache, providers: [{ ...AGENT_ONLY, usageLimits: publishedLimits(240_000) }] });
+    expect(out.binding?.model.model).toBe('gemini-4-neon');
+    expect(exitCode).toBe(0);
+    expect(unchanged).toBe(true);
+  });
+
+test.each([
+  ['old', publishedLimits(391_000)], ['future', publishedLimits(-60_000)], ['exhausted', publishedLimits(1000, { weekly: 100 })],
+  ['third-party only', publishedLimits(1000, { windows: [{ id: '3p-weekly', kind: 'weekly', usedPercent: 1, windowDurationMins: 10080 }] })],
+  ['undated', { ...publishedLimits(1000), checkedAt: undefined }],
+  ['malformed', publishedLimits(1000, { windows: [{ id: 'gemini-weekly', kind: 'weekly', usedPercent: '10' }] })],
+])('a T3 Google reading that is %s does not rescue a stale cache', async (_label, usageLimits) => {
+  const { exitCode, out } = await binding({ quota: { quotaAge: 3600_000 }, providers: [{ ...AGENT_ONLY, usageLimits }] });
+  expect(exitCode).toBe(2);
+  expect(out.reason).toBe(HELD);
+});
+
+test('a manual Google hold beats a recent T3 reading', async () => {
+  const { exitCode } = await binding({ xdgHold: true, providers: [{ ...AGENT_ONLY, usageLimits: publishedLimits(1000) }] });
+  expect(exitCode).toBe(2);
+});
+
 test.each([
   { quotaAge: 391_000 }, { quotaAge: 240_000, usedPercent: 100 }, { quotaAge: 240_000, usedPercent: 95 },
   { extraReading: { checkedAt: 'invalid' } }, { extraReading: { checkedAt: undefined } },

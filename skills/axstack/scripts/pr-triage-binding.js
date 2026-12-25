@@ -1,7 +1,8 @@
-import { FRESH_TTL, activeHolds, defaultCachePath, fromCache, readCache } from './quota-cache.js';
+import { activeHolds, defaultCachePath, fromCache, readCache } from './quota-cache.js';
 import { pacePools } from './quota-pace.js';
 import { pick } from './quota-pick.js';
 import { classificationTarget } from './classification.js';
+import { RECENT_READING_MS, publishedAntigravity } from './agy-usage.js';
 
 const ID = /^[A-Za-z0-9:_-]{1,160}$/;
 const observed = (binding) => ({ status: 'pass', binding });
@@ -55,8 +56,20 @@ function recentGoogleQuota(cache, now) {
   return google.length > 0 && google.every(({ checkedAt, usageLimits }) => {
     const time = Date.parse(checkedAt);
     return Number.isFinite(time) && new Date(time).toISOString() === checkedAt &&
-      usageLimits?.checkedAt === checkedAt && time <= now && now - time <= 300_000 + FRESH_TTL;
+      usageLimits?.checkedAt === checkedAt && time <= now && now - time <= RECENT_READING_MS;
   });
+}
+
+// Prefer the reading T3 publishes in the same config reply, because the cache depends on a separate timer and login.
+function withPublishedQuota(inputs) {
+  const { cache, now, request } = inputs;
+  const google = request.catalogs.filter((p) => p.driver === 'antigravity');
+  const reading = google.length === 1 && publishedAntigravity(google[0].instanceId, google[0].usageLimits, now);
+  if (!reading) return inputs;
+  const { driver, usageLimits } = reading;
+  const current = { ...cache, accounts: { published: { driver, checkedAt: usageLimits.checkedAt, usageLimits } } };
+  const pools = pacePools(fromCache(current, now), { now, holds: activeHolds(cache, now) });
+  return { ...inputs, cache: current, request: { ...request, pools } };
 }
 
 async function readBinding(runtimeFile, registryTokenFile, rolesFile, threadId = undefined) {
@@ -78,7 +91,8 @@ async function readBinding(runtimeFile, registryTokenFile, rolesFile, threadId =
     Bun.file(rolesFile).json().catch(() => null), readWorkflowRpc(origin, registryTokenFile, 'server.getConfig', {}),
   ]);
   if (!roles) return unknown('installed role snapshot is unreadable');
-  const inputs = workflowInputs(roles, config?.providers, 'axstack-sweeper', defaultCachePath());
+  const seatInputs = workflowInputs(roles, config?.providers, 'axstack-sweeper', defaultCachePath());
+  const inputs = seatInputs && withPublishedQuota(seatInputs);
   const target = inputs && recentGoogleQuota(inputs.cache, inputs.now) && classificationTarget(inputs.request, { recentReport: true });
   const seat = target && bindingFor(target);
   return seat ? observed(seat) : unknown('report catalog or Google quota requires verification');
@@ -89,6 +103,7 @@ if (import.meta.main) {
   if (args.length === 1 && args[0] === '--help') {
     console.log(`Usage: bun --no-env-file pr-triage-binding.js RUNTIME_JSON REGISTRY_TOKEN_FILE ROLES_JSON [THREAD_ID]
 Read local T3 runtime metadata, a private read-scoped token, installed roles and quota cache.
+Prefer the recent Google reading T3 publishes over the cache. Manual holds in the cache still apply.
 With THREAD_ID, read the effective thread binding instead of resolving the report seat.
 Queries loopback T3 and writes only the binding observation to stdout.
 Exit 0 for an observed binding, 2 for incomplete evidence, 1 for invalid arguments.`);

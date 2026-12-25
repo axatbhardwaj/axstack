@@ -118,6 +118,32 @@ test('missing or linked usage home and unsafe executables never start the CLI', 
     expect((await read()).pools.google.knownAccounts).toBe(1);
   }));
 
+test('a signed-out usage home falls back to the recent reading T3 publishes', () =>
+  fixture(async ({ dir, script, settings, cachePath }) => {
+    script("echo 'Error: Please sign in' >&2; exit 1");
+    const base = `${dir}/t3`;
+    fs.mkdirSync(`${base}/caches`, { recursive: true });
+    fs.mkdirSync(`${base}/userdata`);
+    fs.cpSync(`${dir}/providers`, `${base}/userdata/providers`, { recursive: true });
+    const publish = (age, id = 'gemini-weekly') => fs.writeFileSync(`${base}/caches/personal.json`, JSON.stringify({ usageLimits: {
+      checkedAt: iso(NOW - age), windows: [{ id, kind: 'weekly', usedPercent: 25, resetsAt: iso(NOW + 84 * 3600000), windowDurationMins: 10080 },
+        { id: '3p-weekly', kind: 'weekly', usedPercent: 100, windowDurationMins: 10080 }] } }));
+    const read = () => gather({ settings, settingsPath: `${base}/userdata/settings.json`, cachePath, now: NOW });
+    publish(60_000);
+    const fresh = await read();
+    expect(fresh.agyError).toBeUndefined();
+    expect(fresh).toMatchObject({ sources: { agy: 'live' }, pools: { google: { state: 'ok', stale: false, remaining: 75 } } });
+    fs.rmSync(cachePath);
+    publish(240_000);
+    expect((await read()).pools.google).toMatchObject({ state: 'ok', stale: true, knownAccounts: 1 });
+    for (const [age, id] of [[391_000], [-1000], [60_000, '3p-5h']]) {
+      publish(age, id);
+      const refused = await read();
+      expect(refused.agyError).toBe('antigravity usage unavailable');
+      expect(refused.pools.google.state).toBe('unknown');
+    }
+  }));
+
 test('a stalled CLI is terminated after ten seconds and degrades safely', () =>
   fixture(async ({ script, read }) => {
     script('exec /bin/sleep 20');
