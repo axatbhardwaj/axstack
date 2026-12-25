@@ -9,6 +9,18 @@ Apply [contracts](../axstack/references/contracts.md). Pin mode, owner, scope
 and exact inputs. Report-only work makes no external changes. Reviewers read
 and verify. Authors repair.
 
+For a consequential claim use
+[independent verification](../axstack/references/tenets/independent-verification.md)
+and the tenets triggered by its effects, because a correct label can conceal
+missing or contradictory proof. Load
+[independent requirements](../axstack/references/tenets/independent-requirements.md)
+for changed contracts, [visible effects](../axstack/references/tenets/visible-effects.md)
+for interaction claims and [recurring failures](../axstack/references/tenets/recurring-failures.md)
+when the same defect returns, so that each verdict tests its specific failure.
+For a material design choice check the pinned observation and the
+[smallest adequate change](../axstack/references/tenets/smallest-adequate-change.md),
+because the current design may already meet the requirement.
+
 ## Candidate review
 
 1. Pin repository, base branch and SHA, head SHA and merge-base. Identify
