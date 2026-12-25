@@ -8,7 +8,7 @@ markers, proof records and reviewer receipts no longer pass. Older upgrade
 guides describe their own release and are no longer all replayed on newer code.
 
 | Caller | 10.x | 11.0.0 and what to do |
-| --- | --- | --- |
+|---|---|---|
 | `ticket-check MAP` | Reads `scopeAudit` with a spec, digests and costs | Reads `laneVotes: {ID: {summary, votes}}`. Collect new votes with the brief from `--help`. |
 | `ticket-check MAP --audit-packet` | Prints the voting packet | Gone. Voters get only the summary and the brief. |
 | `ticket-check` on a single ticket without `paths` | Passes and then fails in the PR check | Exit 1. Name the paths. |
