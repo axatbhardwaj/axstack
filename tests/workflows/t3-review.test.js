@@ -231,10 +231,55 @@ test('wrong head, digest, or base fails; moved base passes only with identical p
   const movedBad = runFacts({
     from: movedBaseChanged,
     pr: basePr({ from: movedBaseChanged }),
-    evidence: baseEvidence({ from: movedBaseChanged, d: packetOf(movedBaseChanged, head).digest, paths: ['app.js'], reviews: [origReview] }),
+    evidence: baseEvidence({ paths: ['app.js'], reviews: [origReview] }),
   });
   expect(movedBad.code).toBe(2);
   expect(movedBad.data.terms['outside-review'].status).toBe('fail');
+});
+
+test('moved-base approval counts only with whole history and holds on shallow, grafted or replaced clones', () => {
+  const origReview = t3.putThread({ id: 'thread-whole-hist', base, head, digest, model: 'claude-opus-5-6' });
+  const moved = () => runFacts({
+    from: movedBaseSame,
+    pr: basePr({ from: movedBaseSame }),
+    evidence: baseEvidence({ reviews: [origReview] }),
+  });
+  const unmoved = () => runFacts({
+    from: base,
+    pr: basePr({ from: base }),
+    evidence: baseEvidence({ reviews: [origReview] }),
+  });
+
+  // Full history carries the approval over to the moved base.
+  expect(moved().code).toBe(0);
+
+  // Shallow and grafted histories hold on a moved base, while the exact base still passes.
+  for (const file of ['shallow', 'info/grafts']) {
+    mkdirSync(`${repo}/.git/info`, { recursive: true });
+    writeFileSync(`${repo}/.git/${file}`, `${base}\n`);
+    try {
+      const m = moved();
+      expect(m.code, file).toBe(2);
+      expect(m.data.terms['outside-review'].status, file).toBe('fail');
+      expect(unmoved().code, `${file} unmoved`).toBe(0);
+    } finally {
+      rmSync(`${repo}/.git/${file}`, { force: true });
+    }
+  }
+
+  // Replace refs also hold on a moved base, while the exact base still passes.
+  git('replace', '--graft', head, movedBaseSame);
+  try {
+    const m = moved();
+    expect(m.code, 'replace').toBe(2);
+    expect(m.data.terms['outside-review'].status, 'replace').toBe('fail');
+    expect(unmoved().code, 'replace unmoved').toBe(0);
+  } finally {
+    git('replace', '-d', head);
+  }
+
+  // Once clean again, full history passes.
+  expect(moved().code).toBe(0);
 });
 
 test('unfinished, re-asked, non-subagent, or errored runs fail', () => {
