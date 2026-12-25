@@ -15,11 +15,10 @@ on base and have one same-lab author write syncs after their concepts, so
 that failures stay isolated. The driver writes nothing, so that an outside
 lab reviews.
 
-Before assigning writers, [plan both review seats](t3-runtime.md#paired-review)
-against the proposed writing labs and actual coordinator model, because
-author placement can make the review pair infeasible. Recheck both seats before
-launching them together. Hold the affected work if the pair cannot qualify
-and continue unrelated ready work, because the hold applies to that pair.
+Before assigning writers, [plan the outside reviews](t3-runtime.md#outside-review)
+against the proposed writing labs, because author placement can leave no
+eligible reviewer. Hold only the affected work when its lane's reviews cannot
+run and continue unrelated ready work.
 
 Check every author diff with `ticket-check MAP --ticket ID --changed FILE`,
 because scope drifts. Combine in dependency order, return failures to
