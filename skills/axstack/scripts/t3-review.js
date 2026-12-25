@@ -5,6 +5,7 @@ import { labOf, REVIEWER_MODELS } from './quota-pick.js';
 export const DEFAULT_TIMEOUT_MS = 15_000;
 
 const VERDICTS = Object.freeze(['APPROVE', 'REQUEST_CHANGES', 'INCOMPLETE']);
+const MESSAGE_ROLES = Object.freeze(['user', 'assistant', 'system']);
 const REQUEST_PREFIX = /^Axstack-Review:\s+base=/;
 const REQUEST_RE = /^Axstack-Review: base=([0-9a-f]{40}|[0-9a-f]{64}) head=([0-9a-f]{40}|[0-9a-f]{64}) digest=([0-9a-f]{64})$/;
 const REPLY_RE = /^Axstack-Review: (APPROVE|REQUEST_CHANGES|INCOMPLETE) lane=(fast|normal|sensitive) base=([0-9a-f]{40}|[0-9a-f]{64}) head=([0-9a-f]{40}|[0-9a-f]{64}) digest=([0-9a-f]{64})$/;
@@ -39,6 +40,8 @@ function parseReview(id, payload) {
   if (!messages.every((m) => plainObject(m) && typeof m.role === 'string' && typeof m.text === 'string')) {
     return unknown(id, 't3 payload has malformed messages');
   }
+  const unknownRole = messages.find((m) => !MESSAGE_ROLES.includes(m.role));
+  if (unknownRole) return unknown(id, `t3 payload has unknown message role: ${unknownRole.role}`);
   if (messages.length >= MAX_MESSAGES) return unknown(id, `t3 message list reached the ${MAX_MESSAGES}-message limit`);
 
   const lab = typeof thread.model === 'string' && REVIEWER_MODELS.includes(thread.model) ? labOf(thread.model) : null;
