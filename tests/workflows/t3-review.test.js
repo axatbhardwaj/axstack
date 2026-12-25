@@ -89,6 +89,7 @@ function makeTicket(paths = ['first.js', 'app.js']) {
 function basePr({ from = base, to = head, ...overrides } = {}) {
   return {
     url,
+    body: 'Problem and fix with proof.',
     baseRefOid: from,
     baseTipOid: from,
     headRefOid: to,
@@ -708,4 +709,42 @@ test('pr facts rejects removed --after-council flag and enforces --ready, waiver
     expect(r.data.ready).toBe('hold');
     expect(r.data.terms['outside-review'].status).toBe('fail');
   }
+});
+
+test('pr-body holds missing, blank or comment-only bodies only with --ready', () => {
+  const id = t3.putThread({ id: 'thread-pr-body-ready', base, head, digest, model: 'claude-opus-5-6', lane: 'fast' });
+  const checkBody = (body, extra = []) => runFacts({
+    pr: basePr({ body }),
+    evidence: baseEvidence({ reviews: [id] }),
+    extra,
+  });
+
+  // Without --ready, omitted, empty, blank and comment-only bodies keep existing behaviour.
+  const omittedLocal = checkBody(undefined);
+  expect(omittedLocal.code).toBe(0);
+  expect(omittedLocal.data.terms['pr-body'].status).toBe('n/a');
+  for (const body of ['', '   \n\t ', '<!-- hidden -->']) {
+    const res = checkBody(body);
+    expect(res.code, JSON.stringify(body)).toBe(0);
+    expect(res.data.terms['pr-body'].status, JSON.stringify(body)).toBe('pass');
+  }
+
+  // With --ready, missing body is unknown and empty/blank/comment-only bodies fail.
+  const omittedReady = checkBody(undefined, ['--ready']);
+  expect(omittedReady.code).toBe(2);
+  expect(omittedReady.data.ready).toBe('hold');
+  expect(omittedReady.data.terms['pr-body'].status).toBe('unknown');
+
+  for (const body of ['', '   \n\t ', '<!-- only comment -->', '<!-- a -->\n  <!-- b -->', '<!-- unclosed comment']) {
+    const res = checkBody(body, ['--ready']);
+    expect(res.code, JSON.stringify(body)).toBe(2);
+    expect(res.data.ready, JSON.stringify(body)).toBe('hold');
+    expect(res.data.terms['pr-body'].status, JSON.stringify(body)).toBe('fail');
+  }
+
+  // Visible content beside an HTML comment passes with --ready.
+  const visible = checkBody('<!-- scope -->\nProblem, fix and proof.', ['--ready']);
+  expect(visible.code).toBe(0);
+  expect(visible.data.ready).toBe('pass');
+  expect(visible.data.terms['pr-body'].status).toBe('pass');
 });
