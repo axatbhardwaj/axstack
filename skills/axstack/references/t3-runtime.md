@@ -45,37 +45,43 @@ native agents or provider CLIs.
    `verify-cancel` and `decision-record.js record` open by task ID, because
    bindings drift. Plans neither launch nor authorize.
 
-### Paired review
+### Outside review
 
-1. Before assigning authors for an implementation or artifact that requires
-   paired review, run both dispatch plans below with the planned writing labs
-   and actual coordinator model, because the writing labs constrain both seats.
-   Prefer `--lab` on author dispatch when the purpose allows it. Honor pinned
-   purposes such as `complex`. If either seat is unavailable, replan the author
-   binding or hold and report the gap before work begins. Keep running turns on
-   their current binding, because eligibility must be settled before delegation.
-2. On both reviewer dispatches repeat `--author-lab` for every author,
-   integration and repair lab, including discarded race writers. Use
-   `--purpose peer` for peer reviews. Pass the same actual `--round` and applicable
-   `--security` and `--after-council` flags, because the pair shares one budget.
-   If the coordinator model is a reviewer model (Neon, Opus or Astra), add
-   `--exclude <coordinator-model>` with its full model ID to both commands.
-   The flag excludes the whole lab. With the current three-lab reviewer pool,
-   authored work then needs a single writing lab matching the coordinator's lab,
-   because excluding a second lab leaves only one reviewer. If the coordinator
-   model is outside the pool, verify the exact model differs on both plans
-   without excluding its lab, because that lab can still supply a different model.
-3. Add `--exclude <first-review-lab>` to the second dispatch, because each seat
-   needs a distinct lab. At review time rerun both plans with actual writing
+The lane sets how many reviewers outside every writing lab must approve.
+
+| Lane | What it covers | Outside reviews |
+| --- | --- | --- |
+| Fast | Ordinary docs or only a version number | 1 |
+| Normal | Everything else | 2 preferred and 1 accepted |
+| Sensitive | Sign-in, secrets, keys, money, what a person approves, migrations, production settings, security, releases, live effects and every change to Axstack's own repository | 2 unless Axat waives one for that PR |
+
+The [lane vote](../../axstack-plan/SKILL.md#lane-vote) picks the lane. Sensitive
+files, effects and the reviewer can only raise it. The author never decides and
+only Axat can lower it for one PR, because an author underrates their own risk.
+
+1. Accept one review on normal work only when the second cannot run because of
+   quota, an outage or a missing model. A reviewer who disagrees or has not
+   finished is available. Note the missing seat in T3 and never on the forge.
+   Sensitive work waits for the second seat. For a waiver pass Axat's own
+   message as `pr facts --waiver LINK`, because nobody else can give it.
+2. Before assigning authors run a dispatch plan for each seat with the planned
+   writing labs. Prefer `--lab` on author dispatch when the purpose allows it
+   and honor pinned purposes such as `complex`. If the lane's reviews cannot
+   run, replan the author binding or report the gap, because eligibility must be
+   settled before work begins.
+3. On every reviewer dispatch repeat `--author-lab` for each author, integration
+   and repair lab, including discarded race writers. Use `--purpose peer` for
+   peer reviews. Pass the same `--round`, `--security` and `--after-council`,
+   because all seats share one budget. The model running the chat never
+   matters, because only a writing lab can bias a review.
+4. Add `--exclude <first-review-lab>` to the second dispatch, because each seat
+   needs a distinct lab. Rerun the plans at review time with actual writing
    labs and current capabilities and quota, because eligibility can change.
-   Before launching either, verify two available high-effort bindings with
-   distinct models and labs. Hold and report a gap if either is unavailable,
-   because one review cannot complete the pair.
-4. Launch both fresh read-only delegates in parallel on the same immutable
-   review packet and round. Give each a private result path and withhold the
-   other result, because seeing another verdict can bias the review. Verify
-   both actual T3 bindings and distinct completed run IDs against their
-   receipts before sharing findings, because a plan cannot prove execution.
+5. Launch fresh high-effort read-only delegates in parallel on the same
+   immutable review packet and round. Give each a private result path and
+   withhold the other result, because seeing another verdict can bias the
+   review. Verify actual T3 bindings and completed run IDs against the receipts
+   before sharing findings, because a plan cannot prove execution.
 
 ## Roles
 
@@ -84,7 +90,7 @@ native agents or provider CLIs.
 | `axstack-owner` | Interactive session and final trade-offs. No child args. |
 | `axstack-driver` | Own an assigned stream in a worktree. Require grants for children. |
 | `axstack-author` | One scoped candidate with `isolation:"worktree"`. Pin labs via `--lab`. |
-| `axstack-reviewer` | One high-effort seat in the [review pair](#paired-review). |
+| `axstack-reviewer` | One high-effort [outside review](#outside-review). |
 | `axstack-scout` | Read-only maps as the Council scouting panel. Pass `--tokens`. Hold when unavailable. |
 | `axstack-verifier` | Browser and device use Astra medium. Video uses Astra high. Supply `--mode browser`, `device` or `video`. |
 | `axstack-sweeper` | Scheduled collection and triage within job grants at medium effort. |
