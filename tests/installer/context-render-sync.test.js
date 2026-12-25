@@ -1,7 +1,5 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import {
-  existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { runContext, runContextSync } from '../../src/context.js';
 import { FILES, PROFILE } from '../../src/context-files.js';
 import { SOURCE_STATE } from '../../src/context-journal.js';
@@ -21,7 +19,8 @@ const yonko = 'modules/yonkos/run-checks.md';
 const captain = 'modules/captains/run-checks.md';
 const codex = FILES[1][0];
 const sources = new Map([
-  ['core.md', coreText], [flat, moduleText],
+  ['core.md', coreText],
+  [flat, moduleText],
   [shared, moduleText.replace('Running checks', 'Shared checks')],
   ['hosts/io.md', hostText],
   ['hosts/io-lab.md', hostText.replace('host: io', 'host: io-lab')],
@@ -40,8 +39,7 @@ function addNestedRevision() {
   const nested = new Map(sources);
   nested.delete(flat);
   nested.set(yonko, moduleText.replace('Running checks', 'Coordinating checks'));
-  nested.set(captain, moduleText.replace('Running checks', 'Owning checks') +
-    'Captain handoff details.\n');
+  nested.set(captain, moduleText.replace('Running checks', 'Owning checks') + 'Captain handoff details.\n');
   remote.addRevision(next, nested, { main: true });
   remote.installGh(env.PATH, `${root}/requests`);
 }
@@ -75,7 +73,7 @@ test('CLI install and doctor index role modules on demand alongside flat modules
   expect(cli('install', '--apply')).toMatchObject({ code: 0, result: { action: 'applied' } });
   const instructions = read(codex);
   for (const path of [flat, shared, captain, yonko]) expect(instructions).toContain(`~/${PROFILE}/${path}`);
-  const trigger = instructions.split('\n').find(line => line.startsWith('- Coordinating checks → '));
+  const trigger = instructions.split('\n').find((line) => line.startsWith('- Coordinating checks → '));
   const target = trigger?.split('`~/')[1]?.split('`')[0];
   expect(read(target)).toEndWith('Handoff details.\n');
   expect(instructions).not.toContain('Handoff details.');
@@ -98,11 +96,18 @@ test('CLI sync previews and applies a role move and reverses it by revision', ()
   addNestedRevision();
 
   const plan = cli('sync');
-  expect(plan).toMatchObject({ code: 0, result: { action: 'preview', revision: next, sources: [
-    { path: `${PROFILE}/${captain}`, status: 'added' },
-    { path: `${PROFILE}/${flat}`, status: 'removed' },
-    { path: `${PROFILE}/${yonko}`, status: 'added' },
-  ] } });
+  expect(plan).toMatchObject({
+    code: 0,
+    result: {
+      action: 'preview',
+      revision: next,
+      sources: [
+        { path: `${PROFILE}/${captain}`, status: 'added' },
+        { path: `${PROFILE}/${flat}`, status: 'removed' },
+        { path: `${PROFILE}/${yonko}`, status: 'added' },
+      ],
+    },
+  });
   expect(read(codex)).toBe(before);
   expect(read(`${PROFILE}/${flat}`)).toBe(moduleText);
   expect(existsSync(file(`${PROFILE}/${captain}`))).toBeFalse();
@@ -141,12 +146,20 @@ test('CLI recovery protects foreign files and rolls back an interrupted role mov
   expect(cli('sync', '--apply').code).toBe(0);
   const original = read(codex);
   addNestedRevision();
-  const child = Bun.spawnSync([process.execPath, '-e', `
+  const child = Bun.spawnSync(
+    [
+      process.execPath,
+      '-e',
+      `
     import { runContextSync } from './src/context.js';
     runContextSync({ home: Bun.env.HOME, apply: true, afterWrite(path) {
       if (path === process.argv.at(-1)) process.kill(process.pid, 'SIGKILL');
     } });
-  `, MANIFEST], { cwd, env, timeout: 10000 });
+  `,
+      MANIFEST,
+    ],
+    { cwd, env, timeout: 10000 },
+  );
   expect(child.signalCode).toBe('SIGKILL');
   expect(read(codex)).toContain(captain);
   expect(existsSync(file(`${PROFILE}/${flat}`))).toBeFalse();
@@ -157,7 +170,8 @@ test('CLI recovery protects foreign files and rolls back an interrupted role mov
   writeFileSync(file(foreign), 'Independent owner edits.\n', { mode: 0o600 });
   const journal = read(PENDING);
   expect(cli('recover', '--apply')).toMatchObject({
-    code: 2, result: { action: 'held', gaps: [`${foreign} needs reconciliation`] },
+    code: 2,
+    result: { action: 'held', gaps: [`${foreign} needs reconciliation`] },
   });
   expect(read(foreign)).toBe('Independent owner edits.\n');
   expect(read(PENDING)).toBe(journal);
