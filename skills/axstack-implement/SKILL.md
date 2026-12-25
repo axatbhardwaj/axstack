@@ -20,6 +20,10 @@ PR first and reconcile ownership, queue, checks, feedback, authorship and
 prior rounds. Reuse existing drivers across projects. Local requests end at
 verified local delivery.
 
+For interrupted work or uncertain ownership or effects select the matching
+[playbook](../axstack/references/routing.md#select-a-playbook), because current
+authority and unfinished obligations determine the next safe action.
+
 Follow [parallel delivery](../axstack/references/parallel-first.md) and
 [T3 dispatch](../axstack/references/t3-runtime.md). Prefer one theme per PR
 and one writing lab across authorship, integration and repairs, because each
@@ -50,6 +54,12 @@ workspaces, because tmpfs can exhaust memory. Let T3 create child worktrees.
   checks, lint and build. Follow [verification](references/verification.md)
   for real targets. Check paired Android and iOS PRs against the same behavior,
   shared schema, error states and rollout sequence.
+- Apply [independent requirements](../axstack/references/tenets/independent-requirements.md)
+  when changing a contract and [visible effects](../axstack/references/tenets/visible-effects.md)
+  when changing an interaction, because joint coverage or appearance alone can
+  conceal a broken effect. For recurring defects use
+  [recurring failures](../axstack/references/tenets/recurring-failures.md),
+  so that verification exercises the repaired cause.
 - Each author returns base and final SHA, changed paths, actual writing labs,
   commands and results, evidence locations, remaining risks and clean-tree
   status. Integrate exact commits in dependency order. Verify ancestry and
