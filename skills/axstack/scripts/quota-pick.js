@@ -62,6 +62,13 @@ export function rebalanceLab(driver, model) {
     .find(([, provider, slug]) => provider === driver && slug === model)?.[0];
 }
 
+// The models that dispatch gives formal review seats, one per lab.
+const REVIEWER_KEYS = ['neon', 'astra', 'opus'];
+// Exact model IDs permitted to sign an outside review: dispatch's reviewer seats plus Claude's judge model.
+export const REVIEWER_MODELS = Object.freeze(
+  [...new Set([...REVIEWER_KEYS, JUDGES.claude])].map((key) => MODELS[key][2]),
+);
+
 export const ROLES = ['axstack-owner', 'axstack-driver', 'axstack-author', 'axstack-reviewer', 'axstack-scout',
   'axstack-verifier', 'axstack-sweeper', 'axstack-council'];
 
@@ -305,10 +312,10 @@ function choose(role, ctx, o) {
       return paced(high(o.lab ? [keys[o.lab]] : [keys.openai, 'opus', 'neon']));
     }
     case 'axstack-reviewer':
-      for (const k of ['neon', 'astra', 'opus']) {
+      for (const k of REVIEWER_KEYS) {
         if (ctx.banned.has(MODELS[k][0])) ctx.excluded.push({ lab: MODELS[k][0], model: MODELS[k][2], reason: 'author or excluded lab' });
       }
-      return best(ctx, usable(ctx, high(['neon', 'astra', 'opus'].filter((k) => !ctx.banned.has(MODELS[k][0])))), prefer);
+      return best(ctx, usable(ctx, high(REVIEWER_KEYS.filter((k) => !ctx.banned.has(MODELS[k][0])))), prefer);
     case 'axstack-verifier':
       // Pinned model and effort: never substitute, because verification evidence must come from this binding.
       return pinned(ctx, [candidate(ctx, 'astra', o.mode === 'video' ? 'high' : 'medium')]);
