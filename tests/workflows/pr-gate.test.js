@@ -486,10 +486,10 @@ test.each([
   expect(term.evidence.matches[0].patterns).toContain(pattern);
 });
 
-test('Axstack leaves sandbox and prose budget paths eligible for agent merges', () => {
+test('Axstack leaves ordinary paths eligible for agent merges', () => {
   const stops = JSON.parse(readFileSync(repoStops, 'utf8')).stops;
   expect(stops).toEqual([]);
-  for (const path of [moved, deleted, 'skills/axstack/sandbox/run.js', 'tests/workflows/sandbox-suite/fixtures/example.js']) {
+  for (const path of [moved, deleted, 'skills/axstack/scripts/pr-shape.js', 'tests/workflows/fixtures/example.js']) {
     const term = evaluatePrGate({ paths: [path], head: safe, stops }).terms['stop-paths'];
     expect(term.status).toBe('pass');
     expect(term.evidence.matches).toEqual([]);
