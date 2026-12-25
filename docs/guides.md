@@ -15,7 +15,7 @@ the approved revision. Use concrete examples to settle ambiguous terms during
 alignment. Keep accepted definitions in the project glossary and decisions
 that outlive the ticket in an ADR.
 
-The example audit records are fictional. For real maps, pin the approved spec and approval reference and collect three blind votes before handoff, because legacy diagrams alone cannot admit work.
+The example votes are fictional. For real maps collect three separate lane votes before handoff, because a diagram alone cannot admit work.
 
 Save this example as `tickets.json` and run the local checker from a source
 checkout. With installed skills, use `axstack/scripts/ticket-check.js` under
@@ -23,7 +23,6 @@ your skills directory. The checker generates the design diagram; store it in
 `designDiagram` and check the draft again.
 
 ```sh
-bun skills/axstack/scripts/ticket-check.js tickets.json --audit-packet > packet.json
 bun skills/axstack/scripts/ticket-check.js tickets.json --mermaid > diagram.mmd
 bun -e 'const d = await Bun.file("tickets.json").json(); d.designDiagram = await Bun.file("diagram.mmd").text(); await Bun.write("tickets.json", JSON.stringify(d, null, 2));'
 bun skills/axstack/scripts/ticket-check.js tickets.json
@@ -38,21 +37,17 @@ bun skills/axstack/scripts/ticket-check.js tickets.json
     {"term": "Destination", "definition": "The underlying file to update"}
   ],
   "proposedTerms": [],
-  "scopeAudit": {
-    "spec": "List the configured alias paths and trace their shared file.",
-    "approvalRef": "records/approval.md",
-    "votes": {
-      "alias-paths": [
-        {"id":"alias-paths","revision":"spec-v1","ticketDigest":"05b2619b4a845d889558b222ca87e28e643bc71c072a08cf45d9648ab06e7423","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"antigravity","model":"gemini-helium","options":{"thought_level":"medium"},"run":"run-antigravity","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"},
-        {"id":"alias-paths","revision":"spec-v1","ticketDigest":"05b2619b4a845d889558b222ca87e28e643bc71c072a08cf45d9648ab06e7423","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"claudeAgent","model":"claude-sonnet-5-6","options":{"effort":"medium"},"run":"run-claudeAgent","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"},
-        {"id":"alias-paths","revision":"spec-v1","ticketDigest":"05b2619b4a845d889558b222ca87e28e643bc71c072a08cf45d9648ab06e7423","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"codex","model":"gpt-6.2-sol","options":{"reasoningEffort":"medium"},"run":"run-codex","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"}
-      ],
-      "shared-file": [
-        {"id":"shared-file","revision":"spec-v1","ticketDigest":"856fee7986eaa3c6d883367d045fd418ec6289edccf8b015a91c1e1636d24792","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"antigravity","model":"gemini-helium","options":{"thought_level":"medium"},"run":"run-antigravity","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"},
-        {"id":"shared-file","revision":"spec-v1","ticketDigest":"856fee7986eaa3c6d883367d045fd418ec6289edccf8b015a91c1e1636d24792","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"claudeAgent","model":"claude-sonnet-5-6","options":{"effort":"medium"},"run":"run-claudeAgent","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"},
-        {"id":"shared-file","revision":"spec-v1","ticketDigest":"856fee7986eaa3c6d883367d045fd418ec6289edccf8b015a91c1e1636d24792","specDigest":"9bcd85a13f3b2e901ed1cb0f019c3b7711d1264e0c496ab549756c86f1b85941","provider":"codex","model":"gpt-6.2-sol","options":{"reasoningEffort":"medium"},"run":"run-codex","status":"completed","specLine":"List the configured alias paths and trace their shared file.","need":{"kind":"approval","ref":"records/approval.md"},"cost":{"prs":1,"lines":20,"reviewRounds":1},"verdict":"proceed"}
-      ]
-    }
+  "laneVotes": {
+    "alias-paths": {"summary": "List the configured alias paths and trace their shared file. A mistake would only affect this example.", "votes": [
+      {"model": "gemini-helium", "run": "run-google", "needed": true, "lane": "normal"},
+      {"model": "claude-sonnet-5-6", "run": "run-claude", "needed": true, "lane": "normal"},
+      {"model": "gpt-6.2-sol", "run": "run-openai", "needed": true, "lane": "normal"}
+    ]},
+    "shared-file": {"summary": "List the configured alias paths and trace their shared file. A mistake would only affect this example.", "votes": [
+      {"model": "gemini-helium", "run": "run-google", "needed": true, "lane": "normal"},
+      {"model": "claude-sonnet-5-6", "run": "run-claude", "needed": true, "lane": "normal"},
+      {"model": "gpt-6.2-sol", "run": "run-openai", "needed": true, "lane": "normal"}
+    ]}
   },
   "tickets": [
     {
@@ -114,8 +109,7 @@ Each ticket also needs a `proof` list with one entry per requirement: a
 readable `name`, the `kinds` of proof the PR must show and the `expected`
 result. Use `no-visible-change` alone and with a `reason` when nobody could
 notice the change. Set `laterPr` to the exact id of another ticket in this map
-when that ticket proves the requirement itself. Settle proof before the votes,
-because changing it afterwards makes every vote stale.
+when that ticket proves the requirement itself.
 
 Use empty arrays for no dependencies, exclusions, glossary entries or
 proposed terms. IDs and revisions are case-sensitive tokens without spaces.
@@ -146,7 +140,7 @@ $axstack-implement Fix the empty-state message in the list view and verify the r
 
 - New behavior uses strict TDD: capture a meaningful failing test first, then pass it. Accepted structure-preserving refactors keep the same characterization check green before and after.
 - Keep commits to **one file per commit**, ~200 lines soft target, Conventional Commits headers and body lines `<=72` characters.
-- One cross-lab `axstack-reviewer` verifies the exact head and base per round. Stalls trigger [Council recovery](workflows.md#review-recovery).
+- The outside reviews the lane needs verify the exact head. Stalls trigger [Council recovery](workflows.md#review-recovery).
 - Authorized green own PRs below staging auto-merge with `--merge` after independent approval and all checks. Sensitive paths receive enhanced review. Explicit repository holds remain binding. Staging or higher and live effects require human consent.
 
 ## Review a PR
