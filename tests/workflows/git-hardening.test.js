@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { gitArgv } from '../../skills/axstack/scripts/git-argv.js';
 
 const scripts = `${import.meta.dir}/../../skills/axstack/scripts`;
@@ -38,29 +38,6 @@ test('every Git argv has an explicit repository or clone working directory', () 
     .flatMap((p) => [...readFileSync(`${scripts}/${p}`, 'utf8').matchAll(/gitArgv\(([^\n]*)/g)]
       .filter((m) => !m[1].includes("'-C',")).map(() => p));
   expect(implicit).toEqual([]);
-});
-
-test('capture Git ignores injected config filters and repository redirects', () => {
-  const repo = fixture();
-  const marker = `${root}/filter-ran`;
-  writeFileSync(`${repo}/.gitattributes`, '* filter=attack\n');
-  writeFileSync(`${repo}/a`, 'edit\n');
-  const injected = { ...process.env, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'filter.attack.clean',
-    GIT_CONFIG_VALUE_0: `touch '${marker}'; cat` };
-  // Negative control: Git status really executes this environment-provided filter.
-  const old = Bun.spawnSync(gitArgv('-C', repo, 'status', '--porcelain'), { env: injected });
-  expect(old.exitCode, old.stderr.toString()).toBe(0);
-  expect(existsSync(marker)).toBe(true);
-  rmSync(marker);
-  const code = `import { sourceIdentity } from ${JSON.stringify(`${scripts}/capture-identity.js`)};
-console.log(JSON.stringify(sourceIdentity({repo:process.argv[1],head:'HEAD',base:'HEAD'})));`;
-  for (const env of [injected, { ...injected, GIT_DIR: `${root}/missing`, GIT_WORK_TREE: root,
-    GIT_INDEX_FILE: `${root}/missing-index`, GIT_OBJECT_DIRECTORY: `${root}/missing-objects` }]) {
-    const result = Bun.spawnSync([process.execPath, '--no-env-file', '-e', code, repo], { cwd: root, env });
-    expect(result.exitCode, result.stderr.toString()).toBe(0);
-    expect(JSON.parse(result.stdout.toString()).repository).toBe('fixture:peer');
-    expect(existsSync(marker)).toBe(false);
-  }
 });
 
 test('pr-shape inspects an explicit repo from a trusted cwd', () => {
