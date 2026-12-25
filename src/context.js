@@ -181,9 +181,11 @@ backups under ~/.local/state/axstack/context. It creates missing directories
 and uses an exclusive writer/ lock there. Alternate links must
 point directly to their primary. Uninstall strips owned context only.
 Restore recovers the previous outputs and modes if current outputs still match.
-Sync verifies the repository bound by axstack bind, reads its complete
+Sync verifies the repository bound by axstack bind, checks its complete
 main tree (or a full lowercase --revision SHA) through gh and previews the
-render. --apply writes sources at 0600, renders the outputs, then records the
+render. It downloads only files whose Git ID matches no local source.
+A GitHub rate limit refusal holds and names its reset time.
+--apply writes sources at 0600, renders the outputs, then records the
 revision. Adoption requires a byte-identical local profile.
 Recover inspects an interrupted writer. --apply clears a finished writer or
 rolls back a recognized partial write. Foreign changes require reconciliation.
