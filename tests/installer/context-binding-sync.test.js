@@ -62,6 +62,8 @@ test('sync holds a wrong revision response or a missing tree, without leaking th
   remote.replies.set(endpoint, remote.commit);
   expect(runContextSync({ home, run, revision: next }).action).toBe('held');
   const tree = `${repo}/git/trees/${remote.commit.commit.tree.sha}`;
+  // Sync asks only for a tree that the local files do not already prove.
+  writeFileSync(`${home}/${PROFILE}/core.md`, 'Other rules.\n');
   for (const replacement of [
     { ...remote.replies.get(tree), truncated: true },
     { ...remote.replies.get(tree), tree: [] },
@@ -69,7 +71,9 @@ test('sync holds a wrong revision response or a missing tree, without leaking th
   ]) {
     remote.replies.set(tree, replacement);
     const result = runContextSync({ home, run, apply: true });
-    expect(result).toMatchObject({ action: 'held', destinations: [] });
+    expect(result).toMatchObject({
+      action: 'held', destinations: [], gaps: ['Cannot verify the complete context source tree'],
+    });
     expect(JSON.stringify(result)).not.toContain('fixture-secret-payload');
   }
 });
