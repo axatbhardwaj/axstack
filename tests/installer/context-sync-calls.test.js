@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync,
+} from 'node:fs';
 import { runContextSync } from '../../src/context.js';
 import { PROFILE } from '../../src/context-files.js';
 import { SOURCE_STATE } from '../../src/context-journal.js';
 import { fetchContextProfile, resolveContextRevision } from '../../src/context-remote.js';
 import { runSourceSync } from '../../src/context-source.js';
+import { MANIFEST } from '../../src/context-state.js';
 import { BINDING_PATH } from '../../src/repo-binding.js';
 import {
   contextGhFixture, contextRecord, coreText, hostText, moduleText, writeContextBinding,
@@ -76,7 +79,7 @@ test('an executable file in Git still syncs correctly and downloads no unchanged
 });
 
 // Each download costs two calls, because the bound repository is verified before every read.
-// A new commit costs one more, because the repository is verified again before the commit is accepted.
+// A new commit costs one more, because the repository is verified again before any write.
 test.each([
   ['one file changed', files => files.set('modules/topic-3.md', `${moduleText}New text.\n`), 2, 1],
   ['a file added', files => files.set('modules/captains/new.md', `${moduleText}New captain.\n`), 3, 1],
@@ -150,19 +153,45 @@ test('a repository or binding change during an unchanged sync holds', () => {
   expect(calls()).toEqual([repo]);
 });
 
+const unverified = 'Cannot verify the bound repository before writing';
+const afterCommit = act => args => {
+  const reply = remote.run(args);
+  if (args[2].includes('/commits/')) act();
+  return reply;
+};
+
 test('a repository swapped during the commit read holds, even when local files match the new tree', () => {
   const path = 'modules/topic-3.md';
   const text = `${moduleText}Not published.\n`;
   change(files => files.set(path, text));
   put(path, text);
   const state = readFileSync(`${home}/${SOURCE_STATE}`, 'utf8');
-  const result = sync(args => {
-    const reply = remote.run(args);
-    if (args[2].includes('/commits/')) remote.replies.get(repo).id += 1;
-    return reply;
-  });
-  expect(result).toMatchObject({ action: 'held', gaps: ['Cannot verify the complete context source tree'] });
+  expect(sync(afterCommit(() => { remote.replies.get(repo).id += 1; }))).toMatchObject({ action: 'held', gaps: [unverified] });
   expect(readFileSync(`${home}/${SOURCE_STATE}`, 'utf8')).toBe(state);
+});
+
+test('repairing a file mode on an unchanged commit verifies the repository again before the write', () => {
+  chmodSync(local('core.md'), 0o644);
+  const manifest = readFileSync(`${home}/${MANIFEST}`, 'utf8');
+  expect(sync(afterCommit(() => { remote.replies.get(repo).private = false; }))).toMatchObject({ action: 'held', gaps: [unverified] });
+  expect(lstatSync(local('core.md')).mode & 0o777).toBe(0o644);
+  expect(readFileSync(`${home}/${MANIFEST}`, 'utf8')).toBe(manifest);
+});
+
+test('a rate limit refusal of the last check names the limit', () => {
+  change(() => {});
+  remote.replies.set('rate_limit', { resources: { core: { remaining: 0, reset } } });
+  let checks = 0;
+  expect(sync(refuse(path => path === repo && ++checks === 2)).gaps)
+    .toEqual(['GitHub API rate limit reached; resets at 2026-12-25T17:00:00.000Z']);
+});
+
+test('a permitted repair on an unchanged commit costs one more check', () => {
+  chmodSync(local('core.md'), 0o644);
+  expect(sync().action).toBe('applied');
+  expect(calls()).toEqual([repo, `${repo}/commits/main`, repo]);
+  expect(sync().action).toBe('unchanged');
+  expect(calls()).toHaveLength(2);
 });
 
 test.each([
@@ -171,7 +200,7 @@ test.each([
 ])('a binding %s before a fetch that needs no download holds', (_label, rebind, hold) => {
   const resolved = resolveContextRevision({ home, run: remote.run });
   rebind();
-  const options = { home, resolved, run: remote.run, local: profile, applied: resolved.revision };
+  const options = { home, resolved, run: remote.run, local: profile };
   expect(fetchContextProfile(options).hold).toContain(hold);
 });
 
