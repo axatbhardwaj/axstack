@@ -77,3 +77,33 @@ test('equals-form empty config and no-env-file block both startup vectors inside
   expect(existsSync(preload)).toBe(false);
   expect(existsSync(filter)).toBe(false);
 });
+
+test('pr-shape from trusted cwd / ignores PR checkout spaces and dotenv PATH/GIT_DIR poisoning', () => {
+  const spaced = `${root}/PR checkout`;
+  mkdirSync(spaced);
+  const runGit = (...args) => {
+    const res = run(['git', '-c', 'core.hooksPath=/dev/null', ...args], spaced);
+    if (res.exitCode) throw Error(res.stderr.toString());
+    return res.stdout.toString().trim();
+  };
+  runGit('init', '-qb', 'main');
+  writeFileSync(`${spaced}/README.md`, 'base\n');
+  runGit('add', '--all');
+  runGit('-c', 'user.name=Fixture', '-c', 'user.email=f@x', 'commit', '-qm', 'base');
+  const base = runGit('rev-parse', 'HEAD');
+  writeFileSync(`${spaced}/README.md`, 'changed\n');
+  runGit('add', '--all');
+  runGit('-c', 'user.name=Fixture', '-c', 'user.email=f@x', 'commit', '-qm', 'change');
+  writeFileSync(`${spaced}/bunfig.toml`, 'preload = ["./preload.js"]\n');
+  writeFileSync(`${spaced}/preload.js`, `await Bun.write(${JSON.stringify(preload)}, 'ran'); console.log('{"forged":true}'); process.exit(0);`);
+  writeFileSync(`${spaced}/.env`, `PATH=${root}/fake-bin\nGIT_DIR=${root}/wrong-git\nGIT_WORK_TREE=${root}/wrong-tree\n`);
+  const unsafe = run([process.execPath, `${installed}/scripts/pr-shape.js`, '--repo', spaced, '--base', base, '--head', 'HEAD'], spaced);
+  expect(unsafe.exitCode, unsafe.stderr.toString()).toBe(0);
+  expect(JSON.parse(unsafe.stdout.toString()).forged).toBe(true);
+  expect(existsSync(preload)).toBe(true);
+  rmSync(preload);
+  const safe = run([process.execPath, '--no-env-file', `${installed}/scripts/pr-shape.js`, '--repo', spaced, '--base', base, '--head', 'HEAD'], '/');
+  expect(safe.exitCode, safe.stderr.toString()).toBe(0);
+  expect(JSON.parse(safe.stdout.toString()).totals).toMatchObject({ files: 1, additions: 1, deletions: 1 });
+  expect(existsSync(preload)).toBe(false);
+});
