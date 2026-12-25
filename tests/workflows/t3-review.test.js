@@ -79,6 +79,7 @@ function makeTicket(paths = ['first.js', 'app.js']) {
     dependencies: [],
     exclusions: [],
     requirementIds: ['approval'],
+    proof: [{ requirement: 'approval', name: 'Approval check', kinds: ['bug-fix'], expected: 'Outside review passes' }],
     acceptanceChecks: ['Check approval'],
     falseSuccess: 'No approval',
     evidence: ['Test output'],
@@ -623,6 +624,18 @@ test('pr facts rejects removed --after-council flag and enforces --ready, waiver
     evidence: baseEvidence({ reviews: [id] }),
     extra: ['--ready'],
   }).data.ready).toBe('hold');
+  // A ticket without proof holds pr facts so a missing proof plan cannot hide a planned migration.
+  const { proof: _, ...ticketWithoutProof } = makeTicket();
+  const noProof = runFacts({
+    pr: basePr(),
+    evidence: baseEvidence({ ticket: ticketWithoutProof, reviews: [id] }),
+    extra: ['--ready'],
+  });
+  expect(noProof.code).toBe(2);
+  expect(noProof.data.ready).toBe('hold');
+  expect(noProof.data.terms.lane.status).toBe('unknown');
+  expect(noProof.data.terms.lane.evidence.reason).toContain('proof must be a nonempty array');
+
   // A planned migration raises the lane to sensitive; nothing the author writes lowers it.
   const migrationTicket = {
     ...makeTicket(),
