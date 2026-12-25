@@ -1,5 +1,5 @@
 export const workflow = 'axstack-context-sync';
-export const version = 1;
+export const version = 2;
 export const identity = workflow + '@' + version;
 export const syncTimeoutMs = 120_000;
 // The CLI already refuses local edits and interrupted writers. Never add recover, restore or install here.
@@ -28,12 +28,17 @@ export function classify({ exitCode, timedOut, stdout }) {
   return hold(result?.revision, ['context sync result was unexpected', ...(gaps ?? [])]);
 }
 
+// The fixed text that src/context-remote.js returns for a refusal. It holds no path, name or gh output.
+const rateLimitGap =
+  /^GitHub API rate limit reached; (?:resets at \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z|reset time unknown)$/;
+
 // Durable steps return this summary instead of gap text, because run journals outlive the hold.
-export const summarize = (observation) => ({
-  status: observation.status,
-  revision: observation.revision,
-  gapCount: observation.gaps.length,
-});
+export function summarize({ status, revision, gaps }) {
+  const cause = gaps.find((gap) => rateLimitGap.test(gap));
+  return { status, revision, gapCount: gaps.length, ...(cause && { cause }) };
+}
+
+export const pauseDetail = ({ cause }) => cause ? `${pauseMessage}. Last cause: ${cause}` : pauseMessage;
 
 // Pause on the second consecutive failure whatever its gaps, because alternating holds are still persistent.
 // The flag stays set after a pause, so that a cancelled run without a fix pauses again on the next tick.
