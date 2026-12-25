@@ -32,6 +32,59 @@
    Return to the requesting chat after a handoff, because the request still
    needs an accountable answer.
 
+## One Commander per job
+
+A standing owner, a long-lived thread the user has made responsible for a
+project or area such as a Captain or Yonko, hands each job to one Commander
+(`axstack-driver`) and gets one result back, so that the main thread stays
+short. Where review or workflow rules say owner for a PR or stream, they mean
+the thread running that work, which is the Commander when one is assigned.
+
+- **Job.** A job is one outcome such as a Council, an implementation or an
+  investigation, so that one coordinator owns it end to end.
+- **One brief.** The owner sends one brief with the outcome, limits, sources,
+  allowed actions and expected return, so that the job starts clear. A job
+  without a spec or ticket gets a plain brief naming the workers it may start,
+  because it has no ticket map to check.
+- **One purpose.** The Commander exists only for that outcome and picks,
+  starts, retries, checks and cleans up every worker for the job directly,
+  because one coordinator keeps job state together.
+- **Quiet main thread.** Worker messages stay with the Commander and the owner
+  hears only the result, a user decision, a blocker or a pull request wait to
+  watch and relay, so that chatter stays off the main thread.
+- **One-screen result.** Return one screen with the answer, proof, who
+  disagreed, unknowns and links to the workers, so that the owner can judge
+  the job at a glance.
+- **Owner check.** The owner stays responsible and checks the deciding facts
+  itself before reporting to the user or merging without repeating the whole
+  job, because a summary alone cannot verify the outcome.
+- **Parallel jobs.** Run independent jobs side by side with one Commander each
+  and never give one job two Commanders, so that parallel work never collides.
+- **Small work.** Skip a Commander for an ordinary chat doing one bounded task
+  or an owner answering questions, reading status or running a few commands,
+  because a Commander costs more than the work. Outside lasting workers, an
+  owner starts no group of workers except the three
+  [lane votes](../../axstack-plan/SKILL.md#lane-vote) before a job exists,
+  because the lane sets the checks.
+- **No deeper layers.** Workers inside a job start nobody, because deeper
+  chains hide failures.
+- **No wider permission.** Commanders and lasting workers keep only the
+  permission their owner grants, and production deploys, releases, live
+  changes, messages to people and anything irreversible still need user
+  consent, because delegation never widens authority.
+- **Lasting workers.** Standing owners and Commanders may start lasting
+  specialist or watcher workers, including scheduled ones, without asking first
+  and put owner, scope and a checkable stop condition such as a date, an event
+  or a count of clean passes in each brief or schedule, because standing areas
+  need steady care without unowned workers piling up. When a Commander finishes,
+  its lasting workers move to the owner who gave it the job or stop, so that
+  none outlive their owner.
+- **Lasting worker jobs.** Reuse existing coverage and keep each lasting worker
+  watching or maintaining one area without running a second copy of a job,
+  because one Commander still owns each job. When one finds a job it hands it
+  to its owner or starts or reuses one Commander if its brief allows, because
+  the one-Commander and consent rules still apply.
+
 ## Check context fit
 
 Before writing or activating changed context or sending a task handoff,
