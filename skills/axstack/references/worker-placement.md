@@ -155,9 +155,11 @@ Use only the installed package and existing T3 tools, because no private
 helper or fixture source is required. Keep captures in a `mktemp -d`
 directory, because the CLI rejects files with group or other access.
 
-**Restrictions.** Place only read-only roles (reviewer, read-only verifier,
-`axstack-sweeper`, scout and Council seats) with `isolation:"shared"`. Authors and writers stay local
-with `remoteWriters: false`. Run general tests on `io`. Browser tests use the
+**Restrictions.** Place only eligible read-only roles (peer reviewers,
+read-only verifiers, `axstack-sweeper`, scouts and Council seats) with
+`isolation:"shared"`. Keep own-PR outside reviewers on their driver's host,
+because `axstack pr facts` reads finished runs from that host's T3. Authors and
+writers stay local with `remoteWriters: false`. Run general tests on `io`. Browser tests use the
 Ardia CLI on ready `iosatellite`. Use `io` only if `iosatellite` is
 unavailable, because `iosatellite` spares the `io` desktop. Ready means an `eligible`
 `browser-test` row from a [fleet snapshot](#fleet-snapshot) built from a fresh
@@ -343,9 +345,11 @@ source value as returned.
   approved scope authorizes, matching the current T3 runtime of this run,
   because a guessed mode cannot bind.
 - A reviewer needs high effort, the exact head and real `writerLabs` that
-  exclude its own lab, because the ranker rejects any other review. A seat
-  with delegate role `review` (every judge) places only under the same rules.
-  `axstack-scout` placement admits research only, so its judges never place.
+  exclude its own lab, because the ranker rejects any other review. Keep own-PR
+  outside reviewers on their driver's host, because `axstack pr facts` reads
+  them from that host's T3. A seat with delegate role `review` (every judge)
+  places only under the same rules. `axstack-scout` placement admits research
+  only, so its judges never place.
 - Work that cannot place keeps the unchanged local procedure in
   `t3-runtime.md` under standing policy or holds. That is ordinary local dispatch,
   not the shared local guard fallback.
