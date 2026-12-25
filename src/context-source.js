@@ -2,7 +2,9 @@ import { applySyncContext, contextManifestEntry } from './context-apply.js';
 import { PROFILE, contextFiles, requireSafe } from './context-files.js';
 import { SOURCE_STATE, journalDirectories } from './context-journal.js';
 import { SOURCE_DIRS } from './context-layout.js';
-import { fetchContextProfile, resolveContextRevision } from './context-remote.js';
+import {
+  confirmContextRepository, fetchContextProfile, resolveContextRevision,
+} from './context-remote.js';
 import {
   matchesSources, readLocalSources, readSourceState, sameRepo, sourceDigests,
 } from './context-source-state.js';
@@ -65,9 +67,7 @@ export function runSourceSync({ home, revision, apply, run, afterWrite }, render
 
     phase = 'Cannot verify the complete context source tree';
     const localText = new Map([...local].map(([name, file]) => [name, file.text]));
-    const fetched = fetchContextProfile({
-      home, resolved, local: localText, applied: recorded?.commit, run,
-    });
+    const fetched = fetchContextProfile({ home, resolved, local: localText, run });
     if ('hold' in fetched) {
       if (fetched.rateLimited) phase = fetched.hold;
       throw new Error(phase);
@@ -115,6 +115,16 @@ export function runSourceSync({ home, revision, apply, run, afterWrite }, render
       entries.push({ path, before, after });
     }
     entries.push(manifest, { path: SOURCE_STATE, before, after });
+
+    // The commit read can be the last remote call, and the repository can change while it runs.
+    if (removeDirectories.length || entries.some(row => !sameFile(row.before, row.after))) {
+      phase = 'Cannot verify the bound repository before writing';
+      const refused = confirmContextRepository({ home, record: resolved.record, run });
+      if (refused) {
+        if (refused.rateLimited) phase = refused.hold;
+        throw new Error(phase);
+      }
+    }
 
     phase = 'Context inputs changed during sync planning';
     requireSafe(!files.inspect(LOCK));
