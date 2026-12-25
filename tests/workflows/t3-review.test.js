@@ -495,6 +495,48 @@ test('author lab, same lab twice, same thread twice, bare labs and non-reviewer 
     expect(r.data.terms['outside-review'].status, label).toBe('fail');
   }
 
+  // Two distinct threads from distinct labs sharing one latestRunId fail.
+  const sharedRun = 'run:thread:shared:ordinal:1';
+  const sameRunClaude = t3.putThread({
+    id: 'thread-same-run-c',
+    base,
+    head,
+    digest,
+    model: 'claude-opus-5-6',
+    thread: { latestRunId: sharedRun },
+    messages: [
+      { role: 'user', runId: sharedRun, text: `Axstack-Review: base=${base} head=${head} digest=${digest}` },
+      { role: 'assistant', runId: sharedRun, text: `Axstack-Review: APPROVE lane=normal base=${base} head=${head} digest=${digest}\n\nVerified.` },
+    ],
+  });
+  const sameRunGoogle = t3.putThread({
+    id: 'thread-same-run-g',
+    base,
+    head,
+    digest,
+    model: 'gemini-4-neon',
+    thread: { latestRunId: sharedRun },
+    messages: [
+      { role: 'user', runId: sharedRun, text: `Axstack-Review: base=${base} head=${head} digest=${digest}` },
+      { role: 'assistant', runId: sharedRun, text: `Axstack-Review: APPROVE lane=normal base=${base} head=${head} digest=${digest}\n\nVerified.` },
+    ],
+  });
+  const sameRunRes = runFacts({
+    pr: basePr(),
+    evidence: baseEvidence({ lanes: ['sensitive', 'normal', 'normal'], reviews: [sameRunClaude, sameRunGoogle] }),
+    extra: ['--ready'],
+  });
+  expect(sameRunRes.code).toBe(2);
+  expect(sameRunRes.data.ready).toBe('hold');
+  expect(sameRunRes.data.terms['outside-review'].status).toBe('fail');
+  expect(sameRunRes.data.terms['outside-review'].evidence.errors).toContain('reviews need distinct runs');
+
+  // A malformed model object without a callable toString returns fail instead of throwing.
+  const badModelObj = t3.putThread({ id: 'thread-bad-model-obj', base, head, digest, model: { toString: 1 } });
+  const badModelRes = runFacts({ pr: basePr(), evidence: baseEvidence({ reviews: [badModelObj] }) });
+  expect(badModelRes.code).toBe(2);
+  expect(badModelRes.data.terms['outside-review'].status).toBe('fail');
+
   // Bare lab names, small/scoped models, retired models and padded names never count as reviewers.
   for (const badModel of [
     'google', 'claude', 'openai', 'gemini-helium', 'gemini-4-hydrogen',
