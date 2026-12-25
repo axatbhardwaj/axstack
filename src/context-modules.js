@@ -64,13 +64,13 @@ export function parseModule(name, text) {
 }
 
 export function readModules(files) {
-  const paths = MODULE_DIRS.flatMap(dir =>
-    (listMarkdown(files, `${PROFILE}/${dir}`) ?? []).map(name => {
+  const paths = MODULE_DIRS.flatMap((dir) =>
+    (listMarkdown(files, `${PROFILE}/${dir}`) ?? []).map((name) => {
       requireSafe(/^[a-z0-9][a-z0-9_-]*\.md$/.test(name));
       return `${dir}/${name}`;
     }),
   );
-  return paths.sort().map(path => {
+  return paths.sort().map((path) => {
     const name = path.slice('modules/'.length);
     return parseModule(name, profileText(files, path.slice(0, -3)));
   });
