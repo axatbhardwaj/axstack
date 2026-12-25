@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-const USAGE = String.raw`Usage: bun ticket-check.js <draft.json> [--mermaid | --audit-packet | --ticket ID --changed FILE]
+const USAGE = String.raw`Usage: bun ticket-check.js <draft.json> [--mermaid | --ticket ID --changed FILE]
        bun ticket-check.js --spec FILE.md
        bun ticket-check.js --help
 
@@ -20,33 +20,27 @@ ui-motion, web3, endpoint, bug-fix, background, migration, provider, infra and
 no-visible-change. Only no-visible-change takes a reason. It needs one and
 must be the only kind. laterPr leaves the requirement to another ticket: the
 exact id of a ticket in this map that proves it itself. Unknown fields fail.
-Only --mermaid ignores proof. Votes bind to it, so that changing it after the
-vote makes every vote stale.
+Only --mermaid ignores proof.
 
-Ticket source: spec (planned), finding or idea. Private map scopeAudit:
-{spec: approved UTF-8 text, approvalRef: verified link or path, votes: {ID: [vote,...]}}.
---audit-packet prints spec, approvalRef and proposals (ticket and binding)
-without votes or diagram. Both draft outputs are for preparation only.
-Vote: id, revision, ticketDigest (SHA-256 of recursively key-sorted JSON),
-specDigest (SHA-256 of exact spec), provider, model, options, run (distinct T3 id),
-status "completed", specLine (whole line or "none"), need ("none" or
-{kind: "approval"|"external", ref: link or path}), cost (nonnegative integers
-prs, lines, reviewRounds), verdict (proceed, ask-axat or drop).
-Use approvalRef only for quoted planned work. External references must differ.
-Use https:// or t3-thread:// links or slash-separated paths.
-Seats (each option medium): antigravity gemini-helium thought_level,
-claudeAgent claude-sonnet-5-6 effort, codex gpt-6.2-sol reasoningEffort.
-Any valid ask-axat vote yields escalate to Council after all votes validate.
-Normal and changed-path checks require every ticket to proceed.
+Private map laneVotes: {ID: {summary, votes: [{model, run, needed, lane}, ...]}}.
+summary is two or three sentences on what the change does and what could go
+wrong. Send each voter the brief with only that summary. Use each model
+once at medium effort, with run as its distinct T3 run id. A missing model is
+left out, which keeps the change out of fast. The strictest vote sets the lane.
+Most votes must call the change needed. Normal and changed-path checks require
+a valid vote for every ticket.
+Models: gemini-helium, claude-sonnet-5-6, gpt-6.2-sol.
+The brief is printed after this help.
 
 Prefer readable ticket and requirement ids, because opaque codes hide intent.
 A whole id of 1 to 3 ASCII letters (either case) followed by 1 to 3 digits with
 an optional separating hyphen or by a hyphen and one ASCII letter triggers
 a warning on stderr only. Validation and exit codes are unchanged.
 
+paths: nonempty unique relative POSIX Bun.Glob patterns without empty, . or ..
+segments. The PR may change nothing outside them.
 kind: concept or sync (optional for a single ticket). Both kinds require
-nonempty paths (unique relative POSIX Bun.Glob patterns without empty, . or ..
-segments) and nonempty testPaths matched by their own paths. Across tickets
+nonempty testPaths matched by their own paths. Across tickets
 literal prefixes cannot be empty, equal or ancestors by / segment. Use the
 whole literal path or the directory before the first * ? [ { ( or !.
 Only concepts allow actions. Only syncs allow when, where and then.
@@ -212,6 +206,7 @@ function checkPaths(ticket, path, owners, issues) {
     owners.push({ path, root, pattern });
     globs.push(new Bun.Glob(pattern));
   }
+  if (!('kind' in ticket) && !('testPaths' in ticket)) return;
   for (const test of list(ticket.testPaths, `${path}.testPaths`, issues, true)) {
     if (!repoPath(test) || !globs.some(glob => glob.match(test))) {
       issues.push(`${path}.testPaths must be covered by its paths: ${quote(test)}`);
@@ -229,8 +224,12 @@ function checkKinds(tickets, issues) {
   const owners = [];
   const syncs = [];
   for (const [index, ticket] of tickets.entries()) {
-    if (!isObject(ticket) || (tickets.length === 1 && !('kind' in ticket))) continue;
+    if (!isObject(ticket)) continue;
     const path = `tickets[${index}]`;
+    if (tickets.length === 1 && !('kind' in ticket)) {
+      checkPaths(ticket, path, owners, issues);
+      continue;
+    }
     if (ticket.kind !== 'concept' && ticket.kind !== 'sync') {
       issues.push(`${path}.kind must be concept or sync`);
       continue;
@@ -572,15 +571,14 @@ async function checkSpec(file) {
 
 async function main(args) {
   if (args.length === 1 && args[0] === '--help') {
-    console.log(USAGE);
+    const { BRIEF } = await import('./lane-vote.js');
+    console.log(`${USAGE}\n\nLane vote brief:\n${BRIEF}`);
     return 0;
   }
   if (args.length === 2 && args[0] === '--spec' && !args[1].startsWith('-')) return checkSpec(args[1]);
   const changed = args.length === 5 && args[1] === '--ticket' && args[3] === '--changed'
     && isToken(args[2]) && !args[4].startsWith('-');
   const mermaid = args.length === 2 && args.includes('--mermaid');
-  const packet = args.length === 2 && args[1] === '--audit-packet';
-  if (packet) args = args.slice(0, 1);
   if (mermaid) args = args.filter(arg => arg !== '--mermaid');
   if ((!changed && args.length !== 1) || args[0].startsWith('-')) {
     console.error(USAGE);
@@ -601,20 +599,6 @@ async function main(args) {
     return 1;
   }
   if (!mermaid) for (const issue of await proofIssues(draft.tickets)) issues.push(issue);
-  if (packet) {
-    if (issues.length) {
-      console.error(issues.join('\n'));
-      return 1;
-    }
-    const { blindPacket } = await import('./scope-audit.js');
-    const input = blindPacket(draft);
-    if (!input) {
-      console.error('scope audit requires ticket source, spec and approvalRef');
-      return 1;
-    }
-    console.log(JSON.stringify(input));
-    return 0;
-  }
   const generated = await diagramSource(draft, matrix);
   if (!generated) {
     console.error('hold: renderer unavailable');
@@ -630,13 +614,10 @@ async function main(args) {
     console.error(issues.join('\n'));
     return 1;
   }
-  const { evaluateScopeAudit } = await import('./scope-audit.js');
-  const { spec, approvalRef, votes } = draft.scopeAudit ?? {};
-  for (const ticket of draft.tickets) {
-    const result = evaluateScopeAudit({ ticket, spec, approvalRef, votes: votes?.[ticket.id] });
-    if (result.verdict !== 'proceed') {
-      issues.push(`scope audit ${quote(ticket.id)}: ${result.reason ?? result.verdict}`);
-    }
+  const { countVotes } = await import('./lane-vote.js');
+  for (const { id } of draft.tickets) {
+    const { verdict, reason } = countVotes(draft.laneVotes?.[id]);
+    if (verdict !== 'proceed') issues.push(`lane vote ${quote(id)}: ${reason}`);
   }
   if (issues.length) {
     console.error(issues.join('\n'));
