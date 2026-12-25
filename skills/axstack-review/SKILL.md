@@ -70,10 +70,12 @@ because the current design may already meet the requirement.
    piecemeal feedback burns rounds. Block approval and merge on genuine
    findings, because green CI cannot clear them.
 
-End your final assistant message with one `Axstack-Review:` reply line
-matching the request's `base`, `head` and `digest`:
+End your final assistant message with one bare `Axstack-Review:` reply line at
+column one matching the request's `base`, `head` and `digest`:
 `Axstack-Review: <APPROVE|REQUEST_CHANGES|INCOMPLETE> lane=<fast|normal|sensitive> base=<sha> head=<sha> digest=<sha256>`.
-Include no other line starting with `Axstack-Review:` in that message, so that
+Put it at the very end with no indentation, code fence or other formatting,
+include no other line starting with `Axstack-Review:` in that message, and
+repeat it at the end if anything wakes you afterwards, so that
 `axstack pr facts` can verify the verdict without guessing. Use
 `REQUEST_CHANGES` for proven blockers and `INCOMPLETE` for missing evidence.
 Reserve `APPROVE` for verified clean passes, because a finding or evidence gap
