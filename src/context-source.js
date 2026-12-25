@@ -52,14 +52,24 @@ export function runSourceSync({ home, revision, apply, run, afterWrite }, render
 
     phase = 'Cannot resolve the bound context repository and revision';
     const resolved = resolveContextRevision({ home, revision, run });
-    if ('hold' in resolved) throw new Error(phase);
+    if ('hold' in resolved) {
+      if (resolved.rateLimited) phase = resolved.hold;
+      throw new Error(phase);
+    }
     target = resolved.revision;
     phase = 'The bound repository differs from the recorded source';
     requireSafe(!recorded || sameRepo(recorded.repo, resolved.record));
 
+    phase = 'Cannot safely inventory context sources or destination directories';
+    const local = readLocalSources(files, journalDirectories('sync'));
+
     phase = 'Cannot verify the complete context source tree';
-    const fetched = fetchContextProfile({ home, resolved, run });
-    if ('hold' in fetched) throw new Error(phase);
+    const localText = new Map([...local].map(([name, file]) => [name, file.text]));
+    const fetched = fetchContextProfile({ home, resolved, local: localText, run });
+    if ('hold' in fetched) {
+      if (fetched.rateLimited) phase = fetched.hold;
+      throw new Error(phase);
+    }
     const { sources, profile } = fetched;
     const digests = sourceDigests(sources);
     const sameRevision = recorded?.commit === target;
@@ -68,8 +78,6 @@ export function runSourceSync({ home, revision, apply, run, afterWrite }, render
       Object.keys(recorded.files).length && Object.entries(digests).every(
         ([name, digest]) => recorded.files[name] === digest));
 
-    phase = 'Cannot safely inventory context sources or destination directories';
-    const local = readLocalSources(files, journalDirectories('sync'));
     const entries = sourceEntries(local, sources);
     const differing = entries.filter(row => row.before?.text !== row.after?.text);
     if (!recorded && differing.length) {
