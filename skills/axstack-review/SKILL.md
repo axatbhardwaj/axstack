@@ -29,10 +29,12 @@ because the current design may already meet the requirement.
    restore independence. If authored provenance is unknown, report incomplete
    and continue safe inspection, because the driver cannot prove independence.
 2. Plan the reviewers and their number by [lane](../axstack/references/t3-runtime.md#outside-review).
-   Launch fresh `axstack-reviewer` children in parallel on the driver's host at
-   high effort with different models from different labs and exclude every
-   writing lab, because repeated model judgments can share blind spots and
-   `axstack pr facts` reads finished runs from that host's T3.
+   Launch fresh `axstack-reviewer` children in parallel at high effort with
+   different models from different labs and exclude every writing lab,
+   because repeated model judgments can share blind spots. Keep own-PR
+   outside reviewers on the driver's host, because `axstack pr facts` reads
+   finished runs from that host's T3; peer reviewers may run on eligible
+   remote hosts by [worker placement](../axstack/references/worker-placement.md).
 3. Give each reviewer one prompt with the exact `requestLine` and `replyLine`
    from `axstack pr review`, the request, approved scope, diff, PR proof, CI
    and prior-round feedback, because differing inputs can explain differing
@@ -90,9 +92,9 @@ in `evidence.reviews` before sharing findings. Deduplicate findings by defect
 and check disagreements against primary evidence, because a proven blocker
 survives any approval. Share internal review findings, verdicts, reviewer names
 and round summaries only in T3, never in any comment, review, PR body, commit
-or issue on GitHub, clean passes included, because other people read them there.
-Nothing is saved outside T3. Only an authorized [peer verdict](#peer-mode) is
-posted to GitHub.
+or issue on the forge, clean passes included, because other people read them
+there. Nothing is saved outside T3. Only an authorized [peer verdict](#peer-mode)
+is posted to the forge.
 Route validated defects to the writer and run a fresh blind review if the
 change itself changes. Give fresh reviewers prior findings,
 responses, delta and affected contracts, because a changed candidate needs
