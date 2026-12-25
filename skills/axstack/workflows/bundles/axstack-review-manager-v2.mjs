@@ -1,7 +1,7 @@
 // review-manager.mjs
 import { createHash } from "node:crypto";
 var workflowName = "axstack-review-manager";
-var version = 1;
+var version = 2;
 var managerIdentity = `${workflowName}@${version}`;
 var interval = 1800000;
 var busy = ["preparing", "queued", "starting", "running", "waiting"];
@@ -44,7 +44,6 @@ var quietTerms = [
   "observations",
   "continuity",
   "identity",
-  "reap",
   "discovery",
   "pr-list",
   "full-pass-age",
@@ -54,22 +53,17 @@ var quietTerms = [
   "lane-idle",
   "pending-work"
 ];
-function reapStatus(reap) {
-  if (!Number.isInteger(reap.exitCode) || typeof reap.dockerAvailable !== "boolean")
-    return "unknown";
-  return reap.exitCode === 0 && reap.dockerAvailable ? "pass" : "fail";
-}
 function projectQuietFacts(report) {
   if (!Array.isArray(report?.terms))
     return null;
   const holds = report.terms.find((term) => term?.id === "pending-work")?.evidence?.holds;
   return {
     version: report.version,
-    terms: report.terms.map((term) => ({ id: term?.id ?? null, status: term?.status ?? null })),
+    terms: report.terms.filter((term) => term?.id !== "reap").map((term) => ({ id: term?.id ?? null, status: term?.status ?? null })),
     ...Array.isArray(holds) && { holdCount: holds.filter((row) => row !== "- none").length }
   };
 }
-function decide({ discovery, inventory, reap, facts }, scheduledAt) {
+function decide({ discovery, inventory, facts }, scheduledAt) {
   const reasons = [];
   if (!inSlot(inventory.observedAt, scheduledAt))
     reasons.push("slot-observation:unknown");
@@ -77,9 +71,6 @@ function decide({ discovery, inventory, reap, facts }, scheduledAt) {
     reasons.push("project-coverage:unknown");
   if (discovery.status !== "pass")
     reasons.push("safe-6:unknown");
-  const reapFact = reapStatus(reap);
-  if (reapFact !== "pass")
-    reasons.push("reap:" + reapFact);
   if (inventory.flagged.some((row) => row.status === "reply"))
     reasons.push("flagged-reply");
   if (inventory.flagged.some((row) => row.status === "unknown"))
@@ -89,11 +80,12 @@ function decide({ discovery, inventory, reap, facts }, scheduledAt) {
   if (time(inventory.observedAt) - time(ownerUpdatedAt) >= 4 * interval) {
     reasons.push("wedged-owner");
   }
-  if (facts?.version !== 2 || !Array.isArray(facts.terms) || facts.terms.length !== quietTerms.length) {
+  const relevant = Array.isArray(facts?.terms) ? facts.terms.filter((fact) => fact?.id !== "reap") : null;
+  if (facts?.version !== 2 || !relevant || relevant.length !== quietTerms.length) {
     reasons.push("quiet-facts:unknown");
   } else {
     for (const term of quietTerms) {
-      const found = facts.terms.filter((fact) => fact.id === term);
+      const found = relevant.filter((fact) => fact.id === term);
       const status = found.length === 1 ? found[0].status : null;
       if (status !== "pass")
         reasons.push(term + ":" + (status === "fail" ? "fail" : "unknown"));
@@ -101,7 +93,7 @@ function decide({ discovery, inventory, reap, facts }, scheduledAt) {
   }
   return [...new Set(reasons)];
 }
-function reportFacts(runId, scheduledAt, state, { discovery, inventory, reap, facts }) {
+function reportFacts(runId, scheduledAt, state, { discovery, inventory, facts }) {
   const terms = facts?.version === 2 && Array.isArray(facts.terms) ? facts.terms.filter((term) => quietTerms.includes(term.id)).map(({ id, status }) => ({ id, status: status === "pass" || status === "fail" ? status : "unknown" })) : [];
   return {
     runId,
@@ -116,11 +108,6 @@ function reportFacts(runId, scheduledAt, state, { discovery, inventory, reap, fa
     holds: {
       count: facts?.version === 2 ? facts.holdCount ?? null : null,
       flagged: inventory.flagged.filter((row) => reviewId(row.id)).map((row) => ({ threadId: row.id, status: row.status }))
-    },
-    reap: {
-      status: reapStatus(reap),
-      exitCode: Number.isInteger(reap.exitCode) ? reap.exitCode : null,
-      dockerAvailable: typeof reap.dockerAvailable === "boolean" ? reap.dockerAvailable : null
     },
     terms,
     prs: [...new Set(discovery.prs.filter(prId))].sort()
@@ -153,11 +140,6 @@ function reviewManager(runtime) {
       holds: Schema.Struct({
         count: Schema.NullOr(Schema.Number),
         flagged: Schema.Array(Schema.Struct({ threadId: Schema.String, status: Schema.Literals(["reply", "unknown"]) }))
-      }),
-      reap: Schema.Struct({
-        status: factStatus,
-        exitCode: Schema.NullOr(Schema.Number),
-        dockerAvailable: Schema.NullOr(Schema.Boolean)
       }),
       terms: Schema.Array(Schema.Struct({ id: Schema.String, status: factStatus })),
       prs: Schema.Array(Schema.String)
@@ -223,14 +205,12 @@ function reviewManager(runtime) {
         throw new Hold("continuity import readback mismatched");
       return true;
     });
-    const reap = (yield* read("read-reap-receipt", () => runtime.reap(config, scheduledAt))) ?? {};
     const discovery = yield* read("safe-6-discovery", () => runtime.discover(config));
     const watermarks = yield* step("read-reply-watermarks", { returns: Schema.Json }, Effect.gen(function* () {
       return value(yield* entry("reply-watermarks").get) ?? {};
     }));
     const inventory = yield* read("thread-inventory", () => runtime.inventory(config, state, watermarks));
     const facts = yield* read("quiet-facts", () => runtime.quietFacts(config, state.progress, {
-      reap,
       repository: discovery.repository,
       login: discovery.login,
       searches: discovery.searches,
@@ -238,7 +218,7 @@ function reviewManager(runtime) {
       prior: inventory.prior,
       observedAt: inventory.observedAt
     }));
-    const observation = { discovery, inventory, reap, facts };
+    const observation = { discovery, inventory, facts };
     const reasons = decide(observation, scheduledAt);
     if (config.mode === "shadow")
       return { decision: reasons.length ? "shadow-wake" : "quiet", reasons };
@@ -420,24 +400,12 @@ async function readPrivateBinding(base) {
     if (bytes === null || !bindingMatches(record.bindingDigest, hash(bytes)))
       return null;
     const config = json(bytes);
-    if (!config || !["shadow", "report"].includes(config.mode) || !reviewId(config.projectId) || !["project", "bun", "t3", "skillsDirectory", "progressCopy"].every((key) => path(config[key])) || !path(config.reapReceipt) || !unique(config.projects, path) || !config.projects.includes(config.project) || !unique(config.repositories, repository) || !config.repositories.includes(config.repository) || config.progressCopy === config.reapReceipt)
+    if (!config || !["shadow", "report"].includes(config.mode) || !reviewId(config.projectId) || !["project", "bun", "t3", "skillsDirectory", "progressCopy"].every((key) => path(config[key])) || !unique(config.projects, path) || !config.projects.includes(config.project) || !unique(config.repositories, repository) || !config.repositories.includes(config.repository))
       return null;
     return config;
   } catch {
     return null;
   }
-}
-async function readReapReceipt(config, scheduledAt) {
-  const saved = json(await privateRead(config.reapReceipt).catch(() => null));
-  const age = time(scheduledAt) - time(saved?.observedAt);
-  if (saved?.version !== 2 || !(age >= 0 && age <= interval) || !Array.isArray(saved.terms))
-    return null;
-  const terms = saved.terms.filter((item) => item?.id === "reap");
-  const term = terms.length === 1 ? terms[0] : null;
-  const { exitCode, dockerAvailable } = term?.evidence ?? {};
-  if (!Number.isInteger(exitCode) || typeof dockerAvailable !== "boolean" || term.status !== (exitCode === 0 && dockerAvailable ? "pass" : "fail"))
-    return null;
-  return { exitCode, dockerAvailable };
 }
 async function discoverReviewPRs(config) {
   const gh = async (args) => json(await run("gh", args, { cwd: "/", forge: true }));
@@ -581,7 +549,6 @@ function reviewRuntime(base) {
   return {
     binding: () => readPrivateBinding(base),
     importProgress: (config) => privateRead(config.progressCopy),
-    reap: readReapReceipt,
     discover: discoverReviewPRs,
     inventory: (config, state, watermarks) => threads(base, config, state, watermarks),
     quietFacts
