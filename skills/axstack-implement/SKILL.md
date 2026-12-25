@@ -27,12 +27,11 @@ authority and unfinished obligations determine the next safe action.
 Follow [parallel delivery](../axstack/references/parallel-first.md) and
 [T3 dispatch](../axstack/references/t3-runtime.md). Prefer one theme per PR
 and one writing lab across authorship, integration and repairs, because each
-writing lab reduces review capacity. Before assigning authors, run both
-[review dispatch plans](../axstack/references/t3-runtime.md#paired-review) with
-the proposed writing labs and actual coordinator model, because a feasible
-writing assignment must leave both reviewers eligible.
-Race authors only when one check separates plausible alternatives and both
-review labs can still qualify, because even discarded race writers count.
+writing lab reduces review capacity. Before assigning authors, plan the
+[outside reviews](../axstack/references/t3-runtime.md#outside-review) with the
+proposed writing labs, because the assignment must leave enough reviewers.
+Race authors only when one check separates plausible alternatives and the
+lane's reviews can still run, because even discarded race writers count.
 Give each `axstack-author` an isolated worktree, exclusive files and an
 acceptance test. Identify the integration
 writer and agree on interfaces before dependent edits.
@@ -83,7 +82,7 @@ because T3's cleanup skips checkouts that belong to no thread.
 Keep own work on a pushed branch until it is finished, because people do not
 review drafts. Before opening its PR, pass the repository's local CI such as
 `scripts/ci push`, or its own lint, build and test commands when it has none,
-and get both review approvals with every finding fixed, so that the draft
+and get the lane's review approvals with every finding fixed, so that the draft
 opens on reviewed work. List skipped local checks in the PR body, because only
 GitHub will run them.
 
@@ -104,29 +103,30 @@ before pushing. Never push into a queue entry. Read back the remote SHA,
 PR URL, target and check state. Link the PR in T3 immediately on creation,
 adoption or push. Investigate an ambiguous write before retrying.
 
-Run the blind [review pair](../axstack-review/SKILL.md#candidate-review) in
+Run the blind [outside reviews](../axstack-review/SKILL.md#candidate-review) in
 parallel at the verified base and head on the branch, because race judging is
-pre-review evidence. Give both the planned PR body, so that their approvals
+pre-review evidence. Give each the planned PR body, so that their approvals
 carry over to the PR while every reviewed input stays identical. Linking
 [attached files](references/pr.md#proof) is the one allowed change, because
-the same pair confirms it. Include weekly test audits before publication when
+the same reviewers confirm it. Include weekly test audits before publication when
 review is required. Route reconciled findings to the writer and refresh proof,
-both reviewers and facts on changed inputs, because prior approvals apply only
-to the reviewed revision.
+reviews and facts when the change itself changes, because prior approvals apply
+only to the reviewed revision. When only the base moves and the change is
+identical, rerun CI and nothing else.
 
 Automatically run [Council](../axstack-council/SKILL.md) at an unresolved cap,
 stalled review or repair, early High stop or adoption of such work, because
-repeating a failed approach wastes rounds. Count each attempted pair as one
-round even when incomplete, because the budget follows the round across both
-seats. Include exceptions across repairs, restarts and replacement PRs,
-because history follows the work. After the cap of 2 rounds (3 for security
+repeating a failed approach wastes rounds. Count each attempted review round
+once even when incomplete, because the budget follows the round.
+Include exceptions across repairs, restarts and replacement PRs, because
+history follows the work. After the cap of 2 rounds (3 for security
 or sensitive paths) continue only after completed Council and a changed
 approach with regression proof.
 
 Then keep running rounds until you or Council are satisfied. Never stop, hold
 or ask the user because of the round count, because waiting costs more than
-another round. Merging still needs both approvals. Run Council again on any
-later stall. If it still stalls, keep the branch with its evidence and
+another round. Merging still needs the lane's approvals. Run Council again
+on any later stall. If it still stalls, keep the branch with its evidence and
 findings, close its draft unless the user asked for it, replan or split
 within scope and start the next safe action autonomously, because another
 identical pass adds nothing. Report the true round total.
