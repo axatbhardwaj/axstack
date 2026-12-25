@@ -6,13 +6,14 @@ import { canonicalDigest } from '../../skills/axstack/scripts/lib/canonical-dige
 import { PROOF_KINDS } from '../../skills/axstack/scripts/pr-scope-audit.js';
 import { PROOF_ROLES, fingerprint, writeTable } from '../../skills/axstack/scripts/proof-record.js';
 import { packetScope } from '../../skills/axstack/scripts/review-packet.js';
-import rubric from '../../skills/axstack/scripts/review-rubric.json';
 import { laneVote } from './lane-vote-fixture.js';
+import { createFakeT3 } from './t3-review-fixture.js';
 
 const dir = mkdtempSync(`${process.env.TMPDIR || '/tmp'}/pr-proof-`);
 const repo = `${dir}/repo`;
+const t3 = createFakeT3(dir);
 const cli = `${import.meta.dir}/../../bin/axstack-entry.js`;
-const env = { ...gitEnv(), HOME: dir, GIT_CONFIG_GLOBAL: `${dir}/.gitconfig`, GIT_CONFIG_NOSYSTEM: '1' };
+const env = t3.env({ ...gitEnv(), HOME: dir, GIT_CONFIG_GLOBAL: `${dir}/.gitconfig`, GIT_CONFIG_NOSYSTEM: '1' });
 const url = 'https://github.com/example/repo/pull/7';
 const asset = name => `https://github.com/user-attachments/assets/${name}`;
 const sha = value => new Bun.CryptoHasher('sha256').update(value).digest('hex');
@@ -63,8 +64,10 @@ const plan = [
 ];
 const shot = (role, more = {}) => ({ role, summary: `Shows ${role}`, url: asset(role), sha256: sha(role), ...more });
 
+let threadSeq = 0;
 /** One otherwise green PR. Later values derive from earlier ones, so each option changes one thing. */
-function build({ proof = plan, to = head, lanes = [], forge = base, drop = [], items = [shot('screenshot'), shot('video')], cover, round = 1 } = {}) {
+function build({ proof = plan, to = head, lanes = [], forge = base, drop = [], items = [shot('screenshot'), shot('video')], cover,
+  models = ['gemini-4-neon', 'claude-opus-5-6'], reviewLane = 'normal', verdict = 'APPROVE' } = {}) {
   const ticket = {
     id: 'invites', revision: 'v1', source: 'spec', outcome: 'Refuse expired invites', owner: 'Tester', target: 'fixture',
     paths: ['*.js'], testPaths: ['invites.test.js'], dependencies: [], exclusions: [], acceptanceChecks: ['Open an old invite'],
@@ -92,33 +95,29 @@ function build({ proof = plan, to = head, lanes = [], forge = base, drop = [], i
   } catch {}
   // GitHub leaves comments out of the page.
   const html = Bun.markdown.html(table).replace(/<!--[\s\S]*?-->/g, '').replaceAll('<table>', '<markdown-accessiblity-table><table role="table">').replaceAll('</table>', '</table></markdown-accessiblity-table>');
-  const receipt = lab => ({
-    digest: digest, round, lab, run: `run-${lab}`, verdict: 'APPROVE', lane: 'normal', proof: fingerprint(record), unrequested: [], signals: {},
-    angles: Object.fromEntries(Object.keys(rubric).map(id => [id, 'checked'])), paths: { 'invites.js': 'checked' },
-    results: Object.fromEntries(ticket.requirementIds.map(id => [id, { checked: 'repeated it',
-      result: id === 'invite-email' || (cover && id === 'invite-page') ? 'Not proven' : 'Met' }])),
-  });
-  const marker = lab => `<!-- axstack-review r=${round} sha=${to} lab=${lab} base=${base} scope=full digest=${digest} -->`;
+  const reviews = models.map(model => t3.putThread({
+    id: `thread-proof-${++threadSeq}`, base, head: to, digest, model, lane: reviewLane, verdict,
+  }));
   return {
     pr: {
       url, headRefOid: to, baseRefOid: forge, baseTipOid: forge, authorLabs: ['openai'], unresolvedThreads: 0,
       body: proof ? `Refuse expired invites\n\n${table}\n` : 'Refuse expired invites', bodyHTML: `<p dir="auto">Refuse expired invites</p>\n${html}`,
-      comments: [`Proof\n${items.map(item => `![proof](${item.url})`).join('\n')}`, marker('google'), marker('claude')].map(body => ({ body })),
+      comments: [`Proof\n${items.map(item => `![proof](${item.url})`).join('\n')}`].map(body => ({ body })),
       ciRuns: [{ workflow: 'ci', event: 'pull_request', id: 1, attempt: 1, headSha: to, testedBaseSha: forge }], ciRunsTruncated: false,
       checks: [{ name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }],
     },
     evidence: {
-      ticket, laneVote: laneVote(...lanes), isolation: { groups: [] },
+      ticket, laneVote: laneVote(...lanes), isolation: { groups: [] }, reviews,
       entrypoints: [{ subsystem: 'invites', paths: ['invites.js'], entrypoint: { path: 'invites.js', line: 1 },
         tests: [{ path: 'invites.test.js', start: 1, end: 1 }], command: 'bun test', result: { head: to, exitCode: 0 } }],
       logicalScope: { base, digest, run: 'run-1', status: 'completed', provider: 'claudeAgent', model: 'claude-haiku-5-5', effort: 'medium',
         verdict: 'one', splitPoints: [], reason: 'one deliverable' },
-      proofRecord: record, proofBlockHtml: html, receipts: [receipt('google'), receipt('claude')], ...(exception && { proofExceptions: [council(exception)] }),
+      proofRecord: record, proofBlockHtml: html, ...(exception && { proofExceptions: [council(exception)] }),
     },
   };
 }
 const without = (value, ...keys) => Object.fromEntries(Object.entries(value).filter(([key]) => !keys.includes(key)));
-const older = evidence => without(evidence, 'proofRecord', 'proofBlockHtml', 'proofExceptions', 'receipts');
+const older = evidence => without(evidence, 'proofRecord', 'proofBlockHtml', 'proofExceptions');
 
 function facts({ pr, evidence }, ...flags) {
   const args = ['pr', 'facts', '--repo', repo, '--base', pr?.baseRefOid ?? base, '--head', pr?.headRefOid ?? head,
@@ -133,31 +132,31 @@ function facts({ pr, evidence }, ...flags) {
   return { code: run.exitCode, ...JSON.parse(run.stdout.toString()) };
 }
 const ready = state => {
-  const { code, ready, terms: { proof, receipts } } = facts(state, '--ready');
-  return { code, ready, proof: proof.status, receipts: receipts.status, seen: { proof: proof.evidence, receipts: receipts.evidence } };
+  const { code, ready, terms: { proof, 'outside-review': outside } } = facts(state, '--ready');
+  return { code, ready, proof: proof.status, outside: outside.status, seen: { proof: proof.evidence, outside: outside.evidence } };
 };
-const passes = { code: 0, ready: 'pass', proof: 'pass', receipts: 'pass' };
-const held = (proof, receipts = 'unknown') => ({ code: 2, ready: 'hold', proof, receipts });
+const passes = { code: 0, ready: 'pass', proof: 'pass', outside: 'pass' };
+const held = (proof, outside = 'pass') => ({ code: 2, ready: 'hold', proof, outside });
 const errors = (term, ...found) => ({ seen: { [term]: { errors: expect.arrayContaining(found.map(text => expect.stringContaining(text))) } } });
 
-test('the help names every field that the proof terms read', () => {
+test('the help names every field that the proof and review terms read', () => {
   const { stdout } = Bun.spawnSync([process.execPath, '--no-env-file', cli, 'pr', 'facts', '--help'], { env });
-  for (const name of ['--ready', 'proofRecord', 'proofBlockHtml', 'proofExceptions', 'receipts', 'bodyHTML']) expect(stdout.toString()).toContain(name);
+  for (const name of ['--ready', 'proofRecord', 'proofBlockHtml', 'proofExceptions', 'reviews', 'bodyHTML']) expect(stdout.toString()).toContain(name);
 });
 
-test('without the new evidence every earlier term, count and exit code stays the same', () => {
+test('without the new proof evidence every earlier term, count and exit code stays the same', () => {
   const { pr, evidence } = build();
   const na = ['reviewers', 'merge-queue', 'scope-lock'];
   const earlier = ['stop-paths', 'effect', 'commit-hygiene', 'pr-body', 'reviewers', 'merge-queue', 'scope-lock', 'head-match', 'checks',
-    'ci-fresh', 'full-review', 'entrypoint-evidence', 'author-isolation', 'lane', 'logical-scope', 'cross-lab-review'];
-  const snapshot = ['entrypoint-evidence', 'author-isolation', 'lane', 'logical-scope'];
+    'ci-fresh', 'outside-review', 'entrypoint-evidence', 'author-isolation', 'lane', 'logical-scope', 'feedback'];
+  const snapshot = ['outside-review', 'entrypoint-evidence', 'author-isolation', 'lane', 'logical-scope'];
   for (const [state, code, unknown] of [
     [{ pr, evidence: older(evidence) }, 0, []],
     [{ pr }, 2, snapshot],
-    [{ pr: { ...pr, comments: [] } }, 2, [...snapshot, 'full-review', 'cross-lab-review']],
+    [{ pr: { ...pr, authorLabs: [] } }, 2, snapshot],
   ]) {
     const result = facts(state);
-    const statuses = Object.entries(without(result.terms, 'proof', 'receipts')).map(([name, { status }]) => [name, status]);
+    const statuses = Object.entries(without(result.terms, 'proof')).map(([name, { status }]) => [name, status]);
     expect(statuses).toEqual(earlier.map(name => [name, na.includes(name) ? 'n/a' : unknown.includes(name) ? 'unknown' : 'pass']));
     expect(result).toMatchObject({ code, base, head, mergeBase: base, summary: { pass: 13 - unknown.length, fail: 0, unknown: unknown.length } });
     expect(Object.keys(result)).toEqual(expect.arrayContaining(['code', 'base', 'head', 'mergeBase', 'terms', 'summary']));
@@ -172,23 +171,27 @@ test('a complete PR passes and leaving out any part of the evidence holds Ready'
   const state = build(), { pr, evidence } = state;
   expect(ready(state)).toMatchObject({ ...passes, seen: {
     proof: { ticket: 'invites', fingerprint: fingerprint(evidence.proofRecord), moved: false, missing: {}, excused: [], errors: [] },
-    receipts: { round: 1, reviews: [{ lab: 'google', run: 'run-google' }, { lab: 'claude', run: 'run-claude' }], flags: [], errors: [] },
+    outside: { reviews: [{ lab: 'google', status: 'pass' }, { lab: 'claude', status: 'pass' }] },
   } });
-  for (const partial of [{}, { pr }, { evidence }, { pr, evidence: older(evidence) }, { pr, evidence: without(evidence, 'proofRecord') },
-    { pr, evidence: without(evidence, 'laneVote') }]) expect(ready(partial)).toMatchObject(held('unknown'));
-  expect(ready({ pr, evidence: without(evidence, 'receipts') })).toMatchObject(held('pass'));
+  for (const [partial, outsideStatus] of [
+    [{}, 'unknown'],
+    [{ pr }, 'unknown'],
+    [{ evidence }, 'unknown'],
+    [{ pr, evidence: older(evidence) }, 'pass'],
+    [{ pr, evidence: without(evidence, 'proofRecord') }, 'pass'],
+    [{ pr, evidence: without(evidence, 'laneVote') }, 'unknown'],
+  ]) expect(ready(partial)).toMatchObject(held('unknown', outsideStatus));
+  expect(ready({ pr, evidence: without(evidence, 'reviews') })).toMatchObject(held('pass', 'unknown'));
 });
 
 test('a draft continues without proof and can check new evidence early', () => {
   const { pr, evidence } = build();
   const draft = facts({ pr, evidence: older(evidence) });
-  expect(draft).toMatchObject({ code: 0, ready: 'not-checked', summary: { na: 5 } });
-  for (const name of ['proof', 'receipts']) {
-    expect(draft.terms[name]).toMatchObject({ status: 'n/a', evidence: { reason: expect.stringContaining('not checked') } });
-  }
-  expect(facts({ pr, evidence })).toMatchObject({ code: 0, ready: 'not-checked', terms: { proof: { status: 'pass' }, receipts: { status: 'pass' } } });
-  expect(facts({ pr, evidence: without(evidence, 'receipts') })).toMatchObject({ code: 2, ready: 'not-checked',
-    terms: { proof: { status: 'pass' }, receipts: { status: 'unknown' } } });
+  expect(draft).toMatchObject({ code: 0, ready: 'not-checked', summary: { na: 4 } });
+  expect(draft.terms.proof).toMatchObject({ status: 'n/a', evidence: { reason: expect.stringContaining('not checked') } });
+  expect(facts({ pr, evidence })).toMatchObject({ code: 0, ready: 'not-checked', terms: { proof: { status: 'pass' }, 'outside-review': { status: 'pass' } } });
+  expect(facts({ pr, evidence: without(evidence, 'reviews') })).toMatchObject({ code: 2, ready: 'not-checked',
+    terms: { proof: { status: 'pass' }, 'outside-review': { status: 'unknown' } } });
 });
 
 test('Ready never waives another term', () => {
@@ -277,8 +280,9 @@ test('an identical PR on a moved base keeps its proof only when CI passes there'
   expect(moved()).toMatchObject({ ...passes, seen: { proof: { moved: true } } });
   // A later review on the new base leaves the one-deliverable verdict valid on its own base.
   const again = build({ forge: movedBase }), fresh = packetScope(repo, movedBase, head).digest;
-  for (const comment of again.pr.comments) comment.body = comment.body.replace(`base=${base}`, `base=${movedBase}`).replace(/digest=\w+/, `digest=${fresh}`);
-  for (const receipt of again.evidence.receipts) receipt.digest = fresh;
+  again.evidence.reviews = ['gemini-4-neon', 'claude-opus-5-6'].map(model => t3.putThread({
+    id: `thread-moved-${++threadSeq}`, base: movedBase, head, digest: fresh, model,
+  }));
   expect(ready(again)).toMatchObject(passes);
   expect(moved({ ciRuns: [{ ...run, testedBaseSha: base }] })).toMatchObject(held('fail'));
   expect(moved({ ciRunsTruncated: true })).toMatchObject(held('unknown'));
@@ -298,85 +302,67 @@ test('an identical PR on a moved base keeps its proof only when CI passes there'
   expect(moved()).toMatchObject(passes);
 });
 
-test('replacing a screenshot after approval cancels both receipts', () => {
-  const approved = build(), replaced = build({ items: [shot('screenshot', { sha256: sha('new') }), shot('video')] });
-  replaced.evidence.receipts = approved.evidence.receipts;
-  expect(ready(replaced)).toMatchObject({ ...held('pass', 'fail'), ...errors('receipts', 'google: proof mismatch', 'claude: proof mismatch') });
-});
-
-test('two receipts must be current and come from separate independent reviewers', () => {
-  const { pr, evidence } = build(), [first, second] = evidence.receipts;
-  const failed = (receipts, message, changes = {}) => {
-    const result = ready({ pr: { ...pr, ...changes }, evidence: { ...evidence, receipts } });
+test('two outside reviews must be current and come from separate independent reviewers', () => {
+  const { pr, evidence } = build(), [first, second] = evidence.reviews;
+  const { digest } = packetScope(repo, base, head);
+  const failed = (reviews, message, changes = {}) => {
+    const result = ready({ pr: { ...pr, ...changes }, evidence: { ...evidence, reviews } });
     expect(result, message).toMatchObject(held('pass', 'fail'));
-    expect(result.seen.receipts.errors.join('\n')).toContain(message);
+    expect(result.seen.outside.errors.join('\n')).toContain(message);
   };
   failed([], 'one or two');
   failed([first, second, second], 'one or two');
-  failed([first, { ...second, lab: 'Google' }], 'distinct labs');
-  failed([first, { ...second, run: first.run }], 'distinct runs');
-  // A receipt may name the model while its marker names the lab.
-  expect(ready({ pr, evidence: { ...evidence, receipts: [{ ...first, lab: 'gemini-4-neon' }, second] } })).toMatchObject(passes);
-  // A model id names its lab, so one lab never counts twice and an author never reviews.
-  const named = (lab, changes) => {
-    const [proof, one, two] = pr.comments;
-    failed([first, { ...second, lab }], changes.message, { comments: [proof, one, { body: two.body.replace('lab=claude', `lab=${lab}`) }], ...changes.pr });
-  };
-  named('gemini-4-neon', { message: 'distinct labs' });
-  named('gpt-6.3-astra', { message: 'openai is an author lab' });
-  named('claude-fable-5-2', { message: 'claude is an author lab', pr: { authorLabs: ['claude-opus-5-6'] } });
-  named('someone', { message: 'invalid lab someone' });
+  failed([first, first], 'distinct threads');
+  const secondGoogle = t3.putThread({ id: `thread-g2-${++threadSeq}`, base, head, digest, model: 'gemini-4-neon' });
+  failed([first, secondGoogle], 'distinct labs');
+  const openaiRun = t3.putThread({ id: `thread-o-${++threadSeq}`, base, head, digest, model: 'gpt-6.3-astra' });
+  failed([first, openaiRun], 'openai is an author lab');
+  const claudeRun = t3.putThread({ id: `thread-c-${++threadSeq}`, base, head, digest, model: 'claude-fable-5-2' });
+  failed([first, claudeRun], 'claude is an author lab', { authorLabs: ['claude-opus-5-6'] });
+  const badModel = t3.putThread({ id: `thread-bad-${++threadSeq}`, base, head, digest, model: 'someone' });
+  failed([first, badModel], 'unknown reviewer model');
   failed([first, second], 'invalid lab mystery', { authorLabs: ['openai', 'mystery'] });
-  failed([first, second], 'google: no accepted review marker', { authorLabs: ['google'] });
-  failed([first, second], 'claude: no accepted review marker', { comments: pr.comments.slice(0, 2) });
-  const [, ...markers] = build({ round: 2 }).pr.comments;
-  failed([first, second], 'google: no accepted review marker', { comments: [...pr.comments, ...markers] });
-  failed([first, { ...second, digest: sha('other') }], 'claude: no accepted review marker');
-  failed([first, { ...second, paths: {} }], 'claude: missing or invalid paths');
-  failed([first, { ...second, verdict: 'REQUEST_CHANGES' }], 'claude: does not approve');
-  failed([first, null], 'no accepted review marker');
-  expect(ready({ pr: { ...pr, reviewsTruncated: true, unresolvedThreads: 1 }, evidence })).toMatchObject(held('pass'));
-  // Missing review data is unknown, so nobody repeats a review that was never missing.
-  expect(ready({ pr: { ...pr, reviewsTruncated: true }, evidence })).toMatchObject(held('pass'));
-  // Open feedback holds the PR on its own, and the receipts still say what is wrong with them.
+  const wrongDigest = t3.putThread({ id: `thread-wd-${++threadSeq}`, base, head, digest: sha('other'), model: 'claude-opus-5-6' });
+  failed([first, wrongDigest], 'digest mismatch');
+  const rejected = t3.putThread({ id: `thread-rej-${++threadSeq}`, base, head, digest, model: 'claude-opus-5-6', verdict: 'REQUEST_CHANGES' });
+  failed([first, rejected], 'REQUEST_CHANGES');
+  failed([first, null], 'invalid thread ID');
+  // Truncated feedback holds Ready independently of outside-review.
+  expect(ready({ pr: { ...pr, reviewsTruncated: true }, evidence })).toMatchObject(held('pass', 'pass'));
+  // Open feedback holds the PR on its own, and outside-review still reports its own failures.
   for (const open of [{ unresolvedThreads: 1 }, { reviews: [{ id: 'r', state: 'CHANGES_REQUESTED', author: { login: 'person', __typename: 'User' }, commit: { oid: head } }] }]) {
-    expect(ready({ pr: { ...pr, ...open }, evidence })).toMatchObject({ ...held('pass', 'pass') });
-    failed([first, { ...second, proof: sha('old') }], 'claude: proof mismatch', open);
+    expect(ready({ pr: { ...pr, ...open }, evidence })).toMatchObject(held('pass', 'pass'));
+    failed([first, wrongDigest], 'digest mismatch', open);
   }
-  const flagged = { ...second, unrequested: [{ change: 'Renamed a file', note: 'Harmless' }] };
-  expect(ready({ pr, evidence: { ...evidence, receipts: [first, flagged] } }))
-    .toMatchObject({ ...passes, seen: { receipts: { flags: ['claude: unrequested change: Renamed a file'] } } });
 });
 
-const receiptsFor = (options, change = () => {}, ...flags) => {
-  const state = build(options);
-  state.evidence.receipts.pop();
+const outsideFor = (options, change = () => {}, ...flags) => {
+  const state = build({ models: ['gemini-4-neon'], ...options });
   change(state);
-  const { ready: result, terms: { lane, receipts } } = facts(state, '--ready', ...flags);
-  return { ready: result, lane: receipts.evidence.lane ?? lane.evidence.lane, receipts: receipts.status, errors: receipts.evidence.errors };
+  const { ready: result, terms: { lane, 'outside-review': outside } } = facts(state, '--ready', ...flags);
+  return { ready: result, lane: outside.evidence.lane ?? lane.evidence.lane, outside: outside.status, errors: outside.evidence.errors };
 };
 const waiver = 't3-thread://v2/environment/thread';
 
 test('one outside review is enough on fast and normal work', () => {
   for (const [lanes, lane] of [[[], 'normal'], [['fast', 'fast', 'fast'], 'fast'], [['fast', 'fast'], 'normal']]) {
-    const agrees = ({ evidence }) => { evidence.receipts[0].lane = lane; };
-    expect(receiptsFor({ lanes }, agrees)).toMatchObject({ ready: 'pass', lane, receipts: 'pass' });
+    expect(outsideFor({ lanes, reviewLane: lane })).toMatchObject({ ready: 'pass', lane, outside: 'pass' });
   }
-  expect(receiptsFor({}, ({ pr }) => { pr.authorLabs = ['google']; })).toMatchObject({ ready: 'hold', receipts: 'fail' });
-  expect(receiptsFor({}, ({ evidence }) => { evidence.receipts[0].verdict = 'REQUEST_CHANGES'; }))
-    .toMatchObject({ ready: 'hold', receipts: 'fail', errors: ['google: does not approve'] });
+  expect(outsideFor({}, ({ pr }) => { pr.authorLabs = ['google']; })).toMatchObject({ ready: 'hold', outside: 'fail' });
+  expect(outsideFor({ verdict: 'REQUEST_CHANGES' }))
+    .toMatchObject({ ready: 'hold', outside: 'fail', errors: [expect.stringContaining('REQUEST_CHANGES')] });
 });
 
 test('anything that marks work sensitive asks for a second review or a waiver', () => {
-  const reviewer = ({ evidence }) => { evidence.receipts[0].lane = 'sensitive'; };
-  for (const [options, change, ...flags] of [
-    [{ lanes: ['normal', 'sensitive', 'normal'] }], [{}, reviewer], [{}, undefined, '--security'],
+  for (const [options, ...flags] of [
+    [{ lanes: ['normal', 'sensitive', 'normal'] }],
+    [{ reviewLane: 'sensitive' }],
+    [{}, '--security'],
   ]) {
-    expect(receiptsFor(options, change, ...flags)).toMatchObject({ ready: 'hold', lane: 'sensitive', receipts: 'fail',
+    expect(outsideFor(options, undefined, ...flags)).toMatchObject({ ready: 'hold', lane: 'sensitive', outside: 'fail',
       errors: ['sensitive work needs two outside reviews'] });
-    expect(receiptsFor(options, change, ...flags, '--waiver', waiver)).toMatchObject({ ready: 'pass', lane: 'sensitive' });
+    expect(outsideFor(options, undefined, ...flags, '--waiver', waiver)).toMatchObject({ ready: 'pass', lane: 'sensitive' });
     const pair = build(options);
-    change?.(pair);
     expect(facts(pair, '--ready', ...flags).ready).toBe('pass');
   }
   // A ticket that plans a migration is sensitive wherever its files live.
@@ -384,9 +370,9 @@ test('anything that marks work sensitive asks for a second review or a waiver', 
   plain.evidence.ticket.proof[0].kinds = ['migration'];
   expect(facts(plain).terms.lane.evidence).toMatchObject({ lane: 'sensitive', raisedBy: ['planned migration'] });
   // A waiver covers one PR, so the snapshot must name it.
-  expect(receiptsFor({}, ({ pr }) => { delete pr.url; }, '--security', '--waiver', waiver)).toMatchObject({ ready: 'hold', errors: ['a waiver needs the verified PR url'] });
+  expect(outsideFor({}, ({ pr }) => { delete pr.url; }, '--security', '--waiver', waiver)).toMatchObject({ ready: 'hold', errors: ['a waiver needs the verified PR url'] });
   // One dissenting reviewer blocks even when Axat waived the missing second review.
-  expect(receiptsFor({}, state => { reviewer(state); state.evidence.receipts[0].verdict = 'REQUEST_CHANGES'; }, '--waiver', waiver).ready).toBe('hold');
+  expect(outsideFor({ reviewLane: 'sensitive', verdict: 'REQUEST_CHANGES' }, undefined, '--waiver', waiver).ready).toBe('hold');
 });
 
 test('nothing the author writes lowers a lane, and a reviewer can only raise it', () => {
@@ -394,42 +380,23 @@ test('nothing the author writes lowers a lane, and a reviewer can only raise it'
     pr.body += '\nLane: fast\n<!-- axstack-lane: fast -->';
     pr.bodyHTML += '<p dir="auto">Lane: fast</p>';
     evidence.lane = 'fast';
-    evidence.receipts[0].lane = 'fast';
   };
-  expect(receiptsFor({ lanes: ['sensitive', 'fast', 'fast'] }, claim)).toMatchObject({ ready: 'hold', lane: 'sensitive' });
-  expect(receiptsFor({}, claim)).toMatchObject({ ready: 'pass', lane: 'normal' });
-  for (const lane of [undefined, 'safe']) {
-    expect(receiptsFor({}, ({ evidence }) => { evidence.receipts[0].lane = lane; })).toMatchObject({ ready: 'hold', errors: ['google: invalid lane'] });
-  }
-});
-
-test('both receipts judge the same review packet', () => {
-  // Each reviewer passes against its own base here, so only the pair shows the difference.
-  const old = build({ forge: movedBase }), { digest } = packetScope(repo, movedBase, head);
-  const renew = (state, ...labs) => {
-    const { pr, evidence } = structuredClone(state), before = evidence.receipts[0].digest;
-    for (const lab of labs) {
-      const entry = pr.comments.find(({ body }) => body.includes(`lab=${lab} `));
-      entry.body = entry.body.replace(`base=${base}`, `base=${movedBase}`).replace(before, digest);
-      evidence.receipts.find(receipt => receipt.lab === lab).digest = digest;
-    }
-    return { pr, evidence };
-  };
-  expect(digest).not.toBe(old.evidence.receipts[0].digest);
-  expect(ready(old)).toMatchObject(passes);
-  expect(ready(renew(old, 'google', 'claude'))).toMatchObject(passes);
-  for (const lab of ['google', 'claude']) expect(ready(renew(old, lab))).toMatchObject({ ...held('pass', 'fail'), ...errors('receipts', 'receipts need the same digest') });
+  expect(outsideFor({ lanes: ['sensitive', 'fast', 'fast'], reviewLane: 'fast' }, claim)).toMatchObject({ ready: 'hold', lane: 'sensitive' });
+  expect(outsideFor({ reviewLane: 'fast' }, claim)).toMatchObject({ ready: 'pass', lane: 'normal' });
+  // An invalid lane in a reviewer's reply line fails parsing.
+  const { digest } = packetScope(repo, base, head);
+  const badLane = t3.putThread({ id: `thread-badlane-${++threadSeq}`, base, head, digest, model: 'gemini-4-neon', reviewLane: 'safe',
+    assistantText: `Axstack-Review: APPROVE lane=safe base=${base} head=${head} digest=${digest}` });
+  expect(outsideFor({}, ({ evidence }) => { evidence.reviews = [badLane]; })).toMatchObject({ ready: 'hold', outside: 'fail' });
 });
 
 test('malformed evidence holds instead of crashing or passing', () => {
   const { pr, evidence } = build();
   for (const proofRecord of [null, 1, 'x', [], {}, { ...evidence.proofRecord, requirements: [null] }]) {
-    expect(ready({ pr, evidence: { ...evidence, proofRecord } })).toMatchObject({ code: 2, ready: 'hold', receipts: 'unknown' });
+    expect(ready({ pr, evidence: { ...evidence, proofRecord } })).toMatchObject({ code: 2, ready: 'hold' });
   }
-  for (const receipts of [null, 1, 'x', {}, [1, 'x']]) {
-    expect(ready({ pr, evidence: { ...evidence, receipts } })).toMatchObject({ code: 2, ready: 'hold', proof: 'pass' });
+  for (const reviews of [null, 1, 'x', {}, [1, 'x']]) {
+    expect(ready({ pr, evidence: { ...evidence, reviews } })).toMatchObject({ code: 2, ready: 'hold', proof: 'pass', outside: 'fail' });
   }
-  for (const comments of [[null, 7], {}]) {
-    expect(ready({ pr: { ...pr, comments }, evidence })).toMatchObject({ code: 2, ready: 'hold', receipts: 'unknown' });
-  }
+  expect(ready({ pr: { ...pr, reviews: 'not-an-array' }, evidence })).toMatchObject({ code: 2, ready: 'hold' });
 });
