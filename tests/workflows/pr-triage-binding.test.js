@@ -141,6 +141,34 @@ test.each([
   expect(unchanged).toBe(true);
 });
 
+// T3 clears supportsTextGeneration when Antigravity has an MCP server or hook, but its agent threads still run.
+const AGENT_ONLY = { instanceId: 'antigravity', driver: 'antigravity', installed: true, enabled: true, status: 'ready',
+  auth: { status: 'authenticated' }, supportedRuntimeModes: ['auto', 'full-access'], supportsTextGeneration: false,
+  models: [{ slug: 'gemini-4-neon', capabilities: { optionDescriptors: [{ id: 'thought_level', options: [{ id: 'medium' }] }] } }] };
+
+test('a ready provider without T3 background text generation still resolves the report seat', async () => {
+  const { exitCode, out } = await binding({ providers: [AGENT_ONLY] });
+  expect(out).toEqual({ status: 'pass', binding: { model: { ...selection, model: 'gemini-4-neon' }, runtimeMode: 'full-access' } });
+  expect(exitCode).toBe(0);
+});
+
+test.each([
+  ['disabled', { enabled: false }], ['uninstalled', { installed: false }], ['not ready', { status: 'warning' }],
+  ['unavailable', { availability: 'unavailable' }], ['unauthenticated', { auth: { status: 'unauthenticated' } }],
+  ['without full access', { supportedRuntimeModes: ['auto'] }],
+])('a provider that is %s still holds', async (_label, state) => {
+  const { exitCode, out } = await binding({ providers: [{ ...AGENT_ONLY, ...state, supportsTextGeneration: true }] });
+  expect(exitCode).toBe(2);
+  expect(out).toEqual({ status: 'unknown', reason: HELD });
+});
+
+test('a model that T3 marks without text generation still holds', async () => {
+  const models = AGENT_ONLY.models.map((model) => ({ ...model, supportsTextGeneration: false }));
+  const { exitCode, out } = await binding({ providers: [{ ...AGENT_ONLY, models }] });
+  expect(exitCode).toBe(2);
+  expect(out).toEqual({ status: 'unknown', reason: HELD });
+});
+
 test('Neon fallback resolves when it is the only report model', async () => {
   const { exitCode, out } = await binding({ models: ['gemini-4-neon'] });
   expect(exitCode).toBe(0);
@@ -197,8 +225,11 @@ test('workflow seats respect installed authority, live modes and quota holds wit
     expect(workflowSeat({ version: 1, roles }, [neon], owner.id, cache)).toBeNull();
   }
   for (const providers of [[neon, neon], [{ ...neon, supportedRuntimeModes: ['auto'] }],
-    [{ ...neon, availability: 'unavailable' }], [{ ...neon, supportsTextGeneration: false }]]) {
+    [{ ...neon, availability: 'unavailable' }], [{ ...neon, auth: { status: 'unauthenticated' } }]]) {
     expect(workflowSeat(snapshot, providers, owner.id, cache)).toBeNull();
+  }
+  for (const id of [owner.id, sweeper.id]) {
+    expect(workflowSeat(snapshot, [{ ...neon, supportsTextGeneration: false }], id, cache)?.model.model).toBe(owner.model);
   }
   const providers = [astra, opus, neon];
   const seat = (id) => workflowSeat(snapshot, providers, id, cache)?.model;

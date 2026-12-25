@@ -55,7 +55,7 @@ Prepare a mode-`0600` binding:
 }
 ```
 
-Use a canonical T3 project path, a mode-`0700` worktree root, and an `orchestration:read` token file (mode `0600`). `axstack-dependabot-merge@11` binds the installed `axstack-owner` role; the first three distinct eligible heads are report-only.
+Use a canonical T3 project path, a mode-`0700` worktree root, and an `orchestration:read` token file (mode `0600`). `axstack-dependabot-merge@12` binds the installed `axstack-owner` role; the first three distinct eligible heads are report-only.
 
 ```sh
 axstack workflow opt-in --name axstack-dependabot-merge --binding /absolute/private/dependabot-v8.json --yes
@@ -69,7 +69,7 @@ The mode-`0600` binding supplies `mode` (`shadow` or `active`), local `project` 
 
 - Replay in `shadow` mode in an isolated T3 base before any live cutover; shadow runs create no claims or agent threads.
 - Active cleanup turns run only after positive five-host inventory, exclusive operation claims, effective binding readback, and clean/pushed worktree checks. Unknown coverage pauses or emits a report-only hold instead of mutating threads.
-- Keep one active owner: disable any predecessor schedule and read back its disabled state before opting in with `mode: "active"`, and bind `axstack-fleet-cleanup@11` in [Workflow health](workflow-health.md#trigger-bindings).
+- Keep one active owner: disable any predecessor schedule and read back its disabled state before opting in with `mode: "active"`, and bind `axstack-fleet-cleanup@12` in [Workflow health](workflow-health.md#trigger-bindings).
 
 ## Context sync
 
@@ -148,7 +148,7 @@ On `axat-vps`, prepare a mode-`0600` binding outside the repository and T3 base:
 axstack workflow opt-in --name axstack-release-reinstall --binding /absolute/private/release-reinstall.json --yes
 ```
 
-Verify `axstack-release-reinstall@13` in the native registry, then run authorized releases per [Release reinstall](host-operations.md#release-reinstall).
+Verify `axstack-release-reinstall@14` in the native registry, then run authorized releases per [Release reinstall](host-operations.md#release-reinstall).
 
 ## Roll forward or back
 
