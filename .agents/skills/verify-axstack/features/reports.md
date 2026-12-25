@@ -1,6 +1,6 @@
 # PR gates, shape, and receipts
 
-Entry points: `skills/axstack/scripts/{pr-gate,pr-shape,pr-digest,schedule-drift,wait-record}.js`. Prerequisites: Launch's offline shell and temporary-home install; run repository-inspecting helpers from trusted cwd `/` with `bun --no-env-file`.
+Entry points: `skills/axstack/scripts/{pr-gate,t3-review,review-packet,pr-shape,pr-digest,schedule-drift,wait-record}.js`. Prerequisites: Launch's offline shell and temporary-home install; run repository-inspecting helpers from trusted cwd `/` with `bun --no-env-file`.
 
 ## PR gate facts and PR shape
 
@@ -62,6 +62,8 @@ doctor > "$EVIDENCE/reports-tests-doctor.log" 2>&1
 STATUS=0
 bun run test \
   tests/workflows/pr-gate.test.js \
+  tests/workflows/t3-review.test.js \
+  tests/workflows/review-packet.test.js \
   tests/workflows/pr-shape-helper.test.js \
   tests/workflows/pr-shape-proof.test.js \
   tests/workflows/pr-digest.test.js \
