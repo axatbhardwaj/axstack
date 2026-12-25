@@ -327,6 +327,9 @@ function outsideReviewTerm({ repo, base, head, scope, pr, evidence, laneTerm, ra
 
   const labs = results.map(r => r.lab).filter(Boolean);
   if (ids.length === 2 && labs.length === 2 && labs[0] === labs[1]) errors.push('reviews need distinct labs');
+  if (ids.length === 2 && results[0]?.digest && results[1]?.digest && results[0].digest !== results[1].digest) {
+    errors.push('reviews need the same digest');
+  }
 
   const reviewLanes = results.map(r => r.lane).filter(l => LANES.includes(l));
   let lane;
