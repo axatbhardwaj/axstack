@@ -13,6 +13,10 @@
    Git and the forge. Inspect outstanding commands and existing side effects
    before retrying. Unknown ownership holds replacement. A stale test or review
    needs new evidence for the changed input.
+   Use [catch-up](playbooks/catch-up.md) if state needs reconstructing and
+   [pause or transfer](playbooks/pause-or-transfer.md) for ambiguous effects,
+   holds or handoffs, because resumed work can otherwise drop obligations or
+   repeat an action.
 4. **Finish.** Verify the requested effect and read back mutations. For an own
    PR follow [delivery](../../axstack-implement/SKILL.md) through its authorized
    endpoint. A queued PR still needs observation. A merged PR still needs any
@@ -25,3 +29,26 @@
    waiting stop, build the Wait record ([wait-v2](wait-v2.md)). Run
    `handoff-check.js` before a hold or question reaches a parent, because a
    source may answer.
+   Return to the requesting chat after a handoff, because the request still
+   needs an accountable answer.
+
+## Check context fit
+
+Before writing or activating changed context or sending a task handoff,
+measure the exact proposed rendered unit in private scratch, because a
+partial draft can fit while the actual update exceeds its cap. From the
+shared `axstack` skill directory run
+`bun scripts/context-budget.js <project|handoff|tenet|playbook> FILE...`.
+Supply all files that make up that one unit, because the limit is 1,500
+`o200k_base` tokens per project context, 750 per handoff, 500 per tenet and
+1,500 per playbook. Set `AXSTACK_CONTEXT_TOKEN_LIMIT` for any verified tighter
+provider ceiling, so that both limits apply.
+
+Require exit 0 on the exact bytes that will be written, activated or sent.
+On overflow, unavailable measurements or stale input hold the update and
+report the affected unit, limit and count if known. Keep the prior content
+active and the current owner accountable, because missing coverage cannot
+release an obligation. Replace resolved detail with authorized source links
+or reconcile stale data and measure again. Preserve unresolved commitments
+and apply the cap to the whole unit, because truncation or splitting can
+hide a pending action.
