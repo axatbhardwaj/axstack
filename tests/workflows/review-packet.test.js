@@ -110,7 +110,11 @@ test('without --requirements the exact output and exit codes ignore comparison f
     expect(r.exitCode).toBe(code);
     expect(r.stdout.toString()).toBe(JSON.stringify({ ...packet, terms: { ancestry: terms.ancestry, receipt } }, null, 2) + '\n');
   }
-  expect(Object.keys(packet)).toEqual(['version', 'base', 'mergeBase', 'head', 'paths', 'digest', 'rubric', 'signals']);
+  expect(Object.keys(packet)).toEqual([
+    'version', 'base', 'mergeBase', 'head', 'paths', 'digest', 'requestLine', 'replyLine', 'rubric', 'signals',
+  ]);
+  expect(packet.requestLine).toBe(`Axstack-Review: base=${base} head=${head} digest=${p.digest}`);
+  expect(packet.replyLine).toBe(`Axstack-Review: <APPROVE|REQUEST_CHANGES|INCOMPLETE> lane=<fast|normal|sensitive> base=${base} head=${head} digest=${p.digest}`);
 });
 
 test('running the script directly holds an incomplete receipt', () => {
