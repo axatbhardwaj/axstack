@@ -62,4 +62,4 @@ Read [t3-runtime.md](../skills/axstack/references/t3-runtime.md) before dispatch
 
 - Check child questions via `t3_pending_request_list(childThreadId)`; never answer trust or permission prompts for a worker.
 - Antigravity's `"background tasks stopped"` server-restart notice does not kill server-side T3 `delegate_task` children; verify child state via T3 reads before retrying.
-- Use real-disk scratch worktrees (`~/.cache/axstack-worktrees/`) rather than `/tmp` tmpfs for heavy builds.
+- Get every checkout from T3, including disposable ones, and keep build output inside it, because T3's storage cleanup removes only worktrees that belong to a thread. Never point `CARGO_TARGET_DIR` or similar elsewhere, so that cleanup deletes the output too. Keep heavy builds off `/tmp` tmpfs, because it can exhaust memory. [Implement](../skills/axstack-implement/SKILL.md#1-start-or-resume) covers other projects and handmade checkouts.

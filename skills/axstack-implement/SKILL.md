@@ -35,9 +35,22 @@ Race authors only when one check separates plausible alternatives and both
 review labs can still qualify, because even discarded race writers count.
 Give each `axstack-author` an isolated worktree, exclusive files and an
 acceptance test. Identify the integration
-writer and agree on interfaces before dependent edits. Use real disk under
-`~/.cache/axstack-worktrees/` for large scratch builds and disposable Git
-workspaces, because tmpfs can exhaust memory. Let T3 create child worktrees.
+writer and agree on interfaces before dependent edits.
+
+Get every checkout from T3, including disposable ones for builds, reviews and
+tests, because T3's storage cleanup removes only worktrees that belong to a
+thread. Keep the isolation that dispatch returns, because the launch check
+rejects any other. Local workers with `shared` isolation use their driver's T3
+worktree. When a task needs a separate checkout dispatch an `axstack-author` or
+`axstack-driver`, because only those roles get `isolation:"worktree"`. Keep build
+output inside the worktree and never point `CARGO_TARGET_DIR` or similar
+elsewhere, so that cleanup deletes it with the other ignored files. Keep heavy
+builds off tmpfs such as `/tmp`, because tmpfs can exhaust memory.
+
+For another project on the same host ask its owner thread to delegate the work
+or use a linked host, because T3 refuses to delegate there. If a handmade
+checkout is still unavoidable remove it yourself once its work is pushed,
+because T3's cleanup skips checkouts that belong to no thread.
 
 ## 2. Build and verify
 

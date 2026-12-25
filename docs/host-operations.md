@@ -5,7 +5,7 @@ Use this page when operating T3 hosts. Installing Axstack writes owned skills an
 ## T3 setup
 
 - **Worktree cleanup:** Hosts may enable `storageCleanup.worktreeOnMerge`. A missing merged or closed author worktree is expected, not a hold; keep private evidence outside worktrees.
-- **Scratch worktrees:** Use real-disk scratch worktrees (`~/.cache/axstack-worktrees/`) rather than `/tmp` tmpfs for heavy Cargo, Gradle, or container builds.
+- **Checkouts and builds:** Get every checkout from T3, including disposable ones, and keep build output inside it, because T3's storage cleanup removes only worktrees that belong to a thread. Never point `CARGO_TARGET_DIR` or similar elsewhere, so that cleanup deletes the output too. Keep heavy Cargo, Gradle or container builds off `/tmp` tmpfs, because it can exhaust memory. [Implement](../skills/axstack-implement/SKILL.md#1-start-or-resume) covers other projects and handmade checkouts.
 - **Tailnet access:** Connect every T3 client through a Tailscale route (`t3 serve --tailscale-serve`, paired via `t3 pair`), never an SSH route. SSH routes can spawn duplicate `t3 serve` instances and cause `state-dir-owned` update failures.
 - See [Harness skill locations](installation.md#harness-skill-locations) for skill roots.
 
