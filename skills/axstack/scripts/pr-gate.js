@@ -59,10 +59,13 @@ function mergeEffect(effect) {
   return fact('unknown', { reason: 'verify target and actual effects before merge' });
 }
 
-function prBody({ body }) {
-  if (body === undefined) return fact('n/a', { reason: 'body omitted' });
+function prBody({ body }, ready = false) {
+  if (body === undefined) return ready ? fact('unknown', { reason: 'missing PR body' }) : fact('n/a', { reason: 'body omitted' });
   if (typeof body !== 'string') return fact('unknown', { reason: 'invalid PR body' });
   const lines = body.split('\n').length;
+  if (ready && body.replace(/<!--[\s\S]*?(?:-->|$)/g, '').trim() === '') {
+    return fact('fail', { lines, maxLines: 80, reason: 'PR body is empty' });
+  }
   return fact(lines > 80 ? 'fail' : 'pass', { lines, maxLines: 80 });
 }
 
@@ -382,7 +385,7 @@ export function evaluatePrGate({ paths, base, head, repo, scope, evidence, pr = 
     'stop-paths': stopped,
     effect: pr || effect !== undefined ? mergeEffect(effect) : noMetadata(),
     'commit-hygiene': unknownPaths ?? hygiene ?? fact('unknown', { reason: 'missing commit history' }),
-    'pr-body': pr ? prBody(pr) : noMetadata(),
+    'pr-body': pr ? prBody(pr, ready) : noMetadata(),
     reviewers: pr ? reviewers(pr) : noMetadata(),
     'merge-queue': pr ? mergeQueue(pr) : noMetadata(),
     'scope-lock': pr ? (unknownPaths ?? scopeLock(paths, pr.body)) : noMetadata(),
@@ -426,6 +429,7 @@ const help = `Usage: bun skills/axstack/scripts/pr-gate.js facts --repo <path> -
            Either snapshot enables the snapshot terms. Missing proof holds.
 ${isolationHelp.replace(/^/gm, '           ')}
 --ready    Require outside-review and all supplied terms to pass before marking a PR Ready or merging.
+           Requires a nonblank PR body (missing is unknown; empty, blank or HTML-comment-only fails).
            Prints ready: pass, hold or not-checked (without the flag). Missing evidence holds.
 --waiver   Link to Axat's own T3 message (t3-thread://...) that accepts one review for this sensitive PR.
            It needs the PR url in the snapshot and clears nothing else.
