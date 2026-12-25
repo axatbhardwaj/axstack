@@ -92,9 +92,9 @@ Run every selected feature file and its assertions:
 
 1. [Install, check, and multicall](features/install.md).
 2. [Quota pacing and dispatch](features/dispatch.md).
-3. [PR gates, shape, and retained receipts](features/reports.md).
+3. [PR gates, shape, and receipts](features/reports.md).
 4. [Package payload](features/package.md).
-5. [Timers, native workflows, sandbox, and release](features/workflows.md).
+5. [Timers, native workflows, and release](features/workflows.md).
 6. [Fleet load telemetry](features/telemetry.md).
 7. [Explain, Publish, and UI verification](features/ui.md).
 8. [Anatomy source and theme](features/anatomy.md).
