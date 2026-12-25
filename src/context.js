@@ -172,9 +172,10 @@ const HELP = `Usage: axstack context install|uninstall|restore [--apply] [--json
        axstack context doctor [--json]
 Install, doctor and sync check each rendered global block against 6000 o200k_base
 tokens. AXSTACK_CONTEXT_TOKEN_LIMIT may lower this ceiling for a provider.
-Install reads ~/.config/axstack/context/core.md and optional legacy.md, modules/*.md
-and hosts/*.md (This host from the kernel hostname). Doctor checks sources,
-ownership and the local host card without writes. Mutators preview by default.
+Install reads ~/.config/axstack/context/core.md and optional legacy.md, modules/*.md,
+modules/captains/*.md, modules/yonkos/*.md and hosts/*.md (This host from the
+kernel hostname). Doctor checks sources, ownership and the local host card
+without writes. Mutators preview by default.
 --apply updates Claude, Codex, OpenCode and Antigravity instructions and
 backups under ~/.local/state/axstack/context. It creates missing directories
 and uses an exclusive writer/ lock there. Alternate links must
