@@ -79,7 +79,19 @@ axstack load --json
 ```
 
 - Samples `/proc/loadavg`, `/proc/meminfo`, `/proc/pressure/io`, and 0.25s `/proc/diskstats` read-only across all hosts in the OS inventory (`~/.config/haoshoku/fleet.json`).
-- Ranks eligible routing-pool hosts by priority (`iobox > axat-vps > io > iosatellite > iobook` default), then normalized pressure. Brief disk IOPS spikes above the scaled `--max-iops` cutoff do not block headroom when weighted IO PSI is below 5% and IOPS are below 3× the limit.
+- Ranks eligible routing-pool hosts by priority (`iobox > iosatellite > axat-vps > io > iobook` default), then by the share of each host's own limits in use.
+- Each host has its own load cap by default, compared with its raw weighted load per CPU. The disk IOPS, I/O stall and memory limits follow separate host ceilings, so a load cap never loosens them:
+
+  | Host | Load cap per CPU | Disk IOPS | I/O stall | RAM kept free |
+  |---|---|---|---|---|
+  | `iobox` | 90% | 2000 | 25% | 2 GiB |
+  | `iosatellite` | 90% | 2000 | 25% | 2 GiB |
+  | `axat-vps` | 75% | 1500 | 18.75% | 25% + 2 GiB |
+  | `io` | 50% | 1200 | 15% | 40% + 2 GiB |
+  | `iobook` | 50% | 1200 | 15% | 40% + 2 GiB |
+
+- `--max-load <n>` turns every load cap off and `--ceiling <host=pct>` turns that host's load cap off. Those hosts compare load divided by the ceiling with `--max-load` (0.8 when not given). `--priority` changes only the order.
+- Brief disk IOPS spikes above the scaled `--max-iops` cutoff do not block headroom when weighted IO PSI is below 5% and IOPS are below 3× the limit.
 - Use `delegate_task` for child drivers. Place eligible read-only workers by [worker placement](../skills/axstack/references/worker-placement.md) and keep writers on their driver's host, because remote writers lack transfer proof. The placement check is per driver. Account for host capabilities (browser testing through the Ardia CLI on `io`, device testing on `iosatellite`, heavy builds, laptop thermals, and project availability).
 - For read-only placement keep unsupported routes local on eligible capacity or hold the assignment, because mixed versions can lack binding or transfer proof. On rollback stop new remote placement and drain attempts or verify stop and settled effects before restoring colocation, because peers can outlive a policy change. Retain receipts and writer objects, because reconciliation needs both.
 
