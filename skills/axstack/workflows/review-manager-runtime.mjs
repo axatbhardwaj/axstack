@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { bindingMatches } from './binding.mjs';
 import { github, json, run } from './dependabot-runtime.mjs';
 import { githubPages } from './dependabot-pages.mjs';
-import { busy, hash, reviewId, managerIdentity, interval, projectQuietFacts, repository, time } from './review-manager.mjs';
+import { busy, hash, reviewId, managerIdentity, projectQuietFacts, repository, time } from './review-manager.mjs';
 
 const path = (value) => typeof value === 'string' && /^\/(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+$/.test(value) &&
   !value.split('/').some((part) => part === '..' || part === '.');
@@ -29,28 +29,13 @@ async function readPrivateBinding(base) {
     const config = json(bytes);
     if (!config || !['shadow', 'report'].includes(config.mode) || !reviewId(config.projectId) ||
         !['project', 'bun', 't3', 'skillsDirectory', 'progressCopy']
-          .every((key) => path(config[key])) || !path(config.reapReceipt) ||
+          .every((key) => path(config[key])) ||
         !unique(config.projects, path) || !config.projects.includes(config.project) ||
-        !unique(config.repositories, repository) || !config.repositories.includes(config.repository) ||
-        config.progressCopy === config.reapReceipt) return null;
+        !unique(config.repositories, repository) || !config.repositories.includes(config.repository)) return null;
     return config;
   } catch {
     return null;
   }
-}
-
-// On the native predecessor route only the predecessor may reap. Its saved
-// fact supplies the shadow observation. Missing results remain unknown.
-async function readReapReceipt(config, scheduledAt) {
-  const saved = json(await privateRead(config.reapReceipt).catch(() => null));
-  const age = time(scheduledAt) - time(saved?.observedAt);
-  if (saved?.version !== 2 || !(age >= 0 && age <= interval) || !Array.isArray(saved.terms)) return null;
-  const terms = saved.terms.filter((item) => item?.id === 'reap');
-  const term = terms.length === 1 ? terms[0] : null;
-  const { exitCode, dockerAvailable } = term?.evidence ?? {};
-  if (!Number.isInteger(exitCode) || typeof dockerAvailable !== 'boolean' ||
-      term.status !== (exitCode === 0 && dockerAvailable ? 'pass' : 'fail')) return null;
-  return { exitCode, dockerAvailable };
 }
 
 async function discoverReviewPRs(config) {
@@ -162,7 +147,7 @@ async function quietFacts(config, progress, input) {
 export function reviewRuntime(base) {
   return {
     binding: () => readPrivateBinding(base),
-    importProgress: (config) => privateRead(config.progressCopy), reap: readReapReceipt, discover: discoverReviewPRs,
+    importProgress: (config) => privateRead(config.progressCopy), discover: discoverReviewPRs,
     inventory: (config, state, watermarks) => threads(base, config, state, watermarks), quietFacts,
   };
 }

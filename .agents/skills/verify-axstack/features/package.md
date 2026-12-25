@@ -51,9 +51,7 @@ for MEMBER in \
   skills/axstack/scripts/pr-triage-binding.js \
   skills/axstack/scripts/t3-workflow-read.js \
   skills/axstack/scripts/test-repository.js \
-  skills/axstack/scripts/capture-identity.js \
   skills/axstack/scripts/command-capture.js \
-  skills/axstack/scripts/evidence-inspector.js \
   skills/axstack/scripts/mermaid-check.js \
   skills/axstack/scripts/mermaid-export.js \
   skills/axstack/scripts/mermaid-figure.js \
@@ -62,8 +60,6 @@ for MEMBER in \
   skills/axstack/systemd/axstack-default-sync.timer \
   skills/axstack/systemd/axstack-single-server.service \
   skills/axstack/systemd/axstack-single-server.timer \
-  skills/axstack/sandbox/Dockerfile \
-  skills/axstack/sandbox/launcher-capture.js \
   skills/axstack/assets/mermaid-export.js \
   skills/axstack/vendor/mermaid/mermaid.min.js \
   skills/axstack/vendor/mermaid/LICENSE \
@@ -111,7 +107,7 @@ bun run test tests/installer/package.test.js \
   > "$EVIDENCE/package-tests.log" 2>&1
 ```
 
-Proof: exact-members index confirms all v2 CLIs, retained dependency scripts (`evidence-inspector.js`, `command-capture.js`), systemd units, sandbox assets, Mermaid vendor files, workflows, and kept skills are packed; repository verification assets and `docs/{specs,plans}/` are excluded; no `.tgz` archive is created.
+Proof: exact-members index confirms all v2 CLIs, retained dependency script (`command-capture.js`), systemd units, Mermaid vendor files, workflows, and kept skills are packed; repository verification assets and `docs/{specs,plans}/` are excluded; no `.tgz` archive is created.
 
 ## Optional npm comparison
 

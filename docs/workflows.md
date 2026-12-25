@@ -172,8 +172,6 @@ Policy edits are held by default. To lift the hold, the trusted base commit must
 
 Axstack opts in with an empty `stops` list, so that ordinary PRs use the usual merge checks. Require enhanced `--security` paired review for `.axstack/stops.json` even with `excludeStops`, because the policy sets path restrictions.
 
-Agents merge a PR touching the sandbox after enhanced `--security` paired review, because the sandbox keeps untrusted PR code off the hosts.
-
 Explicit stops apply even below staging and take precedence over the policy opt-in and exclusions.
 
 ## Visuals and Explain delivery
@@ -198,4 +196,4 @@ When a change edits shipped skills or `src/`, cut a release under recorded relea
 
 ## Runtime
 
-Target **Bun >=1.3.14** with zero runtime package dependencies and only the Bun-backed `node:fs` / `node:fs/promises` built-in exception. Docker is required only for peer sandbox review (`skills/axstack/sandbox/`); Chromium is required only for ELK Mermaid SVG export.
+Target **Bun >=1.3.14** with zero runtime package dependencies and only the Bun-backed `node:fs` / `node:fs/promises` built-in exception. Chromium is required only for ELK Mermaid SVG export.

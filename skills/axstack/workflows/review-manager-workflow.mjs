@@ -24,9 +24,6 @@ export function reviewManager(runtime) {
         count: Schema.NullOr(Schema.Number),
         flagged: Schema.Array(Schema.Struct({ threadId: Schema.String, status: Schema.Literals(['reply', 'unknown']) })),
       }),
-      reap: Schema.Struct({
-        status: factStatus, exitCode: Schema.NullOr(Schema.Number), dockerAvailable: Schema.NullOr(Schema.Boolean),
-      }),
       terms: Schema.Array(Schema.Struct({ id: Schema.String, status: factStatus })),
       prs: Schema.Array(Schema.String),
     })),
@@ -82,17 +79,16 @@ export function reviewManager(runtime) {
       return true;
     });
 
-    const reap = (yield* read('read-reap-receipt', () => runtime.reap(config, scheduledAt))) ?? {};
     const discovery = yield* read('safe-6-discovery', () => runtime.discover(config));
     const watermarks = yield* step('read-reply-watermarks', { returns: Schema.Json }, Effect.gen(function* () {
       return value(yield* entry('reply-watermarks').get) ?? {};
     }));
     const inventory = yield* read('thread-inventory', () => runtime.inventory(config, state, watermarks));
     const facts = yield* read('quiet-facts', () => runtime.quietFacts(config, state.progress, {
-      reap, repository: discovery.repository, login: discovery.login, searches: discovery.searches,
+      repository: discovery.repository, login: discovery.login, searches: discovery.searches,
       inventory: inventory.inventory, prior: inventory.prior, observedAt: inventory.observedAt,
     }));
-    const observation = { discovery, inventory, reap, facts };
+    const observation = { discovery, inventory, facts };
     const reasons = decide(observation, scheduledAt);
     if (config.mode === 'shadow') return { decision: reasons.length ? 'shadow-wake' : 'quiet', reasons };
     return {

@@ -1,6 +1,6 @@
-# Timers, native workflows, sandbox, and release
+# Timers, native workflows, and release
 
-Prerequisites: Launch and Doctor from [SKILL.md](../SKILL.md). No live T3 server, hub credentials, Docker daemon, or npm registry access is required for the offline fixtures below.
+Prerequisites: Launch and Doctor from [SKILL.md](../SKILL.md). No live T3 server, hub credentials, or npm registry access is required for the offline fixtures below.
 
 ## Saved New-chat defaults and single T3 server
 
@@ -29,20 +29,6 @@ test "$STATUS" -eq 0
 
 Proof: `sync-default --dry-run` mutates no settings and `--apply` updates only global `defaultModelSelection` while preserving project overrides; `single-server` keeps the unique `server-owner.sqlite` fd holder (or `server-runtime.json` fallback), respects the 120s grace window, and exits `0` in `--dry-run`. Installation never enables either timer.
 
-## Peer sandbox isolation
-
-Sandbox paths `skills/axstack/sandbox/**` and `tests/workflows/sandbox-*` carry no repository stop. Agents merge a PR editing them after an enhanced `--security` independent review.
-
-```bash
-doctor > "$EVIDENCE/sandbox-doctor.log" 2>&1
-STATUS=0
-bun run test tests/workflows/sandbox-*.test.js > "$EVIDENCE/sandbox-tests.log" 2>&1 || STATUS=$?
-printf '%s\n' "$STATUS" > "$EVIDENCE/sandbox-tests-exit.txt"
-test "$STATUS" -eq 0
-```
-
-Proof: sandbox launcher contracts, `command-capture.js` integration, network/storage/namespace probes, reap locks, and peer-sandbox receipt verification pass offline fixtures without touching a live Docker daemon.
-
 ## Native T3 workflow packaging and health
 
 Entry points: `src/workflow-*.js`, `skills/axstack/workflows/`. Keep `t3` on `PATH` if a disposable local binary is available; record any loader skip explicitly if absent.
@@ -55,6 +41,8 @@ bun run test \
   tests/installer/workflow-packed.test.js \
   tests/workflows/workflow-health.test.js \
   tests/workflows/workflow-observe.test.js \
+  tests/workflows/workflow-catalog.test.js \
+  tests/workflows/review-manager.test.js \
   tests/workflows/pr-triage-collect.test.js \
   > "$EVIDENCE/native-workflows.log" 2>&1 || STATUS=$?
 printf '%s\n' "$STATUS" > "$EVIDENCE/native-workflows-exit.txt"

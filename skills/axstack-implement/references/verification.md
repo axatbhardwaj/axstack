@@ -66,4 +66,4 @@ served SHA, target, allowed actions, cleanup bounds and private output path.
 
 For inline HTML use [Explain](../../axstack-explain/references/inline-pages.md)
 for driver previews, image checks and exact-byte interactive verification.
-For peer code use the [sandbox boundary](../../axstack/sandbox/host-execution.md).
+For peer code follow [peer review](../../axstack-review/SKILL.md#peer-mode).

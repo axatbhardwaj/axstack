@@ -2,10 +2,6 @@
 
 ## Operating rules
 
-- Agents merge a PR editing `skills/axstack/sandbox/` or `tests/workflows/sandbox-*`
-  after enhanced `--security` paired review, because the sandbox keeps
-  untrusted PR code off the hosts.
-
 - Agents merge a PR editing `.axstack/stops.json` after an enhanced
   `--security` paired review and the usual merge checks, because the
   policy sets path restrictions.
@@ -112,8 +108,6 @@
 
 ## Interfaces
 
-- Docker is a prerequisite only for sandbox review execution on axat-vps;
-  installation, check and other helpers work without Docker.
 - Chromium is a prerequisite for SVG export of ELK-capable Mermaid diagrams.
   Mermaid chat checks run with Bun alone.
 

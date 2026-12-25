@@ -5,6 +5,6 @@
   "axstack-load-probe": { "version": 1, "registration": "probe" },
   "axstack-pr-triage": { "version": 2, "registration": "registry" },
   "axstack-release-reinstall": { "version": 13, "registration": "registry" },
-  "axstack-review-manager": { "version": 1, "registration": "registry" },
+  "axstack-review-manager": { "version": 2, "registration": "registry" },
   "axstack-watch-backstops": { "version": 2, "registration": "registry" }
 }

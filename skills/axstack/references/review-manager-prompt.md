@@ -4,9 +4,7 @@ This is the fresh finite T3 review-manager pass. Reuse this thread for the pass.
 
 First command of every pass, quiet check included: use an owned 0700 TMPDIR under the system temp dir (never under $HOME or a shared root); give each PR job its own TMPDIR. The login shell is fish; write shell commands in bash syntax and run them with bash.
 
-At start of every pass before quiet exit, follow [Sandbox reap](../sandbox/reap.md).
-
-Run the quiet check before invoking `axstack-review` or reading any `skills/**` file except reap and this helper.
+Run the quiet check before invoking `axstack-review` or reading any `skills/**` file except this helper.
 
 Save raw outputs per installed `schedule-drift.js quiet-facts --help`, with collection time,
 repository and login (`gh api user --jq .login`):
@@ -29,7 +27,6 @@ any fail or unknown runs the full pass; unknown discovery means full reconciliat
 and unknown ownership or prior identity forbids competing admission.
 Guarded prior passes and user-only holds never force a full pass or failure report by themselves.
 A user decision on the PR changes updatedAt; the 4 h full pass reconciles replies in flagged threads.
-Run the full pass when reap fails or Docker is missing.
 
 If no term fails or is unknown, apply the guarded pass-end self-settle below,
 then end the turn with no text, no skill load, no sweep and no other continuity write.
@@ -54,8 +51,8 @@ Full pass records Watermarks: `Quiet gate:` as the sorted list of JSON triples a
 Full passes record proven Non-lane roots for omitted idle parents.
 Settle descendants and end the finite turn. Stay quiet when unchanged.
 Never check out a PR branch here.
-Follow [Peer execution](../sandbox/host-execution.md) in every peer-review brief
-and reviewing seat; attach the sandbox receipt and inspector report.
+Follow [peer review](../../axstack-review/SKILL.md#peer-mode) in every
+peer-review brief and reviewing seat.
 For each eligible PR, admit the blind pair only when both seats fit the
 authorized limits, because this pass cannot expand capacity or replace a missing
 seat. The authorized owner reconciles both receipts and submits at most one
