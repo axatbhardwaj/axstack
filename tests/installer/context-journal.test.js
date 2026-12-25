@@ -4,10 +4,7 @@ import {
 } from 'node:fs';
 import { classify } from '../../src/context-classify.js';
 import { FILES, PROFILE, STATE } from '../../src/context-files.js';
-import {
-  SOURCE_STATE, decodeJournal, encodeJournal,
-  journalDirectories,
-} from '../../src/context-journal.js';
+import { SOURCE_STATE, decodeJournal, encodeJournal, journalDirectories } from '../../src/context-journal.js';
 import { ROLE_DIRS, SOURCE_DIRS } from '../../src/context-layout.js';
 import { MANIFEST } from '../../src/context-state.js';
 import { hashContent } from '../../src/manifest.js';
@@ -355,12 +352,12 @@ test('rejects invalid journal text before reading backups', () => {
 test('reads legacy sync journals with both role directories absent', () => {
   const { raw, backups } = persisted(transaction());
   const { checksum, ...data } = JSON.parse(raw);
-  const [captains, yonkos] = ROLE_DIRS.map(path => `${PROFILE}/${path}`);
+  const [captains, yonkos] = ROLE_DIRS.map((path) => `${PROFILE}/${path}`);
   function decodeWithout(paths) {
-    const journal = { ...data, dirs: data.dirs.filter(row => !paths.includes(row.path)) };
+    const journal = { ...data, dirs: data.dirs.filter((row) => !paths.includes(row.path)) };
     const text = JSON.stringify({ ...journal, checksum: hashContent(journal) });
     expect(text).not.toContain(checksum);
-    return decodeJournal(fixtureHome, text, hash => backups.get(hash));
+    return decodeJournal(fixtureHome, text, (hash) => backups.get(hash));
   }
   const legacy = decodeWithout([captains, yonkos]);
   expect(classify(legacy, observe(legacy, 'after')).state).toBe('after');
