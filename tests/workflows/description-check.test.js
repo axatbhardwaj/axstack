@@ -110,7 +110,7 @@ const passing = ({ fingerprint, codes }, proof = 'Ran the upload test by hand.')
     limits: 'Uploads over 60 seconds still fail.', undo: 'Revert this commit.',
   },
   changes: [{ effect: 'Uploads may take 60 seconds.', quote: 'the upload timeout is now 60 seconds', file: 'src/upload.js', line: 'export const timeout = 60;' }],
-  problems: [],
+  problems: [], notes: [],
 });
 const terra = { run: 'run-1', provider: 'codex', model: 'gpt-6.1-terra', effort: 'medium', status: 'completed' };
 
@@ -136,7 +136,7 @@ test('the packet holds every input and a matching reply passes', () => {
   expect(packet.marker).toContain(packet.fingerprint);
   expect(packet.text).toContain(`## Proof\n${packet.marker}\n`);
   expect(buildPacket(value).marker).toBe(packet.marker);
-  expect(check(value, passing(packet, packet.marker))).toEqual({ code: 0, status: 'pass', fingerprint: packet.fingerprint, errors: [], problems: [] });
+  expect(check(value, passing(packet, packet.marker))).toEqual({ code: 0, status: 'pass', fingerprint: packet.fingerprint, errors: [], problems: [], notes: [] });
   // Only the proof section can point at the generated table.
   const reply = passing(packet);
   refused(value, { ...reply, sections: { ...reply.sections, limits: packet.marker } }, /sections\.limits is not in the description/);
@@ -275,6 +275,14 @@ test('parts are small, whole and end in codes that the reply must return in orde
   for (const n of ['0', '99', 'x']) expect(run('part', packet.file, n)).toMatchObject({ code: 1, out: '' });
 });
 
+test('small points are reported as notes and never hold the PR', () => {
+  const value = scene(), reply = passing(read(value)), notes = ['The unit of the limit is only implied.'];
+  expect(check(value, { ...reply, notes })).toMatchObject({ code: 0, status: 'pass', problems: [], notes });
+  // A note cannot stand in for a problem.
+  refused(value, { ...reply, changes: [{ ...reply.changes[0], quote: null }], notes }, /quote is null without a missing-change problem/);
+  refused(value, { ...reply, verdict: 'problems', notes }, /problems needs at least one problem/);
+});
+
 test('a careless or contradictory reply is refused', () => {
   const value = scene(), packet = read(value), reply = passing(packet);
   const { sections, changes: [change] } = reply;
@@ -297,6 +305,9 @@ test('a careless or contradictory reply is refused', () => {
     [{ ...reply, verdict: 'problems' }, /problems needs at least one problem/],
     [{ ...reply, verdict: 'fine' }, /verdict must be pass or problems/],
     [{ ...reply, note: 'x' }, /reply must have exactly/],
+    [{ ...reply, notes: 'x' }, /notes must be a list of up to five/],
+    [{ ...reply, notes: Array(6).fill('x') }, /notes must be a list of up to five/],
+    [{ ...reply, notes: ['One.\nTwo.'] }, /notes\[0\] must be one line of text/],
     [`\`\`\`json\n${JSON.stringify(reply)}\n\`\`\``, /not strict JSON/],
     ['', /not strict JSON/],
     ['null', /reply must have exactly/],
@@ -389,7 +400,7 @@ test('problems are reported and hold', () => {
   const problems = [problem({ quote: 'No stored data changes.' }), problem({ kind: 'missing-change', file: 'src/upload.js' }),
     problem({ kind: 'missing-section', section: 'undo' })];
   const full = { ...reply, sections: { ...sections, undo: null }, problems };
-  expect(check(value, full)).toEqual({ code: 2, status: 'problems', fingerprint: packet.fingerprint, errors: [], problems });
+  expect(check(value, full)).toEqual({ code: 2, status: 'problems', fingerprint: packet.fingerprint, errors: [], problems, notes: [] });
 
   const one = more => ({ ...reply, problems: [problem(more)] });
   const cases = [
