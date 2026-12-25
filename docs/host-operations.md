@@ -79,7 +79,7 @@ axstack load --json
 ```
 
 - Samples `/proc/loadavg`, `/proc/meminfo`, `/proc/pressure/io`, and 0.25s `/proc/diskstats` read-only across all hosts in the OS inventory (`~/.config/haoshoku/fleet.json`).
-- Ranks eligible routing-pool hosts by priority (`iobox > iosatellite > axat-vps > io > iobook` default), then by the share of each host's own limits in use.
+- Ranks eligible routing-pool hosts by priority (`iobox > iosatellite > axat-vps > iobook > io` default), then by the share of each host's own limits in use.
 - Each host has its own load cap by default, compared with its raw weighted load per CPU. The disk IOPS, I/O stall and memory limits follow separate host ceilings, so a load cap never loosens them:
 
   | Host | Load cap per CPU | Disk IOPS | I/O stall | RAM kept free |
@@ -87,8 +87,8 @@ axstack load --json
   | `iobox` | 90% | 2000 | 25% | 2 GiB |
   | `iosatellite` | 90% | 2000 | 25% | 2 GiB |
   | `axat-vps` | 75% | 1500 | 18.75% | 25% + 2 GiB |
+  | `iobook` | 75% | 1500 | 18.75% | 25% + 2 GiB |
   | `io` | 50% | 1200 | 15% | 40% + 2 GiB |
-  | `iobook` | 50% | 1200 | 15% | 40% + 2 GiB |
 
 - `--max-load <n>` turns every load cap off and `--ceiling <host=pct>` turns that host's load cap off. Those hosts compare load divided by the ceiling with `--max-load` (0.8 when not given). `--priority` changes only the order.
 - Brief disk IOPS spikes above the scaled `--max-iops` cutoff do not block headroom when weighted IO PSI is below 5% and IOPS are below 3× the limit.
