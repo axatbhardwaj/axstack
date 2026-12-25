@@ -13,17 +13,27 @@ const ONE = { num: 1n, den: 1n };
 // Preferred host ranking order; the first eligible host with headroom wins.
 export const DEFAULT_HOST_PRIORITY = Object.freeze([
   'iobox',
-  'axat-vps',
-  'io',
   'iosatellite',
+  'axat-vps',
   'iobook',
+  'io',
 ]);
 
+// Highest weighted load per CPU each host takes, compared with the raw reading.
+export const DEFAULT_LOAD_CAPS = Object.freeze({
+  iobox: 0.9,
+  iosatellite: 0.9,
+  'axat-vps': 0.75,
+  iobook: 0.75,
+  io: 0.5,
+});
+
 // Per-host capacity ceilings (fraction in (0, 1]); remainder stays reserved for host services or interactive use.
+// They scale disk IOPS, I/O stall and memory limits, and load only on hosts without a load cap.
 export const DEFAULT_HOST_CEILINGS = Object.freeze({
   'axat-vps': 0.75,
+  iobook: 0.75,
   io: 0.6,
-  iobook: 0.6,
 });
 
 export function parseProbe(text) {
@@ -187,28 +197,37 @@ function resolveCeiling(host, hostCeilings) {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 1 ? value : 1;
 }
 
-function measure(row, sample, { maxLoad, minMemGib, maxIops = 2000, maxIoPsi = 25, ceiling = 1 }, warnings) {
+function resolveLoadCap(host, loadCaps) {
+  if (!loadCaps || !Object.hasOwn(loadCaps, host)) return null;
+  const value = loadCaps[host];
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function measure(row, sample, { maxLoad, minMemGib, maxIops = 2000, maxIoPsi = 25 }, warnings) {
+  const { ceiling, loadCap } = row;
   const loadPerCpu = sample.load.map((value) => value / sample.cpus);
   const ceilingExact = toRational(ceiling);
   const capped = cmpRational(ceilingExact, ONE) < 0;
   const ceilingPct = Math.round(ceiling * 100);
   const rawPressureExact = exactPressure(sample.load, sample.cpus);
   const rawPressure = Number(rawPressureExact.num) / Number(rawPressureExact.den);
-  const pressureExact = mulDivRational(rawPressureExact, ONE, ceilingExact);
+  const pressureExact = loadCap === null ? mulDivRational(rawPressureExact, ONE, ceilingExact) : rawPressureExact;
   const pressure = Number(pressureExact.num) / Number(pressureExact.den);
   const diskIops = typeof sample.diskIops === 'number' && Number.isFinite(sample.diskIops) ? sample.diskIops : null;
   const ioPsi = Array.isArray(sample.ioPsi) && sample.ioPsi.length === 3 ? sample.ioPsi : null;
   const ioPsiExact = ioPsi ? exactPressure(ioPsi, 1) : null;
   const ioPsiPct = ioPsiExact ? Number(ioPsiExact.num) / Number(ioPsiExact.den) : null;
-  const maxLoadExact = toRational(maxLoad);
+  const loadLimit = loadCap ?? maxLoad;
+  const loadLimitExact = toRational(loadLimit);
   const maxIopsExact = mulDivRational(toRational(maxIops), ceilingExact, ONE);
   const maxIoPsiExact = mulDivRational(toRational(maxIoPsi), ceilingExact, ONE);
-  let effectiveExact = pressureExact;
+  // Each reading counts as a share of this host's own limit, so differing caps stay comparable.
+  let effectiveExact = mulDivRational(pressureExact, ONE, loadLimitExact);
   if (diskIops !== null) {
-    effectiveExact = maxRational(effectiveExact, mulDivRational(toRational(diskIops), maxLoadExact, maxIopsExact));
+    effectiveExact = maxRational(effectiveExact, mulDivRational(toRational(diskIops), ONE, maxIopsExact));
   }
   if (ioPsiExact !== null) {
-    effectiveExact = maxRational(effectiveExact, mulDivRational(ioPsiExact, maxLoadExact, maxIoPsiExact));
+    effectiveExact = maxRational(effectiveExact, mulDivRational(ioPsiExact, ONE, maxIoPsiExact));
   }
   const memAvailableGib = sample.memAvailableBytes / GIB;
   const memAvailablePct = Math.round((100 * sample.memAvailableBytes) / sample.memTotalBytes);
@@ -223,11 +242,11 @@ function measure(row, sample, { maxLoad, minMemGib, maxIops = 2000, maxIoPsi = 2
     : { num: 0n, den: 1n };
   const usableMemGib = Number(usableMemBytesExact.num) / Number(usableMemBytesExact.den) / GIB;
   const problems = [];
-  if (cmpRational(pressureExact, maxLoadExact) > 0) {
+  if (cmpRational(pressureExact, loadLimitExact) > 0) {
     problems.push(
-      capped
+      capped && loadCap === null
         ? `load ${display(pressure)}/CPU > ${maxLoad} (raw ${display(rawPressure)}/CPU, cap ${ceilingPct}%)`
-        : `load ${pressure}/CPU > ${maxLoad}`,
+        : `load ${pressure}/CPU > ${loadLimit}`,
     );
   }
   if (diskIops !== null && cmpRational(toRational(diskIops), maxIopsExact) > 0) {
@@ -259,7 +278,6 @@ function measure(row, sample, { maxLoad, minMemGib, maxIops = 2000, maxIoPsi = 2
   return {
     ...row,
     reachable: true,
-    ceiling,
     cpus: sample.cpus,
     load: sample.load,
     loadPerCpu,
@@ -282,7 +300,8 @@ function measure(row, sample, { maxLoad, minMemGib, maxIops = 2000, maxIoPsi = 2
 
 function explain(row) {
   if (!row.reachable) return `unreachable: ${row.error}`;
-  const capNote = row.ceiling < 1 ? ` (cap ${Math.round(row.ceiling * 100)}%)` : '';
+  const loadShare = row.loadCap ?? row.ceiling;
+  const capNote = loadShare < 1 ? ` (cap ${Math.round(loadShare * 100)}%)` : '';
   const diskFact = row.diskIops !== null ? `, ${row.diskIops} IOPS` : '';
   const ioFact = row.ioPsiPct !== null && row.ioPsiPct >= 1 ? `, io ${display(row.ioPsiPct)}%` : '';
   const memFact = row.ceiling < 1
@@ -337,7 +356,7 @@ function measurePlacement(row, sample, check, now, limits) {
   }
   reasons.push(...(row.problems ?? []));
   const hostHeadroom = row.reachable ? {
-    cpuPressure: row.pressure, maxCpuPressure: limits.maxLoad,
+    cpuPressure: row.pressure, maxCpuPressure: row.loadCap ?? limits.maxLoad,
     usableMemoryGib: row.usableMemGib, minMemoryGib: limits.minMemGib,
     diskIops: row.diskIops, maxDiskIops: limits.maxIops * row.ceiling,
     ioStallPct: row.ioPsiPct, maxIoStallPct: limits.maxIoPsi * row.ceiling,
@@ -365,6 +384,7 @@ export function rankHosts({
   maxIoPsi = 25,
   hostCeilings = DEFAULT_HOST_CEILINGS,
   hostPriority = DEFAULT_HOST_PRIORITY,
+  loadCaps = null,
 }, placement = null) {
   const known = new Set(manifest.map((host) => host.hostname));
   if (placement && known.size !== manifest.length) {
@@ -392,6 +412,7 @@ export function rankHosts({
     const eligible = inPool;
     const ceiling = resolveCeiling(host, hostCeilings);
     if (ceiling < 1) activeCeilings[host] = ceiling;
+    const loadCap = resolveLoadCap(host, loadCaps);
     const index = priorityIndex.get(host);
     const priorityRank = index ?? priorityList.length;
     const priority = index === undefined ? null : index + 1;
@@ -405,10 +426,11 @@ export function rankHosts({
       inPool,
       eligible,
       ceiling,
+      loadCap,
       ineligible: inPool ? null : `not in routing pool (role ${entry.role ?? 'unknown'})`,
     };
     const result = sample.ok
-      ? measure(row, sample, { ...limits, ceiling }, warnings)
+      ? measure(row, sample, limits, warnings)
       : { ...row, reachable: false, error: sample.error };
     if (placement) {
       const check = measurePlacement(result, sample, placement.checks.get(host),
@@ -427,6 +449,9 @@ export function rankHosts({
     }
     return compare(a, b);
   });
+  const activeLoadCaps = Object.fromEntries(Object.keys(loadCaps ?? {})
+    .map((host) => [host, rows.find((row) => row.host === host)?.loadCap ?? null])
+    .filter(([, cap]) => cap !== null));
   const best = rows.find((row) => group(row) === 0);
   const routes = [];
   let rank = 0;
@@ -468,7 +493,10 @@ export function rankHosts({
     recommendation,
     noHeadroom,
     warnings,
-    thresholds: { maxLoad, minMemGib, maxIops, maxIoPsi, hostCeilings: activeCeilings, hostPriority: priorityList },
+    thresholds: {
+      maxLoad, minMemGib, maxIops, maxIoPsi,
+      hostCeilings: activeCeilings, loadCaps: activeLoadCaps, hostPriority: priorityList,
+    },
     ...(report ? { placement: report } : {}),
   };
 }
@@ -496,18 +524,31 @@ export function formatTable(result) {
     row.reason,
   ]);
   const widths = header.map((cell, i) => Math.max(cell.length, ...body.map((cells) => String(cells[i]).length)));
-  const { maxLoad, minMemGib, maxIops = 2000, maxIoPsi = 25, hostCeilings = {}, hostPriority = [] } = result.thresholds;
+  const { maxLoad, minMemGib, maxIops = 2000, maxIoPsi = 25, hostCeilings = {}, loadCaps = {}, hostPriority = [] } = result.thresholds;
   const lines = [pad(header, widths), ...body.map((cells) => pad(cells, widths)), ''];
-  lines.push(`Pressure = (0.5*1m + 0.3*5m + 0.2*15m) kernel load average / CPUs; headroom needs <= ${maxLoad},`);
+  const percents = (limits) => limits.map(([host, value]) => `${host}=${Math.round(value * 100)}%`).join(', ');
+  const loadCapEntries = Object.entries(loadCaps);
+  const loadCapped = loadCapEntries.length > 0;
+  const loadRule = loadCapped ? 'within the load cap' : `<= ${maxLoad}`;
+  lines.push(`Pressure = (0.5*1m + 0.3*5m + 0.2*15m) kernel load average / CPUs; headroom needs ${loadRule},`);
   lines.push(`io PSI <= ${maxIoPsi}%, and >= ${minMemGib} GiB MemAvailable. Only routing-pool hosts in the manifest are eligible.`);
   lines.push(`Disk limit: ${maxIops} IOPS before host ceilings. Bursts below 3x the scaled limit only warn when IO PSI is below 5%.`);
   if (hostPriority.length > 0) {
     lines.push(`Host priority: ${hostPriority.join(' > ')} (highest-priority eligible host with headroom wins).`);
   }
+  if (loadCapped) {
+    lines.push(`Load caps per CPU: ${percents(loadCapEntries)}.`);
+    const uncapped = result.hosts.filter((row) => row.loadCap === null).map((row) => row.host);
+    if (uncapped.length > 0) {
+      lines.push(`Without a load cap, load / ceiling must be <= ${maxLoad}: ${uncapped.join(', ')}.`);
+    }
+  }
   const ceilingEntries = Object.entries(hostCeilings).filter(([, value]) => value < 1);
   if (ceilingEntries.length > 0) {
-    const summary = ceilingEntries.map(([host, value]) => `${host}=${Math.round(value * 100)}%`).join(', ');
-    lines.push(`Host ceilings: ${summary} (effective capacity scaled to ceiling; remainder reserved).`);
+    const covers = loadCapped
+      ? 'scale disk IOPS, I/O stall and memory limits, and load only without a load cap'
+      : 'effective capacity scaled to ceiling; remainder reserved';
+    lines.push(`Host ceilings: ${percents(ceilingEntries)} (${covers}).`);
   }
   for (const warning of result.warnings) lines.push(`Warning: ${warning}`);
   if (result.placement) {

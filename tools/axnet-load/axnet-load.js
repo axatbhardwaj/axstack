@@ -5,6 +5,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync,
 import {
   DEFAULT_HOST_CEILINGS,
   DEFAULT_HOST_PRIORITY,
+  DEFAULT_LOAD_CAPS,
   formatTable,
   PROBE_COMMAND,
   parseProbe,
@@ -15,6 +16,9 @@ import {
 } from './lib.js';
 import { MAX_PLACEMENT_EVIDENCE_BYTES, parsePlacementEvidence } from './placement-evidence.js';
 
+const percents = (limits) => Object.entries(limits)
+  .map(([host, value]) => `${host}=${Math.round(value * 100)}`).join(', ');
+
 const HELP = `Usage: axstack load [options]
        axnet-load [options]
 
@@ -24,14 +28,19 @@ highest-priority routing-pool host with headroom for starting a new thread.
 Past load is the kernel 1/5/15-minute load average (/proc/loadavg), divided
 by the host's available CPUs (nproc); it is not an instant CPU percentage.
 Memory headroom is MemAvailable from /proc/meminfo. The pressure column is
-(0.5*1m + 0.3*5m + 0.2*15m) / CPUs, scaled by any host ceiling.
+(0.5*1m + 0.3*5m + 0.2*15m) / CPUs. By default each host has its own load
+cap, the highest pressure it takes as a percent of its CPUs:
+${percents(DEFAULT_LOAD_CAPS)}.
+Host ceilings scale the disk IOPS, I/O stall and memory limits. On a host
+without a load cap, pressure is divided by its ceiling and must stay
+<= --max-load.
 Eligible hosts with headroom are ranked by --priority order first (default:
-iobox > axat-vps > io > iosatellite > iobook). Hosts with equal priority
+${DEFAULT_HOST_PRIORITY.join(' > ')}). Hosts with equal priority
 (unlisted hosts, or all hosts under --priority none) are then ranked by
 effective resource pressure: the highest of CPU pressure, disk IOPS and
-I/O stall PSI, each normalized to --max-load against its ceiling-scaled
-cutoff. Remaining ties go to more usable memory, then host name.
-A host needs pressure <= --max-load, io PSI <= --max-io-psi and usable
+I/O stall PSI, each as a share of that host's own limit. Remaining ties
+go to more usable memory, then host name.
+A host also needs io PSI within the scaled --max-io-psi and usable
 MemAvailable >= --min-mem-gib. Disk IOPS above the scaled --max-iops limit
 block headroom unless weighted IO PSI is below 5% and IOPS are below 3x
 that limit. These brief spikes still affect ranking and emit a warning.
@@ -58,14 +67,19 @@ Options:
   --local <host>       Name of this host (default: kernel hostname); a name not in
                        the manifest probes every host over ssh
   --timeout <sec>      Per-host probe limit in seconds (default 8)
-  --max-load <n>       Highest pressure per CPU with headroom (default 0.8)
+  --max-load <n>       Use one pressure limit for all hosts, scaled by ceilings.
+                       Setting it turns every load cap off. Hosts without a
+                       load cap otherwise use 0.8
   --min-mem-gib <n>    Lowest MemAvailable GiB with headroom (default 2)
   --max-iops <n>       Disk IOPS threshold before host ceilings (default 2000)
   --max-io-psi <pct>   Highest weighted I/O stall PSI % with headroom (default 25)
   --ceiling <host=pct> Per-host capacity ceiling in (0, 100], repeatable
-                       (default axat-vps=75, io=60, iobook=60)
+                       (default ${percents(DEFAULT_HOST_CEILINGS)}).
+                       Setting it turns that host's load cap off, so that
+                       the ceiling scales its load limit too
   --priority <hosts>   Comma-separated host priority order, or "none"
-                       (default iobox,axat-vps,io,iosatellite,iobook)
+                       (default ${DEFAULT_HOST_PRIORITY.join(',')}).
+                       Load caps still apply
   --placement-evidence <file>
                        Read private UTF-8 JSON (at most 1 MiB)
                        from a caller-owned regular file with no group or
@@ -129,6 +143,7 @@ function parseArgs(argv) {
     maxIops: 2000,
     maxIoPsi: 25,
     hostCeilings: { ...DEFAULT_HOST_CEILINGS },
+    loadCaps: { ...DEFAULT_LOAD_CAPS },
     hostPriority: [...DEFAULT_HOST_PRIORITY],
   };
   for (let i = 0; i < argv.length; i++) {
@@ -146,6 +161,7 @@ function parseArgs(argv) {
       if (value === undefined) throw new Error('--ceiling needs a value');
       const [host, ceiling] = parseCeiling(value);
       opts.hostCeilings[host] = ceiling;
+      delete opts.loadCaps[host];
     } else if (flag === '--priority') {
       const value = argv[++i];
       if (value === undefined) throw new Error('--priority needs a value');
@@ -158,6 +174,7 @@ function parseArgs(argv) {
         const number = Number(value);
         if (!Number.isFinite(number) || number <= 0) throw new Error(`${flag} needs a positive number`);
         opts[NUMBER_FLAGS[flag]] = number;
+        if (flag === '--max-load') opts.loadCaps = {};
       }
     } else throw new Error(`unknown option ${flag}`);
   }
@@ -318,6 +335,7 @@ async function main() {
     maxIops: opts.maxIops,
     maxIoPsi: opts.maxIoPsi,
     hostCeilings: opts.hostCeilings,
+    loadCaps: opts.loadCaps,
     hostPriority: opts.hostPriority,
   };
   const now = Date.now();
