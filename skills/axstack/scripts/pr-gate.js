@@ -4,7 +4,7 @@ import { entrypointEvidence } from './entrypoint-evidence.js';
 import { authorIsolation, HELP as isolationHelp } from './author-isolation.js';
 import { LANES, prLane, strictest } from './lane-vote.js';
 import { decodeUtf8, githubPrUrl } from './lib/strict-input.js';
-import { labOf } from './quota-pick.js';
+import { labOf, REVIEWER_MODELS } from './quota-pick.js';
 import { packetScope } from './review-packet.js';
 import { readReview as defaultReadReview } from './t3-review.js';
 import { gitArgv, gitEnv } from './git-argv.js';
@@ -421,7 +421,8 @@ const help = `Usage: bun skills/axstack/scripts/pr-gate.js facts --repo <path> -
            paths must cover all packet paths. The lane is the strictest of the votes, sensitive
            files, --security, a staging or live --effect and what the reviewers wrote. Nothing lowers it.
            reviews: one or two T3 thread IDs of completed outside reviewer subagent runs on this host.
-           One is enough on fast and normal work. Sensitive work needs two (or --waiver).
+           Only the four reviewer models count: ${REVIEWER_MODELS.join(', ')}.
+           Fast needs one; normal prefers two and accepts one when the second cannot run; sensitive needs two (or --waiver).
            Either snapshot enables the snapshot terms. Missing proof holds.
 ${isolationHelp.replace(/^/gm, '           ')}
 --ready    Require outside-review and all supplied terms to pass before marking a PR Ready or merging.
@@ -474,10 +475,11 @@ Collect complete, current, paginated evidence. Include these fields in a JSON ob
   repository rules and the PR. Missing queue visibility blocks enqueue.
 
 Outside approvals are read directly from T3 via \`t3 thread show ID --messages 1000 --json\`.
-Paste requestLine from \`axstack pr review\` into each reviewer's prompt, and have the reviewer end
-its final message with the matching replyLine. An earlier base qualifies at the same head only
-when the new base contains it, with its own verified digest and identical raw changes from both
-merge-bases.
+Paste requestLine from \`axstack pr review\` into each reviewer's prompt, and have the reviewer start
+its final message with the matching replyLine (and start any later message with it too if anything
+wakes the reviewer afterwards). An earlier base qualifies at the same head only with whole git
+history when the new base contains it, with its own verified digest, identical raw changes from
+both merge-bases, and one shared digest across both reviews.
 
 See axstack pr review --help for the review packet and prompt lines.
 Read-only Git via git-argv.js, read-only T3 via \`t3 thread show\`, and optional JSON input files.
