@@ -24,6 +24,9 @@ so that the first unsupported outcome guides what to build.
 
 1. **Align** on the observed problem, users, scope, exclusions, decisions
    and design rung, then stop before building, because plans grant no authority.
+   Before building, name the real problem with a link and who will use each new
+   part; no real problem means no build, because unused parts add cost without
+   value.
    Check request, plan and open work, pin revisions, trace a caller to its
    result, read the glossary and test ambiguities by example before edits, so that
    meanings match. After Align for rung 0 (one module's existing interface)
