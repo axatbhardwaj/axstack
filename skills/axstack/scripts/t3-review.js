@@ -37,7 +37,7 @@ function unwrapLine(line) {
 }
 
 /** Validate one `t3 thread show --messages 1000 --json` payload for a single review run. */
-export function parseReview(id, payload) {
+function parseReview(id, payload) {
   if (!plainObject(payload)) return unknown(id, 't3 returned a non-object JSON payload');
   if (!Object.hasOwn(payload, 'error')) return unknown(id, 't3 payload missing error field');
   const { thread, messages, error } = payload;
