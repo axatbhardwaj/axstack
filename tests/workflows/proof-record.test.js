@@ -2,7 +2,7 @@ import { afterAll, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { PROOF_ROLES, checkRecord, fingerprint, writeTable } from '../../skills/axstack/scripts/proof-record.js';
 import { validateProof } from '../../skills/axstack/scripts/pr-scope-audit.js';
-import { ticketDigest } from '../../skills/axstack/scripts/scope-audit.js';
+import { canonicalDigest } from '../../skills/axstack/scripts/lib/canonical-digest.js';
 
 const scratch = mkdtempSync(`${process.env.TMPDIR || '/tmp'}/proof-record-`);
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
@@ -28,7 +28,7 @@ function fixture(kinds = ['ui'], entry = {}, revisions = {}) {
     ],
   };
   const record = {
-    format: 'axstack-proof/1', base, head, ticketDigest: ticketDigest(ticket),
+    format: 'axstack-proof/1', base, head, ticketDigest: canonicalDigest(ticket),
     requirements: [{
       requirement: 'expired-invite', builtIn: ['src/invites.ts'], commit: head, result: '410, as expected',
       proof: kinds.flatMap(kind => kind === 'infra' ? ['run'] : PROOF_ROLES[kind] ?? []).map(item),
@@ -139,7 +139,7 @@ test('a list with a hole is refused everywhere', () => {
   for (const [name, cut] of Object.entries(holes)) {
     const value = fixture();
     cut(value);
-    value.record.ticketDigest = ticketDigest(value.ticket);
+    value.record.ticketDigest = canonicalDigest(value.ticket);
     expect(check(value).errors.join(), name).toMatch(/missing or invalid/);
     expect(() => writeTable(value), name).toThrow(/missing or invalid/);
   }
@@ -200,7 +200,7 @@ test('record text cannot add rows, columns, markup or markers', () => {
     result: hostile, builtIn: ['src/a|`b.js'], proof: [{ role: 'checks', summary: hostile, url: link }],
   });
   value.ticket.proof[1].name = hostile;
-  value.record.ticketDigest = ticketDigest(value.ticket);
+  value.record.ticketDigest = canonicalDigest(value.ticket);
   const table = writeTable(value);
   expect(table.split('\n')).toHaveLength(8);
   expect(table.match(/<!--|-->/g)).toHaveLength(4);
@@ -219,7 +219,7 @@ test('ordinary requirement names and paths never break their own table', () => {
     const { ticket, record } = fixture(['ui'], { requirement: id, builtIn: ['Built in UI/a.ts'] });
     ticket.requirementIds[0] = id;
     Object.assign(ticket.proof[1], { requirement: id, name: 'Show one requirement' });
-    record.ticketDigest = ticketDigest(ticket);
+    record.ticketDigest = canonicalDigest(ticket);
     expect(check({ ticket, record }), id).toEqual(valid);
     expect(writeTable({ ticket, record }), id).toContain('| Show one requirement | Built in UI/a.ts |');
     record.requirements[0].proof = [];
@@ -233,7 +233,7 @@ test('whatever the ticket check accepts can have a table', () => {
     ticket.requirementIds[0] = id;
     Object.assign(ticket.proof[1], { requirement: id, name, expected: '410' });
     Object.assign(ticket.proof[0], { laterPr: later, expected: 'Sent' });
-    record.ticketDigest = ticketDigest(ticket);
+    record.ticketDigest = canonicalDigest(ticket);
     // The ticket check learns laterPr in its own ticket, so only the rest is compared here.
     const proof = ticket.proof.map(({ laterPr, ...entry }) => entry);
     expect(validateProof({ ...ticket, proof }), id).toEqual([]);
@@ -253,7 +253,7 @@ test('different later tickets never look the same in the table', () => {
   const shown = laterPr => {
     const { ticket, record } = fixture();
     ticket.proof[0].laterPr = laterPr;
-    record.ticketDigest = ticketDigest(ticket);
+    record.ticketDigest = canonicalDigest(ticket);
     return row({ ticket, record }, 'Email').split(' | ')[2];
   };
   expect(shown('email-ticket')).toBe('Delivered later in `email-ticket`');
@@ -269,7 +269,7 @@ test('invalid requirement ids are refused', () => {
     const { ticket, record } = fixture(['ui'], { requirement: id });
     ticket.requirementIds[0] = id;
     ticket.proof[1].requirement = id;
-    record.ticketDigest = ticketDigest(ticket);
+    record.ticketDigest = canonicalDigest(ticket);
     expect(check({ ticket, record }).errors, String(id)).not.toEqual([]);
   }
 });
@@ -284,7 +284,7 @@ test('links open exactly the recorded address', () => {
       web3: { ...extras.web3.web3, mode: 'live', transaction: url },
     });
     value.ticket.proof[0].laterPr = url;
-    value.record.ticketDigest = ticketDigest(value.ticket);
+    value.record.ticketDigest = canonicalDigest(value.ticket);
     const hrefs = [...Bun.markdown.html(writeTable(value)).matchAll(/href="([^"]*)"/g)].map(([, href]) => href);
     expect(hrefs.map(href => href.replaceAll('&#x27;', "'")), url).toEqual(Array(3).fill(url.replaceAll('&', '&amp;')));
   }
@@ -321,7 +321,7 @@ test('bad arguments are errors, never exceptions or a pass', () => {
   for (const kinds of [[['ui']], [{ toString: 'ui' }]]) {
     const { ticket, record } = fixture();
     ticket.proof[1].kinds = kinds;
-    refused({ ticket, record: { ...record, ticketDigest: ticketDigest(ticket) } }, 'ticket proof');
+    refused({ ticket, record: { ...record, ticketDigest: canonicalDigest(ticket) } }, 'ticket proof');
   }
   for (const answer of [123, () => { throw Error('boom'); }]) {
     expect(check(value, { base: OTHER, samePatch: answer })).toMatchObject({ errors: [expect.stringContaining('base')], moved: false });
