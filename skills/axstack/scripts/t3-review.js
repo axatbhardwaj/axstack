@@ -22,31 +22,6 @@ export function reviewLines({ base, head, digest }) {
   };
 }
 
-const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-const FENCE_CLOSE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
-
-function inspectReplyLines(text) {
-  const nonblank = [];
-  let fence = null;
-  for (const line of text.split(/\r?\n/)) {
-    let inFence = fence !== null;
-    if (!fence) {
-      const open = FENCE_OPEN_RE.exec(line);
-      if (open && (open[1][0] !== '`' || !open[2].includes('`'))) {
-        fence = { char: open[1][0], len: open[1].length };
-        inFence = true;
-      }
-    } else {
-      const close = FENCE_CLOSE_RE.exec(line);
-      if (close && close[1][0] === fence.char && close[1].length >= fence.len) {
-        fence = null;
-      }
-    }
-    if (line.trim() !== '') nonblank.push({ line, inFence });
-  }
-  return nonblank;
-}
-
 /** Validate one `t3 thread show --messages 1000 --json` payload for a single review run. */
 function parseReview(id, payload) {
   if (!plainObject(payload)) return unknown(id, 't3 returned a non-object JSON payload');
@@ -103,20 +78,16 @@ function parseReview(id, payload) {
   if (last?.role !== 'assistant') return fail('last message is not from the assistant');
   if (typeof last.runId !== 'string' || last.runId.trim() === '') return fail('last message missing runId');
   if (last.runId !== thread.latestRunId) return fail('last message does not belong to latestRunId');
-  const nonblank = inspectReplyLines(last.text);
-  if (!nonblank.length) return fail('last assistant message is blank');
-
-  const reviewTagLines = nonblank.filter(({ line }) => line.trimStart().startsWith('Axstack-Review:'));
-  if (reviewTagLines.length === 0) return fail('missing Axstack-Review reply line');
-  if (reviewTagLines.length > 1) return fail(`expected 1 Axstack-Review line in reply, found ${reviewTagLines.length}`);
-
-  const lastEntry = nonblank.at(-1);
-  if (lastEntry.inFence) return fail('Axstack-Review reply line must not be inside a code fence');
-  if (/^\s/.test(lastEntry.line)) return fail('Axstack-Review reply line must start at column one');
-  const lastLine = lastEntry.line.replace(/[ \t]+$/, '');
-  if (!lastLine.startsWith('Axstack-Review:')) return fail('Axstack-Review reply line must be the last nonblank line');
-  const repMatch = REPLY_RE.exec(lastLine);
-  if (!repMatch || repMatch[3].length !== repMatch[4].length) return fail('malformed Axstack-Review reply line');
+  const trimmedStart = last.text.replace(/^[\r\n]+/, '');
+  if (trimmedStart === '') return fail('last assistant message is blank');
+  const newline = trimmedStart.search(/[\r\n]/);
+  const firstLine = (newline === -1 ? trimmedStart : trimmedStart.slice(0, newline)).replace(/[ \t]+$/, '');
+  const repMatch = REPLY_RE.exec(firstLine);
+  if (!repMatch || repMatch[3].length !== repMatch[4].length) {
+    return fail('first line of final assistant message must be a valid Axstack-Review reply line');
+  }
+  const tagCount = last.text.split('Axstack-Review:').length - 1;
+  if (tagCount !== 1) return fail(`expected 1 Axstack-Review tag in reply, found ${tagCount}`);
   const [, verdict, lane, repBase, repHead, repDigest] = repMatch;
   if (repBase !== base || repHead !== head || repDigest !== digest) {
     return fail('reply line does not match request line base, head and digest', {
