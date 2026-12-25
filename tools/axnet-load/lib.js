@@ -15,8 +15,8 @@ export const DEFAULT_HOST_PRIORITY = Object.freeze([
   'iobox',
   'iosatellite',
   'axat-vps',
-  'io',
   'iobook',
+  'io',
 ]);
 
 // Highest weighted load per CPU each host takes, compared with the raw reading.
@@ -24,16 +24,16 @@ export const DEFAULT_LOAD_CAPS = Object.freeze({
   iobox: 0.9,
   iosatellite: 0.9,
   'axat-vps': 0.75,
+  iobook: 0.75,
   io: 0.5,
-  iobook: 0.5,
 });
 
 // Per-host capacity ceilings (fraction in (0, 1]); remainder stays reserved for host services or interactive use.
 // They scale disk IOPS, I/O stall and memory limits, and load only on hosts without a load cap.
 export const DEFAULT_HOST_CEILINGS = Object.freeze({
   'axat-vps': 0.75,
+  iobook: 0.75,
   io: 0.6,
-  iobook: 0.6,
 });
 
 export function parseProbe(text) {
