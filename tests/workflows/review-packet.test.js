@@ -35,15 +35,11 @@ beforeAll(() => {
 });
 afterAll(() => rmSync(repo, { recursive: true, force: true }));
 
-function review(b = base, h = head, receipt = undefined, code = 0) {
-  const args = ['pr', 'review', '--repo', repo, '--base', b, '--head', h, '--json'];
-  if (receipt) {
-    writeFileSync(`${repo}/receipt`, JSON.stringify(receipt));
-    args.push('--receipt', `${repo}/receipt`);
-  }
+function review(b = base, h = head, code = 0, extra = []) {
+  const args = ['pr', 'review', '--repo', repo, '--base', b, '--head', h, '--json', ...extra];
   const r = Bun.spawnSync([process.execPath, '--no-env-file', cli, ...args], { env });
   expect(r.exitCode, r.stderr.toString() || r.stdout.toString()).toBe(code);
-  return JSON.parse(r.stdout.toString());
+  return code === 1 ? r.stderr.toString() : JSON.parse(r.stdout.toString());
 }
 
 test('packet binds full resolved commits and both rename sides including whitespace and deletions', () => {
@@ -66,64 +62,24 @@ test('packet binds full resolved commits and both rename sides including whitesp
 
 test('both criss-cross and unrelated histories hold without a digest', () => {
   for (const [b, h] of [[commit(base, head), commit(head, base)], [commit(), head]]) {
-    const p = review(b, h, undefined, 2);
+    const p = review(b, h, 2);
     expect(p.terms.ancestry.status).toBe('unknown');
     expect(p.digest).toBeUndefined();
   }
 });
 
-test('receipt needs the current digest, reviewer identity and complete evidence', () => {
-  const p = review();
-  const receipt = {
-    digest: p.digest, round: 1, lab: 'google', run: 'run-1',
-    angles: Object.fromEntries(Object.keys(p.rubric).map(id => [id, 'checked defaults'])),
-    signals: Object.fromEntries(p.signals.map(({ id }) => [id, { disposition: 'retain', evidence: 'a.js:8' }])),
-    paths: Object.fromEntries(p.paths.map(path => [path, 'checked callers'])),
-  };
-  for (const mutate of [
-    r => { delete r.angles.solid; }, r => { delete r.signals[p.signals[0].id]; },
-    r => { r.signals[p.signals[0].id].evidence = ' '; }, r => { delete r.paths.gone; },
-    r => { r.digest = review(root).digest; }, r => { r.round = 0; },
-    r => { r.run = ''; }, r => { r.lab = null; },
-  ]) {
-    const copy = structuredClone(receipt);
-    mutate(copy);
-    expect(review(base, head, copy, 2).terms.receipt.status).toBe('fail');
-  }
-  expect(review(base, head, receipt).terms.receipt.status).toBe('pass');
-});
-
-test('without --requirements the exact output and exit codes ignore comparison fields', () => {
+test('packet prints exact request and reply lines and rejects removed receipt flags', () => {
   const p = review();
   const { terms, ...packet } = p;
-  const script = `${import.meta.dir}/../../skills/axstack/scripts/review-packet.js`;
-  const file = `${repo}/plain-receipt.json`;
-  const errors = ['digest mismatch', 'invalid round', 'invalid lab', 'invalid run',
-    'angles must be an object', 'paths must be an object', 'signals must be an object'];
-  const failed = { status: 'fail', evidence: { errors, digest: p.digest } };
-  writeFileSync(file, JSON.stringify({ verdict: 'APPROVE', results: {}, unrequested: [], proof: null }));
-  for (const [extra, code, receipt] of [
-    [[], 0, { status: 'n/a', evidence: { reason: 'no --receipt supplied' } }],
-    [['--receipt', file], 2, failed],
-  ]) {
-    const r = Bun.spawnSync([process.execPath, script, '--repo', repo, '--base', base, '--head', head, ...extra]);
-    expect(r.exitCode).toBe(code);
-    expect(r.stdout.toString()).toBe(JSON.stringify({ ...packet, terms: { ancestry: terms.ancestry, receipt } }, null, 2) + '\n');
-  }
   expect(Object.keys(packet)).toEqual([
     'version', 'base', 'mergeBase', 'head', 'paths', 'digest', 'requestLine', 'replyLine', 'rubric', 'signals',
   ]);
+  expect(terms).toEqual({ ancestry: { status: 'pass', evidence: { bases: [root] } } });
   expect(packet.requestLine).toBe(`Axstack-Review: base=${base} head=${head} digest=${p.digest}`);
   expect(packet.replyLine).toBe(`Axstack-Review: <APPROVE|REQUEST_CHANGES|INCOMPLETE> lane=<fast|normal|sensitive> base=${base} head=${head} digest=${p.digest}`);
-});
-
-test('running the script directly holds an incomplete receipt', () => {
-  const file = `${repo}/empty-receipt.json`;
-  writeFileSync(file, '{}');
-  const script = `${import.meta.dir}/../../skills/axstack/scripts/review-packet.js`;
-  const r = Bun.spawnSync([process.execPath, script, '--repo', repo, '--base', base, '--head', head, '--receipt', file, '--json']);
-  expect(r.exitCode).toBe(2);
-  expect(JSON.parse(r.stdout.toString()).terms.receipt.status).toBe('fail');
+  for (const flag of ['--receipt', '--requirements']) {
+    expect(review(base, head, 1, [flag, `${repo}/missing.json`])).toContain(`unexpected argument: ${flag}`);
+  }
 });
 
 function revision(parent, contents) {
