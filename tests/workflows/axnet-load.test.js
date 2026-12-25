@@ -150,7 +150,7 @@ function fixture() {
 printf '%s\\n' "$*" >> "${dir}/ssh.log"
 for arg; do host=$prev; prev=$arg; done
 case "$host" in
-  iosatellite) echo 'ssh: connect to host iosatellite port 22: Connection refused' >&2; exit 255 ;;
+  iosatellite) [ -f "${dir}/$host.out" ] || { echo 'ssh: connect to host iosatellite port 22: Connection refused' >&2; exit 255; } ;;
   hang) exec sleep 30 ;;
 esac
 cat "${dir}/$host.out"
@@ -827,4 +827,82 @@ test.each([
     expect(result.recommendation).toBeNull();
     expect(row.reason).toContain(`disk ${diskIops} IOPS > 1200`);
   }
+});
+
+const HOSTS = ['iobox', 'iosatellite', 'axat-vps', 'io', 'iobook'];
+
+// 100 CPUs make a flat load of 90 read as exactly 0.9 per CPU.
+function hostProbe({ load = 0, iops = 0, psi = 0, availKb = 90 * 1024 * 1024 } = {}) {
+  const stall = `avg10=${psi} avg60=${psi} avg300=${psi} total=0`;
+  return [
+    probeOutput({ load: [load, load, load], cpus: 100, totalKb: 100 * 1024 * 1024, availKb }),
+    '---IO---', `some ${stall}`, `full ${stall}`,
+    '---DISK1---', '100.00 50.00', '8 0 sda 0 0 0 0 0 0 0',
+    '---DISK2---', '101.00 51.00', `8 0 sda ${iops} 0 0 0 0 0 0`,
+  ].join('\n');
+}
+
+// Every manifest host answers; hosts missing from `probes` are idle.
+function loadCli(probes, args = [], routed = HOSTS) {
+  const dir = fixture();
+  writeFileSync(`${dir}/routing.json`, JSON.stringify({ pool: routed }));
+  for (const host of HOSTS) writeFileSync(`${dir}/${host}.out`, hostProbe(probes[host]));
+  return run(dir, ['--local', 'none', ...args]);
+}
+
+function loadReport(...input) {
+  const { code, out, err } = loadCli(input[0], ['--json', ...(input[1] ?? [])], input[2]);
+  expect(err).toBe('');
+  return { code, ...JSON.parse(out) };
+}
+
+// The host alone in the pool passes at `at` and is refused at `over` for exactly `problem`.
+function expectEdge(host, at, over, problem, args = []) {
+  const accepted = loadReport({ [host]: at }, args, [host]);
+  expect(accepted.recommendation?.host, accepted.noHeadroom).toBe(host);
+  const refused = loadReport({ [host]: over }, args, [host]);
+  expect(refused.code).toBe(2);
+  expect(refused.hosts[0].problems).toEqual([problem]);
+}
+
+test.each([
+  ['iobox', 2000, 25, 0, ''],
+  ['iosatellite', 2000, 25, 0, ''],
+  ['axat-vps', 1500, 18.75, 25, ' (cap 75%)'],
+  ['io', 1200, 15, 40, ' (cap 60%)'],
+  ['iobook', 1200, 15, 40, ' (cap 60%)'],
+])('%s keeps its %i IOPS, %d%% stall and %i GiB reserve limits', (host, iops, psi, reserveGib, cap) => {
+  expectEdge(host, { iops, psi: 5 }, { iops: iops + 1, psi: 5 }, `disk ${iops + 1} IOPS > ${iops}${cap}`);
+  // Low stall lets a burst pass, but never from three times the limit.
+  expectEdge(host, { iops: 3 * iops - 1, psi: 4.99 }, { iops: 3 * iops, psi: 4.99 },
+    `disk ${3 * iops} IOPS > ${iops}${cap}`);
+  expectEdge(host, { psi }, { psi: psi + 0.01 }, `io stall ${psi + 0.01}% > ${psi}%${cap}`);
+  const availKb = (reserveGib + 2) * 1024 * 1024;
+  expectEdge(host, { availKb }, { availKb: availKb - 1024 }, reserveGib
+    ? `memory 1.999 GiB usable < 2 GiB (${reserveGib + 1.999} GiB avail, cap ${100 - reserveGib}%)`
+    : 'memory 1.9990234375 GiB < 2 GiB');
+});
+
+test.each([
+  ['iobox', ['--max-load', '0.9'], 90, 'load 0.9001/CPU > 0.9'],
+  ['io', ['--max-load', '0.9'], 54, 'load 0.9/CPU > 0.9 (raw 0.54/CPU, cap 60%)'],
+  ['iosatellite', ['--max-load', '0.8'], 80, 'load 0.8001/CPU > 0.8'],
+  ['axat-vps', ['--max-load', '0.8'], 60, 'load 0.8/CPU > 0.8 (raw 0.6/CPU, cap 75%)'],
+  ['iobook', ['--max-load', '0.8'], 48, 'load 0.8/CPU > 0.8 (raw 0.48/CPU, cap 60%)'],
+  ['iobox', ['--ceiling', 'iobox=50'], 40, 'load 0.8/CPU > 0.8 (raw 0.4/CPU, cap 50%)'],
+  ['iosatellite', ['--ceiling', 'iosatellite=100'], 80, 'load 0.8001/CPU > 0.8'],
+  ['io', ['--ceiling', 'io=60'], 48, 'load 0.8/CPU > 0.8 (raw 0.48/CPU, cap 60%)'],
+])('%s with explicit %p keeps the ceiling-scaled load limit', (host, args, load, problem) => {
+  expectEdge(host, { load }, { load: load + 0.01 }, problem, args);
+});
+
+test('explicit --max-load with --ceiling scales every limit in either flag order', () => {
+  const flags = ['--max-load', '0.9', '--ceiling', 'axat-vps=83.33'];
+  const cap = 'cap 83%)';
+  for (const args of [flags, [...flags.slice(2), ...flags.slice(0, 2)]]) {
+    expectEdge('axat-vps', { load: 74.99 }, { load: 75 }, `load 0.9/CPU > 0.9 (raw 0.75/CPU, ${cap}`, args);
+  }
+  expectEdge('axat-vps', { iops: 1666, psi: 5 }, { iops: 1667, psi: 5 }, `disk 1667 IOPS > 1666.6 (${cap}`, flags);
+  expectEdge('axat-vps', { psi: 20.83 }, { psi: 20.84 }, `io stall 20.84% > 20.832% (${cap}`, flags);
+  expect(loadCli({}, flags).out).toContain('headroom needs <= 0.9,');
 });
