@@ -387,6 +387,17 @@ test('request and reply line parsing enforces exact count, position, verdicts an
     ['quoted-backtick-approve-before-reject', { assistantText: `Cannot write:\n\`${approve}\`\n\n${reject}` }],
     ['quoted-blockquote-approve-last', { assistantText: `Rejecting this:\n> ${approve}` }],
     ['quoted-approve-in-middle-of-reject', { assistantText: `Not returning:\n${approve}\nbecause a test failed.` }],
+    ['indented-4-spaces-approve', { assistantText: `Rejected. Do not expect:\n    ${approve}` }],
+    ['indented-1-space-approve', { assistantText: `Rejected:\n ${approve}` }],
+    ['indented-tab-approve', { assistantText: `Rejected:\n\t${approve}` }],
+    ['open-backtick-fence-approve', { assistantText: `Rejected. Example:\n\`\`\`\n${approve}` }],
+    ['open-tilde-fence-approve', { assistantText: `Rejected. Example:\n~~~text\n${approve}` }],
+    ['open-4-backtick-fence-approve', { assistantText: `Rejected.\n\`\`\`\`md\n\`\`\`\n${approve}` }],
+    ['closed-backtick-fence-approve', { assistantText: `Rejected. Example:\n\`\`\`\n${approve}\n\`\`\`` }],
+    ['backtick-wrapped-approve', { assistantText: `All good.\n\n\`${approve}\`` }],
+    ['bold-wrapped-approve', { assistantText: `All good.\n\n**${approve}**` }],
+    ['bold-backtick-wrapped-approve', { assistantText: `All good.\n\n**\`${approve}\`**` }],
+    ['earlier-fenced-tag-plus-approve', { assistantText: `\`\`\`\n${reject}\n\`\`\`\n${approve}` }],
     ['mismatched-reply-head', { assistantText: `Axstack-Review: APPROVE lane=normal base=${base} head=${otherHead} digest=${digest}` }],
     ['last-message-user', {
       messages: [
@@ -401,11 +412,11 @@ test('request and reply line parsing enforces exact count, position, verdicts an
     expect(r.data.terms['outside-review'].status, id).toBe('fail');
   }
 
-  // Tolerates backticks or bold around the final line without guessing, and multiple assistant messages in one run.
-  for (const [id, line] of [
-    ['backtick-reply', `\`${approve}\``],
-    ['bold-reply', `**${approve}**`],
-    ['bold-backtick-reply', `**\`${approve}\`**`],
+  // Accepts only the bare column-one line at the end (trailing spaces and earlier closed code blocks are fine).
+  for (const [id, assistantText] of [
+    ['bare-trailing-spaces', `All good.\n\n${approve}   \n\n`],
+    ['bare-after-closed-fence', `Checked:\n\`\`\`js\nconst ok = true;\n\`\`\`\n\n${approve}`],
+    ['bare-after-inline-triple-backtick', `Checked \`\`\`code\`\`\` inline.\n\n${approve}`],
   ]) {
     t3.putThread({
       id,
@@ -416,7 +427,7 @@ test('request and reply line parsing enforces exact count, position, verdicts an
       messages: [
         { role: 'user', runId: 'r1', text: `${req}\nEnd with:\nAxstack-Review: <APPROVE|REQUEST_CHANGES|INCOMPLETE> lane=<fast|normal|sensitive> base=${base} head=${head} digest=${digest}` },
         { role: 'assistant', runId: 'r1', text: 'Inspecting the diff...' },
-        { role: 'assistant', runId: 'r1', text: `All good.\n\n${line}\n\n` },
+        { role: 'assistant', runId: 'r1', text: assistantText },
       ],
     });
     const r = runFacts({ pr: basePr(), evidence: baseEvidence({ reviews: [id] }) });
