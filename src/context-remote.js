@@ -25,21 +25,31 @@ function requireBinding(home, expected) {
 
 class RateLimited extends Error {}
 
+// From this second on, an ISO time no longer has the four-digit year that the run log accepts.
+const YEAR_10000 = 253_402_300_800;
+
 const holdFor = error => ({ hold: error.message, rateLimited: error instanceof RateLimited });
 
 // Return fixed text and a time only, because gh output can hold a token or private names.
 function rateLimitError(run, reply) {
-  if (!/rate limit/i.test(reply.stderr) || !/\(HTTP (?:403|429)\)/.test(reply.stderr)) return null;
+  const limited = /\(HTTP 429\)/.test(reply.stderr) ||
+    (/rate limit/i.test(reply.stderr) && /\(HTTP 403\)/.test(reply.stderr));
+  if (!limited) return null;
   let reset = 'reset time unknown';
   try {
     // GitHub does not count this request. Secondary limits leave calls remaining and have no reset time here.
-    const { core } = JSON.parse(utf8.decode(run(['gh', 'api', 'rate_limit']).bytes)).resources;
-    if (core.remaining === 0) reset = `resets at ${new Date(core.reset * 1000).toISOString()}`;
+    const answer = run(['gh', 'api', 'rate_limit']);
+    const { core } = JSON.parse(utf8.decode(answer.bytes)).resources;
+    if (answer.code === 0 && core.remaining === 0 && Number.isSafeInteger(core.reset) &&
+        core.reset > 0 && core.reset < YEAR_10000) {
+      reset = `resets at ${new Date(core.reset * 1000).toISOString()}`;
+    }
   } catch {}
   return new RateLimited(`GitHub API rate limit reached; ${reset}`);
 }
 
-function readBound({ home, run, record }, suffix) {
+// Holds unless the approval on this host and the live repository both match the record.
+function verifyRepository({ home, run, record }) {
   requireBinding(home, record);
   let limited = null;
   const verified = verifyBound(args => {
@@ -50,9 +60,15 @@ function readBound({ home, run, record }, suffix) {
   if (!verified.repo) throw limited ?? new Error(verified.hold);
   // The approval can change while gh is checking the repository identity.
   requireBinding(home, record);
+  return verified.repo;
+}
+
+function readBound(connection, suffix) {
+  const repo = verifyRepository(connection);
+  const { home, run, record } = connection;
   let reply;
   try {
-    reply = run(['gh', 'api', `repos/${verified.repo}/${suffix}`]);
+    reply = run(['gh', 'api', `repos/${repo}/${suffix}`]);
   } catch {
     throw new Error(`context ${suffix} read failed`);
   }
@@ -210,11 +226,12 @@ function readBlob(connection, entry, path) {
 /**
  * Read the pinned tree from resolveContextRevision and return all validated
  * source text and the parsed profile in memory. Only trees and files whose Git
- * ID matches nothing in `local` are downloaded.
- * @param {Connection & {resolved: Resolved, local?: Map<string, string>}} options
+ * ID matches nothing in `local` are downloaded. `applied` is the commit that an
+ * earlier sync recorded.
+ * @param {Connection & {resolved: Resolved, local?: Map<string, string>, applied?: string}} options
  * @returns {{sources: Map<string, string>, profile: ReturnType<typeof parseContextProfile>} | Hold}
  */
-export function fetchContextProfile({ home, resolved, local = new Map(), run = defaultRun }) {
+export function fetchContextProfile({ home, resolved, local = new Map(), applied, run = defaultRun }) {
   if (!objectId(resolved?.revision) || !objectId(resolved?.tree) || !resolved.record) {
     return { hold: 'invalid resolved context commit' };
   }
@@ -233,6 +250,9 @@ export function fetchContextProfile({ home, resolved, local = new Map(), run = d
     collect(resolved.tree, '');
     const sources = new Map();
     for (const path of [...entries.keys()].sort()) sources.set(path, readBlob(connection, entries.get(path), path));
+    // The commit read can be the last one, so check that a new commit still came from the bound repository.
+    if (resolved.revision === applied) requireBinding(home, resolved.record);
+    else verifyRepository(connection);
     return { sources, profile: parseContextProfile(sources) };
   } catch (error) {
     return holdFor(error);
