@@ -25,7 +25,7 @@ Keep triage separate from PR ownership and merging.
 Follow the [manager prompt](review-manager-prompt.md) and
 [peer review](../../axstack-review/SKILL.md#peer-mode). Reconcile prior ownership
 before admission. Conflicting or unknown ownership blocks jobs. Match the
-authorized repo, reviewer and event. Keep sandbox evidence private. Shadow
+authorized repo, reviewer and event. Shadow
 and report modes never submit. Deduplicate authorized automated verdicts by PR,
 head and disposition. End the body with `<!-- axstack-automation verdict head=<sha> -->`
 using the actual SHA. Read back submission at the exact head and recheck after changes.
