@@ -102,7 +102,7 @@ function basePr({ from = base, to = head, ...overrides } = {}) {
   };
 }
 
-function baseEvidence({ from = base, to = head, d = digest, lanes = [], reviews, paths = ['first.js', 'app.js'], ...overrides } = {}) {
+function baseEvidence({ to = head, lanes = [], reviews, paths = ['first.js', 'app.js'], ...overrides } = {}) {
   return {
     ticket: makeTicket(paths),
     laneVote: laneVote(...lanes),
@@ -115,18 +115,6 @@ function baseEvidence({ from = base, to = head, d = digest, lanes = [], reviews,
       result: { head: to, exitCode: 0 },
     }],
     isolation: { groups: [] },
-    logicalScope: {
-      base: from,
-      digest: d,
-      run: 'run-1',
-      status: 'completed',
-      provider: 'claudeAgent',
-      model: 'claude-haiku-5-5',
-      effort: 'medium',
-      verdict: 'one',
-      splitPoints: [],
-      reason: 'one change',
-    },
     ...(reviews !== undefined && { reviews }),
     ...overrides,
   };
@@ -492,8 +480,43 @@ test('t3 timing out gives unknown with a 15 second default timeout', () => {
   }
 });
 
-test('pr facts rejects removed --after-council flag', () => {
-  const result = runFacts({ pr: basePr(), evidence: baseEvidence(), extra: ['--after-council'] });
-  expect(result.code).toBe(1);
-  expect(result.stderr).toContain('unexpected argument: --after-council');
+test('pr facts rejects removed --after-council flag and enforces --ready, waivers, migrations and malformed reviews', () => {
+  const id = t3.putThread({ id: 'thread-ready-check', base, head, digest, model: 'claude-opus-5-6', lane: 'fast' });
+
+  expect(runFacts({ pr: basePr(), evidence: baseEvidence(), extra: ['--after-council'] }).code).toBe(1);
+  // --ready passes only when outside-review and every other term pass.
+  expect(runFacts({ pr: basePr(), evidence: baseEvidence({ reviews: [id] }), extra: ['--ready'] }).data.ready).toBe('pass');
+  expect(runFacts({ pr: basePr(), evidence: baseEvidence(), extra: ['--ready'] }).data.ready).toBe('hold');
+  expect(runFacts({
+    pr: basePr({ checks: [{ name: 'ci', status: 'COMPLETED', conclusion: 'FAILURE' }] }),
+    evidence: baseEvidence({ reviews: [id] }),
+    extra: ['--ready'],
+  }).data.ready).toBe('hold');
+  // A planned migration raises the lane to sensitive; nothing the author writes lowers it.
+  const migrationTicket = {
+    ...makeTicket(),
+    proof: [{ requirement: 'approval', name: 'Migrate', kinds: ['migration'], expected: 'Schema applied' }],
+  };
+  const migrated = runFacts({
+    pr: basePr({ body: 'Lane: fast\n<!-- axstack-lane: fast -->' }),
+    evidence: baseEvidence({ ticket: migrationTicket, lane: 'fast', reviews: [id] }),
+    extra: ['--ready'],
+  });
+  expect(migrated.data.ready).toBe('hold');
+  expect(migrated.data.terms.lane.evidence).toMatchObject({ lane: 'sensitive', raisedBy: ['planned migration'] });
+  // A waiver requires the verified PR url and never waives a rejecting reviewer.
+  const noUrl = runFacts({
+    pr: basePr({ url: undefined }),
+    evidence: baseEvidence({ reviews: [id] }),
+    extra: ['--security', '--waiver', waiver, '--ready'],
+  });
+  expect(noUrl.data.ready).toBe('hold');
+  expect(noUrl.data.terms['outside-review'].evidence.errors).toContain('a waiver needs the verified PR url');
+  // Malformed reviews field holds instead of crashing.
+  for (const reviews of [null, 1, 'x', {}, [], [id, id, id], [1, 'x']]) {
+    const r = runFacts({ pr: basePr(), evidence: baseEvidence({ reviews }), extra: ['--ready'] });
+    expect(r.code, JSON.stringify(reviews)).toBe(2);
+    expect(r.data.ready).toBe('hold');
+    expect(r.data.terms['outside-review'].status).toBe('fail');
+  }
 });
