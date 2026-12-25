@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { gitArgv, gitEnv } from '../../skills/axstack/scripts/git-argv.js';
-import { DEFAULT_TIMEOUT_MS, readReview } from '../../skills/axstack/scripts/t3-review.js';
+import { DEFAULT_TIMEOUT_MS } from '../../skills/axstack/scripts/t3-review.js';
 import { laneVote } from './lane-vote-fixture.js';
 import { createFakeT3, reviewThread } from './t3-review-fixture.js';
 
@@ -469,15 +469,15 @@ test('pr review prints the exact requestLine and replyLine for reviewers', () =>
 test('t3 timing out gives unknown with a 15 second default timeout', () => {
   expect(DEFAULT_TIMEOUT_MS).toBe(15_000);
   t3.put('thread-slow', { sleepMs: 1500, json: reviewThread({ id: 'thread-slow', base, head, digest }) });
-  const prevPath = process.env.PATH;
-  process.env.PATH = `${t3.binDir}:${prevPath ?? '/usr/bin:/bin'}`;
-  try {
-    const result = readReview('thread-slow', { timeoutMs: 100 });
-    expect(result.status).toBe('unknown');
-    expect(result.reason).toContain('timed out');
-  } finally {
-    process.env.PATH = prevPath;
-  }
+  const modulePath = `${root}/skills/axstack/scripts/t3-review.js`;
+  const run = Bun.spawnSync(
+    [process.execPath, '--no-env-file', '-e', `import { readReview } from ${JSON.stringify(modulePath)}; console.log(JSON.stringify(readReview('thread-slow', { timeoutMs: 100 })));`],
+    { env, cwd: owned },
+  );
+  expect(run.exitCode, run.stderr.toString()).toBe(0);
+  const result = JSON.parse(run.stdout.toString());
+  expect(result.status).toBe('unknown');
+  expect(result.reason).toContain('timed out');
 });
 
 test('pr facts rejects removed --after-council flag and enforces --ready, waivers, migrations and malformed reviews', () => {
