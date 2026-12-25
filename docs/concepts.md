@@ -47,19 +47,19 @@ See [Seven roles plus Council](workflows.md#seven-roles-plus-council) for exact 
 
 - Claude and OpenAI usage comes from the configured CLIProxyAPI hub; Google Neon usage comes from the official `agy usage --json` CLI in T3's hashed usage home (`gemini-weekly` and `gemini-5h` only; `3p-*` buckets are ignored).
 - A private `0600` cache (`~/.cache/axstack/quota.json`) serves fresh reads for 90 seconds, falls back to stale telemetry for up to 6 hours, and drops individual failing seats without poisoning the pool.
-- `axstack dispatch` wraps `axstack quota pick`, validates the target against saved T3 `orchestrator_capabilities`, forces `isolation:"worktree"` for writers, blocks same-lab review, and shares [review recovery](workflows.md#review-recovery) with `axstack pr facts`.
+- `axstack dispatch` wraps `axstack quota pick`, validates the target against saved T3 `orchestrator_capabilities`, forces `isolation:"worktree"` for writers, blocks same-lab review, and enforces [review recovery](workflows.md#review-recovery) caps.
 
 ## Holds and stop paths
 
 A hold stops only the affected action when authority, provider availability, cross-lab independence, or verification evidence is missing.
 
-- `axstack pr facts` checks the driver’s explicit `--effect` evidence, sensitive paths and repository stops across both rename endpoints, Merge Queue safety, `--merge` method, commit hygiene, PR body length, reviewer limits, and cross-lab review markers.
+- `axstack pr facts` checks the driver’s explicit `--effect` evidence, sensitive paths and repository stops across both rename endpoints, Merge Queue safety, `--merge` method, commit hygiene, PR body length, reviewer limits, PR feedback, and outside T3 reviewer runs.
 - Sensitive globs call for enhanced review. Explicit repository limits still block. The driver investigates unknown deployment effects, using Council if stuck. Merges or promotions to staging or higher and live effects on any branch require human consent.
 - Helpers report `pass`, `fail`, `unknown`, or `n/a` and exit `2` on holds; they never merge, dispatch, or grant aggregate authority.
 
 ## T3 runtime boundary
 
-Read [t3-runtime.md](../skills/axstack/references/t3-runtime.md) before dispatch, receipt reads, or recovery. Save `orchestrator_capabilities` once per thread before the first `delegate_task`.
+Read [t3-runtime.md](../skills/axstack/references/t3-runtime.md) before dispatch, thread reads, or recovery. Save `orchestrator_capabilities` once per thread before the first `delegate_task`.
 
 - Check child questions via `t3_pending_request_list(childThreadId)`; never answer trust or permission prompts for a worker.
 - Antigravity's `"background tasks stopped"` server-restart notice does not kill server-side T3 `delegate_task` children; verify child state via T3 reads before retrying.
