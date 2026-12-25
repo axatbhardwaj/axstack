@@ -1,8 +1,7 @@
 import { applySyncContext, contextManifestEntry } from './context-apply.js';
 import { PROFILE, contextFiles, requireSafe } from './context-files.js';
-import {
-  SOURCE_DIRS, SOURCE_STATE, journalDirectories,
-} from './context-journal.js';
+import { SOURCE_STATE, journalDirectories } from './context-journal.js';
+import { SOURCE_DIRS } from './context-layout.js';
 import { fetchContextProfile, resolveContextRevision } from './context-remote.js';
 import {
   matchesSources, readLocalSources, readSourceState, sameRepo, sourceDigests,
