@@ -22,9 +22,10 @@ skill bodies and references on demand.
 | Retire owned, settled resources | [Cleanup](../../axstack-cleanup/SKILL.md) |
 
 Use the request or chosen issue directly for a bounded change with clear
-acceptance checks and exclusions. An ordinary request can drive authorized
-local work under the project's existing engineering gates, because a bounded
-task needs no permanent role or group. For substantial or cross-project
+acceptance checks and exclusions. An ordinary chat needs no Commander for one
+bounded task under existing engineering gates, and a standing owner hands each
+whole job to [one Commander](lifecycle.md#one-commander-per-job), so that the
+main thread stays short. For substantial or cross-project
 changes check the approved spec and ticket map. Use Plan for gaps. Before
 taking a PR, distinguish read-only observation, review and authorized maintenance.
 
