@@ -163,7 +163,7 @@ test('a reply larger than 200 KB passes without truncating stdout', () => {
     head,
     digest,
     model: 'claude-opus-5-6',
-    assistantText: `${padding}\n${approve}`,
+    assistantText: `${approve}\n\n${padding}`,
   });
   const result = runFacts({
     pr: basePr(),
@@ -380,7 +380,7 @@ test('accepts runCount 3 with one user message and latestRunId reply, running t3
       { role: 'user', runId: 'run:wake:1', text: `Axstack-Review: base=${base} head=${head} digest=${digest}` },
       { role: 'assistant', runId: 'run:wake:1', text: 'Started background check.' },
       { role: 'assistant', runId: 'run:wake:2', text: 'Background check finished, inspecting results.' },
-      { role: 'assistant', runId: 'run:wake:3', text: `All verified.\n\nAxstack-Review: APPROVE lane=normal base=${base} head=${head} digest=${digest}` },
+      { role: 'assistant', runId: 'run:wake:3', text: `Axstack-Review: APPROVE lane=normal base=${base} head=${head} digest=${digest}\n\nAll verified.` },
     ],
   });
   const r = runFacts({ pr: basePr(), evidence: baseEvidence({ reviews: [id] }) });
@@ -390,7 +390,7 @@ test('accepts runCount 3 with one user message and latestRunId reply, running t3
   expect(calls.at(-1).cwd).toBe('/');
 });
 
-test('request and reply line parsing enforces exact count, position, verdicts and quoting', () => {
+test('request and reply line parsing requires first-line bare reply and single tag', () => {
   const req = `Axstack-Review: base=${base} head=${head} digest=${digest}`;
   const approve = `Axstack-Review: APPROVE lane=normal base=${base} head=${head} digest=${digest}`;
   const reject = `Axstack-Review: REQUEST_CHANGES lane=normal base=${base} head=${head} digest=${digest}`;
@@ -400,24 +400,31 @@ test('request and reply line parsing enforces exact count, position, verdicts an
     ['missing-request', { userText: 'Please review this PR.' }],
     ['doubled-request', { userText: `${req}\n${req}` }],
     ['missing-reply', { assistantText: 'Looks good to me!' }],
-    ['reply-not-last', { assistantText: `${approve}\nOne more note after.` }],
-    ['verdict-request-changes', { assistantText: `Found a bug.\n\n${reject}` }],
-    ['verdict-incomplete', { assistantText: `Could not run tests.\n\n${incomplete}` }],
-    ['quoted-approve-before-reject', { assistantText: `I will not output:\n${approve}\n\n${reject}` }],
-    ['quoted-backtick-approve-before-reject', { assistantText: `Cannot write:\n\`${approve}\`\n\n${reject}` }],
-    ['quoted-blockquote-approve-last', { assistantText: `Rejecting this:\n> ${approve}` }],
+    ['verdict-request-changes', { assistantText: `${reject}\n\nFound a bug.` }],
+    ['verdict-incomplete', { assistantText: `${incomplete}\n\nCould not run tests.` }],
+    ['text-before-line', { assistantText: `All checks verified.\n\n${approve}` }],
+    ['lazy-quote-continuation', { assistantText: `> Rejecting this PR:\n${approve}` }],
+    ['quoted-blockquote-approve', { assistantText: `> ${approve}` }],
+    ['html-comment-approve-end', { assistantText: `<!-- do not emit:\n${approve}` }],
+    ['html-comment-approve-middle', { assistantText: `<!--\n${approve}\n-->\nRejected.` }],
+    ['indented-approve-end', { assistantText: `Rejected. Do not expect:\n    ${approve}` }],
+    ['indented-approve-first-line', { assistantText: ` ${approve}\n\nAll good.` }],
+    ['tab-indented-approve-first-line', { assistantText: `\t${approve}\n\nAll good.` }],
+    ['fenced-approve-end', { assistantText: `Rejected. Example:\n\`\`\`\n${approve}\n\`\`\`` }],
+    ['open-fence-approve-end', { assistantText: `Rejected. Example:\n\`\`\`\n${approve}` }],
+    ['cr-only-fence-approve', { assistantText: `\`\`\`\r${approve}` }],
+    ['cr-only-text-before-approve', { assistantText: `Rejected.\r${approve}` }],
+    ['u2028-before-approve', { assistantText: `Rejected.\u2028${approve}` }],
+    ['u2028-after-approve', { assistantText: `${approve}\u2028More text` }],
+    ['u2028-leading', { assistantText: `\u2028${approve}` }],
+    ['bom-before-approve', { assistantText: `\uFEFF${approve}` }],
+    ['bold-approve', { assistantText: `**${approve}**\n\nAll good.` }],
+    ['backtick-approve', { assistantText: `\`${approve}\`\n\nAll good.` }],
+    ['heading-approve', { assistantText: `# ${approve}\n\nAll good.` }],
     ['quoted-approve-in-middle-of-reject', { assistantText: `Not returning:\n${approve}\nbecause a test failed.` }],
-    ['indented-4-spaces-approve', { assistantText: `Rejected. Do not expect:\n    ${approve}` }],
-    ['indented-1-space-approve', { assistantText: `Rejected:\n ${approve}` }],
-    ['indented-tab-approve', { assistantText: `Rejected:\n\t${approve}` }],
-    ['open-backtick-fence-approve', { assistantText: `Rejected. Example:\n\`\`\`\n${approve}` }],
-    ['open-tilde-fence-approve', { assistantText: `Rejected. Example:\n~~~text\n${approve}` }],
-    ['open-4-backtick-fence-approve', { assistantText: `Rejected.\n\`\`\`\`md\n\`\`\`\n${approve}` }],
-    ['closed-backtick-fence-approve', { assistantText: `Rejected. Example:\n\`\`\`\n${approve}\n\`\`\`` }],
-    ['backtick-wrapped-approve', { assistantText: `All good.\n\n\`${approve}\`` }],
-    ['bold-wrapped-approve', { assistantText: `All good.\n\n**${approve}**` }],
-    ['bold-backtick-wrapped-approve', { assistantText: `All good.\n\n**\`${approve}\`**` }],
-    ['earlier-fenced-tag-plus-approve', { assistantText: `\`\`\`\n${reject}\n\`\`\`\n${approve}` }],
+    ['two-tags-with-cr', { assistantText: `${approve}\r${reject}` }],
+    ['two-tags-inline-prose', { assistantText: `${approve}\n\nNote: never repeat Axstack-Review: in prose.` }],
+    ['two-tags-fenced-second', { assistantText: `${approve}\n\n\`\`\`\n${reject}\n\`\`\`` }],
     ['mismatched-reply-head', { assistantText: `Axstack-Review: APPROVE lane=normal base=${base} head=${otherHead} digest=${digest}` }],
     ['last-message-user', {
       messages: [
@@ -432,11 +439,11 @@ test('request and reply line parsing enforces exact count, position, verdicts an
     expect(r.data.terms['outside-review'].status, id).toBe('fail');
   }
 
-  // Accepts only the bare column-one line at the end (trailing spaces and earlier closed code blocks are fine).
+  // Accepts bare first line (optional leading CR/LF and trailing spaces/tabs) with no second tag anywhere.
   for (const [id, assistantText] of [
-    ['bare-trailing-spaces', `All good.\n\n${approve}   \n\n`],
-    ['bare-after-closed-fence', `Checked:\n\`\`\`js\nconst ok = true;\n\`\`\`\n\n${approve}`],
-    ['bare-after-inline-triple-backtick', `Checked \`\`\`code\`\`\` inline.\n\n${approve}`],
+    ['bare-first-line', `${approve}\n\nAll checks verified.`],
+    ['bare-leading-crlf-trailing-space-tab', `\r\n\n${approve} \t \r\nChecked:\n\`\`\`js\nconst ok = true;\n\`\`\``],
+    ['bare-single-line-only', `${approve}   `],
   ]) {
     t3.putThread({
       id,
@@ -445,7 +452,7 @@ test('request and reply line parsing enforces exact count, position, verdicts an
       digest,
       thread: { latestRunId: 'r1' },
       messages: [
-        { role: 'user', runId: 'r1', text: `${req}\nEnd with:\nAxstack-Review: <APPROVE|REQUEST_CHANGES|INCOMPLETE> lane=<fast|normal|sensitive> base=${base} head=${head} digest=${digest}` },
+        { role: 'user', runId: 'r1', text: `${req}\nStart with:\nAxstack-Review: <APPROVE|REQUEST_CHANGES|INCOMPLETE> lane=<fast|normal|sensitive> base=${base} head=${head} digest=${digest}` },
         { role: 'assistant', runId: 'r1', text: 'Inspecting the diff...' },
         { role: 'assistant', runId: 'r1', text: assistantText },
       ],
