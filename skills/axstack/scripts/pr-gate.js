@@ -335,6 +335,9 @@ function outsideReviewTerm({ repo, base, head, scope, pr, evidence, laneTerm, ra
 
   const labs = results.map(r => r.lab).filter(Boolean);
   if (ids.length === 2 && labs.length === 2 && labs[0] === labs[1]) errors.push('reviews need distinct labs');
+  if (ids.length === 2 && results[0]?.latestRunId && results[1]?.latestRunId && results[0].latestRunId === results[1].latestRunId) {
+    errors.push('reviews need distinct runs');
+  }
   if (ids.length === 2 && results[0]?.digest && results[1]?.digest && results[0].digest !== results[1].digest) {
     errors.push('reviews need the same digest');
   }
@@ -424,7 +427,8 @@ const help = `Usage: bun skills/axstack/scripts/pr-gate.js facts --repo <path> -
            paths must cover all packet paths. The lane is the strictest of the votes, sensitive
            files, --security, a staging or live --effect and what the reviewers wrote. Nothing lowers it.
            reviews: one or two T3 thread IDs of completed outside reviewer subagent runs on this host.
-           Only the four reviewer models count: ${REVIEWER_MODELS.join(', ')}.
+           Dispatch chooses among three reviewer models; four count (${REVIEWER_MODELS.join(', ')}),
+           because Fable holds Claude's judge seat and a driver can pick it by hand.
            Fast needs one; normal prefers two and accepts one when the second cannot run; sensitive needs two (or --waiver).
            Either snapshot enables the snapshot terms. Missing proof holds.
 ${isolationHelp.replace(/^/gm, '           ')}
