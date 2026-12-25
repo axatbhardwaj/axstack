@@ -9,5 +9,7 @@ execution is not permitted or unavailable.
 For a paired peer review, the coordinator gives both seats the same immutable
 packet, `requestLine`, `replyLine` and round, because changes to the evidence
 can change a verdict. Each seat returns its reply privately to the coordinator
-ending with `replyLine`, without dispatching another reviewer or posting to the
-PR, because only the authorized owner can publish the consolidated verdict.
+starting its final message with `replyLine` (and starting any later message
+with it too if anything wakes the reviewer afterwards), without dispatching
+another reviewer or posting to the PR, because only the authorized owner can
+publish the consolidated verdict.
