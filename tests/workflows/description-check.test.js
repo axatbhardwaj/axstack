@@ -109,7 +109,7 @@ const passing = ({ fingerprint, codes }, proof = 'Ran the upload test by hand.')
     problemAndFix: 'Slow uploads failed, so the upload timeout is now 60 seconds.', proof,
     limits: 'Uploads over 60 seconds still fail.', undo: 'Revert this commit.',
   },
-  comparison: { quote: 'the upload timeout is now 60 seconds', file: 'src/upload.js', line: 'export const timeout = 60;' },
+  changes: [{ effect: 'Uploads may take 60 seconds.', quote: 'the upload timeout is now 60 seconds', file: 'src/upload.js', line: 'export const timeout = 60;' }],
   problems: [],
 });
 const terra = { run: 'run-1', provider: 'codex', model: 'gpt-6.1-terra', effort: 'medium', status: 'completed' };
@@ -277,18 +277,22 @@ test('parts are small, whole and end in codes that the reply must return in orde
 
 test('a careless or contradictory reply is refused', () => {
   const value = scene(), packet = read(value), reply = passing(packet);
-  const { sections, comparison } = reply;
+  const { sections, changes: [change] } = reply;
   const claim = problem({ quote: 'Uploads over 60 seconds still fail.' });
   const cases = [
     [{ ...reply, sections: { ...sections, undo: 'Turn off the feature flag.' } }, /sections\.undo is not in the description/],
     [{ ...reply, sections: { ...sections, undo: 'Revert' } }, /sections\.undo is too short/],
     [{ ...reply, sections: { ...sections, undo: '--------------' } }, /sections\.undo is too short/],
-    [{ ...reply, sections: { problemAndFix: null, proof: null, limits: null, undo: null }, comparison: null }, /pass needs/],
-    [{ ...reply, comparison: null }, /pass needs a comparison/],
-    [{ ...reply, comparison: { ...comparison, quote: 'the timeout is 90 seconds' } }, /comparison\.quote is not in the description/],
-    [{ ...reply, comparison: { ...comparison, line: 'export const retries = 2;' } }, /comparison\.line is not an added or removed line/],
-    [{ ...reply, comparison: { ...comparison, line: null } }, /comparison\.line is null although/],
-    [{ ...reply, comparison: { ...comparison, file: 'other.txt' } }, /comparison\.file is not a changed file/],
+    [{ ...reply, sections: { problemAndFix: null, proof: null, limits: null, undo: null }, changes: [] }, /pass needs/],
+    [{ ...reply, changes: [] }, /changes must hold one to eight/],
+    [{ ...reply, changes: [{ ...change, quote: 'the timeout is 90 seconds' }] }, /changes\[0\]\.quote is not in the description/],
+    [{ ...reply, changes: [{ ...change, line: 'export const retries = 2;' }] }, /changes\[0\]\.line is not an added or removed line/],
+    [{ ...reply, changes: [{ ...change, line: null }] }, /changes\[0\]\.line is null although/],
+    [{ ...reply, changes: [{ ...change, file: 'other.txt' }] }, /changes\[0\]\.file is not a changed file/],
+    [{ ...reply, changes: Array(9).fill(change) }, /changes must hold one to eight/],
+    [{ ...reply, changes: [change, change] }, /changes\[1\] repeats an earlier change/],
+    [{ ...reply, changes: [change, null] }, /changes\[1\] must have exactly/],
+    [{ ...reply, changes: [{ ...change, effect: ' ' }] }, /changes\[0\]\.effect must be one line of text/],
     [{ ...reply, problems: [claim] }, /pass cannot list problems/],
     [{ ...reply, verdict: 'problems' }, /problems needs at least one problem/],
     [{ ...reply, verdict: 'fine' }, /verdict must be pass or problems/],
@@ -307,7 +311,7 @@ test('section quotes come from four separate places', () => {
   const value = scene(), sentence = clauses.join(' ');
   value.description = `${sentence}\n\nNothing else changes here.\n\nNothing else changes here.\n`;
   const packet = read(value), reply = passing(packet);
-  const quoting = (...quotes) => ({ ...reply, comparison: { ...reply.comparison, quote: sentence },
+  const quoting = (...quotes) => ({ ...reply, changes: [{ ...reply.changes[0], quote: sentence }],
     sections: Object.fromEntries(Object.keys(reply.sections).map((name, i) => [name, quotes[i]])) });
   const twice = 'Nothing else changes here.';
   for (const quotes of [
@@ -330,7 +334,7 @@ test('no quote crosses the proof table and only the proof section can use it, wh
   }
   for (const quote of [...across, packet.marker, 'Generated proof table']) {
     refused(value, section('undo', quote), /sections\.undo is not in the description/);
-    refused(value, { ...reply, comparison: { ...reply.comparison, quote } }, /comparison\.quote is not in the description/);
+    refused(value, { ...reply, changes: [{ ...reply.changes[0], quote }] }, /changes\[0\]\.quote is not in the description/);
     refused(value, { ...reply, verdict: 'problems', problems: [problem({ quote })] }, /problems\[0\]\.quote is not in the description/);
   }
 });
@@ -349,7 +353,7 @@ test('a repeated key cannot hide what the reply said first', () => {
   const value = scene(), reply = passing(read(value)), text = JSON.stringify(reply);
   const found = JSON.stringify([problem({ quote: 'No stored data changes.' })]);
   for (const bad of [text.replace('{', `{"verdict":"problems","problems":${found},`), text.replace('{', '{"\\u0076erdict":"problems",'),
-    text.replace('"comparison":{', '"comparison":{"file":"other.txt",'), text.replace('"undo":', '"undo":null,"undo":')]) {
+    text.replace('"changes":[{', '"changes":[{"file":"other.txt",'), text.replace('"undo":', '"undo":null,"undo":')]) {
     expect(bad).not.toBe(text);
     refused(value, bad, /repeats a key/);
   }
@@ -360,9 +364,23 @@ test('a repeated key cannot hide what the reply said first', () => {
 
 test('spacing inside a code line counts', () => {
   const value = scene({ to: { 'src/upload.js': "  say('Hello  world');\n" } }), reply = passing(read(value));
-  const at = line => ({ ...reply, comparison: { ...reply.comparison, line } });
+  const at = line => ({ ...reply, changes: [{ ...reply.changes[0], line }] });
   expect(check(value, at("say('Hello  world');")).status).toBe('pass');
-  refused(value, at("say('Hello world');"), /comparison\.line/);
+  refused(value, at("say('Hello world');"), /changes\[0\]\.line/);
+});
+
+test('a change that the description leaves out needs a missing-change problem', () => {
+  const value = scene(), reply = passing(read(value)), silent = { ...reply.changes[0], effect: 'Old callers must wait longer.', quote: null };
+  refused(value, { ...reply, changes: [...reply.changes, silent] }, /changes\[1\]\.quote is null without a missing-change problem/);
+  const problems = [problem({ kind: 'missing-change', file: 'src/upload.js' })];
+  expect(check(value, { ...reply, verdict: 'problems', changes: [silent], problems }).status).toBe('problems');
+  refused(value, { ...reply, verdict: 'problems', changes: [], problems }, /changes must hold one to eight/);
+});
+
+test('a changed line may keep its diff sign', () => {
+  const value = scene(), reply = passing(read(value)), at = line => ({ ...reply, changes: [{ ...reply.changes[0], line }] });
+  for (const line of ['+export const timeout = 60;', '-export const timeout = 30;']) expect(check(value, at(line)).status).toBe('pass');
+  refused(value, at('-export const timeout = 60; //'), /changes\[0\]\.line is not/);
 });
 
 test('problems are reported and hold', () => {
@@ -370,7 +388,7 @@ test('problems are reported and hold', () => {
   const { sections } = reply;
   const problems = [problem({ quote: 'No stored data changes.' }), problem({ kind: 'missing-change', file: 'src/upload.js' }),
     problem({ kind: 'missing-section', section: 'undo' })];
-  const full = { ...reply, sections: { ...sections, undo: null }, comparison: null, problems };
+  const full = { ...reply, sections: { ...sections, undo: null }, problems };
   expect(check(value, full)).toEqual({ code: 2, status: 'problems', fingerprint: packet.fingerprint, errors: [], problems });
 
   const one = more => ({ ...reply, problems: [problem(more)] });
@@ -425,12 +443,12 @@ test('moved files without edits are named when they make the packet too large', 
 test('a change of only blank space must be compared too', () => {
   const blank = { ...before, 'layout.txt': 'one\n   \n' }, lock = { ...blank, 'bun.lock': 'locked-content\n' };
   const value = scene({ from: { ...before, 'layout.txt': 'one\n' }, to: lock }), reply = passing(read(value));
-  const compare = (file, line) => ({ ...reply, comparison: { ...reply.comparison, file, line } });
-  refused(value, compare('bun.lock', null), /comparison\.line is null although/);
+  const compare = (file, line) => ({ ...reply, changes: [{ ...reply.changes[0], file, line }] });
+  refused(value, compare('bun.lock', null), /changes\[0\]\.line is null although/);
   expect(check(value, compare('layout.txt', '   ')).status).toBe('pass');
   // A blank line proves nothing when a line with content changed.
   const both = scene({ from: { ...before, 'layout.txt': 'one\n' }, to: { ...after, 'layout.txt': 'one\n   \n' } }), other = passing(read(both));
-  refused(both, { ...other, comparison: { ...other.comparison, file: 'layout.txt', line: '   ' } }, /comparison\.line is blank although/);
+  refused(both, { ...other, changes: [{ ...other.changes[0], file: 'layout.txt', line: '   ' }] }, /changes\[0\]\.line is blank although/);
 });
 
 test('lock files and binary files are listed by name and everything else is shown', () => {
@@ -445,12 +463,12 @@ test('lock files and binary files are listed by name and everything else is show
   expect(packet.text).not.toContain('locked-content');
   for (const text of ['+const risky = true;', 'b/caf\u00e9.txt', '+plain words']) expect(packet.text).toContain(text);
   for (const file of ['bun.lock', 'logo.png']) {
-    // Another file shows changed lines, so the comparison must use one of those.
-    refused(value, { ...reply, comparison: { ...reply.comparison, file, line: null } }, /comparison\.line is null/);
-    refused(value, { ...reply, comparison: { ...reply.comparison, file, line: 'locked-content' } }, /comparison\.line/);
+    // Another file shows changed lines, so a change must use one of those.
+    refused(value, { ...reply, changes: [{ ...reply.changes[0], file, line: null }] }, /changes\[0\]\.line is null/);
+    refused(value, { ...reply, changes: [{ ...reply.changes[0], file, line: 'locked-content' }] }, /changes\[0\]\.line/);
   }
   const lock = scene({ to: { 'bun.lock': 'locked-content\n' } }), only = passing(read(lock));
-  expect(check(lock, { ...only, comparison: { ...only.comparison, file: 'bun.lock', line: null } }).status).toBe('pass');
+  expect(check(lock, { ...only, changes: [{ ...only.changes[0], file: 'bun.lock', line: null }] }).status).toBe('pass');
 });
 
 test('text that is not UTF-8 is omitted with a label and never shown changed', () => {
@@ -479,7 +497,7 @@ test('only the binary half of a replaced file is omitted', () => {
   expect(packet.text).toContain('\nFile: type changed "link.bin"');
   expect(packet.text).not.toContain('BINARY');
   for (const [file, line] of [['text.bin', 'const risky = true;'], ['was.txt', 'old words'], ['link.bin', 'elsewhere']]) {
-    expect(check(value, { ...reply, comparison: { ...reply.comparison, file, line } }).status, file).toBe('pass');
+    expect(check(value, { ...reply, changes: [{ ...reply.changes[0], file, line }] }).status, file).toBe('pass');
   }
 });
 
@@ -487,8 +505,8 @@ test('a rename without edits is checked by either name', () => {
   const value = scene({ to: {}, move: ['src/upload.js', 'src/send.js'] }), packet = read(value), reply = passing(packet);
   expect(packet.text).toContain('rename from src/upload.js\nrename to src/send.js');
   for (const file of ['src/upload.js', 'src/send.js']) {
-    expect(check(value, { ...reply, comparison: { ...reply.comparison, file, line: null } }).status).toBe('pass');
-    expect(check(value, { ...reply, verdict: 'problems', comparison: null, problems: [problem({ kind: 'missing-change', file })] }).status).toBe('problems');
+    expect(check(value, { ...reply, changes: [{ ...reply.changes[0], file, line: null }] }).status).toBe('pass');
+    expect(check(value, { ...reply, verdict: 'problems', changes: [{ ...reply.changes[0], file, line: null }], problems: [problem({ kind: 'missing-change', file })] }).status).toBe('problems');
   }
 });
 
@@ -500,12 +518,12 @@ test('a file replaced by a link and a renamed file with a copy keep their own li
   for (const path of ['src/a.js', 'src/b.js']) value.git('update-index', '--add', '--cacheinfo', `100644,${value.git('rev-parse', `${value.base}:src/upload.js`)},${path}`);
   value.git('commit', '-qm', 'replace');
   value.head = value.git('rev-parse', 'HEAD');
-  const reply = passing(read(value)), at = (file, line) => ({ ...reply, comparison: { ...reply.comparison, file, line } });
+  const reply = passing(read(value)), at = (file, line) => ({ ...reply, changes: [{ ...reply.changes[0], file, line }] });
   expect(check(value, at('other.txt', 'elsewhere')).status).toBe('pass');
   // Git shows the first copy as a rename without lines and the second as a new file.
-  refused(value, at('src/a.js', null), /comparison\.line is null/);
+  refused(value, at('src/a.js', null), /changes\[0\]\.line is null/);
   expect(check(value, at('src/b.js', 'export const timeout = 30;')).status).toBe('pass');
-  refused(value, at('other.txt', '-- a/other.txt'), /comparison\.line/);
+  refused(value, at('other.txt', '-- a/other.txt'), /changes\[0\]\.line/);
 });
 
 test('text in the description cannot leave its section or stand in for the table', () => {
