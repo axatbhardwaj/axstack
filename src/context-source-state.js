@@ -1,7 +1,7 @@
 import { PROFILE, contextFiles, requireSafe } from './context-files.js';
 import { observeInventory } from './context-inventory.js';
-import { SOURCE_DIRS, SOURCE_STATE } from './context-journal.js';
-import { isContextSourceName } from './context-profile.js';
+import { SOURCE_STATE } from './context-journal.js';
+import { isSourcePath } from './context-layout.js';
 import { LOCK } from './context-state.js';
 import { hashContent } from './manifest.js';
 
@@ -12,12 +12,6 @@ export function sameRepo(a, b) {
   return !!a && !!b && a.id === b.id && a.ownerId === b.ownerId &&
     a.fullName === b.fullName;
 }
-
-const rootFiles = ['core.md', 'legacy.md'];
-const subdirs = SOURCE_DIRS.slice(1).map(path =>
-  path.slice(PROFILE.length + 1));
-const sourceName = name => rootFiles.includes(name) || subdirs.some(dir =>
-  name.startsWith(dir + '/') && isContextSourceName(name.slice(dir.length + 1)));
 
 export function readSourceState(files) {
   const before = files.read(SOURCE_STATE);
@@ -32,7 +26,7 @@ export function readSourceState(files) {
       (revisionSha(previousCommit) && previousCommit !== commit)) &&
     digests && typeof digests === 'object' && !Array.isArray(digests) &&
     Object.hasOwn(digests, 'core.md') &&
-    Object.entries(digests).every(([name, hash]) => sourceName(name) &&
+    Object.entries(digests).every(([name, hash]) => isSourcePath(name) &&
       typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash)));
   return { before, recorded };
 }
@@ -40,14 +34,14 @@ export function readSourceState(files) {
 export function readLocalSources(files, dirs = []) {
   const observe = () => observeInventory(files, [], dirs, true).listings;
   const listings = observe();
-  const names = listings.get(PROFILE) ?? [];
-  requireSafe(names.every(name => rootFiles.includes(name) ||
-    (subdirs.includes(name) && listings.has(`${PROFILE}/${name}`))));
-  const paths = names.filter(name => rootFiles.includes(name));
-  for (const dir of subdirs) {
-    for (const name of listings.get(`${PROFILE}/${dir}`) ?? []) {
-      requireSafe(isContextSourceName(name));
-      paths.push(`${dir}/${name}`);
+  const paths = [];
+  for (const [dir, names] of listings) {
+    for (const name of names) {
+      const child = `${dir}/${name}`;
+      if (listings.has(child)) continue;
+      const path = child.slice(PROFILE.length + 1);
+      requireSafe(isSourcePath(path));
+      paths.push(path);
     }
   }
   const sources = new Map(paths.map(name => {
