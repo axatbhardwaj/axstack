@@ -19,12 +19,10 @@
   because the driver owns the resulting PR. Run independent authors in
   separate worktrees with disjoint files. Prefer one writing lab per PR,
   because each writing lab reduces review capacity.
-- Run two fresh high-effort reviewers blind and in parallel on the exact
-  base, head, digest and round, because reviewers from different labs can
-  catch different defects. Use different models and labs outside all author,
-  integration and repair labs including race writers. Neither model may match
-  the coordinator's. Hold if either seat is unavailable, because a single
-  receipt cannot complete the pair.
+- Follow the [lanes](skills/axstack/references/t3-runtime.md#outside-review) for
+  outside reviews. Sensitive work needs two and other work can merge with one.
+  Every change in this repository is sensitive, because the checks other
+  changes rely on reach into all of it.
 - Use the phase skills under `skills/axstack*/SKILL.md`; keep shared references
   under `skills/axstack/references/`.
 - Use `axstack dispatch` with the live provider catalog for v2 roles,
@@ -48,8 +46,8 @@
   The timer has no workflow state. Its script launches no agent.
 - Follow [implementation](skills/axstack-implement/SKILL.md) for PRs and
   CI through merge, because the driver owns forge changes and cleanup.
-  Merge green own PRs bottom-up after verifying both exact-revision approvals
-  and resolving findings, because CI cannot substitute for either verdict.
+  Merge green own PRs bottom-up after verifying the approvals their lane needs
+  and resolving findings, because CI cannot substitute for a verdict.
   Honor protected paths and user holds. Workers never push or merge.
 - In this repository, an agent driver may merge a Dependabot GitHub Actions PR only when all hold:
   author is `dependabot[bot]`, branch is `dependabot/github_actions/*`, and only `.github/workflows/` files change (including old and new rename paths);
