@@ -1,34 +1,14 @@
-import { readFileSync } from 'node:fs';
 import { gitArgv, gitEnv } from './git-argv.js';
-import { decodeUtf8 } from './lib/strict-input.js';
-import { LANES } from './lane-vote.js';
 import rubric from './review-rubric.json';
 import { reviewLines } from './t3-review.js';
 
-const help = `Usage: axstack pr review --repo R --base B --head H [--receipt FILE]
-       [--requirements FILE] [--json]
+const help = `Usage: axstack pr review --repo R --base B --head H [--json]
 Read only Git objects in R from the unique merge-base of B and H through H.
 Prints requestLine (paste into the reviewer's prompt) and replyLine (the
 reviewer's final line template) alongside the packet, rubric and signals.
 No writes, network calls or approval. --json compacts the default indented JSON.
---receipt reads JSON {digest, round (positive integer), lab, run (T3 run ID),
-  angles: {angleId: response}, signals: {signalId: {disposition, evidence}},
-  paths: {changedPath: note}}. Use the exact packet keys and nonblank strings.
---requirements reads JSON {ticket, proof, excused} with exactly these keys:
-  the approved ticket with one proof entry per requirementId, the SHA-256
-  fingerprint of the proof record and the requirement IDs a Council exception
-  excuses. Use ticket null for a peer PR without a ticket (proof may be null).
-  The packet then prints requirements {id, name, kinds, expected, laterPr}
-  (null without a ticket) and proof. The receipt must add verdict (APPROVE,
-  REQUEST_CHANGES or INCOMPLETE), proof (the fingerprint judged), lane (fast,
-  normal or sensitive, judged from the real change. It can only raise the lane),
-  results: {requirementId: {result: Met|Not met|Not proven, checked}} and
-  unrequested: [{change, note}] (may be empty). Without a ticket, name each
-  requirement from the PR description. The comparison term reports errors,
-  approves and flags. APPROVE needs every result Met. Only an excused or
-  laterPr requirement may be Not proven. INCOMPLETE never completes a receipt.
-Signals are heuristic prompts only. Exit 0 for complete supplied terms,
-1 for input or Git errors, 2 for unknown ancestry or incomplete receipts.
+Signals are heuristic prompts only. Exit 0 for complete ancestry,
+1 for input or Git errors, 2 for unknown ancestry.
 --help shows this text.`;
 
 function options(argv) {
@@ -37,7 +17,7 @@ function options(argv) {
     const key = argv[i];
     if (Object.hasOwn(args, key)) throw Error(`duplicate argument: ${key}`);
     if (key === '--json') args[key] = true;
-    else if (['--repo', '--base', '--head', '--receipt', '--requirements'].includes(key)) {
+    else if (['--repo', '--base', '--head'].includes(key)) {
       const value = argv[++i];
       if (!value || value.startsWith('-')) throw Error(`missing value for ${key}`);
       args[key] = value;
@@ -165,111 +145,6 @@ function signalsFor(repo, files) {
   return signals;
 }
 
-const text = value => typeof value === 'string' && value.trim().length > 0;
-const token = value => text(value) && !/[\s\p{Cc}\p{Cf}]/u.test(value);
-
-// Strict checks also refuse malformed Unicode. Plain mode stays lenient, because its output must not change.
-function validateReceipt(receipt, packet, strict = false) {
-  const readable = value => text(value) && (!strict || value.isWellFormed());
-  const errors = [];
-  if (!token(receipt?.digest) || receipt.digest !== packet.digest) errors.push('digest mismatch');
-  if (!Number.isSafeInteger(receipt?.round) || receipt.round < 1) errors.push('invalid round');
-  for (const key of ['lab', 'run']) if (!token(receipt?.[key]) || !readable(receipt[key])) errors.push('invalid ' + key);
-
-  function coverage(field, keys, valid) {
-    const entries = receipt?.[field];
-    if (!entries || typeof entries !== 'object' || Array.isArray(entries)) {
-      errors.push(field + ' must be an object');
-      return;
-    }
-    const expected = new Set(keys);
-    for (const key of expected) {
-      if (!Object.hasOwn(entries, key) || !valid(entries[key])) errors.push(`missing or invalid ${field}: ${key}`);
-    }
-    for (const key of Object.keys(entries)) if (!expected.has(key)) errors.push(`unexpected ${field}: ${key}`);
-  }
-  coverage('angles', Object.keys(packet.rubric), readable);
-  coverage('paths', packet.paths, readable);
-  coverage('signals', packet.signals.map(s => s.id), value => readable(value?.disposition) && readable(value?.evidence));
-  return term(errors.length ? 'fail' : 'pass', { errors, digest: packet.digest });
-}
-
-const clean = value => text(value) && value.isWellFormed();
-const list = (items, valid) => Array.isArray(items) && items.length > 0 && items.every(valid);
-const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const exact = (value, ...keys) => object(value) && Object.keys(value).length === keys.length
-  && keys.every(key => Object.hasOwn(value, key));
-
-// Only what a comparison needs. The ticket check owns the full proof rules.
-function usableProof(ticket) {
-  const ids = ticket?.requirementIds, entries = ticket?.proof;
-  return list(ids, clean) && new Set(ids).size === ids.length
-    && list(entries, entry => ['name', 'expected'].every(key => clean(entry?.[key])) && list(entry.kinds, clean)
-      && (entry.laterPr === undefined || clean(entry.laterPr)))
-    && entries.length === ids.length && ids.every(id => entries.some(entry => entry.requirement === id));
-}
-
-function requirementErrors({ ticket, proof, excused }) {
-  if (ticket !== null && !usableProof(ticket)) return ['ticket needs a usable proof entry for each requirement'];
-  const errors = [];
-  if (!(ticket === null && proof === null) && !(typeof proof === 'string' && /^[0-9a-f]{64}$/.test(proof))) {
-    errors.push('proof must be a SHA-256 fingerprint');
-  }
-  if (!Array.isArray(excused) || ![...excused].every(id => ticket?.requirementIds.includes(id))) {
-    errors.push('excused must list requirements of the ticket');
-  }
-  return errors;
-}
-
-function readStrict(file) {
-  const content = decodeUtf8(readFileSync(file));
-  if (content === null) throw Error(`${file} must be UTF-8 without BOM`);
-  return JSON.parse(content);
-}
-
-function readRequirements(file) {
-  const input = readStrict(file);
-  const errors = exact(input, 'ticket', 'proof', 'excused')
-    ? requirementErrors(input) : ['expected exactly ticket, proof and excused'];
-  if (errors.length) throw Error(`invalid --requirements: ${errors.join(', ')}`);
-  return input;
-}
-
-/** Match a reviewer's results to the approved ticket. Any error means the receipt is incomplete. */
-export function validateResults(input) {
-  const { ticket, receipt, proof, excused = [] } = input ?? {};
-  const flags = ticket === null ? ['missing ticket'] : [];
-  const errors = requirementErrors({ ticket, proof, excused });
-  if (errors.length) return { errors, approves: false, flags };
-
-  const { verdict, results, unrequested } = receipt ?? {};
-  if (verdict === 'INCOMPLETE') errors.push('reviewer returned INCOMPLETE');
-  else if (!['APPROVE', 'REQUEST_CHANGES'].includes(verdict)) errors.push('invalid verdict');
-  if (receipt?.proof !== proof) errors.push('proof mismatch');
-  if (ticket !== null && !LANES.includes(receipt?.lane)) errors.push('invalid lane');
-
-  const rows = object(results) ? results : {};
-  const ids = ticket?.requirementIds ?? Object.keys(rows);
-  const later = (ticket?.proof ?? []).filter(entry => entry.laterPr).map(entry => entry.requirement);
-  if (!ids.length) errors.push('results need at least one requirement');
-  for (const id of new Set([...ids, ...Object.keys(rows)])) {
-    const row = rows[id];
-    if (!Object.hasOwn(rows, id)) errors.push(`missing result: ${id}`);
-    else if (!ids.includes(id)) errors.push(`unexpected result: ${id}`);
-    else if (!clean(id) || !exact(row, 'result', 'checked') || !clean(row.checked)
-      || !['Met', 'Not met', 'Not proven'].includes(row.result)) errors.push(`invalid result: ${id}`);
-    else if (verdict === 'APPROVE' && row.result !== 'Met'
-      && !(row.result === 'Not proven' && [...excused, ...later].includes(id))) {
-      errors.push(`APPROVE with ${row.result}: ${id}`);
-    }
-  }
-  if (Array.isArray(unrequested)
-    && [...unrequested].every(item => exact(item, 'change', 'note') && clean(item.change) && clean(item.note))) {
-    flags.push(...unrequested.map(item => `unrequested change: ${item.change}`));
-  } else errors.push('unrequested must list {change, note} entries');
-  return { errors, approves: errors.length === 0 && verdict === 'APPROVE', flags };
-}
-
 // The packet CLI also needs the changed blobs for signals. Facts only need scope.
 export function packetScope(repo, base, head, files = []) {
   const bases = git(repo, 'merge-base', '--all', base, head).toString().trim().split('\n').filter(Boolean);
@@ -290,22 +165,6 @@ function packetFor(repo, baseRef, headRef) {
   return { version: 1, ...scope, ...reviewLines(scope), rubric, signals: signalsFor(repo, files) };
 }
 
-/** Check receipts against the packet built from these revisions. Every problem is a failed term, never a throw. */
-export function checkReceipts(repo, base, head, receipts) {
-  if (!Array.isArray(receipts)) return [term('fail', { errors: ['receipts must be an array'] })];
-  // Copying turns holes into missing receipts, so that none is skipped.
-  const all = [...receipts];
-  try {
-    // Git reads an empty path as the current directory, and a missing revision would become a branch name.
-    if (![repo, base, head].every(text)) throw Error('repository, base and head must be nonblank text');
-    const packet = packetFor(repo, base, head);
-    if ('mergeBase' in packet) return all.map(receipt => validateReceipt(receipt, packet, true));
-    return all.map(() => term('fail', { errors: ['no unique merge-base'], bases: packet.bases }));
-  } catch (error) {
-    return all.map(() => term('fail', { errors: [error.message] }));
-  }
-}
-
 export function main(argv) {
   try {
     if (argv.length === 1 && argv[0] === '--help') {
@@ -313,8 +172,6 @@ export function main(argv) {
       return 0;
     }
     const args = options(argv);
-    const file = args['--requirements'];
-    const requirements = file ? readRequirements(file) : null;
     const packet = packetFor(args['--repo'], args['--base'], args['--head']);
     const print = output => console.log(JSON.stringify(output, null, args['--json'] ? 0 : 2));
     if (!('mergeBase' in packet)) {
@@ -322,23 +179,9 @@ export function main(argv) {
       print({ base, head, terms: { ancestry: term('unknown', { bases }) } });
       return 2;
     }
-    const compared = requirements && {
-      requirements: requirements.ticket?.proof.map(
-        ({ requirement: id, name, kinds, expected, laterPr }) => ({ id, name, kinds, expected, laterPr })) ?? null,
-      proof: requirements.proof,
-    };
-    const terms = { ancestry: term('pass', { bases: [packet.mergeBase] }), receipt: term('n/a', { reason: 'no --receipt supplied' }) };
-    if (args['--receipt']) {
-      // Plain receipts keep lenient decoding, because their output must not change.
-      const receipt = requirements ? readStrict(args['--receipt']) : JSON.parse(readFileSync(args['--receipt'], 'utf8'));
-      terms.receipt = validateReceipt(receipt, packet, requirements !== null);
-      if (requirements) {
-        const comparison = validateResults({ ...requirements, receipt });
-        terms.comparison = term(comparison.errors.length ? 'fail' : 'pass', comparison);
-      }
-    }
-    print({ ...packet, ...compared, terms });
-    return Object.values(terms).some(({ status }) => status === 'fail') ? 2 : 0;
+    const terms = { ancestry: term('pass', { bases: [packet.mergeBase] }) };
+    print({ ...packet, terms });
+    return 0;
   } catch (error) {
     console.error(`pr review: ${error.message}`);
     return 1;
