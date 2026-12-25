@@ -3,7 +3,9 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { runContextSync } from '../../src/context.js';
 import { PROFILE } from '../../src/context-files.js';
 import { SOURCE_STATE } from '../../src/context-journal.js';
+import { fetchContextProfile, resolveContextRevision } from '../../src/context-remote.js';
 import { runSourceSync } from '../../src/context-source.js';
+import { BINDING_PATH } from '../../src/repo-binding.js';
 import {
   contextGhFixture, contextRecord, coreText, hostText, moduleText, writeContextBinding,
 } from './context-gh-fixture.js';
@@ -61,11 +63,20 @@ test('an unchanged sync verifies the repository, reads the commit and downloads 
 test('a new commit with the same files records the commit without a download', () => {
   change(() => {});
   expect(sync()).toMatchObject({ action: 'applied', sources: [], gaps: [] });
-  expect(calls()).toHaveLength(2);
+  expect(calls()).toEqual([repo, `${repo}/commits/main`, repo]);
   expect(JSON.parse(readFileSync(`${home}/${SOURCE_STATE}`, 'utf8')).commit).toBe(next);
 });
 
+// Local files carry no executable mark, so the folder listings are read again. This is an accepted limit.
+test('an executable file in Git still syncs correctly and downloads no unchanged file', () => {
+  remote.addRevision(next, profile, { main: true, executable: ['modules/captains/captain-1.md'] });
+  expect(sync()).toMatchObject({ action: 'applied', sources: [], gaps: [] });
+  expect(sync()).toMatchObject({ action: 'unchanged', gaps: [] });
+  expect({ blobs: downloads('blobs'), calls: calls().length }).toEqual({ blobs: 0, calls: 8 });
+});
+
 // Each download costs two calls, because the bound repository is verified before every read.
+// A new commit costs one more, because the repository is verified again before the commit is accepted.
 test.each([
   ['one file changed', files => files.set('modules/topic-3.md', `${moduleText}New text.\n`), 2, 1],
   ['a file added', files => files.set('modules/captains/new.md', `${moduleText}New captain.\n`), 3, 1],
@@ -75,7 +86,7 @@ test.each([
   const files = change(edit);
   expect(sync()).toMatchObject({ action: 'applied', revision: next, gaps: [] });
   expect({ trees: downloads('trees'), blobs: downloads('blobs'), calls: calls().length })
-    .toEqual({ trees, blobs, calls: 2 + 2 * (trees + blobs) });
+    .toEqual({ trees, blobs, calls: 3 + 2 * (trees + blobs) });
   for (const path of new Set([...profile.keys(), ...files.keys()])) {
     expect(existsSync(local(path)) ? readFileSync(local(path), 'utf8') : undefined).toBe(files.get(path));
   }
@@ -139,6 +150,31 @@ test('a repository or binding change during an unchanged sync holds', () => {
   expect(calls()).toEqual([repo]);
 });
 
+test('a repository swapped during the commit read holds, even when local files match the new tree', () => {
+  const path = 'modules/topic-3.md';
+  const text = `${moduleText}Not published.\n`;
+  change(files => files.set(path, text));
+  put(path, text);
+  const state = readFileSync(`${home}/${SOURCE_STATE}`, 'utf8');
+  const result = sync(args => {
+    const reply = remote.run(args);
+    if (args[2].includes('/commits/')) remote.replies.get(repo).id += 1;
+    return reply;
+  });
+  expect(result).toMatchObject({ action: 'held', gaps: ['Cannot verify the complete context source tree'] });
+  expect(readFileSync(`${home}/${SOURCE_STATE}`, 'utf8')).toBe(state);
+});
+
+test.each([
+  ['removed', () => rmSync(`${home}/${BINDING_PATH}`), 'axstack bind --context'],
+  ['changed', () => writeContextBinding(home, { ...contextRecord, id: contextRecord.id + 1 }), 'context binding changed'],
+])('a binding %s before a fetch that needs no download holds', (_label, rebind, hold) => {
+  const resolved = resolveContextRevision({ home, run: remote.run });
+  rebind();
+  const options = { home, resolved, run: remote.run, local: profile, applied: resolved.revision };
+  expect(fetchContextProfile(options).hold).toContain(hold);
+});
+
 const secret = 'ghp_fixtureSecretToken';
 const reset = Date.parse('2026-12-25T17:00:00Z') / 1000;
 const refusal = {
@@ -168,11 +204,19 @@ test.each([
 });
 
 test('a refusal without a trustworthy reset time says so', () => {
-  const secondary = { ...refusal, stderr: 'gh: You have exceeded a secondary rate limit. (HTTP 429)\n' };
-  for (const core of [undefined, { remaining: 4000, reset }, { remaining: 0, reset: secret }]) {
+  const secondary = { ...refusal, stderr: 'gh: You have exceeded a secondary rate limit. (HTTP 403)\n' };
+  const unknown = ['GitHub API rate limit reached; reset time unknown'];
+  const cores = [undefined, { remaining: 4000, reset }];
+  for (const bad of [secret, null, 0, -1, '', false, 1.5, 253402300800, `${reset}`]) cores.push({ remaining: 0, reset: bad });
+  for (const core of cores) {
     remote.replies.set('rate_limit', { resources: { core } });
-    expect(sync(refuse(path => path === repo, secondary)).gaps).toEqual(['GitHub API rate limit reached; reset time unknown']);
+    expect(sync(refuse(path => path === repo, secondary)).gaps).toEqual(unknown);
   }
+  // A failed lookup is not trusted, whatever it prints.
+  remote.replies.set('rate_limit', { resources: { core: { remaining: 0, reset } } });
+  const bare = { ...refusal, stderr: 'gh: Too Many Requests (HTTP 429)\n' };
+  const refused = refuse(path => path === repo, bare);
+  expect(sync(args => args[2] === 'rate_limit' ? { ...refused(args), code: 1 } : refused(args)).gaps).toEqual(unknown);
 });
 
 test('any other refusal keeps the general reason and asks nothing more', () => {
