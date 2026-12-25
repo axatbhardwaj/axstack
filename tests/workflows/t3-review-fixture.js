@@ -54,7 +54,7 @@ export function createFakeT3(dir) {
 const store = ${JSON.stringify(storeDir)};
 const calls = ${JSON.stringify(callsPath)};
 const argv = process.argv.slice(2);
-appendFileSync(calls, JSON.stringify(argv) + '\\n');
+appendFileSync(calls, JSON.stringify({ argv, cwd: process.cwd() }) + '\\n');
 if (argv[0] !== 'thread' || argv[1] !== 'show' || argv[3] !== '--messages' || argv[4] !== '1000' || argv[5] !== '--json') {
   process.stderr.write('unexpected arguments: ' + argv.join(' ') + '\\n');
   process.exit(1);
