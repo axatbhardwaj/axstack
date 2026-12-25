@@ -65,13 +65,20 @@ export function contextGhFixture(home, sources = new Map([
       replies.set(`${repo}/git/blobs/${sha}`, { sha, size, encoding: 'base64', content: `${wrapped}\n` });
       const mode = executable.includes(path) ? '100755' : '100644';
       children(directory).push({
-        sha, size, type: 'blob', mode, path: parts.at(-1),
+        sha,
+        size,
+        type: 'blob',
+        mode,
+        path: parts.at(-1),
       });
     }
     for (const path of [...directories.keys()].filter(Boolean).sort().reverse()) {
       const slash = path.lastIndexOf('/');
       children(slash < 0 ? '' : path.slice(0, slash)).push({
-        path: path.slice(slash + 1), sha: tree(children(path)), type: 'tree', mode: '040000',
+        path: path.slice(slash + 1),
+        sha: tree(children(path)),
+        type: 'tree',
+        mode: '040000',
       });
     }
     const commit = { sha: revision, commit: { tree: { sha: tree(children('')) } } };
