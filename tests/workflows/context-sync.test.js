@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import {
-  activeQueries, busyRuns, classify, nextStep, pauseMessage, summarize,
+  activeQueries, busyRuns, classify, nextStep, pauseDetail, pauseMessage, summarize,
 } from '../../skills/axstack/workflows/context-sync.mjs';
 
 const sha = 'a'.repeat(40);
@@ -33,6 +33,28 @@ test('the durable summary keeps only status, revision and a gap count', () => {
   const summary = summarize(classify(held(['Differs from target: secret/path.md', 'a gap'])));
   expect(summary).toEqual({ status: 'hold', revision: sha, gapCount: 2 });
   expect(summarize(classify(ok('applied')))).toEqual({ status: 'ok', revision: sha, gapCount: 0 });
+});
+
+test('a rate limit refusal stays named in the durable summary and the pause detail', () => {
+  for (const cause of [
+    'GitHub API rate limit reached; resets at 2026-12-25T17:00:00.000Z',
+    'GitHub API rate limit reached; reset time unknown',
+  ]) {
+    const summary = summarize(classify(held([cause], null)));
+    expect(summary).toEqual({ status: 'hold', revision: null, gapCount: 1, cause });
+    expect(pauseDetail(summary)).toBe(`${pauseMessage}. Last cause: ${cause}`);
+  }
+  // Only the exact fixed text passes, because any other gap can hold private paths or secrets.
+  for (const gap of [
+    'GitHub API rate limit reached; resets at ghp_secret',
+    'GitHub API rate limit reached; reset time unknown ghp_secret',
+    'x GitHub API rate limit reached; reset time unknown',
+    'GitHub API rate limit reached; reset time unknown\n',
+  ]) {
+    const summary = summarize(classify(held([gap])));
+    expect(summary).toEqual({ status: 'hold', revision: sha, gapCount: 1 });
+    expect(pauseDetail(summary)).toBe(pauseMessage);
+  }
 });
 
 // Thread the stored flag through consecutive runs as the workflow store does.
