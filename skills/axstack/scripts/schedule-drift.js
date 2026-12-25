@@ -158,9 +158,10 @@ function validSchedule(s) {
 const QUIET_HELP = `schedule-drift quiet-facts — raw saved-input observations
   bun --no-env-file <installed>/schedule-drift.js quiet-facts --input FILE --continuity FILE [--now ISO]
   --input FILE JSON enclosing raw outputs without projecting or inventing row fields:
-    {observedAt,repository:"owner/name",login,reap:{exitCode,dockerAvailable},
+    {observedAt,repository:"owner/name",login,
      searches:[REVIEW_REQUESTED_ARRAY,INVOLVES_ARRAY],inventory:{args,value},prior:READ_RESPONSE}.
-    observedAt is the UTC collection time; repository/login/reap are the existing pass context/results.
+    observedAt is the UTC collection time; repository and login are the existing pass context.
+    Legacy reap fields in saved inputs are ignored.
     searches are the two gh search prs --limit 1000 JSON arrays exactly as printed:
       number, repository.nameWithOwner, updatedAt, isDraft, author.login; headRefOid when returned.
     Completeness is array length <1000 for BOTH searches; errors/missing arrays are unknown.
@@ -253,9 +254,6 @@ function rawQuietFacts(args, input, continuity, inputSha256, continuitySha256) {
     [...byId.values()].every(row => row.projectId === projectId));
   const identity = !!scoped && repoName(input.repository);
   term('identity', identity ? 'pass' : 'unknown', { repository: input.repository ?? null, projectId: projectId ?? null, selfThreadId: self?.threadId ?? null });
-  const reap = input.reap;
-  term('reap', !Number.isInteger(reap?.exitCode) || typeof reap?.dockerAvailable !== 'boolean' ? 'unknown' :
-    reap.exitCode === 0 && reap.dockerAvailable ? 'pass' : 'fail', reap ?? 'no saved reap result');
   let discovery = fresh && nonempty(input.login) && Array.isArray(input.searches) && input.searches.length === 2;
   const prs = new Map();
   for (const raw of Array.isArray(input.searches) ? input.searches : []) {
