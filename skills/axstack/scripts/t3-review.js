@@ -1,6 +1,6 @@
 import { LANES } from './lane-vote.js';
 import { decodeUtf8 } from './lib/strict-input.js';
-import { labOf } from './quota-pick.js';
+import { labOf, REVIEWER_MODELS } from './quota-pick.js';
 
 export const DEFAULT_TIMEOUT_MS = 15_000;
 
@@ -55,12 +55,7 @@ function parseReview(id, payload) {
   }
   if (messages.length >= MAX_MESSAGES) return unknown(id, `t3 message list reached the ${MAX_MESSAGES}-message limit`);
 
-  let lab = null;
-  if (typeof thread.model === 'string' && thread.model.trim() !== '') {
-    try {
-      lab = labOf(thread.model);
-    } catch {}
-  }
+  const lab = typeof thread.model === 'string' && REVIEWER_MODELS.includes(thread.model) ? labOf(thread.model) : null;
   const meta = {
     threadId: id,
     ...(typeof thread.model === 'string' && { model: thread.model }),
@@ -80,7 +75,7 @@ function parseReview(id, payload) {
   if (typeof thread.latestRunId !== 'string' || thread.latestRunId.trim() === '') {
     return fail('review thread missing latestRunId');
   }
-  if (!lab) return fail(`unknown reviewer model: ${String(thread.model)}`);
+  if (!lab) return fail(`unpermitted reviewer model: ${String(thread.model)}`);
 
   const userMessages = messages.filter((m) => m.role === 'user');
   if (userMessages.length !== 1) return fail(`expected 1 user message, found ${userMessages.length}`);
