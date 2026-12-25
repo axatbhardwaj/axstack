@@ -1,7 +1,8 @@
 import { afterAll, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { PROOF_KINDS, prScopeAudit, validateProof } from '../../skills/axstack/scripts/pr-scope-audit.js';
-import { audited } from './scope-audit-fixture.js';
+import { PROOF_KINDS, validateProof } from '../../skills/axstack/scripts/pr-scope-audit.js';
+import { prLane } from '../../skills/axstack/scripts/lane-vote.js';
+import { laneVote, voted } from './lane-vote-fixture.js';
 
 const script = `${import.meta.dir}/../../skills/axstack/scripts/ticket-check.js`;
 const scratch = mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/axstack-ticket-proof-`);
@@ -25,17 +26,16 @@ function run(map, ...args) {
   return { code: exitCode, out: stdout.toString(), err: stderr.toString() };
 }
 
-// Votes bind to the exact ticket, so that proof is the only thing a failing map can lack.
 function map(entry) {
   const plan = { acceptedRevision: 'spec-v1', requirements: ticket.requirementIds, glossary: [], proposedTerms: [],
-    tickets: [entry], scopeAudit: audited({ tickets: [entry] }).scopeAudit };
+    tickets: [entry], laneVotes: voted({ tickets: [entry] }).laneVotes };
   return { ...plan, designDiagram: run(plan, '--mermaid').out };
 }
 
 test('a ticket without proof fails every check and the same ticket with it passes', () => {
   const changed = `${scratch}/changed.txt`;
   writeFileSync(changed, 'src/invites.js\n');
-  for (const args of [[], ['--audit-packet'], ['--ticket', ticket.id, '--changed', changed]]) {
+  for (const args of [[], ['--ticket', ticket.id, '--changed', changed]]) {
     const missing = run(map(ticket), ...args);
     expect(missing).toMatchObject({ code: 1, out: '' });
     for (const id of ticket.requirementIds) expect(missing.err).toContain(`requirement "${id}" has no proof entry`);
@@ -99,7 +99,7 @@ test('name, expected and reason need something readable', () => {
     for (const [proof, message] of [[{ ...quiet, reason: blank }, 'no-visible-change needs a reason'],
       [{ ...refused, name: blank }, 'name must be readable text'], [{ ...refused, expected: blank }, 'expected must be readable text']]) {
       const input = map(withProof(proof, logged));
-      for (const args of [[], ['--audit-packet']]) expect(run(input, ...args), JSON.stringify(blank)).toMatchObject({ code: 1, out: '', err: expect.stringContaining(message) });
+      expect(run(input), JSON.stringify(blank)).toMatchObject({ code: 1, out: '', err: expect.stringContaining(message) });
       expect(facts(input.tickets[0])).toMatchObject({ status: 'unknown', evidence: { reason: expect.stringContaining(message) } });
     }
   }
@@ -126,15 +126,10 @@ test('bad input returns issues instead of throwing', () => {
   }
 });
 
-const url = 'https://github.com/example/repo/pull/7';
-const scope = { digest: 'a'.repeat(64), paths: ['src/invites.js'] };
-function facts(voted, submitted = voted) {
-  const { spec, approvalRef, votes } = audited({ tickets: [voted] }).scopeAudit;
-  return prScopeAudit({ url }, scope, { url, digest: scope.digest, ticket: submitted, spec, approvalRef, votes: votes[voted.id] });
-}
+const facts = ticket => prLane({ ticket, laneVote: laneVote(), paths: ['src/invites.js'], raisedBy: [] });
 
 test('the PR check holds invalid proof and leaves tickets without it unchanged', () => {
-  expect(facts(ticket)).toEqual({ status: 'pass', evidence: { ticket: ticket.id, verdict: 'proceed', uncovered: [] } });
+  expect(facts(ticket)).toEqual({ status: 'pass', evidence: { ticket: ticket.id, verdict: 'proceed', lane: 'normal', raisedBy: [], uncovered: [] } });
   expect(facts(withProof(refused, logged)).status).toBe('pass');
   for (const proof of [[refused], null]) {
     const { status, evidence } = facts({ ...ticket, proof });
@@ -146,7 +141,7 @@ test('the PR check holds invalid proof and leaves tickets without it unchanged',
 test('a very long list of problems still names the missing requirement', () => {
   const fields = Object.fromEntries(Array.from({ length: 1_100_000 }, (_, i) => [`x${i}`, 0]));
   expect(validateProof(withProof({ ...refused, ...fields })).at(-1)).toBe('requirement "refusal-logged" has no proof entry');
-  const { code, err } = run({ ...map(ticket), tickets: [{ ...ticket, proof: Array(1_100_000).fill(null) }] }, '--audit-packet');
+  const { code, err } = run({ ...map(ticket), tickets: [{ ...ticket, proof: Array(1_100_000).fill(null) }] });
   expect(code).toBe(1);
   expect(err.endsWith('requirement "refusal-logged" has no proof entry\n')).toBe(true);
 }, 30_000);
@@ -166,17 +161,6 @@ test('many requirements are checked quickly and in order', () => {
 test('tickets without proof keep every earlier result, even with a hole in a list', () => {
   const evidence = Array(1);
   expect(facts({ ...ticket, evidence }).status).toBe('pass');
-});
-
-test('changing, adding or removing proof after the vote makes every vote stale', () => {
-  const voted = withProof(refused, logged);
-  for (const [before, after] of [[voted, withProof({ ...refused, expected: '404' }, logged)],
-    [voted, withProof(quiet, logged)], [voted, ticket], [ticket, voted]]) {
-    expect(facts(before, after)).toMatchObject({ status: 'unknown', evidence: { reason: 'stale binding for antigravity' } });
-  }
-  const plan = map(voted);
-  plan.tickets = [withProof({ ...refused, expected: '404' }, logged)];
-  expect(run(plan)).toMatchObject({ code: 1, err: expect.stringContaining('stale binding') });
 });
 
 test('help documents the proof field and its kinds', () => {

@@ -20,7 +20,7 @@ const ticket = {
 };
 const row = (result = 'Met') => ({ result, checked: 'repeated the request' });
 const answer = (changes = {}) => ({
-  verdict: 'APPROVE', proof, unrequested: [],
+  verdict: 'APPROVE', lane: 'normal', proof, unrequested: [],
   results: { 'expired-invite': row(), 'invite-page': row(), 'invite-email': row('Not proven') }, ...changes,
 });
 const answerWith = (results, changes = {}) => answer({ results: { ...answer().results, ...results }, ...changes });

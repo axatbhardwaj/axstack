@@ -25,8 +25,8 @@ and outstanding commands, deadlines, promises, approvals and holds. Apply
    predecessor's responsibility, because delivery and acceptance are distinct.
 3. Check one active actor and one copy of each authorized binding before
    resuming, because overlapping actors can repeat effects. If recovery changes
-   the candidate or its inputs, refresh affected proof and the independent
-   review pair. Use the existing three-lab Council path for stalled or capped
+   the candidate or its inputs, refresh affected proof and the outside
+   review. Use the existing three-lab Council path for stalled or capped
    recovery, because a handoff cannot reset review history.
 
 **Exit and next owner.** Until readback and acceptance succeed, the current

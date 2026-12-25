@@ -2,7 +2,7 @@ import { afterAll, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { writeTable } from '../../skills/axstack/scripts/proof-record.js';
 import { compareTable } from '../../skills/axstack/scripts/proof-table.js';
-import { ticketDigest } from '../../skills/axstack/scripts/scope-audit.js';
+import { canonicalDigest } from '../../skills/axstack/scripts/lib/canonical-digest.js';
 
 const scratch = mkdtempSync(`${process.env.TMPDIR || '/tmp'}/proof-table-`);
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
@@ -11,7 +11,7 @@ const link = 'https://github.com/user-attachments/assets/one';
 function fixture(result = '410, as expected') {
   const ticket = { requirementIds: ['expired-invite'], proof: [{ requirement: 'expired-invite', name: 'Expired invite is refused', kinds: ['ui'] }] };
   const record = {
-    format: 'axstack-proof/1', base, head, ticketDigest: ticketDigest(ticket),
+    format: 'axstack-proof/1', base, head, ticketDigest: canonicalDigest(ticket),
     requirements: [{ requirement: 'expired-invite', builtIn: ['src/invites.ts', 'src/a.ts'], commit: head, result,
       proof: [{ role: 'screenshot', summary: 'Refusal page', url: link, sha256: 'd'.repeat(64) }] }],
   };

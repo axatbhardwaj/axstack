@@ -1,7 +1,7 @@
 // The owner reconciles actual rounds and completed seats in T3. Neither
 // command infers Council completion from a review marker or stores state.
 export function reviewBudget(security = false, afterCouncil = false) {
-  // Null means no limit, so that rounds continue until both reviewers approve.
+  // Null means no limit, so that rounds continue until the required reviewers approve.
   return { security, afterCouncil, maxRounds: afterCouncil ? null : security ? 3 : 2 };
 }
 

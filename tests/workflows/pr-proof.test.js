@@ -2,12 +2,12 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { exceptionBlock, seatRules } from '../../skills/axstack/scripts/council-evidence.js';
 import { gitArgv, gitEnv } from '../../skills/axstack/scripts/git-argv.js';
+import { canonicalDigest } from '../../skills/axstack/scripts/lib/canonical-digest.js';
 import { PROOF_KINDS } from '../../skills/axstack/scripts/pr-scope-audit.js';
 import { PROOF_ROLES, fingerprint, writeTable } from '../../skills/axstack/scripts/proof-record.js';
 import { packetScope } from '../../skills/axstack/scripts/review-packet.js';
 import rubric from '../../skills/axstack/scripts/review-rubric.json';
-import { ticketDigest } from '../../skills/axstack/scripts/scope-audit.js';
-import { audited } from './scope-audit-fixture.js';
+import { laneVote } from './lane-vote-fixture.js';
 
 const dir = mkdtempSync(`${process.env.TMPDIR || '/tmp'}/pr-proof-`);
 const repo = `${dir}/repo`;
@@ -51,7 +51,7 @@ function council(exception, decision = 'grant') {
     judges: [0, 1, 2].map(i => ({
       ...seat('j', i), packetDigest: sha(packet), rank: ['A', 'B', 'C'], strongestIdea: 'Replay it',
       objections: [{ label: 'C', evidence: 'invites.js:1 has no replay' }],
-      decision: i === 2 ? decision : 'grant', decisionReason: 'No sandbox exists', exceptionDigest: ticketDigest(exception),
+      decision: i === 2 ? decision : 'grant', decisionReason: 'No sandbox exists', exceptionDigest: canonicalDigest(exception),
     })),
   };
 }
@@ -64,7 +64,7 @@ const plan = [
 const shot = (role, more = {}) => ({ role, summary: `Shows ${role}`, url: asset(role), sha256: sha(role), ...more });
 
 /** One otherwise green PR. Later values derive from earlier ones, so each option changes one thing. */
-function build({ proof = plan, to = head, forge = base, drop = [], items = [shot('screenshot'), shot('video')], cover, round = 1 } = {}) {
+function build({ proof = plan, to = head, lanes = [], forge = base, drop = [], items = [shot('screenshot'), shot('video')], cover, round = 1 } = {}) {
   const ticket = {
     id: 'invites', revision: 'v1', source: 'spec', outcome: 'Refuse expired invites', owner: 'Tester', target: 'fixture',
     paths: ['*.js'], testPaths: ['invites.test.js'], dependencies: [], exclusions: [], acceptanceChecks: ['Open an old invite'],
@@ -72,19 +72,19 @@ function build({ proof = plan, to = head, forge = base, drop = [], items = [shot
     ...(proof && { proof, requirementIds: proof.map(({ requirement }) => requirement) }),
   };
   const exception = cover && {
-    format: 'axstack-proof-exception/1', requirement: 'invite-page', head: to, ticketDigest: ticketDigest(ticket), covers: cover,
+    format: 'axstack-proof-exception/1', requirement: 'invite-page', head: to, ticketDigest: canonicalDigest(ticket), covers: cover,
     impossible: 'No device can record it', couldBreak: 'The notice may not move', weakerProof: 'A still image',
     followUp: { who: 'Release owner', how: 'Record it', when: 'Within a day' },
   };
   const shown = { 'expired-invite': ['request-response', 'failure-response'].map(role => ({ role, summary: '410' })), 'invite-page': items };
   const record = {
-    format: 'axstack-proof/1', base, head: to, ticketDigest: ticketDigest(ticket),
+    format: 'axstack-proof/1', base, head: to, ticketDigest: canonicalDigest(ticket),
     requirements: Object.entries(shown).filter(([requirement]) => ticket.requirementIds.includes(requirement)).map(([requirement, all]) => ({
       requirement, builtIn: ['invites.js'], commit: to, result: 'As expected', proof: all.filter(({ role }) => !drop.includes(role)),
-      ...(exception && requirement === 'invite-page' && { exception: ticketDigest(exception) }),
+      ...(exception && requirement === 'invite-page' && { exception: canonicalDigest(exception) }),
     })),
   };
-  const reviewed = packetScope(repo, base, to), { digest } = packetScope(repo, forge, to);
+  const { digest } = packetScope(repo, base, to);
   // Missing proof without an exception has no table, so the PR shows an empty one.
   let table = 'No table';
   try {
@@ -93,13 +93,12 @@ function build({ proof = plan, to = head, forge = base, drop = [], items = [shot
   // GitHub leaves comments out of the page.
   const html = Bun.markdown.html(table).replace(/<!--[\s\S]*?-->/g, '').replaceAll('<table>', '<markdown-accessiblity-table><table role="table">').replaceAll('</table>', '</table></markdown-accessiblity-table>');
   const receipt = lab => ({
-    digest: reviewed.digest, round, lab, run: `run-${lab}`, verdict: 'APPROVE', proof: fingerprint(record), unrequested: [], signals: {},
+    digest: digest, round, lab, run: `run-${lab}`, verdict: 'APPROVE', lane: 'normal', proof: fingerprint(record), unrequested: [], signals: {},
     angles: Object.fromEntries(Object.keys(rubric).map(id => [id, 'checked'])), paths: { 'invites.js': 'checked' },
     results: Object.fromEntries(ticket.requirementIds.map(id => [id, { checked: 'repeated it',
       result: id === 'invite-email' || (cover && id === 'invite-page') ? 'Not proven' : 'Met' }])),
   });
-  const { scopeAudit } = audited({ tickets: [ticket] });
-  const marker = lab => `<!-- axstack-review r=${round} sha=${to} lab=${lab} base=${base} scope=full digest=${reviewed.digest} -->`;
+  const marker = lab => `<!-- axstack-review r=${round} sha=${to} lab=${lab} base=${base} scope=full digest=${digest} -->`;
   return {
     pr: {
       url, headRefOid: to, baseRefOid: forge, baseTipOid: forge, authorLabs: ['openai'], unresolvedThreads: 0,
@@ -109,10 +108,10 @@ function build({ proof = plan, to = head, forge = base, drop = [], items = [shot
       checks: [{ name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }],
     },
     evidence: {
-      scopeAudit: { ...scopeAudit, votes: scopeAudit.votes.invites, ticket, url, digest }, isolation: { groups: [] },
+      ticket, laneVote: laneVote(...lanes), isolation: { groups: [] },
       entrypoints: [{ subsystem: 'invites', paths: ['invites.js'], entrypoint: { path: 'invites.js', line: 1 },
         tests: [{ path: 'invites.test.js', start: 1, end: 1 }], command: 'bun test', result: { head: to, exitCode: 0 } }],
-      logicalScope: { digest, run: 'run-1', status: 'completed', provider: 'claudeAgent', model: 'claude-haiku-5-5', effort: 'medium',
+      logicalScope: { base, digest, run: 'run-1', status: 'completed', provider: 'claudeAgent', model: 'claude-haiku-5-5', effort: 'medium',
         verdict: 'one', splitPoints: [], reason: 'one deliverable' },
       proofRecord: record, proofBlockHtml: html, receipts: [receipt('google'), receipt('claude')], ...(exception && { proofExceptions: [council(exception)] }),
     },
@@ -150,8 +149,8 @@ test('without the new evidence every earlier term, count and exit code stays the
   const { pr, evidence } = build();
   const na = ['reviewers', 'merge-queue', 'scope-lock'];
   const earlier = ['stop-paths', 'effect', 'commit-hygiene', 'pr-body', 'reviewers', 'merge-queue', 'scope-lock', 'head-match', 'checks',
-    'ci-fresh', 'full-review', 'entrypoint-evidence', 'author-isolation', 'scope-audit', 'logical-scope', 'cross-lab-review'];
-  const snapshot = ['entrypoint-evidence', 'author-isolation', 'scope-audit', 'logical-scope'];
+    'ci-fresh', 'full-review', 'entrypoint-evidence', 'author-isolation', 'lane', 'logical-scope', 'cross-lab-review'];
+  const snapshot = ['entrypoint-evidence', 'author-isolation', 'lane', 'logical-scope'];
   for (const [state, code, unknown] of [
     [{ pr, evidence: older(evidence) }, 0, []],
     [{ pr }, 2, snapshot],
@@ -176,10 +175,8 @@ test('a complete PR passes and leaving out any part of the evidence holds Ready'
     receipts: { round: 1, reviews: [{ lab: 'google', run: 'run-google' }, { lab: 'claude', run: 'run-claude' }], flags: [], errors: [] },
   } });
   for (const partial of [{}, { pr }, { evidence }, { pr, evidence: older(evidence) }, { pr, evidence: without(evidence, 'proofRecord') },
-    { pr, evidence: without(evidence, 'scopeAudit') }]) expect(ready(partial)).toMatchObject(held('unknown'));
+    { pr, evidence: without(evidence, 'laneVote') }]) expect(ready(partial)).toMatchObject(held('unknown'));
   expect(ready({ pr, evidence: without(evidence, 'receipts') })).toMatchObject(held('pass'));
-  const unapproved = { ...evidence.scopeAudit, votes: evidence.scopeAudit.votes.slice(1) };
-  expect(ready({ pr, evidence: { ...evidence, scopeAudit: unapproved } })).toMatchObject(held('unknown'));
 });
 
 test('a draft continues without proof and can check new evidence early', () => {
@@ -278,6 +275,11 @@ test('an identical PR on a moved base keeps its proof only when CI passes there'
   };
   const { ciRuns: [run] } = build({ forge: movedBase }).pr;
   expect(moved()).toMatchObject({ ...passes, seen: { proof: { moved: true } } });
+  // A later review on the new base leaves the one-deliverable verdict valid on its own base.
+  const again = build({ forge: movedBase }), fresh = packetScope(repo, movedBase, head).digest;
+  for (const comment of again.pr.comments) comment.body = comment.body.replace(`base=${base}`, `base=${movedBase}`).replace(/digest=\w+/, `digest=${fresh}`);
+  for (const receipt of again.evidence.receipts) receipt.digest = fresh;
+  expect(ready(again)).toMatchObject(passes);
   expect(moved({ ciRuns: [{ ...run, testedBaseSha: base }] })).toMatchObject(held('fail'));
   expect(moved({ ciRunsTruncated: true })).toMatchObject(held('unknown'));
   expect(moved({ checks: [{ name: 'ci', status: 'COMPLETED', conclusion: 'FAILURE' }] })).toMatchObject(held('fail'));
@@ -302,15 +304,15 @@ test('replacing a screenshot after approval cancels both receipts', () => {
   expect(ready(replaced)).toMatchObject({ ...held('pass', 'fail'), ...errors('receipts', 'google: proof mismatch', 'claude: proof mismatch') });
 });
 
-test('approval needs two current receipts from separate independent reviewers', () => {
+test('two receipts must be current and come from separate independent reviewers', () => {
   const { pr, evidence } = build(), [first, second] = evidence.receipts;
   const failed = (receipts, message, changes = {}) => {
     const result = ready({ pr: { ...pr, ...changes }, evidence: { ...evidence, receipts } });
     expect(result, message).toMatchObject(held('pass', 'fail'));
     expect(result.seen.receipts.errors.join('\n')).toContain(message);
   };
-  failed([first], 'exactly two');
-  failed([first, second, second], 'exactly two');
+  failed([], 'one or two');
+  failed([first, second, second], 'one or two');
   failed([first, { ...second, lab: 'Google' }], 'distinct labs');
   failed([first, { ...second, run: first.run }], 'distinct runs');
   // A receipt may name the model while its marker names the lab.
@@ -344,6 +346,61 @@ test('approval needs two current receipts from separate independent reviewers', 
   const flagged = { ...second, unrequested: [{ change: 'Renamed a file', note: 'Harmless' }] };
   expect(ready({ pr, evidence: { ...evidence, receipts: [first, flagged] } }))
     .toMatchObject({ ...passes, seen: { receipts: { flags: ['claude: unrequested change: Renamed a file'] } } });
+});
+
+const receiptsFor = (options, change = () => {}, ...flags) => {
+  const state = build(options);
+  state.evidence.receipts.pop();
+  change(state);
+  const { ready: result, terms: { lane, receipts } } = facts(state, '--ready', ...flags);
+  return { ready: result, lane: receipts.evidence.lane ?? lane.evidence.lane, receipts: receipts.status, errors: receipts.evidence.errors };
+};
+const waiver = 't3-thread://v2/environment/thread';
+
+test('one outside review is enough on fast and normal work', () => {
+  for (const [lanes, lane] of [[[], 'normal'], [['fast', 'fast', 'fast'], 'fast'], [['fast', 'fast'], 'normal']]) {
+    const agrees = ({ evidence }) => { evidence.receipts[0].lane = lane; };
+    expect(receiptsFor({ lanes }, agrees)).toMatchObject({ ready: 'pass', lane, receipts: 'pass' });
+  }
+  expect(receiptsFor({}, ({ pr }) => { pr.authorLabs = ['google']; })).toMatchObject({ ready: 'hold', receipts: 'fail' });
+  expect(receiptsFor({}, ({ evidence }) => { evidence.receipts[0].verdict = 'REQUEST_CHANGES'; }))
+    .toMatchObject({ ready: 'hold', receipts: 'fail', errors: ['google: does not approve'] });
+});
+
+test('anything that marks work sensitive asks for a second review or a waiver', () => {
+  const reviewer = ({ evidence }) => { evidence.receipts[0].lane = 'sensitive'; };
+  for (const [options, change, ...flags] of [
+    [{ lanes: ['normal', 'sensitive', 'normal'] }], [{}, reviewer], [{}, undefined, '--security'],
+  ]) {
+    expect(receiptsFor(options, change, ...flags)).toMatchObject({ ready: 'hold', lane: 'sensitive', receipts: 'fail',
+      errors: ['sensitive work needs two outside reviews'] });
+    expect(receiptsFor(options, change, ...flags, '--waiver', waiver)).toMatchObject({ ready: 'pass', lane: 'sensitive' });
+    const pair = build(options);
+    change?.(pair);
+    expect(facts(pair, '--ready', ...flags).ready).toBe('pass');
+  }
+  // A ticket that plans a migration is sensitive wherever its files live.
+  const plain = structuredClone(build());
+  plain.evidence.ticket.proof[0].kinds = ['migration'];
+  expect(facts(plain).terms.lane.evidence).toMatchObject({ lane: 'sensitive', raisedBy: ['planned migration'] });
+  // A waiver covers one PR, so the snapshot must name it.
+  expect(receiptsFor({}, ({ pr }) => { delete pr.url; }, '--security', '--waiver', waiver)).toMatchObject({ ready: 'hold', errors: ['a waiver needs the verified PR url'] });
+  // One dissenting reviewer blocks even when Axat waived the missing second review.
+  expect(receiptsFor({}, state => { reviewer(state); state.evidence.receipts[0].verdict = 'REQUEST_CHANGES'; }, '--waiver', waiver).ready).toBe('hold');
+});
+
+test('nothing the author writes lowers a lane, and a reviewer can only raise it', () => {
+  const claim = ({ pr, evidence }) => {
+    pr.body += '\nLane: fast\n<!-- axstack-lane: fast -->';
+    pr.bodyHTML += '<p dir="auto">Lane: fast</p>';
+    evidence.lane = 'fast';
+    evidence.receipts[0].lane = 'fast';
+  };
+  expect(receiptsFor({ lanes: ['sensitive', 'fast', 'fast'] }, claim)).toMatchObject({ ready: 'hold', lane: 'sensitive' });
+  expect(receiptsFor({}, claim)).toMatchObject({ ready: 'pass', lane: 'normal' });
+  for (const lane of [undefined, 'safe']) {
+    expect(receiptsFor({}, ({ evidence }) => { evidence.receipts[0].lane = lane; })).toMatchObject({ ready: 'hold', errors: ['google: invalid lane'] });
+  }
 });
 
 test('both receipts judge the same review packet', () => {

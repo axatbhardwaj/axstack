@@ -24,7 +24,7 @@ Read [observe and adjust](../tenets/observe-and-adjust.md),
 4. Use the existing three-lab Research or Council procedure for material
    independent investigation or design judgment, because multiple reads from
    one lab can share the same assumption. Any later candidate uses its own
-   exact-revision review pair under
+   exact-revision outside review under
    [independent verification](../tenets/independent-verification.md).
 
 **Exit and next owner.** Return the pinned boundary evidence, gap, smallest

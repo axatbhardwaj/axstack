@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { gitArgv, gitEnv } from './git-argv.js';
 import { decodeUtf8 } from './lib/strict-input.js';
+import { LANES } from './lane-vote.js';
 import rubric from './review-rubric.json';
 
 const help = `Usage: axstack pr review --repo R --base B --head H [--receipt FILE]
@@ -16,7 +17,8 @@ No writes, network calls or approval. --json compacts the default indented JSON.
   excuses. Use ticket null for a peer PR without a ticket (proof may be null).
   The packet then prints requirements {id, name, kinds, expected, laterPr}
   (null without a ticket) and proof. The receipt must add verdict (APPROVE,
-  REQUEST_CHANGES or INCOMPLETE), proof (the fingerprint judged),
+  REQUEST_CHANGES or INCOMPLETE), proof (the fingerprint judged), lane (fast,
+  normal or sensitive, judged from the real change. It can only raise the lane),
   results: {requirementId: {result: Met|Not met|Not proven, checked}} and
   unrequested: [{change, note}] (may be empty). Without a ticket, name each
   requirement from the PR description. The comparison term reports errors,
@@ -241,6 +243,7 @@ export function validateResults(input) {
   if (verdict === 'INCOMPLETE') errors.push('reviewer returned INCOMPLETE');
   else if (!['APPROVE', 'REQUEST_CHANGES'].includes(verdict)) errors.push('invalid verdict');
   if (receipt?.proof !== proof) errors.push('proof mismatch');
+  if (ticket !== null && !LANES.includes(receipt?.lane)) errors.push('invalid lane');
 
   const rows = object(results) ? results : {};
   const ids = ticket?.requirementIds ?? Object.keys(rows);

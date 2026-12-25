@@ -20,7 +20,7 @@ and relevant T3 history. Apply
    Record links and unknowns. Keep unverified commitments open.
 3. Check each test and approval against its inputs. Keep verified decisions on
    matching inputs and obtain fresh evidence for changed inputs, because prior
-   approval applies to the revision that was reviewed. Use the existing paired
+   approval applies to the revision that was reviewed. Use the existing outside
    review and recovery requirements where triggered, including three-lab
    Council when needed.
 

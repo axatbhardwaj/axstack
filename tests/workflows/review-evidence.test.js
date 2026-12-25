@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { gitArgv, gitEnv } from '../../skills/axstack/scripts/git-argv.js';
-import { audited } from './scope-audit-fixture.js';
+import { laneVote } from './lane-vote-fixture.js';
 
 const dir = mkdtempSync(`${process.env.TMPDIR || '/tmp'}/review-proof-`);
 const repo = `${dir}/repo`;
@@ -166,90 +166,41 @@ const proof = () => ({
 });
 const entry = changes => facts(undefined, { entrypoints: [{ ...proof(), ...changes }] }).terms['entrypoint-evidence'];
 
-function audit(paths = ['*.js']) {
+function vote(paths = ['*.js']) {
   const ticket = {
     id: 'orders', revision: 'v1', source: 'spec', outcome: 'Update orders', owner: 'Tester', target: 'orders',
     paths, testPaths: ['gone.test.js'], dependencies: [], exclusions: [], requirementIds: ['orders'],
     acceptanceChecks: ['Check orders'], falseSuccess: 'No change', evidence: ['Test output'],
   };
-  const { scopeAudit } = audited({ tickets: [ticket] });
-  return { ...scopeAudit, votes: scopeAudit.votes.orders, ticket, digest, url };
+  return { ticket, laneVote: laneVote() };
 }
 
-const complete = scopeAudit => ({ scopeAudit, entrypoints: [proof()], isolation: { groups: [] }, logicalScope: scoped() });
+const complete = voted => ({ ...voted, entrypoints: [proof()], isolation: { groups: [] }, logicalScope: scoped() });
 
-test('scope audit binds one forge PR and the current packet even with a copied body', () => {
-  const pr = { ...snapshot(), body: url };
-  for (const other of [undefined, [url], url + '?copy', url.replace('/7', '/8')]) {
-    const result = facts({ ...pr, url: other }, complete(audit()));
-    expect(result.code).toBe(2);
-    expect(result.terms['scope-audit'].status).not.toBe('pass');
+test('the lane needs a valid vote and a ticket that covers every changed path', () => {
+  const lane = evidence => facts(snapshot(), complete(evidence)).terms.lane;
+  expect(lane(vote())).toEqual({ status: 'pass', evidence: { ticket: 'orders', verdict: 'proceed', lane: 'normal', raisedBy: [], uncovered: [] } });
+  expect(facts(snapshot(), complete()).code).toBe(2);
+  for (const evidence of [undefined, { ticket: vote().ticket }, { laneVote: laneVote() }, ...[[], ['*.js', null], ['../other']].map(paths => vote(paths))]) {
+    expect(lane(evidence).status).toBe('unknown');
   }
-  for (const partial of [facts(pr), facts(undefined, complete(audit()))]) {
-    expect(partial.terms['scope-audit'].status).toBe('unknown');
+  // The PR check refuses an incomplete ticket even if nobody ran ticket-check.
+  for (const field of ['id', 'revision', 'dependencies', 'exclusions', 'outcome', 'owner', 'target', 'falseSuccess', 'acceptanceChecks', 'requirementIds', 'evidence']) {
+    const { [field]: _, ...ticket } = vote().ticket;
+    expect(lane({ ...vote(), ticket }), field).toMatchObject({ status: 'unknown', evidence: { reason: expect.stringContaining(field) } });
   }
-  for (const change of [{ digest: packet(prior, head).digest }, { url: url + '1' }, { votes: audit().votes.slice(1) },
-    { ticket: { ...audit().ticket, acceptanceChecks: ['Also bill customers'] } }]) {
-    const result = facts(pr, complete({ ...audit(), ...change }));
-    expect(result.code).toBe(2);
-    expect(result.terms['scope-audit'].status).not.toBe('pass');
-  }
-});
-
-test('matching malformed URLs and empty or malformed path coverage still hold', () => {
-  const malformed = url + '?copy';
-  const empty = { ...audit(), digest: packet(head, head).digest };
-  const results = [
-    facts({ ...snapshot(), url: malformed }, complete({ ...audit(), url: malformed })),
-    facts({ ...snapshot(), baseRefOid: head }, complete(empty), head, head),
-    ...[[], ['*.js', null], ['*.js', '../other'], ['*.js', '*.js']].map(paths => facts(snapshot(), complete(audit(paths)))),
-  ];
-  for (const result of results) expect(result.terms['scope-audit'].status).toBe('unknown');
-});
-
-test('missing either rename side or a deletion holds scope even with valid votes', () => {
+  // Both sides of a rename and a deletion count as changed.
   const paths = ['old.js', 'new.js', 'main.js', 'gone.js', 'gone.test.js'];
   for (const missing of ['old.js', 'new.js', 'gone.js']) {
-    const result = facts(snapshot(), complete(audit(paths.filter(path => path !== missing))));
-    expect(result.terms['scope-audit']).toMatchObject({ status: 'fail', evidence: { uncovered: [missing] } });
+    expect(lane(vote(paths.filter(path => path !== missing)))).toMatchObject({ status: 'fail', evidence: { uncovered: [missing] } });
   }
-});
-
-test('scope audit holds a drop despite a copied approval', () => {
-  const record = audit();
-  for (const vote of record.votes) {
-    vote.verdict = 'drop';
-    vote.specLine = 'none';
-    vote.need = 'none';
-  }
-  const result = facts(snapshot(), complete({ ...record, approved: true }));
-  expect(result.code).toBe(2);
-  expect(result.terms['scope-audit']).toMatchObject({ status: 'fail', evidence: { verdict: 'drop' } });
-});
-
-test.each(['covered', 'outside scope'])('scope audit escalates one %s ask despite a copied approval', coverage => {
-  const record = audit();
-  const vote = record.votes[0];
-  vote.verdict = 'ask-axat';
-  if (coverage === 'outside scope') {
-    vote.specLine = 'none';
-    vote.need = { kind: 'external', ref: 'records/report.md' };
-  }
-  const result = facts(snapshot(), complete({ ...record, approved: true }));
-  expect(result.terms['scope-audit']).toMatchObject({
-    status: 'fail', evidence: { verdict: 'escalate', reason: 'escalate to Council' },
-  });
-  expect(result.code).toBe(2);
-});
-
-test('an otherwise complete snapshot holds without a scope verdict', () => {
-  const result = facts(snapshot(), complete());
-  expect(result.code).toBe(2);
-  expect(result.terms['scope-audit'].status).toBe('unknown');
+  const dropped = vote();
+  for (const answer of dropped.laneVote.votes) answer.needed = false;
+  expect(lane({ ...dropped, approved: true })).toMatchObject({ status: 'fail', evidence: { verdict: 'drop' } });
 });
 
 test('a complete snapshot passes using an unchanged test from head despite working tree edits', () => {
-  const result = facts(snapshot(), complete(audit()));
+  const result = facts(snapshot(), complete(vote()));
   expect(result.terms['entrypoint-evidence'].status).toBe('pass');
   expect(result.terms['full-review'].status).toBe('pass');
   expect(result.code).toBe(0);

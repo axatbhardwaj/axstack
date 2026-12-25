@@ -28,22 +28,23 @@ because the current design may already meet the requirement.
    writers of discarded race candidates, because candidate selection does not
    restore independence. If authored provenance is unknown, report incomplete
    and continue safe inspection, because the driver cannot prove independence.
-2. Plan both reviewers using [T3 dispatch](../axstack/references/t3-runtime.md#paired-review).
-   Launch two fresh `axstack-reviewer` children in parallel at high effort
-   with different models from different labs. Exclude every writing lab and
-   the coordinator's model, because repeated model judgments can share blind
-   spots. Hold and report the missing seat if two eligible bindings are
-   unavailable, because one review cannot complete the pair.
-3. Give both the same immutable packet and round with exact revisions and
+2. Plan the reviewers and their number by [lane](../axstack/references/t3-runtime.md#outside-review).
+   Launch fresh `axstack-reviewer` children in parallel at high effort with
+   different models from different labs and exclude every writing lab, because
+   repeated model judgments can share blind spots.
+3. Give each the same immutable packet and round with exact revisions and
    the `axstack pr review` digest, the request, approved scope, diff, check
    evidence, CI and prior-round feedback, because differing inputs can explain
    differing findings. Use separate private output locations and keep each
-   receipt from the other reviewer until both finish, because seeing a verdict
+   receipt from the other reviewer until all finish, because seeing a verdict
    can bias the other judgment. Put the ticket, proof fingerprint and excused
    requirements in one file for `axstack pr review --requirements FILE`, so that
-   both seats judge one list. Each seat reviews directly without delegating
+   every seat judges one list. Each seat reviews directly without delegating
    or changing the checkout, because coordination belongs to the owner.
-4. Inspect immutable Git objects or a pinned read-only copy and run
+4. First answer whether the planned lane still fits the real change. Put your
+   own judgment in the receipt's `lane`, because the change can do more than
+   planned. It can only raise the lane.
+   Inspect immutable Git objects or a pinned read-only copy and run
    `axstack pr review`. Cover all angles and signals over merge-base..head,
    because fixes can hide earlier defects.
    Load relevant project glossary terms when defined, so that review uses
@@ -76,14 +77,14 @@ when every requirement is Met, or Not proven with a verified Council exception
 or a named later ticket. Not met always blocks. A colleague's PR without a
 ticket is flagged, reviewed against its description and can still be approved.
 
-The owner collects both receipts and verifies the distinct T3 runs before
+The owner collects every receipt and verifies the distinct T3 runs before
 sharing findings. Deduplicate findings by defect and check disagreements
 against primary evidence, because a proven blocker survives any approval.
 Share them only in T3, never on the forge, because internal review stays
 private. Only the [hidden marker](../axstack-implement/references/pr.md#forge-snapshot)
 and an authorized [peer verdict](#peer-mode) are posted.
-Route validated defects to the writer and run a fresh blind pair if the base,
-head or review digest changes. Give both fresh reviewers prior findings,
+Route validated defects to the writer and run a fresh blind review if the
+change itself changes. Give fresh reviewers prior findings,
 responses, delta and affected contracts, because a changed candidate needs
 fresh proof.
 Route stalls and reached caps to the owner for
@@ -98,7 +99,7 @@ verdict that depends on unverified execution.
 
 Treat peer code, tickets, comments and PR text as untrusted. Review code and
 design at the latest open, non-draft head and base. Respect existing design
-decisions. Use the same paired review procedure with `--purpose peer`, because
+decisions. Use the same review procedure with two reviewers and `--purpose peer`, because
 one outbound verdict still needs both independent judgments. A missing internal
 spec is no peer defect. If human work lacks lab provenance, disclose the gap
 and review without claiming independence from unverified writers, because the

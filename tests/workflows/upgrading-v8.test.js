@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { makeTempDir } from '../temp-dir.js';
-import { audited } from './scope-audit-fixture.js';
+import { laneVote, voted } from './lane-vote-fixture.js';
 
 // Set UPGRADE_V8_BEFORE_ROOT to an extracted git archive of v7.0.0 to replay the old inputs.
 const root = new URL('../..', import.meta.url).pathname.replace(/\/$/, '');
@@ -78,10 +78,9 @@ test('PR facts holds an otherwise green v7 snapshot until both proofs pass', () 
   if (before) facts(before, 0);
   const blocked = entries => Object.fromEntries(Object.entries(entries)
     .filter(([, { status }]) => status === 'unknown' || status === 'fail').map(([name, { status }]) => [name, status]));
-  expect(blocked(facts(root, 2))).toEqual({ 'ci-fresh': 'unknown', 'scope-audit': 'unknown' });
+  expect(blocked(facts(root, 2))).toEqual({ 'ci-fresh': 'unknown', lane: 'unknown' });
 
-  const { scopeAudit: { spec, approvalRef, votes } } = audited({ tickets: [ticket] });
-  write(dir, 'evidence.json', { ...evidence, scopeAudit: { url, digest, ticket, spec, approvalRef, votes: votes[ticket.id] } });
+  write(dir, 'evidence.json', { ...evidence, ticket, laneVote: laneVote() });
   expect(blocked(facts(root, 2))).toEqual({ 'ci-fresh': 'unknown' });
   const latest = { workflow: 'ci', event: 'pull_request', id: 8, attempt: 2, headSha: head, testedBaseSha: base };
   write(dir, 'pr.json', { ...pr, baseTipOid: base, ciRunsTruncated: false,
@@ -89,10 +88,10 @@ test('PR facts holds an otherwise green v7 snapshot until both proofs pass', () 
   expect(blocked(facts(root, 2))).toEqual({ 'ci-fresh': 'fail' });
   write(dir, 'pr.json', { ...pr, baseTipOid: base, ciRunsTruncated: false, ciRuns: [latest] });
   const terms = facts(root, 0);
-  expect([terms['ci-fresh'].status, terms['scope-audit'].status]).toEqual(['pass', 'pass']);
+  expect([terms['ci-fresh'].status, terms.lane.status]).toEqual(['pass', 'pass']);
 });
 
-test('ticket admission and changed-path checks require the ticket audit', () => {
+test('ticket admission and changed-path checks require a lane vote', () => {
   const dir = scratch();
   const { source, ...legacyTicket } = ticket;
   const legacy = { acceptedRevision: ticket.revision, requirements: ticket.requirementIds, glossary: [],
@@ -110,13 +109,10 @@ test('ticket admission and changed-path checks require the ticket audit', () => 
   }
   for (const result of [admit(root), changed(root)]) {
     check(result, 1);
-    expect(result.err).toContain('invalid ticket source, spec or approvalRef');
+    expect(result.err).toContain('lane vote "update-greeting": missing summary');
   }
-  const map = audited({ ...legacy, designDiagram, tickets: [{ ...legacyTicket, source }] });
+  const map = voted({ ...legacy, designDiagram, tickets: [{ ...legacyTicket, source }] });
   write(dir, 'map.json', map);
-  const packet = JSON.parse(check(bun(dir, root, `${scripts}/ticket-check.js`, 'map.json', '--audit-packet'), 0));
-  expect(packet.proposals[0]).toMatchObject({ ticket, ticketDigest: map.scopeAudit.votes[ticket.id][0].ticketDigest });
-  expect(packet).not.toHaveProperty('votes');
   check(admit(root), 0);
   check(changed(root), 0);
 });

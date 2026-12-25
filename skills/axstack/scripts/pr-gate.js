@@ -4,25 +4,33 @@ import { reviewHistory, fullReview } from './review-marker.js';
 import { entrypointEvidence } from './entrypoint-evidence.js';
 import { authorIsolation, HELP as isolationHelp } from './author-isolation.js';
 import { logicalScope, HELP as scopeHelp, BRIEF as sweeperBrief } from './logical-scope.js';
-import { decodeUtf8 } from './lib/strict-input.js';
+import { prLane, strictest } from './lane-vote.js';
+import { canonicalDigest } from './lib/canonical-digest.js';
+import { decodeUtf8, githubPrUrl } from './lib/strict-input.js';
 import { validateDecision } from './council-evidence.js';
-import { prScopeAudit, validateProof } from './pr-scope-audit.js';
+import { validateProof } from './pr-scope-audit.js';
 import { checkRecord, fingerprint } from './proof-record.js';
 import { compareTable } from './proof-table.js';
 import { labOf } from './quota-pick.js';
 import { checkReceipts, packetScope, validateResults } from './review-packet.js';
-import { ticketDigest } from './scope-audit.js';
 import { reviewBudget, reviewOverrun } from './review-budget.js';
 import { gitArgv, gitEnv } from './git-argv.js';
 
 const authStops = ['**/*auth*', '**/*auth*/**'];
 const policyPath = '.axstack/stops.json';
-const builtinStops = [
+// Axstack's checks reach into every part of its own repository, so all of it is sensitive.
+const ownCheck = 'skills/axstack/scripts/pr-gate.js';
+// A frozen backstop for every repository, which excludeStops cannot switch off for the lane. No list can name
+// every migration or deploy, so the vote and the reviewer's lane decide the rest. Do not add paths.
+const alwaysSensitive = [
   '**/migrations/**', '**/migration/**', '**/*migration*', '**/*migration*/**',
+  '**/prod/**', '**/production/**', '**/*.prod.*', '**/deploy/prod*', '**/deploy/prod*/**',
+  '**/.github/workflows/**', policyPath,
+];
+const builtinStops = [
+  ...alwaysSensitive,
   ...authStops, '**/*secret*', '**/*secret*/**', '**/*.env', '**/*.env.*',
   '**/billing/**', '**/payment*/**', '**/wallet*/**', '**/swap*/**', '**/bridge*/**',
-  '**/prod/**', '**/production/**', '**/*.prod.*', '**/deploy/prod*', '**/deploy/prod*/**',
-  policyPath,
 ];
 
 export const matchGlob = (pattern, path) => new Bun.Glob(pattern).match(path);
@@ -38,12 +46,13 @@ function stopPaths(paths, stops, excludeStops, allowPolicyMerge) {
   const matches = [], excluded = [], blockedPaths = [];
   for (const path of paths) {
     const hasAuth = path.toLowerCase().split(/[-./_]/).some(word => word.includes('auth') && !/^author(?:s|ed|ship)?$/.test(word));
-    const matched = patterns.filter(pattern => matchGlob(pattern, path)
-      && (hasAuth || !authStops.includes(pattern) || stops.includes(pattern)));
+    const explicit = pattern => stops.includes(pattern) && matchGlob(pattern, path);
+    const matched = patterns.filter(pattern => explicit(pattern) || (builtinStops.includes(pattern)
+      && matchGlob(pattern, path.toLowerCase()) && (hasAuth || !authStops.includes(pattern))));
     if (!matched.length) continue;
     const policyEdit = path === policyPath;
     const exemptions = policyEdit ? [] : excludeStops.filter(pattern => matchGlob(pattern, path));
-    const restricted = (policyEdit && !allowPolicyMerge) || matched.some(pattern => stops.includes(pattern));
+    const restricted = (policyEdit && !allowPolicyMerge) || matched.some(explicit);
     if (restricted) blockedPaths.push(path);
     if (exemptions.length && !restricted) excluded.push({ path, patterns: exemptions });
     else matches.push({ path, patterns: matched });
@@ -280,7 +289,7 @@ const attempt = check => {
 /** Excuse only what three judges granted. validateDecision refuses any exception that covers a screenshot. */
 function applyExceptions({ record, exceptions, head, missing }) {
   if (!Array.isArray(exceptions)) return { excused: [], errors: ['proofExceptions must be an array'] };
-  const digests = exceptions.map(item => item?.exception ? ticketDigest(item.exception) : null);
+  const digests = exceptions.map(item => item?.exception ? canonicalDigest(item.exception) : null);
   const named = record.requirements.filter(entry => entry.exception);
   const errors = digests.filter(digest => !named.some(entry => entry.exception === digest))
     .map(digest => `no record names the supplied exception ${digest}`);
@@ -309,10 +318,9 @@ const wholeHistory = repo => git(repo, 'rev-parse', '--is-shallow-repository').t
   && git(repo, 'replace', '--list').trim() === '';
 
 function proofTerm({ repo, reviewed, base, head, pr, evidence, terms }) {
-  const { proofRecord: record, proofBlockHtml: blockHtml, proofExceptions: exceptions = [], scopeAudit } = evidence ?? {};
+  const { proofRecord: record, proofBlockHtml: blockHtml, proofExceptions: exceptions = [], ticket } = evidence ?? {};
   if (!pr || !record) return fact('unknown', { reason: `missing ${pr ? 'proofRecord in --evidence' : '--pr-file'}` });
-  if (terms['scope-audit'].status !== 'pass') return fact('unknown', { reason: 'needs a passing scope-audit term' });
-  const { ticket } = scopeAudit;
+  if (terms.lane.status !== 'pass') return fact('unknown', { reason: 'needs a passing lane term' });
   const checked = checkRecord({ ticket, record, base, head,
     samePatch: oldBase => wholeHistory(repo) && reviewed(oldBase)?.identical === true });
   const { missing, moved } = checked;
@@ -340,12 +348,12 @@ const labName = value => {
 };
 
 /** An accepted full-review marker already proves an independent lab, this head and the highest round. */
-function receiptsTerm({ repo, head, pr, evidence, terms, proof }) {
-  const { receipts, scopeAudit } = evidence ?? {};
+function receiptsTerm({ repo, head, pr, evidence, terms, proof, waiver }) {
+  const { receipts, ticket } = evidence ?? {};
   if (receipts === undefined) return fact('unknown', { reason: 'missing receipts in --evidence' });
   if (proof.status !== 'pass') return fact('unknown', { reason: 'needs a passing proof term' });
   if (terms['full-review'].status === 'unknown') return fact('unknown', { reason: 'needs complete review data for full-review' });
-  if (!Array.isArray(receipts) || receipts.length !== 2) return fact('fail', { errors: ['expected exactly two receipts'] });
+  if (!Array.isArray(receipts) || ![1, 2].includes(receipts.length)) return fact('fail', { errors: ['expected one or two receipts'] });
   const { highestRound: round, markers = [] } = terms['full-review'].evidence;
   const history = reviewHistory(pr);
   if (history.status) return history;
@@ -354,9 +362,14 @@ function receiptsTerm({ repo, head, pr, evidence, terms, proof }) {
   const reviews = receipts.map((receipt, i) => ({ lab: labs[i] ?? receipt?.lab, run: receipt?.run }));
   const errors = [...history.labs, ...reviews.map(({ lab }) => lab)].filter(lab => !labName(lab)).map(lab => `invalid lab ${lab}`);
   errors.push(...labs.filter(lab => authors.includes(lab)).map(lab => `${lab} is an author lab`));
-  if (labs[0] === labs[1]) errors.push('receipts need distinct labs');
-  if (reviews[0].run === reviews[1].run) errors.push('receipts need distinct runs');
-  if (receipts[0]?.digest !== receipts[1]?.digest) errors.push('receipts need the same digest');
+  if (receipts.length === 2) {
+    if (labs[0] === labs[1]) errors.push('receipts need distinct labs');
+    if (reviews[0].run === reviews[1].run) errors.push('receipts need distinct runs');
+    if (receipts[0]?.digest !== receipts[1]?.digest) errors.push('receipts need the same digest');
+  }
+  const lane = strictest([terms.lane.evidence.lane, ...receipts.map(receipt => receipt?.lane)]);
+  if (lane === 'sensitive' && receipts.length < 2 && !waiver) errors.push('sensitive work needs two outside reviews');
+  if (waiver && !githubPrUrl(pr.url)) errors.push('a waiver needs the verified PR url');
   const flags = [];
   for (const [i, receipt] of receipts.entries()) {
     const { lab } = reviews[i];
@@ -367,25 +380,33 @@ function receiptsTerm({ repo, head, pr, evidence, terms, proof }) {
       continue;
     }
     const { fingerprint: judged, excused } = proof.evidence;
-    const results = validateResults({ ticket: scopeAudit.ticket, receipt, proof: judged, excused });
+    const results = validateResults({ ticket, receipt, proof: judged, excused });
     const [coverage] = checkReceipts(repo, marker.base, head, [receipt]);
     const found = [...coverage.evidence.errors, ...results.errors];
     if (!found.length && !results.approves) found.push('does not approve');
     errors.push(...found.map(error => `${lab}: ${error}`));
     flags.push(...results.flags.map(flag => `${lab}: ${flag}`));
   }
-  return fact(errors.length ? 'fail' : 'pass', { round, reviews, flags, errors });
+  return fact(errors.length ? 'fail' : 'pass', { round, lane, ...(waiver && { waiver }), reviews, flags, errors });
 }
 
 /** Evaluate one resolved Git comparison and its optional saved PR metadata. */
 export function evaluatePrGate({ paths, base, head, repo, scope, evidence, pr = null, stops = [], excludeStops = [], security = false,
-  allowPolicyMerge = false, afterCouncil = false, effect = undefined, comparisonError = '', hygiene = null, ready = false }) {
+  allowPolicyMerge = false, afterCouncil = false, effect = undefined, comparisonError = '', hygiene = null, ready = false, waiver = null }) {
   const unknownPaths = comparisonError ? fact('unknown', { reason: comparisonError }) : null;
   const ambiguous = scope && !scope.digest ? fact('unknown', { reason: 'no unique merge-base', bases: scope.bases }) : null;
   const stopped = unknownPaths ?? stopPaths(paths, stops, excludeStops, allowPolicyMerge === true);
-  const budget = reviewBudget(security || !!stopped.evidence.matches?.length, afterCouncil);
-  const unknownRoundBudget = security ? null : unknownPaths;
   const local = !pr && !evidence ? fact('n/a', { reason: 'no --pr-file or --evidence supplied' }) : null;
+  const always = unknownPaths ? [] : paths.filter(path => alwaysSensitive.some(pattern => matchGlob(pattern, path.toLowerCase())));
+  const own = repo && base && git(repo, 'ls-tree', '--name-only', base, '--', ownCheck);
+  const planned = Array.isArray(evidence?.ticket?.proof) ? evidence.ticket.proof.flatMap(entry => entry?.kinds ?? []) : [];
+  const raisedBy = [...(own ? ["Axstack's own repository"] : []), ...(planned.includes('migration') ? ['planned migration'] : []), ...new Set([...always, ...(stopped.evidence.matches ?? []).map(({ path }) => path)]),
+    ...(['staging-or-higher', 'live'].includes(effect) ? [`effect ${effect}`] : []), ...(security ? ['--security'] : [])];
+  const lane = local ?? ambiguous ?? unknownPaths ?? prLane({ ticket: evidence?.ticket, laneVote: evidence?.laneVote, paths, raisedBy });
+  // An identical change keeps its one-deliverable verdict when only the base moved.
+  const swept = scope?.digest && evidence?.logicalScope?.base ? reviewedPatch(repo, scope, evidence.logicalScope.base) : null;
+  const budget = reviewBudget(raisedBy.length > 0 || lane.evidence.lane === 'sensitive', afterCouncil);
+  const unknownRoundBudget = security ? null : unknownPaths;
   const terms = {
     'stop-paths': stopped,
     effect: pr || effect !== undefined ? mergeEffect(effect) : noMetadata(),
@@ -400,14 +421,14 @@ export function evaluatePrGate({ paths, base, head, repo, scope, evidence, pr = 
     'full-review': local ?? fullReview(pr, scope, oldBase => reviewedPatch(repo, scope, oldBase)),
     'entrypoint-evidence': local ?? ambiguous ?? unknownPaths ?? entrypointEvidence(repo, head, paths, evidence?.entrypoints),
     'author-isolation': local ?? authorIsolation({ repo, roster: evidence?.isolation }),
-    'scope-audit': local ?? ambiguous ?? unknownPaths ?? prScopeAudit(pr, scope, evidence?.scopeAudit),
-    'logical-scope': local ?? logicalScope({ result: evidence?.logicalScope, digest: scope?.digest }),
+    lane,
+    'logical-scope': local ?? logicalScope({ result: evidence?.logicalScope, digest: swept?.identical ? swept.digest : scope?.digest }),
     'cross-lab-review': pr ? (unknownRoundBudget ?? crossLabReview(pr, head, budget)) : noMetadata(),
   };
   const proving = ready || proofKeys.some(key => Object.hasOwn(evidence ?? {}, key));
   const unchecked = proving ? null : fact('n/a', { reason: 'not checked without --ready or new proof evidence' });
   const proof = unchecked ?? attempt(() => proofTerm({ repo, reviewed: oldBase => reviewedPatch(repo, scope, oldBase), base, head, pr, evidence, terms }));
-  const receipts = unchecked ?? attempt(() => receiptsTerm({ repo, head, pr, evidence, terms, proof }));
+  const receipts = unchecked ?? attempt(() => receiptsTerm({ repo, head, pr, evidence, terms, proof, waiver }));
   Object.assign(terms, { proof, receipts });
   const summary = { pass: 0, fail: 0, unknown: 0, na: 0 };
   for (const { status } of Object.values(terms)) summary[status === 'n/a' ? 'na' : status]++;
@@ -417,7 +438,7 @@ export function evaluatePrGate({ paths, base, head, repo, scope, evidence, pr = 
 
 const help = `Usage: bun skills/axstack/scripts/pr-gate.js facts --repo <path> --base <ref> --head <ref>
        [--pr-file <json>] [--evidence FILE] [--effect <value>] [--stops <file>] [--security] [--after-council]
-       [--allow-large] [--ready] [--json]
+       [--allow-large] [--ready] [--waiver LINK] [--json]
 --repo, --base, --head  Compare the merge-base to the resolved head in this checkout.
 --pr-file  Read saved scope, head, checks, reviews, body, reviewer requests and merge queue metadata.
            Review order uses submittedAt or submitted_at, or oldest-first input without timestamps.
@@ -431,26 +452,32 @@ const help = `Usage: bun skills/axstack/scripts/pr-gate.js facts --repo <path> -
            where X is js, mjs, cjs, jsx, ts, mts, cts, tsx, py, rb, go, rs, java, kt, swift, php,
            ex, exs, cs, dart, scala or lua (api.spec.yaml still needs proof).
            Reviewers verify the real call chain, because this checks completeness only.
-           scopeAudit: {url, digest, ticket, spec, approvalRef, votes}. Copy one complete
-           ticket and its three votes (array) from the approved map. Match the exact forge
-           URL and current review digest. Ticket paths must cover all packet paths.
+           ticket and laneVote ({summary, votes}): copy both from the approved ticket map. Ticket
+           paths must cover all packet paths. The lane is the strictest of the votes, sensitive
+           files, --security, a staging or live --effect and each receipt. Nothing lowers it.
            Either snapshot enables the snapshot terms. Missing proof holds.
 ${isolationHelp.replace(/^/gm, '           ')}
 ${scopeHelp.replace(/^/gm, '           ')}
            Sweeper brief (axstack dispatch --role axstack-sweeper --purpose maintenance --tokens N, N <= 80000):
 ${sweeperBrief.replace(/^/gm, '             ')}
            proofRecord: one axstack-proof/1 record. proofExceptions: Council evidence for each exception a
-           record names (optional). receipts: exactly two reviewer receipts made with pr review --requirements.
+           record names (optional). receipts: outside reviewer receipts made with pr review --requirements.
+           One is enough on fast and normal work. Sensitive work needs two.
            proofBlockHtml: GitHub's rendering of the text that proof-record.js table prints from this record.
            Render that output (see proof-table.js --help), never a copy from the PR, which may be edited.
            proofRecord, proofExceptions or receipts turns on the proof and receipts terms, so a draft can be checked early.
 --ready    Require proof and receipts to pass. Use it before marking a PR Ready and again before merging.
            Prints ready: pass, hold or not-checked (without the flag). Missing evidence holds.
-           Requirements come from scopeAudit.ticket, never PR text. The generated table links each public
+           Requirements come from the evidence ticket, never PR text. The generated table links each public
            attachment. This command cannot fetch them or see how a comment shows them, so the driver must
            download each one and compare its SHA-256 with the record before trusting a pass.
+--waiver   Link to Axat's own T3 message (t3-thread://...) that accepts one review for this sensitive PR.
+           It needs the PR url in the snapshot and clears nothing else.
 --stops    Read {"stops":[...],"excludeStops":[...]} (default: .axstack/stops.json in the resolved base commit).
            Exclusions apply only to built-ins other than the policy file. Explicit stops always win.
+           Migrations, production and workflows still make the lane sensitive, in any letter case, and so does
+           every change to Axstack's own repository. Paths cannot reveal every migration or deploy. The lane
+           vote and the reviewer's lane cover those.
            Policy edits require enhanced review. Only the resolved base policy can opt in to agent
            merges with "allowPolicyMerge": true. With --stops, the policy-file hold stays in force.
 --effect   Trusted driver assessment: below-staging | staging-or-higher | live | unknown.
@@ -516,7 +543,7 @@ function options([command, ...argv]) {
     const key = argv[i];
     if (Object.hasOwn(args, key)) throw Error(`duplicate argument: ${key}`);
     if (key === '--json' || key === '--security' || key === '--after-council' || key === '--allow-large' || key === '--ready') args[key] = true;
-    else if (['--repo', '--base', '--head', '--pr-file', '--evidence', '--stops', '--effect'].includes(key)) {
+    else if (['--repo', '--base', '--head', '--pr-file', '--evidence', '--stops', '--effect', '--waiver'].includes(key)) {
       const value = argv[++i];
       if (!value || value.startsWith('-')) throw Error(`missing value for ${key}`);
       args[key] = value;
@@ -526,6 +553,7 @@ function options([command, ...argv]) {
   if (args['--effect'] && !['below-staging', 'staging-or-higher', 'live', 'unknown'].includes(args['--effect'])) {
     throw Error('invalid --effect');
   }
+  if (args['--waiver'] && !/^t3-thread:\/\/v2\/[\w-]+\/[\w:%.-]+$/.test(args['--waiver'])) throw Error('--waiver must be a t3-thread link');
   return args;
 }
 
@@ -681,7 +709,7 @@ export function main(argv) {
     const facts = evaluatePrGate({ ...comparison, repo, scope, evidence, base, head, stops, excludeStops, pr, comparisonError,
       allowPolicyMerge: !override && allowPolicyMerge,
       security: args['--security'], afterCouncil: args['--after-council'], effect: args['--effect'],
-      ready: args['--ready'] });
+      ready: args['--ready'], waiver: args['--waiver'] });
     console.log(JSON.stringify({ base, head, mergeBase, ...facts }, null, args['--json'] ? 0 : 2));
     return facts.summary.fail || facts.summary.unknown ? 2 : 0;
   } catch (error) {

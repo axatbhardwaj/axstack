@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
+import { canonicalDigest } from './lib/canonical-digest.js';
 import { decodeUtf8 } from './lib/strict-input.js';
-import { ticketDigest } from './scope-audit.js';
 
 // Roles each kind of change must show. Infrastructure needs one of its two.
 export const PROOF_ROLES = Object.freeze({
@@ -101,7 +101,7 @@ function inspect({ ticket, record }) {
   const errors = recordErrors(record), entries = plan(ticket), missing = [];
   if (!entries) errors.push('ticket proof is missing or invalid');
   if (errors.length) return { errors, missing: Object.create(null) };
-  if (record.ticketDigest !== ticketDigest(ticket)) errors.push('ticketDigest does not match the approved ticket');
+  if (record.ticketDigest !== canonicalDigest(ticket)) errors.push('ticketDigest does not match the approved ticket');
   for (const { requirement } of record.requirements) {
     if (!ticket.requirementIds.includes(requirement)) errors.push(`unknown requirement: ${requirement}`);
   }
@@ -125,7 +125,7 @@ function inspect({ ticket, record }) {
   return { errors, missing: Object.assign(Object.create(null), Object.fromEntries(missing)) };
 }
 
-export const fingerprint = record => ticketDigest(record);
+export const fingerprint = record => canonicalDigest(record);
 
 /**
  * Absent roles are listed in `missing` only, because the PR check may subtract a Council exception.

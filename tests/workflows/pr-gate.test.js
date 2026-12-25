@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { evaluatePrGate } from '../../skills/axstack/scripts/pr-gate.js';
 import { gitArgv, gitEnv } from '../../skills/axstack/scripts/git-argv.js';
-import { audited } from './scope-audit-fixture.js';
+import { laneVote } from './lane-vote-fixture.js';
 
 const root = `${import.meta.dir}/../..`;
 const cli = `${root}/skills/axstack/scripts/pr-gate.js`;
@@ -40,6 +40,7 @@ const stopped = {
   'billing/one': '**/billing/**', 'api/payments/two': '**/payment*/**', 'wallets/key': '**/wallet*/**',
   'swap/a': '**/swap*/**', 'bridge/b': '**/bridge*/**', 'prod/main': '**/prod/**',
   'ops/production/file': '**/production/**', 'ops/tool.prod.yml': '**/*.prod.*', 'deploy/prod-us': '**/deploy/prod*',
+  '.github/workflows/ci.yml': '**/.github/workflows/**', 'db/Migrations/004.sql': '**/migrations/**',
   [moved]: moved, [deleted]: deleted,
 };
 
@@ -109,8 +110,7 @@ function complete(from, head, round = 1, lab = 'anthropic') {
     paths: [...paths, deleted], testPaths: [deleted], dependencies: [], exclusions: [], requirementIds: ['fixture'],
     acceptanceChecks: ['Check fixture'], falseSuccess: 'No change', evidence: ['Test output'],
   };
-  const { scopeAudit } = audited({ tickets: [ticket] });
-  writeFileSync(file, JSON.stringify({ scopeAudit: { ...scopeAudit, votes: scopeAudit.votes.fixture, ticket, url, digest }, entrypoints: [{
+  writeFileSync(file, JSON.stringify({ ticket, laneVote: laneVote(), entrypoints: [{
     subsystem: 'fixture', paths, entrypoint: { path: paths.find(path => git('ls-tree', head, '--', path)), line: 1 },
     tests: [{ path: deleted, start: 1, end: 1 }], command: 'bun test', result: { head, exitCode: 0 },
   }], isolation: { groups: [] }, logicalScope: {
@@ -144,13 +144,35 @@ test('a stale CI re-run holds otherwise green PR facts', () => {
   }] });
 });
 
+test('files, flags and effects raise a normal vote to sensitive and nothing lowers it', () => {
+  const lane = (head, ...flags) => {
+    const proof = complete(base, head);
+    return facts(head, proof.pr, ...proof.flags, ...flags).data.terms.lane.evidence;
+  };
+  expect(lane(safe, ...below)).toMatchObject({ lane: 'normal', raisedBy: [] });
+  expect(lane(safe, '--effect', 'live')).toMatchObject({ lane: 'sensitive', raisedBy: ['effect live'] });
+  expect(lane(safe, ...below, '--security')).toMatchObject({ lane: 'sensitive', raisedBy: ['--security'] });
+  const { lane: raised, raisedBy } = lane(risk, ...below);
+  expect(raised).toBe('sensitive');
+  const always = ['migrations/001.sql', 'prod/main', '.github/workflows/ci.yml', 'db/Migrations/004.sql'];
+  expect(raisedBy).toEqual(expect.arrayContaining(always));
+  // A repository can exclude ordinary built-in stops, but never releases, production, migrations or these checks.
+  const policy = `${owned}/exclude-all.json`;
+  writeFileSync(policy, JSON.stringify({ stops: [], excludeStops: ['**'] }));
+  const excluded = lane(risk, ...below, '--stops', policy);
+  expect(excluded.lane).toBe('sensitive');
+  expect(always.filter(path => !excluded.raisedBy.includes(path))).toEqual([]);
+  expect(excluded.raisedBy.includes('auth.ts')).toBe(false);
+  expect(facts(safe, metadata(safe), '--waiver', 'Axat said yes').code).toBe(1);
+});
+
 test('safe diff reports eighteen evidenced terms and counts without changing the repository', () => {
   const index = readFileSync(`${repo}/.git/index`);
   const result = facts();
   expect(result.code, result.stderr).toBe(0);
   expect(result.data.summary).toEqual({ pass: 2, fail: 0, unknown: 0, na: 16 });
   expect(Object.keys(result.data.terms).sort()).toEqual([
-    'author-isolation', 'checks', 'ci-fresh', 'commit-hygiene', 'cross-lab-review', 'effect', 'entrypoint-evidence', 'full-review', 'head-match', 'logical-scope', 'merge-queue', 'pr-body', 'proof', 'receipts', 'reviewers', 'scope-audit', 'scope-lock', 'stop-paths',
+    'author-isolation', 'checks', 'ci-fresh', 'commit-hygiene', 'cross-lab-review', 'effect', 'entrypoint-evidence', 'full-review', 'head-match', 'lane', 'logical-scope', 'merge-queue', 'pr-body', 'proof', 'receipts', 'reviewers', 'scope-lock', 'stop-paths',
   ]);
   for (const [name, term] of Object.entries(result.data.terms)) {
     expect(term.status).toBe(['stop-paths', 'commit-hygiene'].includes(name) ? 'pass' : 'n/a');
@@ -278,6 +300,7 @@ test('only built-in auth patterns exempt bounded author words throughout a path'
   for (const path of [...exempt, ...sensitive]) put(path);
   const tip = commit('test: distinguish authors from auth');
   git('checkout', '--detach', '-q', risk);
+  // Letter case never hides a built-in risk, while repository patterns stay exact.
   const policy = `${owned}/auth.json`;
   const check = stops => {
     writeFileSync(policy, JSON.stringify({ stops }));
@@ -470,6 +493,31 @@ test('Axstack leaves sandbox and prose budget paths eligible for agent merges', 
     const term = evaluatePrGate({ paths: [path], head: safe, stops }).terms['stop-paths'];
     expect(term.status).toBe('pass');
     expect(term.evidence.matches).toEqual([]);
+  }
+});
+
+test("every change to Axstack's own repository is sensitive, and the same path elsewhere is not", () => {
+  const marker = 'skills/axstack/scripts/pr-gate.js';
+  // The marker names this very script, so that moving it fails here.
+  expect(existsSync(`${root}/${marker}`)).toBe(true);
+  const lane = (from, path) => {
+    git('checkout', '--detach', '-q', from);
+    put(path, 'changed\n');
+    const proof = complete(from, commit('docs: change one file'));
+    git('checkout', '--detach', '-q', risk);
+    const run = invoke('facts', '--repo', repo, '--base', from, '--head', proof.pr.headRefOid, '--json', '--pr-file', save(proof.pr), ...proof.flags, ...below);
+    return run.data.terms.lane.evidence;
+  };
+  const save = pr => {
+    writeFileSync(`${owned}/own.json`, JSON.stringify(pr));
+    return `${owned}/own.json`;
+  };
+  git('checkout', '--detach', '-q', base);
+  put(marker);
+  const axstack = commit('feat: add the check');
+  for (const path of ['src/multicall.js', 'tests/workflows/pr-gate.test.js', 'README.md', 'notes.txt']) {
+    expect(lane(axstack, path), path).toMatchObject({ lane: 'sensitive', raisedBy: ["Axstack's own repository"] });
+    expect(lane(base, path), path).toMatchObject({ lane: 'normal', raisedBy: [] });
   }
 });
 

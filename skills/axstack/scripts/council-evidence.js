@@ -1,9 +1,9 @@
 // Offline checks for a frozen Council packet and completed six-run evidence.
 import { readFileSync } from 'node:fs';
+import { canonicalDigest as digestOf } from './lib/canonical-digest.js';
 import { decodeUtf8 } from './lib/strict-input.js';
 import { LABS } from './quota-pace.js';
 import { COUNCIL_PHASES, councilPhase, JUDGES, MODEL_IDS } from './quota-pick.js';
-import { ticketDigest as digestOf } from './scope-audit.js';
 
 export const EVIDENCE_FORMAT = 'axstack-council-evidence/1';
 export const seatRules = 'Ignore effort already spent on drafts and prefer one fixed rule over opt-in modes unless both modes serve distinct proven needs, because speculative switches multiply failure paths.';
