@@ -425,11 +425,24 @@ test('request and reply line parsing enforces exact count, position, verdicts an
   }
 });
 
-test('author lab, same lab twice, same thread twice and unknown model fail', () => {
+test('author lab, same lab twice, same thread twice, bare labs and non-reviewer models fail', () => {
   const openaiId = t3.putThread({ id: 'thread-openai', base, head, digest, model: 'gpt-6.3-astra' });
   const claude1 = t3.putThread({ id: 'thread-claude-a', base, head, digest, model: 'claude-opus-5-6' });
   const claude2 = t3.putThread({ id: 'thread-claude-b', base, head, digest, model: 'claude-fable-5-2' });
+  const googleId = t3.putThread({ id: 'thread-google-ok', base, head, digest, model: 'gemini-4-neon' });
   const unknownModel = t3.putThread({ id: 'thread-mystery', base, head, digest, model: 'mystery-model-9' });
+
+  // All four exact permitted reviewer models pass when outside the author lab.
+  for (const [id, authorLabs] of [
+    [googleId, ['openai']],
+    [claude1, ['openai']],
+    [claude2, ['openai']],
+    [openaiId, ['google']],
+  ]) {
+    const ok = runFacts({ pr: basePr({ authorLabs }), evidence: baseEvidence({ reviews: [id] }) });
+    expect(ok.code, id).toBe(0);
+    expect(ok.data.terms['outside-review'].status, id).toBe('pass');
+  }
 
   for (const [label, reviews] of [
     ['author lab', [openaiId]],
@@ -440,6 +453,17 @@ test('author lab, same lab twice, same thread twice and unknown model fail', () 
     const r = runFacts({ pr: basePr(), evidence: baseEvidence({ reviews }) });
     expect(r.code, label).toBe(2);
     expect(r.data.terms['outside-review'].status, label).toBe('fail');
+  }
+
+  // Bare lab names, small/scoped models, retired models and padded names never count as reviewers.
+  for (const badModel of [
+    'google', 'claude', 'openai', 'gemini-helium', 'gemini-4-hydrogen',
+    'gpt-6.2-sol', 'claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-opus-5-5', ' gemini-4-neon ',
+  ]) {
+    const id = t3.putThread({ id: `thread-bad-model-${badModel.trim()}`, base, head, digest, model: badModel });
+    const r = runFacts({ pr: basePr({ authorLabs: ['openai'] }), evidence: baseEvidence({ reviews: [id] }) });
+    expect(r.code, badModel).toBe(2);
+    expect(r.data.terms['outside-review'].status, badModel).toBe('fail');
   }
 });
 
