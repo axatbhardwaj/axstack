@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs';
 import { makeTempDir } from '../temp-dir.js';
 
 const cli = `${import.meta.dir}/../../skills/axstack/scripts/context-budget.js`;
-const root = makeTempDir(`${Bun.env.TMPDIR}/budget-`);
+const root = makeTempDir(`${process.env.TMPDIR ?? '/tmp'}/budget-`);
 
 function check(unit, texts, limit) {
   const paths = texts.map((text, index) => {
