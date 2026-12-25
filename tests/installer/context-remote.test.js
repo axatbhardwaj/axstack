@@ -86,7 +86,8 @@ test('fetch stays pinned to the resolved tree and returns exact PROFILE-relative
   expect(result.profile.modules.map(entry => entry.name)).toEqual(['run-checks.md']);
   const endpoints = requests.map(args => args[2]);
   expect(endpoints.slice(0, 4)).toEqual([repo, `${repo}/commits/main`, repo, `${repo}/git/trees/${resolved.tree}`]);
-  expect(endpoints.filter((_, index) => index % 2 === 0)).toEqual(Array(8).fill(repo));
+  // The repository is verified before every read and once more before the new commit is accepted.
+  expect(endpoints.filter((_, index) => index % 2 === 0)).toEqual(Array(9).fill(repo));
   expect(endpoints.filter(endpoint => endpoint.includes('/git/trees/'))).toHaveLength(3);
   expect(endpoints.filter(endpoint => endpoint.includes('/git/blobs/'))).toHaveLength(4);
   expect(readdirSync(home)).toEqual(['.local']);
@@ -114,7 +115,7 @@ test('the executable fake gh works through the default runner', () => {
   expect(JSON.parse(result.stdout.toString())).toEqual([['core.md', coreText]]);
   expect(readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line)[1])).toEqual([
     repo, `${repo}/commits/main`, repo, expect.stringContaining('/git/trees/'),
-    repo, expect.stringContaining('/git/blobs/'),
+    repo, expect.stringContaining('/git/blobs/'), repo,
   ]);
 });
 
