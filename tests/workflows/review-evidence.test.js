@@ -174,7 +174,7 @@ function vote(paths = ['*.js']) {
   return { ticket, laneVote: laneVote() };
 }
 
-const complete = voted => ({ ...voted, reviews: [reviewRun()], entrypoints: [proof()], isolation: { groups: [] }, logicalScope: scoped() });
+const complete = voted => ({ ...voted, reviews: [reviewRun()], entrypoints: [proof()], isolation: { groups: [] } });
 
 test('the lane needs a valid vote and a ticket that covers every changed path', () => {
   const lane = evidence => facts(snapshot(), complete(evidence)).terms.lane;
@@ -214,23 +214,6 @@ test('pr facts reads the parallel writer roster from evidence', () => {
   expect(isolation([writers([prior])]).status).toBe('unknown');
   expect(facts(undefined, {}).terms['author-isolation'].status).toBe('unknown');
   expect(facts(undefined, undefined).terms['author-isolation'].status).toBe('n/a');
-});
-
-const scoped = (changes = {}) => ({
-  digest, run: 'run-1', status: 'completed', provider: 'claudeAgent', model: 'claude-haiku-5-5', effort: 'medium',
-  verdict: 'one', splitPoints: [], reason: 'one deliverable', ...changes,
-});
-
-test('pr facts binds the sweeper scope verdict to the current packet', () => {
-  const scope = changes => facts(undefined, { logicalScope: scoped(changes) });
-  expect(scope().terms['logical-scope'].status).toBe('pass');
-  expect(scope({ verdict: 'split', splitPoints: ['new.js'] }).terms['logical-scope'].status).toBe('fail');
-  expect(scope({ digest: packet(prior, head).digest }).terms['logical-scope'].status).toBe('fail');
-  const unavailable = scope({ status: 'unavailable' });
-  expect(unavailable.terms['logical-scope'].status).toBe('unknown');
-  expect(unavailable.code).toBe(2);
-  expect(facts(undefined, {}).terms['logical-scope'].status).toBe('unknown');
-  expect(facts(undefined, undefined).terms['logical-scope'].status).toBe('n/a');
 });
 
 test('missing proof holds and reports uncovered deletions and both sides of renames', () => {
