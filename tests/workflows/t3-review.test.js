@@ -540,6 +540,42 @@ test('missing t3, garbage output, thread not found, and wrong threadId give unkn
   const missing = runFacts({ pr: basePr(), evidence: baseEvidence({ reviews: ['thread-does-not-exist'] }) });
   expect(missing.code).toBe(2);
   expect(missing.data.terms['outside-review'].status).toBe('unknown');
+
+  // system messages are allowed, while any other message role gives unknown.
+  const req = `Axstack-Review: base=${base} head=${head} digest=${digest}`;
+  const approve = `Axstack-Review: APPROVE lane=normal base=${base} head=${head} digest=${digest}`;
+  t3.putThread({
+    id: 'thread-system-msg',
+    base,
+    head,
+    digest,
+    thread: { latestRunId: 'r1' },
+    messages: [
+      { role: 'user', runId: 'r1', text: req },
+      { role: 'system', runId: 'r1', text: 'System notice' },
+      { role: 'assistant', runId: 'r1', text: `${approve}\n\nAll good.` },
+    ],
+  });
+  expect(runFacts({ pr: basePr(), evidence: baseEvidence({ reviews: ['thread-system-msg'] }) }).code).toBe(0);
+
+  for (const role of ['tool', 'developer', 'steering']) {
+    const id = `thread-role-${role}`;
+    t3.putThread({
+      id,
+      base,
+      head,
+      digest,
+      thread: { latestRunId: 'r1' },
+      messages: [
+        { role: 'user', runId: 'r1', text: req },
+        { role, runId: 'r1', text: 'Extra message' },
+        { role: 'assistant', runId: 'r1', text: `${approve}\n\nAll good.` },
+      ],
+    });
+    const r = runFacts({ pr: basePr(), evidence: baseEvidence({ reviews: [id] }) });
+    expect(r.code, role).toBe(2);
+    expect(r.data.terms['outside-review'].status, role).toBe('unknown');
+  }
 });
 
 test('requested changes, unresolved threads still hold, and old marker comments are ignored', () => {
@@ -656,6 +692,15 @@ test('pr facts rejects removed --after-council flag and enforces --ready, waiver
   });
   expect(noUrl.data.ready).toBe('hold');
   expect(noUrl.data.terms['outside-review'].evidence.errors).toContain('a waiver needs the verified PR url');
+  const rejectedId = t3.putThread({ id: 'thread-waived-reject', base, head, digest, model: 'claude-opus-5-6', verdict: 'REQUEST_CHANGES' });
+  const waivedReject = runFacts({
+    pr: basePr(),
+    evidence: baseEvidence({ reviews: [rejectedId] }),
+    extra: ['--security', '--waiver', waiver, '--ready'],
+  });
+  expect(waivedReject.code).toBe(2);
+  expect(waivedReject.data.ready).toBe('hold');
+  expect(waivedReject.data.terms['outside-review'].status).toBe('fail');
   // Malformed reviews field holds instead of crashing.
   for (const reviews of [null, 1, 'x', {}, [], [id, id, id], [1, 'x']]) {
     const r = runFacts({ pr: basePr(), evidence: baseEvidence({ reviews }), extra: ['--ready'] });
