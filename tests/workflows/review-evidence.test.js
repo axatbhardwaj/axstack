@@ -169,6 +169,7 @@ function vote(paths = ['*.js']) {
   const ticket = {
     id: 'orders', revision: 'v1', source: 'spec', outcome: 'Update orders', owner: 'Tester', target: 'orders',
     paths, testPaths: ['gone.test.js'], dependencies: [], exclusions: [], requirementIds: ['orders'],
+    proof: [{ requirement: 'orders', name: 'Update orders', kinds: ['bug-fix'], expected: 'Orders updated' }],
     acceptanceChecks: ['Check orders'], falseSuccess: 'No change', evidence: ['Test output'],
   };
   return { ticket, laneVote: laneVote() };
