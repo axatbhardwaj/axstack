@@ -8,6 +8,18 @@ description: Scope a change, sketch a prototype, draft a spec or map tickets.
 Apply [contracts](../axstack/references/contracts.md). Lead with the decision
 and stop at the requested outcome.
 
+For material choices use [observe and adjust](../axstack/references/tenets/observe-and-adjust.md)
+and [smallest adequate change](../axstack/references/tenets/smallest-adequate-change.md),
+because current evidence and the option to keep the existing design can change
+the plan. When a proposed change crosses a responsibility, check
+[independent requirements](../axstack/references/tenets/independent-requirements.md),
+because one design choice can couple distinct outcomes. For an interaction,
+plan proof of [visible effects](../axstack/references/tenets/visible-effects.md),
+so that acceptance covers what the person sees and what actually happens.
+For an unresolved adoption boundary use
+[cross-repository gap analysis](../axstack/references/playbooks/cross-repository-gap.md),
+so that the first unsupported outcome guides what to build.
+
 ## Intake
 
 1. **Align** on the observed problem, users, scope, exclusions, decisions

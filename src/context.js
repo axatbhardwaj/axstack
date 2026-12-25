@@ -1,3 +1,4 @@
+import { checkGlobalBudget } from './context-budget.js';
 import { indexedCore, readModules } from './context-modules.js';
 import { applyContext } from './context-apply.js';
 import {
@@ -128,6 +129,7 @@ function planRender(files, state, profile, verb, gaps, check = previewCheck(gaps
         requireSafe(after || targets.length === 1);
       } else {
         const core = withHosts(indexedCore(profile, path), profile);
+        if (profile) checkGlobalBudget(path, core, gaps);
         const plan = projectFile(before, owner, verb, core, profile?.legacy);
         // Both sides must fit, because restore must be able to write the original.
         if (path === GEMINI && item.bytes > 24000) {
@@ -168,6 +170,8 @@ const HELP = `Usage: axstack context install|uninstall|restore [--apply] [--json
        axstack context sync [--revision <sha>] [--apply] [--json]
        axstack context recover [--apply] [--json]
        axstack context doctor [--json]
+Install, doctor and sync check each rendered global block against 6000 o200k_base
+tokens. AXSTACK_CONTEXT_TOKEN_LIMIT may lower this ceiling for a provider.
 Install reads ~/.config/axstack/context/core.md and optional legacy.md, modules/*.md
 and hosts/*.md (This host from the kernel hostname). Doctor checks sources,
 ownership and the local host card without writes. Mutators preview by default.
