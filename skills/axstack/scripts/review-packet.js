@@ -5,7 +5,8 @@ import { reviewLines } from './t3-review.js';
 const help = `Usage: axstack pr review --repo R --base B --head H [--json]
 Read only Git objects in R from the unique merge-base of B and H through H.
 Prints requestLine (paste into the reviewer's prompt) and replyLine (the
-reviewer's final line template) alongside the packet, rubric and signals.
+first line of the reviewer's final message; repeat it first if anything wakes
+the reviewer afterwards) alongside the packet, rubric and signals.
 No writes, network calls or approval. --json compacts the default indented JSON.
 Signals are heuristic prompts only. Exit 0 for complete ancestry,
 1 for input or Git errors, 2 for unknown ancestry.
