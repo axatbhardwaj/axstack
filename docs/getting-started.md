@@ -56,6 +56,6 @@ Open your repository in T3 Code. Use `$skill` in Codex or `/skill` in Claude:
 $axstack-implement Fix the empty-state message in the existing list view. Keep this to one PR, preserve list behavior, and verify the displayed result.
 ```
 
-The driver delegates implementation to an isolated worktree `axstack-author` using strict TDD, runs one cross-lab `axstack-reviewer` per round at the exact head and base, checks deterministic gates with `axstack pr facts`, and auto-merges eligible own PRs once CI is green. Sensitive paths get enhanced review. The driver [recovers stalled work](workflows.md#review-recovery) automatically and verifies actual effects. Explicit repository stops remain binding. Staging or higher and live effects including releases require human consent.
+The driver delegates implementation to an isolated worktree `axstack-author` using strict TDD, runs the outside reviews its lane needs at the exact head, checks deterministic gates with `axstack pr facts`, and auto-merges eligible own PRs once CI is green. Sensitive paths get enhanced review. The driver [recovers stalled work](workflows.md#review-recovery) automatically and verifies actual effects. Explicit repository stops remain binding. Staging or higher and live effects including releases require human consent.
 
 Continue with the [Small fix guide](guides.md#small-fix) or [Workflows](workflows.md).
