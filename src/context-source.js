@@ -65,7 +65,9 @@ export function runSourceSync({ home, revision, apply, run, afterWrite }, render
 
     phase = 'Cannot verify the complete context source tree';
     const localText = new Map([...local].map(([name, file]) => [name, file.text]));
-    const fetched = fetchContextProfile({ home, resolved, local: localText, run });
+    const fetched = fetchContextProfile({
+      home, resolved, local: localText, applied: recorded?.commit, run,
+    });
     if ('hold' in fetched) {
       if (fetched.rateLimited) phase = fetched.hold;
       throw new Error(phase);
