@@ -19,15 +19,24 @@ export function readSourceState(files) {
   const recorded = JSON.parse(before.text);
   const { version, repo, commit, previousCommit, files: digests } = recorded;
   const id = value => Number.isSafeInteger(value) && value > 0;
-  requireSafe(version === 1 && Object.keys(recorded).length === 5 &&
-    repo && Object.keys(repo).length === 3 && id(repo.id) && id(repo.ownerId) &&
-    typeof repo.fullName === 'string' &&
-    revisionSha(commit) && (previousCommit === null ||
-      (revisionSha(previousCommit) && previousCommit !== commit)) &&
-    digests && typeof digests === 'object' && !Array.isArray(digests) &&
-    Object.hasOwn(digests, 'core.md') &&
-    Object.entries(digests).every(([name, hash]) => isSourcePath(name) &&
-      typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash)));
+  requireSafe(
+    version === 1 &&
+      Object.keys(recorded).length === 5 &&
+      repo &&
+      Object.keys(repo).length === 3 &&
+      id(repo.id) &&
+      id(repo.ownerId) &&
+      typeof repo.fullName === 'string' &&
+      revisionSha(commit) &&
+      (previousCommit === null || (revisionSha(previousCommit) && previousCommit !== commit)) &&
+      digests &&
+      typeof digests === 'object' &&
+      !Array.isArray(digests) &&
+      Object.hasOwn(digests, 'core.md') &&
+      Object.entries(digests).every(
+        ([name, hash]) => isSourcePath(name) && typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash),
+      ),
+  );
   return { before, recorded };
 }
 
