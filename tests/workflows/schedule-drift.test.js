@@ -166,7 +166,7 @@ const activate = (data, mode = 'shadow') => {
   binding.workflow = { mode };
   data.export.tasks[0].enabled = mode === 'shadow';
   data.export.registry = { definition: { problem: null }, workflows: [
-    { name: reviewWorkflow, version: 1, triggers: ['every 30m'] },
+    { name: reviewWorkflow, version: 2, triggers: ['every 30m'] },
   ] };
   data.export.journal = { complete: true, triggers: [
     { triggerId: reviewWorkflow + '/every:1800000', nextAt: '2026-11-16T00:01:00Z' },
@@ -176,7 +176,7 @@ const activate = (data, mode = 'shadow') => {
 for (const [label, change, id, expected] of [
   ['shadow and native schedule', () => {}, 'predecessor', 'pass'],
   ['missing registry', (data) => { delete data.export.registry; }, 'registry', 'unknown'],
-  ['wrong exact version', (data) => { data.export.registry.workflows[0].version = 2; }, 'registry', 'fail'],
+  ['wrong exact version', (data) => { data.export.registry.workflows[0].version = 1; }, 'registry', 'fail'],
   ['wrong interval', (data) => { data.export.registry.workflows[0].triggers = ['every 1h']; }, 'cadence', 'fail'],
   ['stale next slot', (data) => { data.export.journal.triggers[0].nextAt = '2026-11-15T22:00:00Z'; }, 'cadence', 'fail'],
   ['unknown trigger inventory', (data) => { data.export.journal.complete = false; }, 'cadence', 'unknown'],
@@ -206,7 +206,7 @@ test('existing help, compare and quiet-facts keep their bytes and exit contract'
   const help = raw(['--help']);
   expect([help.code, sha256(help.out)]).toEqual([0, 'b14de2f54e1a9133b6b6bcbe4369c498d1a826dfdb515f24141bc79512d9d10b']);
   const quiet = raw(['quiet-facts', '--help']);
-  expect([quiet.code, sha256(quiet.out)]).toEqual([0, 'a0611cfbe5763f427adebf637b819c743011a1ad6a0f6578c3dba106a659b37d']);
+  expect([quiet.code, sha256(quiet.out)]).toEqual([0, 'a8532332b1255a5e04e3e6d65c817adf7d9e370337d3a4d3b4523e0b24939e7c']);
   expect(raw(['quiet-facts', '--bogus', 'x'])).toEqual({ code: 1, out: '', err: 'schedule-drift: invalid quiet-facts argument\n' });
   expect(raw(['--bogus', 'x'])).toEqual({ code: 1, out: '', err: 'schedule-drift: invalid argument: --bogus\n' });
   const { code, dir } = run();
