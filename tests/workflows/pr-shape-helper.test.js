@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from 'bun:test';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { main } from '../../skills/axstack/scripts/pr-shape.js';
 
 const root = mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/pr-shape-tests-`);
@@ -72,6 +72,7 @@ test('measures the stacked merge-base with renames, binaries and unusual paths w
   const result = invoke(repo, ['--base', 'parent', '--head', 'HEAD']);
   expect(result.code, result.stderr).toBe(0);
   expect(result.data.inputs).toMatchObject({ baseRef: 'parent', headRef: 'HEAD', base, head });
+  expect(result.data).not.toHaveProperty('sandbox-path');
   expect(result.data.mergeBase).toMatchObject({ status: 'pass', value: parent });
   // Independent Git oracle (non-NUL output suffices for numeric columns).
   const rows = git(repo, 'diff', '-M', '--numstat', `${parent}..${head}`).split('\n');
@@ -108,7 +109,7 @@ test('help advertises every flag, a complete example, fixed buckets and read-onl
   for (const flag of ['--help', '--base', '--head', '--source', '--repo']) expect(shapeHelp).toContain(flag);
   expect(result.stdout).toMatch(/bun scripts\/pr-shape\.js --base main --head HEAD/);
   expect(result.stdout).toMatch(/read-only/i);
-  expect(result.stdout).toContain('sandbox-path: fail (enhanced --security review)');
+  expect(result.stdout).not.toContain('sandbox-path');
   expect(result.stdout).not.toMatch(/user.merge/i);
   expect(result.stdout).toContain('linguist-generated');
   for (const name of ['bun.lock', 'bun.lockb', 'package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock']) {
@@ -127,11 +128,11 @@ test('explicit repo inspects the same Git facts from a trusted cwd without chang
   expect(process.cwd()).toBe(cwd);
 });
 
-test('unavailable explicit repo retains Git error exit and unknown path evidence', () => {
+test('unavailable explicit repo retains Git error exit without stdout', () => {
   const result = invoke('/', ['--repo', `${root}/missing-repo`, '--base', 'main', '--head', 'HEAD']);
   expect(result.code).toBe(1);
   expect(result.stderr).toMatch(/--repo.*Git.checkout/i);
-  expect(result.data?.['sandbox-path']?.status).toBe('unknown');
+  expect(result.stdout).toBe('');
 });
 
 test('sync proves fast-forward containment even after the source advances, without mutation', () => {
@@ -253,12 +254,12 @@ test('outside Git and unresolved refs give actionable errors', () => {
   const outside = invoke(root, ['--base', 'main', '--head', 'HEAD']);
   expect(outside.code).toBe(1);
   expect(outside.stderr).toMatch(/--repo.*Git.checkout/i);
-  expect(outside.data?.['sandbox-path']?.status).toBe('unknown');
+  expect(outside.stdout).toBe('');
   const { repo } = fixture();
   const invalid = invoke(repo, ['--base', 'missing', '--head', 'HEAD']);
   expect(invalid.code).toBe(1);
   expect(invalid.stderr).toMatch(/--base.*commit/i);
-  expect(invalid.data?.['sandbox-path']?.status).toBe('unknown');
+  expect(invalid.stdout).toBe('');
 });
 
 test('unrelated histories retain every measurement as unknown rather than inventing zero counts', () => {
@@ -268,8 +269,8 @@ test('unrelated histories retain every measurement as unknown rather than invent
   const result = invoke(repo, ['--base', base, '--head', head]);
   expect(result.code).toBe(2);
   expect(result.data.inputs).toMatchObject({ base, head });
-  for (const term of [result.data.mergeBase, result.data.totals, result.data.buckets?.lockfiles, result.data.buckets?.generated,
-    result.data['sandbox-path']]) {
+  expect(result.data).not.toHaveProperty('sandbox-path');
+  for (const term of [result.data.mergeBase, result.data.totals, result.data.buckets?.lockfiles, result.data.buckets?.generated]) {
     expect(term?.status).toBe('unknown');
     expect(term.evidence.commands[0].slice(-3)).toEqual(['merge-base', base, head]);
     expect(term.evidence.reason).toMatch(/no common ancestor/);
@@ -277,83 +278,26 @@ test('unrelated histories retain every measurement as unknown rather than invent
   }
 });
 
-test.each([
-  ['added', null, 'skills/axstack/sandbox/deep/tab\tline\n.txt', 'fail'],
-  ['modified', 'skills/axstack/sandbox/file.js', 'skills/axstack/sandbox/file.js', 'fail'],
-  ['deleted', 'skills/axstack/sandbox/file.js', null, 'fail'],
-  ['renamed into sandbox', 'outside.js', 'skills/axstack/sandbox/file.js', 'fail'],
-  ['renamed out of sandbox', 'skills/axstack/sandbox/file.js', 'outside.js', 'fail'],
-  ['near-miss prefix', null, 'skills/axstack/sandbox-other/file.js', 'pass'],
-  ['untouched', null, 'ordinary.js', 'pass'],
-  ['empty diff', null, null, 'pass'],
-])('sandbox-path: %s', (name, before, after, status) => {
-  const repo = mkdtempSync(`${root}/sandbox-`);
-  git(repo, 'init', '-q', '-b', 'main');
-  const put = (path, content) => {
-    mkdirSync(`${repo}/${path.split('/').slice(0, -1).join('/')}`, { recursive: true });
-    writeFileSync(`${repo}/${path}`, content);
-  };
-  put('README.md', 'fixture\n');
-  if (before) put(before, 'original\n'.repeat(12));
-  const base = commit(repo, 'base');
-  if (before && after && before !== after) {
-    mkdirSync(`${repo}/${after.split('/').slice(0, -1).join('/')}`, { recursive: true });
-    git(repo, 'mv', before, after);
-  } else if (after) put(after, 'updated\n');
-  else if (before) git(repo, 'rm', before);
-  const head = before || after ? commit(repo, name) : base;
-  const result = invoke(repo, ['--base', base, '--head', head]);
-  expect(result.code, result.stderr).toBe(0); // A measured hold never changes the exit contract.
-  expect(result.data?.['sandbox-path']).toMatchObject({ status, evidence: {
-    prefix: 'skills/axstack/sandbox/', files: status === 'fail' ? 1 : 0,
-  } });
-  expect(result.data['sandbox-path'].evidence.reason).toBe(status === 'fail'
-    ? 'sandbox paths touched; enhanced --security review required' : 'no sandbox paths touched');
-  const [argv] = result.data['sandbox-path'].evidence.commands;
-  expect(argv).toContain('--numstat');
-  expect(Bun.spawnSync(argv, { cwd: repo }).exitCode).toBe(0);
-  if (before && after && before !== after) expect(result.data.totals.renames).toBe(1);
-});
-
-test('unreadable diff keeps the Git error exit and reports sandbox-path unknown', () => {
+test('unreadable diff keeps the Git error exit without stdout', () => {
   const { repo, parent: base, head } = fixture();
   const tree = git(repo, 'rev-parse', `${head}^{tree}`);
   rmSync(`${repo}/.git/objects/${tree.slice(0, 2)}/${tree.slice(2)}`);
   const result = invoke(repo, ['--base', base, '--head', head]);
   expect(result.code).toBe(1);
   expect(result.stderr).toMatch(/diff unavailable/i);
-  expect(result.data?.['sandbox-path']).toMatchObject({ status: 'unknown' });
-  expect(result.data['sandbox-path'].evidence.commands.at(-1)).toContain('--numstat');
-});
-
-test.each(['symlink', 'submodule'])('sandbox directory entry itself holds: %s', (kind) => {
-  const repo = mkdtempSync(`${root}/sandbox-entry-`);
-  git(repo, 'init', '-q', '-b', 'main');
-  writeFileSync(`${repo}/README.md`, 'fixture\n');
-  const base = commit(repo, 'base');
-  mkdirSync(`${repo}/skills/axstack`, { recursive: true });
-  if (kind === 'symlink') {
-    symlinkSync('../../../outside', `${repo}/skills/axstack/sandbox`);
-    git(repo, 'add', '--all');
-  }
-  else git(repo, 'update-index', '--add', '--cacheinfo', `160000,${base},skills/axstack/sandbox`);
-  git(repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', kind);
-  const head = git(repo, 'rev-parse', 'HEAD');
-  const result = invoke(repo, ['--base', base, '--head', head]);
-  expect(result.code, result.stderr).toBe(0);
-  expect(result.data['sandbox-path']).toMatchObject({ status: 'fail', evidence: { files: 1 } });
+  expect(result.stdout).toBe('');
 });
 
 test.each(['gitmodules', 'diff.ignoreSubmodules', 'global diff.ignoreSubmodules', 'submodule.ignore', 'status settings'])(
-  'sandbox gitlink changes stay visible at the PR head despite %s', (setting) => {
-    const repo = mkdtempSync(`${root}/sandbox-gitlink-`);
+  'gitlink changes stay visible at the PR head despite %s', (setting) => {
+    const repo = mkdtempSync(`${root}/gitlink-`);
     git(repo, 'init', '-q', '-b', 'main');
     writeFileSync(`${repo}/README.md`, 'fixture\n');
     const first = commit(repo, 'submodule first target');
     writeFileSync(`${repo}/README.md`, 'changed fixture\n');
     const second = commit(repo, 'submodule second target');
-    const path = 'skills/axstack/sandbox/sub';
-    const modules = '[submodule "fixture"]\npath = skills/axstack/sandbox/sub\nurl = https://example.invalid/fixture\n';
+    const path = 'vendor/sub';
+    const modules = '[submodule "fixture"]\npath = vendor/sub\nurl = https://example.invalid/fixture\n';
     mkdirSync(`${repo}/${path}`, { recursive: true });
     writeFileSync(`${repo}/.gitmodules`, modules);
     git(repo, 'update-index', '--add', '--cacheinfo', `160000,${first},${path}`);
@@ -384,7 +328,7 @@ test.each(['gitmodules', 'diff.ignoreSubmodules', 'global diff.ignoreSubmodules'
     expect(result.exitCode, result.stderr.toString()).toBe(0);
     const data = JSON.parse(result.stdout.toString());
     expect(data.inputs.head).toBe(head);
-    expect(data['sandbox-path']).toMatchObject({ status: 'fail', evidence: { files: 1 } });
+    expect(data).not.toHaveProperty('sandbox-path');
     expect(data.totals.files).toBe(setting === 'gitmodules' ? 2 : 1);
   });
 
