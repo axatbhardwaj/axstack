@@ -2,6 +2,7 @@ import { afterAll, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { BUN_BIN, makeTempRoot } from '../installer/helpers.js';
 import { formatTable, PROBE_COMMAND, parseProbe, rankHosts, sshArgs } from '../../tools/axnet-load/lib.js';
+import * as lib from '../../tools/axnet-load/lib.js';
 
 const CLI = `${import.meta.dir}/../../tools/axnet-load/axnet-load.js`;
 const created = [];
@@ -625,8 +626,8 @@ test('CLI --ceiling overrides default host ceilings and rejects invalid values',
   }
 });
 
-test('default priority order cascades iobox > axat-vps (75%) > io (60%) > iosatellite > iobook (60%)', () => {
-  const fullPool = ['iobox', 'axat-vps', 'io', 'iosatellite', 'iobook'];
+test('default priority order cascades iobox > iosatellite > axat-vps (75%) > io (60%) > iobook (60%)', () => {
+  const fullPool = ['iobox', 'iosatellite', 'axat-vps', 'io', 'iobook'];
 
   // 1. iobox wins even when lower-priority hosts are completely idle.
   const pickIobox = rankHosts({
@@ -642,18 +643,34 @@ test('default priority order cascades iobox > axat-vps (75%) > io (60%) > iosate
     ...limits,
   });
   expect(pickIobox.recommendation?.host).toBe('iobox');
-  expect(pickIobox.hosts.map((row) => row.host)).toEqual(['iobox', 'axat-vps', 'io', 'iosatellite', 'iobook']);
-  expect(pickIobox.thresholds.hostPriority).toEqual(['iobox', 'axat-vps', 'io', 'iosatellite', 'iobook']);
+  expect(pickIobox.hosts.map((row) => row.host)).toEqual(['iobox', 'iosatellite', 'axat-vps', 'io', 'iobook']);
+  expect(pickIobox.thresholds.hostPriority).toEqual(['iobox', 'iosatellite', 'axat-vps', 'io', 'iobook']);
   expect(pickIobox.thresholds.hostCeilings).toEqual({ io: 0.6, iobook: 0.6, 'axat-vps': 0.75 });
 
   // Table footer documents both priority order and all three default ceilings.
   const table = formatTable(pickIobox);
-  expect(table).toMatch(/Host priority: iobox > axat-vps > io > iosatellite > iobook/);
+  expect(table).toMatch(/Host priority: iobox > iosatellite > axat-vps > io > iobook/);
   expect(table).toMatch(/Host ceilings:.*axat-vps=75%/);
   expect(table).toMatch(/Host ceilings:.*io=60%/);
   expect(table).toMatch(/Host ceilings:.*iobook=60%/);
 
-  // 2. When iobox lacks headroom, axat-vps wins (up to 75% ceiling) over idle io/iosatellite/iobook.
+  // 2. When iobox lacks headroom, iosatellite wins (uncapped) over idle axat-vps, io and iobook.
+  const pickSat = rankHosts({
+    manifest,
+    pool: fullPool,
+    samples: {
+      iobox: sample([7, 7, 7], 8, 10, 16),
+      'axat-vps': sample([0, 0, 0], 12, 24, 32),
+      io: sample([0, 0, 0], 28, 48, 60),
+      iosatellite: sample([6, 6, 6], 8, 10, 16),
+      iobook: sample([0, 0, 0], 22, 12, 16),
+    },
+    ...limits,
+  });
+  expect(pickSat.recommendation?.host).toBe('iosatellite');
+  expect(pickSat.hosts.find((row) => row.host === 'iosatellite').ceiling).toBe(1);
+
+  // 3. When iosatellite is full too, axat-vps wins (up to 75% ceiling) over idle io/iobook.
   const pickVps = rankHosts({
     manifest,
     pool: fullPool,
@@ -661,7 +678,7 @@ test('default priority order cascades iobox > axat-vps (75%) > io (60%) > iosate
       iobox: sample([7, 7, 7], 8, 10, 16),
       'axat-vps': sample([6, 6, 6], 10, 10, 32),
       io: sample([0, 0, 0], 28, 48, 60),
-      iosatellite: sample([0, 0, 0], 8, 12, 16),
+      iosatellite: sample([7, 7, 7], 8, 10, 16),
       iobook: sample([0, 0, 0], 22, 12, 16),
     },
     ...limits,
@@ -673,7 +690,7 @@ test('default priority order cascades iobox > axat-vps (75%) > io (60%) > iosate
   expect(vpsRow.pressure).toBe(0.8);
   expect(vpsRow.usableMemGib).toBe(2);
 
-  // 3. When axat-vps exceeds its 75% ceiling (0.601 raw -> 0.8013 scaled > 0.8), io wins (up to 60%).
+  // 4. When axat-vps exceeds its 75% ceiling (0.601 raw -> 0.8013 scaled > 0.8), io wins (up to 60%).
   const pickIo = rankHosts({
     manifest,
     pool: fullPool,
@@ -681,29 +698,13 @@ test('default priority order cascades iobox > axat-vps (75%) > io (60%) > iosate
       iobox: sample([7, 7, 7], 8, 10, 16),
       'axat-vps': sample([6.01, 6.01, 6.01], 10, 24, 32),
       io: sample([4.8, 4.8, 4.8], 10, 26, 60),
-      iosatellite: sample([0, 0, 0], 8, 12, 16),
+      iosatellite: sample([7, 7, 7], 8, 10, 16),
       iobook: sample([0, 0, 0], 22, 12, 16),
     },
     ...limits,
   });
   expect(pickIo.recommendation?.host).toBe('io');
   expect(pickIo.hosts.find((row) => row.host === 'axat-vps').reason).toMatch(/cap 75%/);
-
-  // 4. When io exceeds its 60% ceiling, iosatellite wins (uncapped) over idle iobook.
-  const pickSat = rankHosts({
-    manifest,
-    pool: fullPool,
-    samples: {
-      iobox: sample([7, 7, 7], 8, 10, 16),
-      'axat-vps': sample([6.01, 6.01, 6.01], 10, 24, 32),
-      io: sample([4.81, 4.81, 4.81], 10, 40, 60),
-      iosatellite: sample([6, 6, 6], 8, 10, 16),
-      iobook: sample([0, 0, 0], 22, 12, 16),
-    },
-    ...limits,
-  });
-  expect(pickSat.recommendation?.host).toBe('iosatellite');
-  expect(pickSat.hosts.find((row) => row.host === 'iosatellite').ceiling).toBe(1);
 
   // 5. When 1-4 all lack headroom, iobook wins up to its 60% ceiling.
   const pickBook = rankHosts({
@@ -905,4 +906,98 @@ test('explicit --max-load with --ceiling scales every limit in either flag order
   expectEdge('axat-vps', { iops: 1666, psi: 5 }, { iops: 1667, psi: 5 }, `disk 1667 IOPS > 1666.6 (${cap}`, flags);
   expectEdge('axat-vps', { psi: 20.83 }, { psi: 20.84 }, `io stall 20.84% > 20.832% (${cap}`, flags);
   expect(loadCli({}, flags).out).toContain('headroom needs <= 0.9,');
+});
+
+test('by default hosts fill in order and io and iobook come last', () => {
+  const caps = { iobox: 90, iosatellite: 90, 'axat-vps': 75, io: 50, iobook: 50 };
+  const full = {};
+  for (const host of HOSTS) {
+    const report = loadReport(full);
+    expect(report.recommendation?.host).toBe(host);
+    expect(report.thresholds.hostPriority).toEqual(HOSTS);
+    full[host] = { load: caps[host] + 0.01 };
+  }
+  expect(loadReport(full).code).toBe(2);
+});
+
+test.each([
+  ['iobox', 0.9],
+  ['iosatellite', 0.9],
+  ['axat-vps', 0.75],
+  ['io', 0.5],
+  ['iobook', 0.5],
+])('%s takes work up to exactly %d load per CPU by default', (host, cap) => {
+  const load = 100 * cap;
+  expectEdge(host, { load }, { load: load + 0.01 }, `load ${cap + 0.0001}/CPU > ${cap}`);
+  const report = loadReport({ [host]: { load } }, [], [host]);
+  expect(report.hosts[0]).toMatchObject({ host, loadCap: cap, pressure: cap, rawPressure: cap });
+  expect(report.thresholds.loadCaps[host]).toBe(cap);
+  expect(report.recommendation.reason).toContain(`load ${cap}/CPU (cap ${load}%)`);
+});
+
+test('the table states each load cap and what the ceilings cover', () => {
+  const { out } = loadCli({});
+  expect(out).toContain('Load caps per CPU: iobox=90%, iosatellite=90%, axat-vps=75%, io=50%, iobook=50%.');
+  expect(out).toMatch(/Host ceilings: .*axat-vps=75%.*disk IOPS, I\/O stall and memory/);
+  expect(out).not.toContain('0.8');
+  const mixed = loadCli({}, ['--ceiling', 'io=60']).out;
+  expect(mixed).toContain('Load caps per CPU: iobox=90%, iosatellite=90%, axat-vps=75%, iobook=50%.');
+  expect(mixed).toContain('Without a load cap, load / ceiling must be <= 0.8: io.');
+  expect(loadCli({}, ['--max-load', '0.8']).out).not.toContain('Load caps');
+});
+
+test('an explicit ceiling frees only its own host from the load cap', () => {
+  const report = loadReport({}, ['--ceiling', 'io=60']);
+  expect(Object.fromEntries(report.hosts.map((row) => [row.host, row.loadCap])))
+    .toEqual({ iobox: 0.9, iosatellite: 0.9, 'axat-vps': 0.75, io: null, iobook: 0.5 });
+  expect(loadReport({}, ['--max-load', '0.8']).hosts.map((row) => row.loadCap)).toEqual(Array(5).fill(null));
+});
+
+test('without a priority hosts compare by the share of their own limits in use', () => {
+  const none = ['--priority', 'none'];
+  // 0.45 of 0.5 is fuller than 0.72 of 0.9.
+  expect(loadReport({ io: { load: 45 }, iobox: { load: 72 } }, none, ['io', 'iobox']).recommendation.host).toBe('iobox');
+  // 1200 of 1500 IOPS (80%) is fuller than 0.7 of 0.9 load (78%).
+  expect(loadReport({ 'axat-vps': { iops: 1200 }, iobox: { load: 70 } }, none, ['axat-vps', 'iobox'])
+    .recommendation.host).toBe('iobox');
+  expect(loadReport({ 'axat-vps': { iops: 1150 }, iobox: { load: 70 } }, none, ['axat-vps', 'iobox'])
+    .recommendation.host).toBe('axat-vps');
+});
+
+test('placement evidence reports the load limit each host is compared with', () => {
+  const evidence = `${makeTempRoot('axnet-evidence-')}/evidence.json`;
+  created.push(evidence.slice(0, evidence.lastIndexOf('/')));
+  const sha = 'a'.repeat(40);
+  writeFileSync(evidence, JSON.stringify({
+    schemaVersion: 1, routes: [],
+    local: { host: 'io', environmentId: 'env-io', projectId: 'project-io', checkoutPath: '/scratch/axstack' },
+    work: {
+      actor: 'driver', grantVerified: true, remoteAllowed: true, runtime: 'standard', heavyCpu: false,
+      unattended: false, additionalClasses: [], writerLabs: [],
+      target: { role: 'axstack-scout', model: 'model', options: {}, runtimeMode: 'full-access' },
+      scope: { parentThreadId: 'driver', grantId: 'grant', briefDigest: 'c'.repeat(64),
+        repo: 'github.com/owner/axstack', base: sha, requiredHead: sha, ref: 'refs/heads/main',
+        dependencies: [], paths: ['src/a.js'] },
+    },
+  }), { mode: 0o600 });
+  const loadLimits = (...args) => Object.fromEntries(
+    loadReport({ io: { load: 30 } }, ['--placement-evidence', evidence, ...args]).placement.excluded
+      .map(({ host, hostHeadroom }) => [host, [hostHeadroom.cpuPressure, hostHeadroom.maxCpuPressure]]));
+  expect(loadLimits()).toEqual({
+    iobox: [0, 0.9], iosatellite: [0, 0.9], 'axat-vps': [0, 0.75], io: [0.3, 0.5], iobook: [0, 0.5],
+  });
+  expect(loadLimits('--ceiling', 'io=60').io).toEqual([0.5, 0.8]);
+  expect(loadLimits('--max-load', '0.7').iobox).toEqual([0, 0.7]);
+});
+
+test('help states the real default order, load caps and ceilings', () => {
+  const { out } = loadCli({}, ['--help']);
+  const percents = (limits) => Object.entries(limits).map(([host, value]) => `${host}=${100 * value}`).join(', ');
+  expect(out).toContain('iobox=90, iosatellite=90, axat-vps=75, io=50, iobook=50');
+  expect(out).toContain(percents(lib.DEFAULT_LOAD_CAPS));
+  expect(out).toContain(percents(lib.DEFAULT_HOST_CEILINGS));
+  expect(out).toContain(lib.DEFAULT_HOST_PRIORITY.join(' > '));
+  expect(out).toContain(lib.DEFAULT_HOST_PRIORITY.join(','));
+  expect(out).toMatch(/--max-load <n>[\s\S]*turns every load cap off[\s\S]*--min-mem-gib <n>/);
+  expect(out).toMatch(/--ceiling <host=pct>[\s\S]*turns that host's load cap off[\s\S]*--priority <hosts>/);
 });
