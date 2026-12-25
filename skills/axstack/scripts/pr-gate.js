@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { entrypointEvidence } from './entrypoint-evidence.js';
 import { authorIsolation, HELP as isolationHelp } from './author-isolation.js';
 import { LANES, prLane, strictest } from './lane-vote.js';
@@ -589,9 +589,15 @@ function compareHistory(repo, mergeBase, head, allowLarge) {
   return { paths: [...paths].sort(), hygiene };
 }
 
+/** A shallow clone, a graft or a replaced commit can hide that part of the PR already landed. */
+const wholeHistory = repo => git(repo, 'rev-parse', '--is-shallow-repository').trim() === 'false'
+  && !existsSync(git(repo, 'rev-parse', '--path-format=absolute', '--git-path', 'info/grafts').replace(/\n$/, ''))
+  && git(repo, 'replace', '--list').trim() === '';
+
 function reviewedPatch(repo, { base, head, mergeBase }, oldBase) {
   if (oldBase?.length !== head.length || !/^[a-f\d]+$/.test(oldBase)) return null;
   try {
+    if (!wholeHistory(repo)) return null;
     if (git(repo, 'cat-file', '-t', oldBase).trim() !== 'commit') return null;
     // Only a base the new base contains (a merged parent) can carry its review forward.
     if (oldBase === base || runGit(repo, 'merge-base', '--is-ancestor', oldBase, base).exitCode !== 0) return null;
