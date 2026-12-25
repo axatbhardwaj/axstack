@@ -1,4 +1,5 @@
-import { isContextSourceName, parseContextProfile } from './context-profile.js';
+import { isSourceDirectory, isSourceFile } from './context-layout.js';
+import { parseContextProfile } from './context-profile.js';
 import { boundRepo, defaultRun, verifyBound } from './repo-binding.js';
 
 /** @typedef {{id: number, ownerId: number, fullName: string}} Binding */
@@ -8,8 +9,6 @@ import { boundRepo, defaultRun, verifyBound } from './repo-binding.js';
 
 const objectId = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-const rootFiles = ['core.md', 'legacy.md'];
-const directories = ['hosts', 'modules'];
 
 function currentBinding(home) {
   const result = boundRepo(home, 'context');
@@ -84,11 +83,10 @@ function isFile(entry) {
     Number.isSafeInteger(entry.size) && entry.size >= 0;
 }
 
-function allowedEntry(entry, root) {
-  if (!objectId(entry?.sha) || typeof entry.path !== 'string') return false;
-  if (!root) return isContextSourceName(entry.path) && isFile(entry);
-  return (directories.includes(entry.path) && isDirectory(entry)) ||
-    (rootFiles.includes(entry.path) && isFile(entry));
+function allowedEntry(entry, directory) {
+  if (!objectId(entry?.sha) || typeof entry.path !== 'string' || entry.path.includes('/')) return false;
+  if (!isDirectory(entry)) return isSourceFile(directory, entry.path) && isFile(entry);
+  return isSourceDirectory(directory ? `${directory}/${entry.path}` : entry.path);
 }
 
 /** @param {Entry[]} entries */
@@ -108,7 +106,7 @@ function treeId(entries) {
 }
 
 /** @returns {Entry[]} */
-function readTree(connection, sha, root) {
+function readTree(connection, sha, directory) {
   const result = readBound(connection, `git/trees/${sha}`);
   if (result?.sha !== sha || result.truncated !== false || !Array.isArray(result.tree)) {
     throw new Error('incomplete or invalid context tree response');
@@ -116,12 +114,12 @@ function readTree(connection, sha, root) {
   const entries = result.tree;
   const seen = new Set();
   for (const entry of entries) {
-    if (!allowedEntry(entry, root) || seen.has(entry.path)) throw new Error('invalid context tree entry');
+    if (!allowedEntry(entry, directory) || seen.has(entry.path)) throw new Error('invalid context tree entry');
     seen.add(entry.path);
   }
   // Reconstruct the ID to detect missing entries even if the API says it did not truncate.
   if (treeId(entries) !== sha) throw new Error('context tree bytes do not match its SHA');
-  if (root ? !seen.has('core.md') : entries.length === 0) {
+  if (directory === '' ? !seen.has('core.md') : entries.length === 0) {
     throw new Error('context tree needs core.md and must omit empty source directories');
   }
   return entries;
@@ -158,14 +156,17 @@ export function fetchContextProfile({ home, resolved, run = defaultRun }) {
   }
   try {
     const connection = { home, run, record: resolved.record };
-    const root = readTree(connection, resolved.tree, true);
     /** @type {Map<string, Entry>} */
     const entries = new Map();
-    for (const entry of root) {
-      if (isDirectory(entry)) {
-        for (const file of readTree(connection, entry.sha, false)) entries.set(`${entry.path}/${file.path}`, file);
-      } else entries.set(entry.path, entry);
+    // Each directory is validated against the closed layout before descent.
+    function collect(sha, directory) {
+      for (const entry of readTree(connection, sha, directory)) {
+        const path = directory ? `${directory}/${entry.path}` : entry.path;
+        if (isDirectory(entry)) collect(entry.sha, path);
+        else entries.set(path, entry);
+      }
     }
+    collect(resolved.tree, '');
     const sources = new Map();
     for (const path of [...entries.keys()].sort()) sources.set(path, readBlob(connection, entries.get(path), path));
     return { sources, profile: parseContextProfile(sources) };

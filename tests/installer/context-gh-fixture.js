@@ -46,28 +46,42 @@ export function contextGhFixture(home, sources = new Map([
   }
 
   function addRevision(revision, files, { main = false, executable = [] } = {}) {
-    const root = [];
-    const directories = new Map();
+    const directories = new Map([['', []]]);
+    function children(path) {
+      if (!directories.has(path)) directories.set(path, []);
+      return directories.get(path);
+    }
     for (const [path, content] of files) {
-      const slash = path.indexOf('/');
+      const parts = path.split('/');
+      let directory = '';
+      for (const part of parts.slice(0, -1)) {
+        directory = directory ? `${directory}/${part}` : part;
+        children(directory);
+      }
       const bytes = Buffer.from(content);
       const sha = oid('blob', bytes);
       const size = bytes.length;
       const wrapped = bytes.toString('base64').match(/.{1,60}/g)?.join('\n') ?? '';
       replies.set(`${repo}/git/blobs/${sha}`, { sha, size, encoding: 'base64', content: `${wrapped}\n` });
       const mode = executable.includes(path) ? '100755' : '100644';
-      const entry = { sha, size, type: 'blob', mode, path: path.slice(slash + 1) };
-      if (slash < 0) root.push(entry);
-      else {
-        const directory = path.slice(0, slash);
-        if (!directories.has(directory)) directories.set(directory, []);
-        directories.get(directory).push(entry);
-      }
+      children(directory).push({
+        sha,
+        size,
+        type: 'blob',
+        mode,
+        path: parts.at(-1),
+      });
     }
-    for (const [path, entries] of directories) {
-      root.push({ path, sha: tree(entries), type: 'tree', mode: '040000' });
+    for (const path of [...directories.keys()].filter(Boolean).sort().reverse()) {
+      const slash = path.lastIndexOf('/');
+      children(slash < 0 ? '' : path.slice(0, slash)).push({
+        path: path.slice(slash + 1),
+        sha: tree(children(path)),
+        type: 'tree',
+        mode: '040000',
+      });
     }
-    const commit = { sha: revision, commit: { tree: { sha: tree(root) } } };
+    const commit = { sha: revision, commit: { tree: { sha: tree(children('')) } } };
     replies.set(`${repo}/commits/${revision}`, commit);
     if (main) replies.set(`${repo}/commits/main`, commit);
     return commit;

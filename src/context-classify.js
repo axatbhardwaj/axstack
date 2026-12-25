@@ -1,4 +1,4 @@
-import { SOURCE_DIRS } from './context-journal.js';
+import { SOURCE_DIRS } from './context-layout.js';
 import { sameFile } from './context-state.js';
 
 const sameDir = (a, b) => a?.mode === b?.mode && a?.gid === b?.gid;
