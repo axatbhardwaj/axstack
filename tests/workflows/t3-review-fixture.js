@@ -33,7 +33,7 @@ export function reviewThread({
     },
     messages: messages ?? [
       { role: 'user', runId, text: userText ?? `Review this PR.\n\n${requestLine}` },
-      { role: 'assistant', runId, text: assistantText ?? `All checks verified.\n\n${replyLine}` },
+      { role: 'assistant', runId, text: assistantText ?? `${replyLine}\n\nAll checks verified.` },
     ],
     error,
   };
