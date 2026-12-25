@@ -255,10 +255,25 @@ test('unfinished, re-asked, non-subagent, or errored runs fail', () => {
     ['active-run', { thread: { activeRunId: 'run:active' } }],
     ['pending-request', { thread: { pendingRequestCount: 1 } }],
     ['thread-error', { error: 'provider failed' }],
-    ['run-count-2', { thread: { runCount: 2 } }],
+    ['run-count-0', { thread: { runCount: 0 } }],
+    ['stale-last-run-id', {
+      thread: { runCount: 2, latestRunId: 'run:2' },
+      messages: [
+        { role: 'user', runId: 'run:1', text: `Axstack-Review: base=${base} head=${head} digest=${digest}` },
+        { role: 'assistant', runId: 'run:1', text: `Axstack-Review: APPROVE lane=normal base=${base} head=${head} digest=${digest}` },
+      ],
+    }],
+    ['missing-last-run-id', {
+      messages: [
+        { role: 'user', runId: 'run:1', text: `Axstack-Review: base=${base} head=${head} digest=${digest}` },
+        { role: 'assistant', text: `Axstack-Review: APPROVE lane=normal base=${base} head=${head} digest=${digest}` },
+      ],
+    }],
+    ['missing-latest-run-id', { thread: { latestRunId: null } }],
     ['not-subagent', { thread: { relationshipToParent: 'sibling' } }],
     ['not-agent-created', { thread: { createdBy: 'user' } }],
     ['second-user-message', {
+      thread: { latestRunId: 'r1' },
       messages: [
         { role: 'user', runId: 'r1', text: `Axstack-Review: base=${base} head=${head} digest=${digest}` },
         { role: 'assistant', runId: 'r1', text: 'Need changes' },
@@ -273,6 +288,29 @@ test('unfinished, re-asked, non-subagent, or errored runs fail', () => {
     expect(r.code, id).toBe(2);
     expect(r.data.terms['outside-review'].status, id).toBe('fail');
   }
+});
+
+test('accepts runCount 3 with one user message and latestRunId reply, running t3 from cwd "/"', () => {
+  const id = 'thread-multi-run-wake';
+  t3.putThread({
+    id,
+    base,
+    head,
+    digest,
+    model: 'claude-opus-5-6',
+    thread: { runCount: 3, latestRunId: 'run:wake:3' },
+    messages: [
+      { role: 'user', runId: 'run:wake:1', text: `Axstack-Review: base=${base} head=${head} digest=${digest}` },
+      { role: 'assistant', runId: 'run:wake:1', text: 'Started background check.' },
+      { role: 'assistant', runId: 'run:wake:2', text: 'Background check finished, inspecting results.' },
+      { role: 'assistant', runId: 'run:wake:3', text: `All verified.\n\nAxstack-Review: APPROVE lane=normal base=${base} head=${head} digest=${digest}` },
+    ],
+  });
+  const r = runFacts({ pr: basePr(), evidence: baseEvidence({ reviews: [id] }) });
+  expect(r.code, r.stderr || r.stdout).toBe(0);
+  expect(r.data.terms['outside-review'].status).toBe('pass');
+  const calls = readFileSync(t3.callsPath, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  expect(calls.at(-1).cwd).toBe('/');
 });
 
 test('request and reply line parsing enforces exact count, position, verdicts and quoting', () => {
@@ -317,6 +355,7 @@ test('request and reply line parsing enforces exact count, position, verdicts an
       base,
       head,
       digest,
+      thread: { latestRunId: 'r1' },
       messages: [
         { role: 'user', runId: 'r1', text: `${req}\nEnd with:\nAxstack-Review: <APPROVE|REQUEST_CHANGES|INCOMPLETE> lane=<fast|normal|sensitive> base=${base} head=${head} digest=${digest}` },
         { role: 'assistant', runId: 'r1', text: 'Inspecting the diff...' },
