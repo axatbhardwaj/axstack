@@ -6,6 +6,7 @@ Axstack provides lean engineering skills, a seven-role quota-paced routing model
 
 Your interactive T3 thread is `axstack-owner`. It scopes work, owns user holds, and coordinates delivery.
 
+- **One Commander per job:** A standing owner hands each job to one Commander (`axstack-driver`), which runs the job's workers and returns one result, so that the main thread stays short. Small bounded tasks, lasting workers and consent limits follow [One Commander per job](../skills/axstack/references/lifecycle.md#one-commander-per-job).
 - **T3 children by default:** Delegated workers, reviewers, verifiers, and drivers run as T3 child threads through `t3-code` MCP `delegate_task`. Writers receive `isolation:"worktree"` so each candidate has an exclusive checkout.
 - **Standalone threads only when explicit:** Top-level drivers use `t3_thread_launch` only after an explicit user request (for example, an explicit standalone stream or cross-host placement selected via `axstack load --json`). Every other top-level launch, including using `t3_thread_launch` as an author fallback when worktree isolation is unavailable, requires an explicit user request.
 - **No harness-native subagents:** Never use harness-native subagent tools for delegated work; keep all delegation visible in T3 Code.
@@ -30,7 +31,7 @@ Axstack maps all work to seven deterministic roles plus a multi-lab Council, wit
 | Role | Responsibility |
 | --- | --- |
 | `axstack-owner` | Human-facing interactive T3 thread, New-chat default, VOA, and Dependabot owner contract. |
-| `axstack-driver` | Autonomous stream driver coordinating implementation, review, and PR lifecycle. |
+| `axstack-driver` | Autonomous stream driver (the Commander of a job) coordinating implementation, review, and PR lifecycle. |
 | `axstack-author` | Worktree-isolated code writer and repair owner (keep one author lab per PR when possible). |
 | `axstack-reviewer` | Single cross-lab `high` reviewer excluding every authoring/repair lab on the diff. |
 | `axstack-scout` | Read-only codebase scouting panel: the Council scout phase (`Luna`, `Haiku` and `Helium` medium proposals, three blind judges; `--tokens` up to `80000`). |
