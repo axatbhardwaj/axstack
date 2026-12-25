@@ -1,8 +1,8 @@
 import { afterAll, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { laterIssues, prScopeAudit, validateProof } from '../../skills/axstack/scripts/pr-scope-audit.js';
+import { laterIssues, validateProof } from '../../skills/axstack/scripts/pr-scope-audit.js';
 import { validateResults } from '../../skills/axstack/scripts/review-packet.js';
-import { audited } from './scope-audit-fixture.js';
+import { voted } from './lane-vote-fixture.js';
 
 const script = `${import.meta.dir}/../../skills/axstack/scripts/ticket-check.js`;
 const scratch = mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/axstack-later-proof-`);
@@ -20,7 +20,7 @@ const page = (proof = [entry('refused')], ids = ['refused']) => ticket('page', i
 
 function run(tickets, ...args) {
   const plan = { acceptedRevision: 'spec-v1', requirements: ['stored', 'refused'], glossary: [], proposedTerms: [], tickets,
-    scopeAudit: audited({ tickets }).scopeAudit };
+    laneVotes: voted({ tickets }).laneVotes };
   const check = (map, ...more) => {
     writeFileSync(`${scratch}/map.json`, JSON.stringify(map));
     const { exitCode, stdout, stderr } = Bun.spawnSync([process.execPath, script, `${scratch}/map.json`, ...more]);
@@ -30,10 +30,8 @@ function run(tickets, ...args) {
 }
 
 test('a requirement may be left to another ticket in the map that proves it', () => {
-  for (const args of [[], ['--audit-packet']]) {
-    expect(run([store('page'), page()], ...args)).toMatchObject({ code: 0, err: '' });
-    expect(run([page(), store('page')], ...args)).toMatchObject({ code: 0, err: '' });
-  }
+  expect(run([store('page'), page()])).toMatchObject({ code: 0, err: '' });
+  expect(run([page(), store('page')])).toMatchObject({ code: 0, err: '' });
 });
 
 test('every other value fails and names the requirement', () => {
@@ -46,7 +44,7 @@ test('every other value fails and names the requirement', () => {
   ]) {
     const tickets = [store(laterPr), second];
     expect(laterIssues(tickets), laterPr).toContain(message);
-    for (const args of [[], ['--audit-packet']]) expect(run(tickets, ...args), laterPr).toMatchObject({ code: 1, out: '', err: expect.stringContaining(message) });
+    expect(run(tickets), laterPr).toMatchObject({ code: 1, out: '', err: expect.stringContaining(message) });
   }
   for (const laterPr of ['store', '', ' ', null, 7, ['page'], '\ud800']) {
     const tickets = [store(laterPr), page()], message = 'requirement "refused": laterPr must be the id of another ticket';
@@ -87,20 +85,11 @@ test('a ticket that leaves its only requirement to another passes and its receip
   const only = ticket('groundwork', ['refused'], [entry('refused', { laterPr: 'page' })]);
   const tickets = [only, page([entry('refused'), entry('stored')], ['refused', 'stored'])];
   expect(run(tickets)).toMatchObject({ code: 0, err: '' });
-  const receipt = { verdict: 'APPROVE', proof: 'a'.repeat(64), unrequested: [], results: { refused: { result: 'Not proven', checked: 'Left to page' } } };
+  const receipt = { verdict: 'APPROVE', lane: 'normal', proof: 'a'.repeat(64), unrequested: [], results: { refused: { result: 'Not proven', checked: 'Left to page' } } };
   const result = change => validateResults({ ticket: only, proof: 'a'.repeat(64), receipt: { ...receipt, ...change } });
   expect(result()).toEqual({ errors: [], approves: true, flags: [] });
   expect(result({ results: {} })).toMatchObject({ approves: false, errors: ['missing result: refused'] });
   expect(result({ results: { refused: { result: 'Not met', checked: 'Breaks it' } } }).approves).toBe(false);
-});
-
-test('changing the later ticket makes the votes stale', () => {
-  const url = 'https://github.com/example/repo/pull/7', scope = { digest: 'a'.repeat(64), paths: ['src/store/a.js'] };
-  const { spec, approvalRef, votes } = audited({ tickets: [store('page')] }).scopeAudit;
-  const facts = submitted => prScopeAudit({ url }, scope, { url, digest: scope.digest, ticket: submitted, spec, approvalRef, votes: votes.store });
-  expect(facts(store('page')).status).toBe('pass');
-  expect(facts(store('last'))).toMatchObject({ status: 'unknown', evidence: { reason: expect.stringContaining('stale binding') } });
-  expect(facts(store(undefined))).toMatchObject({ status: 'unknown', evidence: { reason: expect.stringContaining('stale binding') } });
 });
 
 test('help documents how to leave a requirement to a later ticket', () => {
