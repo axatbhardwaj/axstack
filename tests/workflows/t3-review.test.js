@@ -1,0 +1,460 @@
+import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { gitArgv, gitEnv } from '../../skills/axstack/scripts/git-argv.js';
+import { DEFAULT_TIMEOUT_MS, readReview } from '../../skills/axstack/scripts/t3-review.js';
+import { laneVote } from './lane-vote-fixture.js';
+import { createFakeT3, reviewThread } from './t3-review-fixture.js';
+
+const root = `${import.meta.dir}/../..`;
+const prGateCli = `${root}/skills/axstack/scripts/pr-gate.js`;
+const packetCli = `${root}/skills/axstack/scripts/review-packet.js`;
+const owned = mkdtempSync(`${process.env.TMPDIR || '/tmp'}/t3-review-`);
+const repo = `${owned}/repo`;
+const t3 = createFakeT3(owned);
+const baseEnv = { ...gitEnv(), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: `${owned}/gitconfig` };
+const env = t3.env(baseEnv);
+const url = 'https://github.com/example/repo/pull/42';
+const waiver = 't3-thread://v2/env-1/thread-waiver';
+
+let base, mid, head, otherHead, movedBaseSame, movedBaseChanged, digest, movedSameDigest;
+
+function git(...args) {
+  const run = Bun.spawnSync(gitArgv('-C', repo, '-c', 'user.name=Tester', '-c', 'user.email=test@example.test', ...args), { env: baseEnv });
+  expect(run.exitCode, run.stderr.toString()).toBe(0);
+  return run.stdout.toString().trim();
+}
+
+function put(path, content) {
+  mkdirSync(`${repo}/${path.slice(0, Math.max(0, path.lastIndexOf('/')))}`, { recursive: true });
+  writeFileSync(`${repo}/${path}`, content);
+}
+
+function commit(message) {
+  git('add', '-A');
+  git('commit', '-qm', message);
+  return git('rev-parse', 'HEAD');
+}
+
+function packetOf(from, to) {
+  const run = Bun.spawnSync([process.execPath, '--no-env-file', packetCli, '--repo', repo, '--base', from, '--head', to, '--json'], { env: baseEnv });
+  expect(run.exitCode, run.stderr.toString()).toBe(0);
+  return JSON.parse(run.stdout.toString());
+}
+
+beforeAll(() => {
+  mkdirSync(repo, { recursive: true });
+  git('init', '-q');
+  put('app.test.js', 'test\n');
+  base = commit('chore: init');
+  put('first.js', 'export const first = 1;\n');
+  mid = commit('feat: add first');
+  put('app.js', 'export const ok = true;\n');
+  head = commit('feat: add app');
+  put('app.js', 'export const ok = 2;\n');
+  otherHead = commit('feat: change app');
+
+  git('checkout', '--detach', '-q', base);
+  put('unrelated.js', 'export const u = 1;\n');
+  movedBaseSame = commit('chore: unrelated base move');
+
+  movedBaseChanged = git('commit-tree', `${mid}^{tree}`, '-m', 'merge first into base', '-p', base, '-p', mid);
+
+  git('checkout', '--detach', '-q', head);
+  digest = packetOf(base, head).digest;
+  movedSameDigest = packetOf(movedBaseSame, head).digest;
+});
+
+afterAll(() => rmSync(owned, { recursive: true, force: true }));
+
+function makeTicket(paths = ['first.js', 'app.js']) {
+  return {
+    id: 't3-review-check',
+    revision: 'v1',
+    source: 'spec',
+    outcome: 'Read approvals from T3',
+    owner: 'Tester',
+    target: 'fixture',
+    paths,
+    testPaths: ['app.test.js'],
+    dependencies: [],
+    exclusions: [],
+    requirementIds: ['approval'],
+    acceptanceChecks: ['Check approval'],
+    falseSuccess: 'No approval',
+    evidence: ['Test output'],
+  };
+}
+
+function basePr({ from = base, to = head, ...overrides } = {}) {
+  return {
+    url,
+    baseRefOid: from,
+    baseTipOid: from,
+    headRefOid: to,
+    authorLabs: ['openai'],
+    unresolvedThreads: 0,
+    comments: [],
+    reviews: [],
+    ciRuns: [{ workflow: 'ci', event: 'pull_request', id: 1, attempt: 1, headSha: to, testedBaseSha: from }],
+    ciRunsTruncated: false,
+    checks: [{ name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }],
+    ...overrides,
+  };
+}
+
+function baseEvidence({ from = base, to = head, d = digest, lanes = [], reviews, paths = ['first.js', 'app.js'], ...overrides } = {}) {
+  return {
+    ticket: makeTicket(paths),
+    laneVote: laneVote(...lanes),
+    entrypoints: [{
+      subsystem: 'app',
+      paths,
+      entrypoint: { path: 'app.js', line: 1 },
+      tests: [{ path: 'app.test.js', start: 1, end: 1 }],
+      command: 'bun test',
+      result: { head: to, exitCode: 0 },
+    }],
+    isolation: { groups: [] },
+    logicalScope: {
+      base: from,
+      digest: d,
+      run: 'run-1',
+      status: 'completed',
+      provider: 'claudeAgent',
+      model: 'claude-haiku-5-5',
+      effort: 'medium',
+      verdict: 'one',
+      splitPoints: [],
+      reason: 'one change',
+    },
+    ...(reviews !== undefined && { reviews }),
+    ...overrides,
+  };
+}
+
+function runFacts({ pr, evidence, from = base, to = head, extra = [], runEnv = env }) {
+  const args = ['facts', '--repo', repo, '--base', from, '--head', to, '--effect', 'below-staging', '--json', ...extra];
+  if (pr !== undefined) {
+    const prFile = `${owned}/pr.json`;
+    writeFileSync(prFile, JSON.stringify(pr));
+    args.push('--pr-file', prFile);
+  }
+  if (evidence !== undefined) {
+    const evFile = `${owned}/evidence.json`;
+    writeFileSync(evFile, JSON.stringify(evidence));
+    args.push('--evidence', evFile);
+  }
+  const result = Bun.spawnSync([process.execPath, '--no-env-file', prGateCli, ...args], { env: runEnv, cwd: owned });
+  const stdout = result.stdout.toString();
+  return {
+    code: result.exitCode,
+    stdout,
+    stderr: result.stderr.toString(),
+    data: stdout.startsWith('{') ? JSON.parse(stdout) : null,
+  };
+}
+
+test('a PR with no comments and valid runs passes', () => {
+  const id = t3.putThread({ id: 'thread-no-comments', base, head, digest, model: 'claude-opus-5-6', lane: 'normal' });
+  const result = runFacts({
+    pr: basePr({ comments: [], reviews: [] }),
+    evidence: baseEvidence({ reviews: [id] }),
+  });
+  expect(result.code, result.stderr || result.stdout).toBe(0);
+  expect(result.data.terms['outside-review'].status).toBe('pass');
+  expect(result.data.terms.feedback.status).toBe('pass');
+});
+
+test('one run passes on normal and fast work; sensitive needs two or a waiver', () => {
+  const claudeId = t3.putThread({ id: 'thread-claude-1', base, head, digest, model: 'claude-opus-5-6', lane: 'normal' });
+  const googleId = t3.putThread({ id: 'thread-google-1', base, head, digest, model: 'gemini-4-neon', lane: 'normal' });
+  const fastId = t3.putThread({ id: 'thread-fast-1', base, head, digest, model: 'claude-opus-5-6', lane: 'fast' });
+
+  // Normal with one review passes.
+  expect(runFacts({ pr: basePr(), evidence: baseEvidence({ reviews: [claudeId] }) }).code).toBe(0);
+  // Fast with one review passes.
+  const fast = runFacts({ pr: basePr(), evidence: baseEvidence({ lanes: ['fast', 'fast', 'fast'], reviews: [fastId] }) });
+  expect(fast.code).toBe(0);
+  expect(fast.data.terms['outside-review'].evidence.lane).toBe('fast');
+
+  // Sensitive with one review without waiver fails.
+  const sensOne = runFacts({ pr: basePr(), evidence: baseEvidence({ lanes: ['sensitive', 'normal', 'normal'], reviews: [claudeId] }) });
+  expect(sensOne.code).toBe(2);
+  expect(sensOne.data.terms['outside-review'].status).toBe('fail');
+  expect(sensOne.data.terms['outside-review'].evidence.errors.join(' ')).toContain('sensitive work needs two outside reviews');
+
+  // Sensitive with one review and waiver passes.
+  const sensWaived = runFacts({
+    pr: basePr(),
+    evidence: baseEvidence({ lanes: ['sensitive', 'normal', 'normal'], reviews: [claudeId] }),
+    extra: ['--waiver', waiver],
+  });
+  expect(sensWaived.code, sensWaived.stderr).toBe(0);
+  expect(sensWaived.data.terms['outside-review'].status).toBe('pass');
+
+  // Sensitive with two reviews from distinct outside labs passes.
+  const sensTwo = runFacts({
+    pr: basePr(),
+    evidence: baseEvidence({ lanes: ['sensitive', 'normal', 'normal'], reviews: [claudeId, googleId] }),
+  });
+  expect(sensTwo.code, sensTwo.stderr).toBe(0);
+  expect(sensTwo.data.terms['outside-review'].status).toBe('pass');
+});
+
+test('a reviewer raising the lane requires two reviews unless waived', () => {
+  const raised = t3.putThread({ id: 'thread-raise-lane', base, head, digest, model: 'claude-opus-5-6', lane: 'sensitive' });
+  const second = t3.putThread({ id: 'thread-raise-lane-2', base, head, digest, model: 'gemini-4-neon', lane: 'normal' });
+
+  const one = runFacts({ pr: basePr(), evidence: baseEvidence({ reviews: [raised] }) });
+  expect(one.code).toBe(2);
+  expect(one.data.terms['outside-review']).toMatchObject({ status: 'fail', evidence: { lane: 'sensitive' } });
+
+  const waived = runFacts({ pr: basePr(), evidence: baseEvidence({ reviews: [raised] }), extra: ['--waiver', waiver] });
+  expect(waived.code).toBe(0);
+
+  const two = runFacts({ pr: basePr(), evidence: baseEvidence({ reviews: [raised, second] }) });
+  expect(two.code).toBe(0);
+  expect(two.data.terms['outside-review'].evidence.lane).toBe('sensitive');
+});
+
+test('wrong head, digest, or base fails; moved base passes only with identical patch', () => {
+  const wrongHead = t3.putThread({ id: 'thread-wrong-head', base, head: otherHead, digest: packetOf(base, otherHead).digest });
+  const wrongDigest = t3.putThread({ id: 'thread-wrong-digest', base, head, digest: 'a'.repeat(64) });
+  const wrongBase = t3.putThread({ id: 'thread-wrong-base', base: movedBaseSame, head, digest: movedSameDigest });
+
+  for (const id of [wrongHead, wrongDigest, wrongBase]) {
+    const r = runFacts({ pr: basePr(), evidence: baseEvidence({ reviews: [id] }) });
+    expect(r.code, id).toBe(2);
+    expect(r.data.terms['outside-review'].status, id).toBe('fail');
+  }
+
+  // Review done on original base carries over when base moves with identical patch.
+  const origReview = t3.putThread({ id: 'thread-orig-base', base, head, digest, model: 'claude-opus-5-6' });
+  const movedOk = runFacts({
+    from: movedBaseSame,
+    pr: basePr({ from: movedBaseSame }),
+    evidence: baseEvidence({ from: movedBaseSame, d: movedSameDigest, reviews: [origReview] }),
+  });
+  expect(movedOk.code, movedOk.stderr).toBe(0);
+  expect(movedOk.data.terms['outside-review'].status).toBe('pass');
+  expect(movedOk.data.terms['outside-review'].evidence.reviews[0].patchEquivalent).toBe(true);
+
+  // Moved base with a changed patch (part of the PR already landed in base) fails.
+  const movedBad = runFacts({
+    from: movedBaseChanged,
+    pr: basePr({ from: movedBaseChanged }),
+    evidence: baseEvidence({ from: movedBaseChanged, d: packetOf(movedBaseChanged, head).digest, paths: ['app.js'], reviews: [origReview] }),
+  });
+  expect(movedBad.code).toBe(2);
+  expect(movedBad.data.terms['outside-review'].status).toBe('fail');
+});
+
+test('unfinished, re-asked, non-subagent, or errored runs fail', () => {
+  const cases = [
+    ['unfinished-status', { thread: { status: 'running' } }],
+    ['active-run', { thread: { activeRunId: 'run:active' } }],
+    ['pending-request', { thread: { pendingRequestCount: 1 } }],
+    ['thread-error', { error: 'provider failed' }],
+    ['run-count-2', { thread: { runCount: 2 } }],
+    ['not-subagent', { thread: { relationshipToParent: 'sibling' } }],
+    ['not-agent-created', { thread: { createdBy: 'user' } }],
+    ['second-user-message', {
+      messages: [
+        { role: 'user', runId: 'r1', text: `Axstack-Review: base=${base} head=${head} digest=${digest}` },
+        { role: 'assistant', runId: 'r1', text: 'Need changes' },
+        { role: 'user', runId: 'r1', text: 'Please reconsider' },
+        { role: 'assistant', runId: 'r1', text: `Axstack-Review: APPROVE lane=normal base=${base} head=${head} digest=${digest}` },
+      ],
+    }],
+  ];
+  for (const [id, opts] of cases) {
+    t3.putThread({ id, base, head, digest, ...opts });
+    const r = runFacts({ pr: basePr(), evidence: baseEvidence({ reviews: [id] }) });
+    expect(r.code, id).toBe(2);
+    expect(r.data.terms['outside-review'].status, id).toBe('fail');
+  }
+});
+
+test('request and reply line parsing enforces exact count, position, verdicts and quoting', () => {
+  const req = `Axstack-Review: base=${base} head=${head} digest=${digest}`;
+  const approve = `Axstack-Review: APPROVE lane=normal base=${base} head=${head} digest=${digest}`;
+  const reject = `Axstack-Review: REQUEST_CHANGES lane=normal base=${base} head=${head} digest=${digest}`;
+  const incomplete = `Axstack-Review: INCOMPLETE lane=normal base=${base} head=${head} digest=${digest}`;
+
+  const failCases = [
+    ['missing-request', { userText: 'Please review this PR.' }],
+    ['doubled-request', { userText: `${req}\n${req}` }],
+    ['missing-reply', { assistantText: 'Looks good to me!' }],
+    ['reply-not-last', { assistantText: `${approve}\nOne more note after.` }],
+    ['verdict-request-changes', { assistantText: `Found a bug.\n\n${reject}` }],
+    ['verdict-incomplete', { assistantText: `Could not run tests.\n\n${incomplete}` }],
+    ['quoted-approve-before-reject', { assistantText: `I will not output:\n${approve}\n\n${reject}` }],
+    ['quoted-backtick-approve-before-reject', { assistantText: `Cannot write:\n\`${approve}\`\n\n${reject}` }],
+    ['quoted-blockquote-approve-last', { assistantText: `Rejecting this:\n> ${approve}` }],
+    ['quoted-approve-in-middle-of-reject', { assistantText: `Not returning:\n${approve}\nbecause a test failed.` }],
+    ['mismatched-reply-head', { assistantText: `Axstack-Review: APPROVE lane=normal base=${base} head=${otherHead} digest=${digest}` }],
+    ['last-message-user', {
+      messages: [
+        { role: 'user', runId: 'r1', text: req },
+      ],
+    }],
+  ];
+  for (const [id, opts] of failCases) {
+    t3.putThread({ id, base, head, digest, ...opts });
+    const r = runFacts({ pr: basePr(), evidence: baseEvidence({ reviews: [id] }) });
+    expect(r.code, id).toBe(2);
+    expect(r.data.terms['outside-review'].status, id).toBe('fail');
+  }
+
+  // Tolerates backticks or bold around the final line without guessing, and multiple assistant messages in one run.
+  for (const [id, line] of [
+    ['backtick-reply', `\`${approve}\``],
+    ['bold-reply', `**${approve}**`],
+    ['bold-backtick-reply', `**\`${approve}\`**`],
+  ]) {
+    t3.putThread({
+      id,
+      base,
+      head,
+      digest,
+      messages: [
+        { role: 'user', runId: 'r1', text: `${req}\nEnd with:\nAxstack-Review: <APPROVE|REQUEST_CHANGES|INCOMPLETE> lane=<fast|normal|sensitive> base=${base} head=${head} digest=${digest}` },
+        { role: 'assistant', runId: 'r1', text: 'Inspecting the diff...' },
+        { role: 'assistant', runId: 'r1', text: `All good.\n\n${line}\n\n` },
+      ],
+    });
+    const r = runFacts({ pr: basePr(), evidence: baseEvidence({ reviews: [id] }) });
+    expect(r.code, id).toBe(0);
+    expect(r.data.terms['outside-review'].status, id).toBe('pass');
+  }
+});
+
+test('author lab, same lab twice, same thread twice and unknown model fail', () => {
+  const openaiId = t3.putThread({ id: 'thread-openai', base, head, digest, model: 'gpt-6.3-astra' });
+  const claude1 = t3.putThread({ id: 'thread-claude-a', base, head, digest, model: 'claude-opus-5-6' });
+  const claude2 = t3.putThread({ id: 'thread-claude-b', base, head, digest, model: 'claude-fable-5-2' });
+  const unknownModel = t3.putThread({ id: 'thread-mystery', base, head, digest, model: 'mystery-model-9' });
+
+  for (const [label, reviews] of [
+    ['author lab', [openaiId]],
+    ['same lab twice', [claude1, claude2]],
+    ['same thread twice', [claude1, claude1]],
+    ['unknown model', [unknownModel]],
+  ]) {
+    const r = runFacts({ pr: basePr(), evidence: baseEvidence({ reviews }) });
+    expect(r.code, label).toBe(2);
+    expect(r.data.terms['outside-review'].status, label).toBe('fail');
+  }
+});
+
+test('missing t3, garbage output, thread not found, and wrong threadId give unknown', () => {
+  const goodId = t3.putThread({ id: 'thread-good-t3', base, head, digest, model: 'claude-opus-5-6' });
+
+  // t3 missing on PATH
+  const noT3 = runFacts({
+    pr: basePr(),
+    evidence: baseEvidence({ reviews: [goodId] }),
+    runEnv: { ...baseEnv, PATH: '/usr/bin:/bin' },
+  });
+  expect(noT3.code).toBe(2);
+  expect(noT3.data.terms['outside-review'].status).toBe('unknown');
+
+  // t3 printing garbage
+  t3.put('thread-garbage', { raw: 'not json at all\n' });
+  const garbage = runFacts({ pr: basePr(), evidence: baseEvidence({ reviews: ['thread-garbage'] }) });
+  expect(garbage.code).toBe(2);
+  expect(garbage.data.terms['outside-review'].status).toBe('unknown');
+
+  // t3 returning wrong threadId
+  t3.put('thread-wrong-id', reviewThread({ id: 'thread-different', base, head, digest }));
+  const wrongId = runFacts({ pr: basePr(), evidence: baseEvidence({ reviews: ['thread-wrong-id'] }) });
+  expect(wrongId.code).toBe(2);
+  expect(wrongId.data.terms['outside-review'].status).toBe('unknown');
+
+  // t3 too old (missing newer thread fields)
+  t3.put('thread-old-t3', { json: { thread: { threadId: 'thread-old-t3', status: 'completed' }, messages: [], error: null } });
+  const oldT3 = runFacts({ pr: basePr(), evidence: baseEvidence({ reviews: ['thread-old-t3'] }) });
+  expect(oldT3.code).toBe(2);
+  expect(oldT3.data.terms['outside-review'].status).toBe('unknown');
+
+  // thread not found
+  const missing = runFacts({ pr: basePr(), evidence: baseEvidence({ reviews: ['thread-does-not-exist'] }) });
+  expect(missing.code).toBe(2);
+  expect(missing.data.terms['outside-review'].status).toBe('unknown');
+});
+
+test('requested changes, unresolved threads still hold, and old marker comments are ignored', () => {
+  const id = t3.putThread({ id: 'thread-valid-fb', base, head, digest, model: 'claude-opus-5-6' });
+
+  // Requested changes still hold.
+  const reqChanges = runFacts({
+    pr: basePr({ reviews: [{ id: 1, state: 'CHANGES_REQUESTED', author: 'alice', commit_id: head }] }),
+    evidence: baseEvidence({ reviews: [id] }),
+  });
+  expect(reqChanges.code).toBe(2);
+  expect(reqChanges.data.terms.feedback.status).toBe('fail');
+  expect(reqChanges.data.terms['outside-review'].status).toBe('pass');
+
+  // Unresolved threads still hold.
+  const unresolved = runFacts({
+    pr: basePr({ unresolvedThreads: 1 }),
+    evidence: baseEvidence({ reviews: [id] }),
+  });
+  expect(unresolved.code).toBe(2);
+  expect(unresolved.data.terms.feedback.status).toBe('fail');
+
+  // Old marker comments never grant approval and axstack-author comment is ignored.
+  const markerOnly = runFacts({
+    pr: basePr({
+      comments: [{ body: `<!-- axstack-review r=1 sha=${head} lab=claude base=${base} scope=full digest=${digest} -->` }],
+    }),
+    evidence: baseEvidence(),
+  });
+  expect(markerOnly.code).toBe(2);
+  expect(markerOnly.data.terms['outside-review'].status).toBe('unknown');
+
+  const authorCommentOnly = runFacts({
+    pr: basePr({
+      authorLabs: [],
+      body: '<!-- axstack-author labs=openai -->',
+    }),
+    evidence: baseEvidence({ reviews: [id] }),
+  });
+  expect(authorCommentOnly.code).toBe(2);
+  expect(authorCommentOnly.data.terms['outside-review'].status).toBe('unknown');
+});
+
+test('a thread ID starting with "-" cannot become a flag to t3', () => {
+  const beforeCalls = existsSync(t3.callsPath) ? readFileSync(t3.callsPath, 'utf8') : '';
+  const r = runFacts({ pr: basePr(), evidence: baseEvidence({ reviews: ['--help'] }) });
+  expect(r.code).toBe(2);
+  expect(r.data.terms['outside-review'].status).toBe('fail');
+  const afterCalls = existsSync(t3.callsPath) ? readFileSync(t3.callsPath, 'utf8') : '';
+  expect(afterCalls).toBe(beforeCalls);
+});
+
+test('pr review prints the exact requestLine and replyLine for reviewers', () => {
+  const p = packetOf(base, head);
+  expect(p.requestLine).toBe(`Axstack-Review: base=${base} head=${head} digest=${digest}`);
+  expect(p.replyLine).toBe(`Axstack-Review: <APPROVE|REQUEST_CHANGES|INCOMPLETE> lane=<fast|normal|sensitive> base=${base} head=${head} digest=${digest}`);
+});
+
+test('t3 timing out gives unknown with a 15 second default timeout', () => {
+  expect(DEFAULT_TIMEOUT_MS).toBe(15_000);
+  t3.put('thread-slow', { sleepMs: 1500, json: reviewThread({ id: 'thread-slow', base, head, digest }) });
+  const prevPath = process.env.PATH;
+  process.env.PATH = `${t3.binDir}:${prevPath ?? '/usr/bin:/bin'}`;
+  try {
+    const result = readReview('thread-slow', { timeoutMs: 100 });
+    expect(result.status).toBe('unknown');
+    expect(result.reason).toContain('timed out');
+  } finally {
+    process.env.PATH = prevPath;
+  }
+});
+
+test('pr facts rejects removed --after-council flag', () => {
+  const result = runFacts({ pr: basePr(), evidence: baseEvidence(), extra: ['--after-council'] });
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain('unexpected argument: --after-council');
+});
