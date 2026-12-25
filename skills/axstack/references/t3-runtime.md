@@ -86,10 +86,12 @@ only Axat can lower it for one PR, because an author underrates their own risk.
    round, because `axstack pr facts` reads finished runs from that host's T3.
    Withhold each review from the other reviewer until all finish, because seeing
    another verdict can bias the review. Give each reviewer one request with the
-   `requestLine` and start a fresh reviewer instead of asking a second question,
-   because a thread with more than one user message does not count. Verify the
-   completed T3 thread IDs and name them in `evidence.reviews` before sharing
-   findings, because a plan cannot prove execution.
+   `requestLine`, have its final message start with `replyLine` (and start any
+   later message with it too if anything wakes the reviewer afterwards), and
+   start a fresh reviewer instead of asking a second question, because a thread
+   with more than one user message does not count. Verify the completed T3
+   thread IDs and name them in `evidence.reviews` before sharing findings,
+   because a plan cannot prove execution.
 
 ## Roles
 
