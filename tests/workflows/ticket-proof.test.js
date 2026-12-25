@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { PROOF_KINDS, validateProof } from '../../skills/axstack/scripts/pr-scope-audit.js';
 import { prLane } from '../../skills/axstack/scripts/lane-vote.js';
 import { laneVote, voted } from './lane-vote-fixture.js';
@@ -166,4 +166,10 @@ test('tickets without proof keep every earlier result, even with a hole in a lis
 test('help documents the proof field and its kinds', () => {
   const { stdout } = Bun.spawnSync([process.execPath, script, '--help']);
   for (const word of ['proof', 'expected', 'reason', ...PROOF_KINDS]) expect(stdout.toString()).toContain(word);
+});
+
+test('the plan lists exactly the kinds of proof that a ticket can name', () => {
+  const plan = readFileSync(`${import.meta.dir}/../../skills/axstack-plan/SKILL.md`, 'utf8');
+  const rows = [...plan.matchAll(/^\| `([a-z0-9-]+)` \|/gm)].map(([, kind]) => kind);
+  expect(rows.sort()).toEqual([...PROOF_KINDS].sort());
 });
