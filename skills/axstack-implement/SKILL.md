@@ -20,6 +20,10 @@ PR first and reconcile ownership, queue, checks, feedback, authorship and
 prior rounds. Reuse existing drivers across projects. Local requests end at
 verified local delivery.
 
+For interrupted work or uncertain ownership or effects select the matching
+[playbook](../axstack/references/routing.md#select-a-playbook), because current
+authority and unfinished obligations determine the next safe action.
+
 Follow [parallel delivery](../axstack/references/parallel-first.md) and
 [T3 dispatch](../axstack/references/t3-runtime.md). Prefer one theme per PR
 and one writing lab across authorship, integration and repairs, because each
@@ -31,9 +35,22 @@ Race authors only when one check separates plausible alternatives and both
 review labs can still qualify, because even discarded race writers count.
 Give each `axstack-author` an isolated worktree, exclusive files and an
 acceptance test. Identify the integration
-writer and agree on interfaces before dependent edits. Use real disk under
-`~/.cache/axstack-worktrees/` for large scratch builds and disposable Git
-workspaces, because tmpfs can exhaust memory. Let T3 create child worktrees.
+writer and agree on interfaces before dependent edits.
+
+Get every checkout from T3, including disposable ones for builds, reviews and
+tests, because T3's storage cleanup removes only worktrees that belong to a
+thread. Keep the isolation that dispatch returns, because the launch check
+rejects any other. Local workers with `shared` isolation use their driver's T3
+worktree. When a task needs a separate checkout dispatch an `axstack-author` or
+`axstack-driver`, because only those roles get `isolation:"worktree"`. Keep build
+output inside the worktree and never point `CARGO_TARGET_DIR` or similar
+elsewhere, so that cleanup deletes it with the other ignored files. Keep heavy
+builds off tmpfs such as `/tmp`, because tmpfs can exhaust memory.
+
+For another project on the same host ask its owner thread to delegate the work
+or use a linked host, because T3 refuses to delegate there. If a handmade
+checkout is still unavoidable remove it yourself once its work is pushed,
+because T3's cleanup skips checkouts that belong to no thread.
 
 ## 2. Build and verify
 
@@ -50,12 +67,35 @@ workspaces, because tmpfs can exhaust memory. Let T3 create child worktrees.
   checks, lint and build. Follow [verification](references/verification.md)
   for real targets. Check paired Android and iOS PRs against the same behavior,
   shared schema, error states and rollout sequence.
+- Apply [independent requirements](../axstack/references/tenets/independent-requirements.md)
+  when changing a contract and [visible effects](../axstack/references/tenets/visible-effects.md)
+  when changing an interaction, because joint coverage or appearance alone can
+  conceal a broken effect. For recurring defects use
+  [recurring failures](../axstack/references/tenets/recurring-failures.md),
+  so that verification exercises the repaired cause.
 - Each author returns base and final SHA, changed paths, actual writing labs,
   commands and results, evidence locations, remaining risks and clean-tree
   status. Integrate exact commits in dependency order. Verify ancestry and
   the combined result. Recheck after any edit, including cosmetic ones.
 
 ## 3. Publish and review
+
+Keep own work on a pushed branch until it is finished, because people do not
+review drafts. Before opening its PR, pass the repository's local CI such as
+`scripts/ci push`, or its own lint, build and test commands when it has none,
+and get both review approvals with every finding fixed, so that the draft
+opens on reviewed work. List skipped local checks in the PR body, because only
+GitHub will run them.
+
+Then open the PR as a short draft with its [proof](references/pr.md#proof)
+for what needs a PR: GitHub CI, attached files and the Ready check. If those
+need more than a small fix, close the draft and return to the branch, because
+a parked draft hides its state. Link any feedback from people in the next PR,
+so that it is not lost. Report a blocked draft at once with its owner and next
+step, because nobody else watches drafts. Open a PR earlier only when the user
+asks for one or required proof can run only on a PR, because nothing else
+needs it. Keep a draft the user asked for open until they agree to close it,
+because they may be using it.
 
 Use [PR facts](references/pr.md) before pushing. Resolve scope and commit
 problems first. Only the authorized driver publishes an exact candidate.
@@ -65,28 +105,39 @@ PR URL, target and check state. Link the PR in T3 immediately on creation,
 adoption or push. Investigate an ambiguous write before retrying.
 
 Run the blind [review pair](../axstack-review/SKILL.md#candidate-review) in
-parallel at the verified base and head alongside CI, because race judging is
-pre-review evidence. Include local work and weekly test audits before
-publication when review is required. Route reconciled findings to the writer
-and refresh proof, both reviewers and facts on changed inputs, because prior
-approvals apply only to the reviewed revision.
+parallel at the verified base and head on the branch, because race judging is
+pre-review evidence. Give both the planned PR body, so that their approvals
+carry over to the PR while every reviewed input stays identical. Linking
+[attached files](references/pr.md#proof) is the one allowed change, because
+the same pair confirms it. Include weekly test audits before publication when
+review is required. Route reconciled findings to the writer and refresh proof,
+both reviewers and facts on changed inputs, because prior approvals apply only
+to the reviewed revision.
 
 Automatically run [Council](../axstack-council/SKILL.md) at an unresolved cap,
 stalled review or repair, early High stop or adoption of such work, because
 repeating a failed approach wastes rounds. Count each attempted pair as one
 round even when incomplete, because the budget follows the round across both
 seats. Include exceptions across repairs, restarts and replacement PRs,
-because history follows the work. Only after completed Council and a
-changed approach with regression proof, extend the cap of 2 rounds (3 for security
-or sensitive paths) by one non-renewable +2 window up to 4 ordinary or 5
-security total, so that recovery stays bounded. A spent fourth security
-round leaves one.
+because history follows the work. After the cap of 2 rounds (3 for security
+or sensitive paths) continue only after completed Council and a changed
+approach with regression proof.
 
-At final exhaustion or continued stagnation keep the PR in Draft, preserve
-evidence, materially replan or split within scope and start the next safe
-action autonomously, because another identical pass adds nothing. Record
-the concrete next test in T3 and retain findings without cycling PRs,
-so that limits still apply.
+Then keep running rounds until you or Council are satisfied. Never stop, hold
+or ask the user because of the round count, because waiting costs more than
+another round. Merging still needs both approvals. Run Council again on any
+later stall. If it still stalls, keep the branch with its evidence and
+findings, close its draft unless the user asked for it, replan or split
+within scope and start the next safe action autonomously, because another
+identical pass adds nothing. Report the true round total.
+
+Require `axstack pr facts --ready` to print `ready: pass` before marking a PR
+Ready and again before merging, because green CI cannot show that each
+requirement works. A new commit needs new proof. Mark the PR Ready and
+request its authorized human reviewer in the same step, so that a Ready PR
+always has someone asked to read it. Never request a person on a draft,
+because it is not ready to read. If a person must review and none is
+authorized, ask the user at once, because only the user can name one.
 
 ## 4. Watch and repair
 

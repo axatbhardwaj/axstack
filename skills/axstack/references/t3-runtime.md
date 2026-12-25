@@ -93,7 +93,8 @@ For [Council](../../axstack-council/SKILL.md) recovery the
 owner verifies three completed proposals, three judgments and round history in T3 before
 `--after-council` on both `dispatch` and `pr facts`, because plans and PR text
 cannot prove completion. Reuse verified completions on restart, because a
-second panel cannot renew recovery.
+restart is no new evidence. Later rounds have no limit, so that count alone
+never holds work.
 
 ## Brief and return
 

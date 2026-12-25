@@ -22,14 +22,34 @@ skill bodies and references on demand.
 | Retire owned, settled resources | [Cleanup](../../axstack-cleanup/SKILL.md) |
 
 Use the request or chosen issue directly for a bounded change with clear
-acceptance checks and exclusions. For substantial or cross-project changes
-check the approved spec and ticket map. Use Plan for gaps. Before taking a PR,
-distinguish read-only observation, review and authorized maintenance.
+acceptance checks and exclusions. An ordinary request can drive authorized
+local work under the project's existing engineering gates, because a bounded
+task needs no permanent role or group. For substantial or cross-project
+changes check the approved spec and ticket map. Use Plan for gaps. Before
+taking a PR, distinguish read-only observation, review and authorized maintenance.
 
 Use Scout for file maps and the verifier for renders via
 [T3](t3-runtime.md) within the current phase. Simple research starts
 with a lookup.
 End reports and designs at delivery unless implementation was requested.
+
+## Select a playbook
+
+After picking the phase load only the procedures and tenets the facts trigger,
+because settled decisions need no new intake.
+Before writing or activating a changed tenet, playbook or project context,
+[check the exact rendered unit](lifecycle.md#check-context-fit), because its
+cap applies to the complete update.
+
+| Trigger | Procedure |
+| --- | --- |
+| A requested outcome spans repositories and the evidence has a boundary gap | [Cross-repository gap analysis](playbooks/cross-repository-gap.md) |
+| Resuming from stale, incomplete or conflicting records | [Catch-up](playbooks/catch-up.md) |
+| Uncertain authority, attempted effects or ownership, or a requested pause or handoff | [Pause or transfer](playbooks/pause-or-transfer.md) |
+
+When triggers overlap, gather the state needed for the affected action and
+clear its hold before resuming effects, because reconstructing state alone
+cannot authorize a retry or handoff.
 
 ## Brainstorm
 

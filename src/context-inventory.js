@@ -1,11 +1,8 @@
 import {
   closeSync, constants, fstatSync, openSync, readdirSync,
 } from 'node:fs';
-import { PROFILE, requireSafe } from './context-files.js';
-
-const sourceDirectories = [
-  PROFILE, `${PROFILE}/modules`, `${PROFILE}/hosts`,
-];
+import { requireSafe } from './context-files.js';
+import { SOURCE_DIRS } from './context-layout.js';
 
 function requireRelativePath(path) {
   requireSafe(
@@ -79,7 +76,7 @@ export function observeInventory(files, paths, dirs, sync) {
     return [path, observe(path, () => files.read(path))];
   }));
   const requested = new Set(dirs);
-  const sources = sync ? sourceDirectories : [];
+  const sources = sync ? SOURCE_DIRS : [];
   /** @type {Map<string, {mode: number, gid: number} | null>} */
   const dirImages = new Map();
   /** @type {Map<string, string[]>} */

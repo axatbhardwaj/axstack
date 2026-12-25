@@ -3,9 +3,8 @@ import { readModules } from './context-modules.js';
 import { profileText } from './context-block.js';
 import { FILES, STATE, contextFiles, requireSafe } from './context-files.js';
 import { observeInventory } from './context-inventory.js';
-import {
-  SOURCE_DIRS, SOURCE_STATE, encodeJournal, journalDirectories,
-} from './context-journal.js';
+import { SOURCE_STATE, encodeJournal, journalDirectories } from './context-journal.js';
+import { SOURCE_DIRS } from './context-layout.js';
 import {
   ContextRecoveryError, beginWriter, parentOf, readWriter,
 } from './context-lock.js';
@@ -137,8 +136,8 @@ export function applyContext(files, state, changes, profile, restore, afterWrite
 /**
  * Supply all fixed files and the union of local and target source files.
  * Every retained or written source must have mode 0600 in its after image.
- * Use contextManifestEntry for the manifest. Only modules/ and hosts/ may
- * be removed. afterWrite receives each changed file path after publication.
+ * Use contextManifestEntry for the manifest. Only source directories below the
+ * profile root may be removed. afterWrite receives each changed file path after publication.
  * Returns false for a verified no-op and throws if the plan cannot be applied.
  * @param {ReturnType<typeof contextFiles>} files
  * @param {{entries: SyncRow[], removeDirectories?: string[]}} plan

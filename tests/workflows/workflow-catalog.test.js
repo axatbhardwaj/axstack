@@ -8,7 +8,7 @@ const read = (file) => JSON.parse(readFileSync(join(dir, file), 'utf8'));
 test('every catalog workflow ships one bundle whose SHA-256 is pinned', () => {
   const catalog = read('catalog.json');
   const digests = read('bundle-digests.json');
-  expect(catalog['axstack-context-sync']).toEqual({ version: 1, registration: 'registry' });
+  expect(catalog['axstack-context-sync']).toEqual({ version: 2, registration: 'registry' });
   const identities = Object.entries(catalog).map(([name, { version }]) => `${name}@${version}`);
   expect(Object.keys(digests).sort()).toEqual(identities.sort());
   for (const [name, { version }] of Object.entries(catalog)) {

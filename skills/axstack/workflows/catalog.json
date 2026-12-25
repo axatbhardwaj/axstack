@@ -1,5 +1,5 @@
 {
-  "axstack-context-sync": { "version": 1, "registration": "registry" },
+  "axstack-context-sync": { "version": 2, "registration": "registry" },
   "axstack-dependabot-merge": { "version": 12, "registration": "registry" },
   "axstack-fleet-cleanup": { "version": 12, "registration": "registry" },
   "axstack-load-probe": { "version": 1, "registration": "probe" },

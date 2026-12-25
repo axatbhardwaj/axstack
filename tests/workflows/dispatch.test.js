@@ -299,28 +299,34 @@ describe('dispatch.js CLI', () => {
     expect(r4Security.json.circuitBreaker).toBe('escalate-to-council');
   });
 
-  test.each([[[], 2], [['--security'], 3]])('one recovery window after Council %p', (flags, cap) => {
+  test.each([[[], 2], [['--security'], 3]])('rounds continue without a limit after Council %p', (flags, cap) => {
     const fx = makeFixture();
     const args = ['--role', 'axstack-reviewer', '--author-lab', 'openai', ...flags, ...fx.baseArgs];
     const review = (n, ...extra) => runDispatch([...args, '--round', String(n), ...extra]);
-    expect(review(cap + 3).json.circuitBreaker).toBe('recovery-exhausted');
     const after = '--after-council';
-    for (const round of [cap + 1, cap + 2]) {
+    for (const round of [cap + 1, cap + 3, 40]) {
       expect(review(round).json.circuitBreaker).toBe('escalate-to-council');
       const resumed = review(round, after);
       expect(resumed.exitCode, resumed.stderr).toBe(0);
-      expect(resumed.json).toMatchObject({ round, maxRounds: cap + 2, afterCouncil: true });
+      expect(resumed.json).toMatchObject({ round, maxRounds: null, afterCouncil: true });
       expect(resumed.json.lab).not.toBe('openai');
     }
-    const terminal = review(cap + 3, after);
-    expect(terminal.exitCode).toBe(2);
-    expect(terminal.json.circuitBreaker).toBe('recovery-exhausted');
-    expect(terminal.json.delegateArgs).toBeUndefined();
     expect(review(cap + 1, after, '--author-lab', 'google', '--author-lab', 'claude').exitCode).toBe(2);
     expect(review(cap + 1, after, after).exitCode).toBe(1);
     expect(runDispatch([...args, after]).exitCode).toBe(1);
     expect(runDispatch(['--council', after, ...fx.baseArgs]).exitCode).toBe(1);
     expect(runDispatch(['--help']).stdout).toContain(after);
+    for (const huge of ['9007199254740993', '9'.repeat(320)]) {
+      expect(review(huge, after).exitCode).toBe(1);
+      expect(runDispatch(['--race', 'standard', '--round', huge, after, ...fx.baseArgs]).exitCode).toBe(1);
+    }
+  });
+
+  test('the installed reviewer role states no final round limit', () => {
+    const preset = readFileSync(join(import.meta.dir, '../../profiles/presets/mixed.json'), 'utf8');
+    const notes = [...preset.matchAll(/"notes": "([^"]*)"/g)].map((m) => m[1]).filter((n) => n.includes('--after-council'));
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toContain('Cap 2 rounds (3 with --security) until verified --after-council recovery, then no round limit.');
   });
 
   test('axstack-scout dispatches the scouting panel and verifier pins Astra medium, video Astra high', () => {

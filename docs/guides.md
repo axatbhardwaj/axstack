@@ -113,8 +113,9 @@ and `testPaths` inside them. Run `ticket-check.js --help` for every field.
 Each ticket also needs a `proof` list with one entry per requirement: a
 readable `name`, the `kinds` of proof the PR must show and the `expected`
 result. Use `no-visible-change` alone and with a `reason` when nobody could
-notice the change. Settle proof before the votes, because changing it
-afterwards makes every vote stale.
+notice the change. Set `laterPr` to the exact id of another ticket in this map
+when that ticket proves the requirement itself. Settle proof before the votes,
+because changing it afterwards makes every vote stale.
 
 Use empty arrays for no dependencies, exclusions, glossary entries or
 proposed terms. IDs and revisions are case-sensitive tokens without spaces.

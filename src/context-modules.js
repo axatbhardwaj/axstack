@@ -1,6 +1,7 @@
 import { closeSync, constants, fstatSync, openSync, readdirSync } from 'node:fs';
 import { profileText } from './context-block.js';
 import { GEMINI, PROFILE, requireSafe } from './context-files.js';
+import { MODULE_DIRS } from './context-layout.js';
 import { hashContent } from './manifest.js';
 
 const directory = `${PROFILE}/modules`;
@@ -63,9 +64,15 @@ export function parseModule(name, text) {
 }
 
 export function readModules(files) {
-  return (listMarkdown(files, directory) ?? []).map(name => {
-    requireSafe(/^[a-z0-9][a-z0-9_-]*\.md$/.test(name));
-    return parseModule(name, profileText(files, `modules/${name.slice(0, -3)}`));
+  const paths = MODULE_DIRS.flatMap((dir) =>
+    (listMarkdown(files, `${PROFILE}/${dir}`) ?? []).map((name) => {
+      requireSafe(/^[a-z0-9][a-z0-9_-]*\.md$/.test(name));
+      return `${dir}/${name}`;
+    }),
+  );
+  return paths.sort().map((path) => {
+    const name = path.slice('modules/'.length);
+    return parseModule(name, profileText(files, path.slice(0, -3)));
   });
 }
 

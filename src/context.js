@@ -1,3 +1,4 @@
+import { checkGlobalBudget } from './context-budget.js';
 import { indexedCore, readModules } from './context-modules.js';
 import { applyContext } from './context-apply.js';
 import {
@@ -128,6 +129,7 @@ function planRender(files, state, profile, verb, gaps, check = previewCheck(gaps
         requireSafe(after || targets.length === 1);
       } else {
         const core = withHosts(indexedCore(profile, path), profile);
+        if (profile) checkGlobalBudget(path, core, gaps);
         const plan = projectFile(before, owner, verb, core, profile?.legacy);
         // Both sides must fit, because restore must be able to write the original.
         if (path === GEMINI && item.bytes > 24000) {
@@ -168,17 +170,22 @@ const HELP = `Usage: axstack context install|uninstall|restore [--apply] [--json
        axstack context sync [--revision <sha>] [--apply] [--json]
        axstack context recover [--apply] [--json]
        axstack context doctor [--json]
-Install reads ~/.config/axstack/context/core.md and optional legacy.md, modules/*.md
-and hosts/*.md (This host from the kernel hostname). Doctor checks sources,
-ownership and the local host card without writes. Mutators preview by default.
+Install, doctor and sync check each rendered global block against 6000 o200k_base
+tokens. AXSTACK_CONTEXT_TOKEN_LIMIT may lower this ceiling for a provider.
+Install reads ~/.config/axstack/context/core.md and optional legacy.md, modules/*.md,
+modules/captains/*.md, modules/yonkos/*.md and hosts/*.md (This host from the
+kernel hostname). Doctor checks sources, ownership and the local host card
+without writes. Mutators preview by default.
 --apply updates Claude, Codex, OpenCode and Antigravity instructions and
 backups under ~/.local/state/axstack/context. It creates missing directories
 and uses an exclusive writer/ lock there. Alternate links must
 point directly to their primary. Uninstall strips owned context only.
 Restore recovers the previous outputs and modes if current outputs still match.
-Sync verifies the repository bound by axstack bind, reads its complete
+Sync verifies the repository bound by axstack bind, checks its complete
 main tree (or a full lowercase --revision SHA) through gh and previews the
-render. --apply writes sources at 0600, renders the outputs, then records the
+render. It downloads only files whose Git ID matches no local source.
+A GitHub rate limit refusal holds and names its reset time.
+--apply writes sources at 0600, renders the outputs, then records the
 revision. Adoption requires a byte-identical local profile.
 Recover inspects an interrupted writer. --apply clears a finished writer or
 rolls back a recognized partial write. Foreign changes require reconciliation.

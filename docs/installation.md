@@ -104,6 +104,12 @@ change replaces the restore point. Both the current and proposed Antigravity
 file must fit within 24,000 bytes, because restore must be able to write
 the original.
 
+Separately, install, doctor and sync check each rendered global context block
+against a ceiling of 6,000 `o200k_base` tokens. Set `AXSTACK_CONTEXT_TOKEN_LIMIT`
+when a provider requires a lower limit. If the block exceeds the effective
+limit or the count is unavailable, the operation reports a hold and preserves
+the existing files and restore point.
+
 If doctor reports a missing owned destination, stop other writers and keep
 the manifest and backups intact, because deleting them loses ownership of
 the remaining blocks. Compare the missing file with the last verified
@@ -117,8 +123,11 @@ on hold for manual reconciliation. Rerun doctor before applying changes.
 Bind the approved private source repo with
 `axstack bind --context <owner/name> --apply`. Sync verifies the binding
 through `gh`, pins `main` to a commit and validates the whole tree in memory.
-The tree contains `core.md` and optional `legacy.md`, `modules/*.md` and
-`hosts/*.md`. The first apply adopts a byte-identical local profile.
+The tree contains `core.md` and optional `legacy.md`, `modules/*.md`,
+`modules/captains/*.md`, `modules/yonkos/*.md` and `hosts/*.md`. Synced
+filenames in those directories use 1–63 lowercase letters, digits or hyphens
+before `.md`, starting with a letter or digit. The first apply adopts a
+byte-identical local profile.
 Later applies require the local profile to match either the last sync or
 the requested revision. Extra entries or local edits hold.
 
@@ -136,6 +145,10 @@ A repeat of the same state writes nothing. Use
 `axstack context sync --revision <full-lowercase-commit-sha> --apply` to
 roll back the profile. Restore covers the outputs only. A source-only
 apply closes the previous output restore window.
+
+Upgrade Axstack on every syncing host before moving flat owner modules into
+the role directories, because older versions hold on the new tree. Sync moves
+the tracked files and updates the on-demand paths together.
 
 Doctor reports the first applicable source state in this order.
 
@@ -184,9 +197,12 @@ renders it.
 Keep authority, consent, messaging, independent review and delegation in
 `core.md`, because every runtime needs those rules even if it skips all reads.
 Put engineering principles and other task-specific instructions in optional
-`~/.config/axstack/context/modules/*.md` files. Use a lowercase letter or
-digit first and only lowercase letters, digits, underscores or hyphens before
-`.md`, so that each index entry has an unambiguous local path.
+`~/.config/axstack/context/modules/*.md` files. Keep owner handoffs in the
+`captains/` and `yonkos/` directories directly under `modules/`. The index
+discovers Markdown files one level deep in those two directories. For local
+installs, use a lowercase letter or digit first and only lowercase letters,
+digits, underscores or hyphens before `.md`, so that each index entry has an
+unambiguous local path.
 
 For example, a synthetic `widget.md` could contain
 
@@ -204,7 +220,7 @@ Omit `runtimes` for all targets or list a comma-separated subset of `claude`,
 `codex`, `opencode` and `antigravity`. Unknown or repeated fields, empty
 values, duplicate targets, empty bodies and reserved delimiters hold installation.
 
-Install and doctor validate all sources. The index lists matching filenames
+Install and doctor validate all sources. The index lists matching paths
 in sorted order with their triggers, paths and optional inline rules. Bodies
 stay in place. Body-only edits take effect on the next read. Changes to the
 rendered index require another install. No module dispatch runs automatically.

@@ -98,7 +98,7 @@ Output: every pick names a sanitized reason (preference, pacing, pin or incumben
   Owner and driver Opus targets use medium, including a driver pin. --security keeps these targets at high.
   Reviewer --round counts all attempts. Cap 2, or 3 for --security (including sensitive paths).
   --after-council requires --round and owner verification of three proposals and three judgments against T3 history.
-  One extra window only (absolute 4 or 5). Recovery never grants approval.
+  Later rounds then have no limit. Recovery never grants approval.
 Read-only: reads settings, quota cache (90s fresh / 6h stale fallback and holds),
   catalogs, capabilities and re-read capabilities JSON. Without --usage-file, may query the cliproxy hub
   and run agy usage --json in the T3 usage home (10s timeout). No cache writes.
@@ -182,7 +182,7 @@ export function parseArgs(argv) {
   // Evidence checks need no context size, so that only the phase table is validated here.
   if (f['--evidence']) councilPhase({ ...request, tokens: 0 });
   else checkRequest(request);
-  if (f['--round'] !== undefined && !/^[1-9]\d*$/.test(f['--round'])) throw Error('--round must be a positive integer');
+  checkRound(f['--round']);
   if (f['--after-council'] && (role !== 'axstack-reviewer' || !f['--round'])) {
     throw Error('--after-council requires --role axstack-reviewer and --round');
   }
@@ -204,6 +204,12 @@ function readCapabilities(f) {
 
 const given = (f, k) => (Array.isArray(f[k]) ? f[k].length > 0 : f[k] !== undefined);
 
+// Rounds have no upper cap, so a number that JavaScript would round must fail here.
+function checkRound(round) {
+  if (round === undefined || (/^[1-9]\d*$/.test(round) && Number.isSafeInteger(Number(round)))) return;
+  throw Error('--round must be a positive integer');
+}
+
 // Race flags are checked before any input is read, so that a bad combination never probes usage.
 function raceArgs(f) {
   if (!RACE_MODES.includes(f['--race'])) throw Error(`invalid --race; use ${RACE_MODES.join(' or ')}`);
@@ -213,7 +219,7 @@ function raceArgs(f) {
     const extra = Object.keys(f).filter((k) => given(f, k) && !RACE_EVIDENCE.includes(k));
     if (extra.length) throw Error(`--race --evidence takes only ${RACE_EVIDENCE.join(', ')}`);
   }
-  if (f['--round'] !== undefined && !/^[1-9]\d*$/.test(f['--round'])) throw Error('--round must be a positive integer');
+  checkRound(f['--round']);
   if (f['--after-council'] && !f['--round']) throw Error('--after-council requires --round');
   if (f['--now'] && !Object.hasOwn(f, '--usage-file')) throw Error('--now requires --usage-file');
   return { ...f, role: null, reads: readCapabilities(f) };

@@ -144,13 +144,13 @@ test('a stale CI re-run holds otherwise green PR facts', () => {
   }] });
 });
 
-test('safe diff reports sixteen evidenced terms and counts without changing the repository', () => {
+test('safe diff reports eighteen evidenced terms and counts without changing the repository', () => {
   const index = readFileSync(`${repo}/.git/index`);
   const result = facts();
   expect(result.code, result.stderr).toBe(0);
-  expect(result.data.summary).toEqual({ pass: 2, fail: 0, unknown: 0, na: 14 });
+  expect(result.data.summary).toEqual({ pass: 2, fail: 0, unknown: 0, na: 16 });
   expect(Object.keys(result.data.terms).sort()).toEqual([
-    'author-isolation', 'checks', 'ci-fresh', 'commit-hygiene', 'cross-lab-review', 'effect', 'entrypoint-evidence', 'full-review', 'head-match', 'logical-scope', 'merge-queue', 'pr-body', 'reviewers', 'scope-audit', 'scope-lock', 'stop-paths',
+    'author-isolation', 'checks', 'ci-fresh', 'commit-hygiene', 'cross-lab-review', 'effect', 'entrypoint-evidence', 'full-review', 'head-match', 'logical-scope', 'merge-queue', 'pr-body', 'proof', 'receipts', 'reviewers', 'scope-audit', 'scope-lock', 'stop-paths',
   ]);
   for (const [name, term] of Object.entries(result.data.terms)) {
     expect(term.status).toBe(['stop-paths', 'commit-hygiene'].includes(name) ? 'pass' : 'n/a');
@@ -217,6 +217,31 @@ test('CI freshness tells callers how to collect a missing run list', () => {
   const term = facts(safe, { baseTipOid: base, ciRuns: null, ciRunsTruncated: true }).data.terms['ci-fresh'];
   expect(term.status).toBe('unknown');
   expect(term.evidence.reason).toContain('forge-collect collect --ci-runs');
+});
+
+test('CI freshness judges workflows that share a display name apart', () => {
+  const at = (id, testedBase, workflowId) => ciRun(safe, testedBase, { id, ...(workflowId === undefined ? {} : { workflowId }) });
+  const status = ciRuns => facts(safe, { baseTipOid: base, ciRuns, ciRunsTruncated: false }).data.terms['ci-fresh'].status;
+  expect(status([at(1, advancedBase, 7), at(2, base, 8)])).toBe('fail');
+  expect(status([at(1, advancedBase, 7), at(2, base, 7)])).toBe('pass');
+  expect(status([at(1, advancedBase), at(2, base)])).toBe('pass');
+  for (const id of [0, '7', null]) expect(status([at(1, base, id)]), String(id)).toBe('unknown');
+});
+
+test('CI freshness names required checks that no pull_request run reported', () => {
+  const pr = { baseTipOid: base, ciRuns: [ciRun(safe, base)], ciRunsTruncated: false };
+  const required = { contexts: ['gate'], missing: [], optional: ['Docs reviewer'] };
+  expect(facts(safe, { ...pr, ciRequired: required }).data.terms['ci-fresh']).toMatchObject({ status: 'pass',
+    evidence: { optionalWorkflows: ['Docs reviewer'] } });
+  expect(facts(safe, { ...pr, ciRequired: null }).data.terms['ci-fresh'].status).toBe('pass');
+  for (const ciRunsTruncated of [true, false]) {
+    const term = facts(safe, { ...pr, ciRunsTruncated, ciRequired: { ...required, missing: ['gate'] } }).data.terms['ci-fresh'];
+    expect(term).toMatchObject({ status: 'unknown', evidence: { missing: ['gate'],
+      reason: 'required checks without a pull_request CI run for this head' } });
+  }
+  for (const ciRequired of [[], 'none', {}, { ...required, missing: 'gate' }, { ...required, contexts: 123 }, { missing: [], optional: [] }]) {
+    expect(facts(safe, { ...pr, ciRequired }).data.terms['ci-fresh'].status, JSON.stringify(ciRequired)).toBe('unknown');
+  }
 });
 
 test('CI freshness rejects malformed runs before filtering by event or head', () => {
@@ -345,7 +370,7 @@ test('only the driver supplies actual effect, independent of branch, PR text and
   expect(facts(safe, pr, ...below, ...below).code).toBe(1);
 });
 
-test.each([[[], 2], [['--security'], 3]])('facts keep the absolute recovery ceiling %p', (flags, cap) => {
+test.each([[[], 2], [['--security'], 3]])('facts accept any later round only after Council %p', (flags, cap) => {
   const proof = complete(base, safe, cap + 2, 'google');
   const pr = { ...proof.pr, afterCouncil: true, body: '--after-council', comments: [
     marker(base, 'google', cap + 1), ...proof.pr.comments,
@@ -359,18 +384,21 @@ test.each([[[], 2], [['--security'], 3]])('facts keep the absolute recovery ceil
   const after = '--after-council';
   const recovered = review(pr, after);
   expect(recovered.code, recovered.stderr).toBe(0);
-  expect(recovered.data.terms['cross-lab-review'].evidence).toMatchObject({ maxRounds: cap + 2, afterCouncil: true });
+  expect(recovered.data.terms['cross-lab-review'].evidence).toMatchObject({ maxRounds: null, afterCouncil: true });
   for (const change of [
     { authorLabs: ['google'] }, { unresolvedThreads: 1 }, { checks: [] }, { headRefOid: base },
     { comments: [marker(base)] }, { comments: [marker(base, 'google', cap + 1), marker(safe)] },
     { reviews: [{ state: 'CHANGES_REQUESTED' }] },
     { mergeQueueEnabled: true, autoMergeEnabled: true }, { commentsTruncated: true },
   ]) expect(review({ ...pr, ...change }, after).code).toBe(2);
-  for (const sha of [base, safe]) {
-    const over = review({ ...pr, comments: [marker(sha, 'google', cap + 3), marker(safe)] }, after);
-    expect(over.code).toBe(2);
-    expect(over.data.terms['cross-lab-review'].evidence.circuitBreaker).toBe('recovery-exhausted');
-  }
+  const late = complete(base, safe, 40, 'google');
+  const lateFacts = (...args) => facts(safe, late.pr, ...late.flags, ...below, ...flags, ...args);
+  expect(lateFacts().data.terms['cross-lab-review'].evidence.circuitBreaker).toBe('escalate-to-council');
+  expect(lateFacts(after).code).toBe(0);
+  const huge = complete(base, safe, '99999999999999999999', 'google');
+  expect(facts(safe, huge.pr, ...huge.flags, ...below, ...flags, after).data.terms['cross-lab-review'].status).toBe('fail');
+  const stale = review({ ...pr, comments: [marker(base, 'google', cap + 3), marker(safe)] }, after);
+  expect(stale.data.terms['cross-lab-review'].evidence.reason).toBe('round predates review history');
   expect(review(pr, after, after).code).toBe(1);
 });
 

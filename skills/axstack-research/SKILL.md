@@ -9,6 +9,14 @@ Apply [contracts](../axstack/references/contracts.md). Pin question, audience,
 time window and what would change the answer. Keep work read-only except
 for an explicitly requested artifact.
 
+For unresolved support across repositories use
+[cross-repository gap analysis](../axstack/references/playbooks/cross-repository-gap.md),
+because producer evidence can leave consumer behavior unknown.
+For material Research requiring independent investigation run the
+[Council research phase](../axstack-council/SKILL.md) with three blind proposal
+labs and three fresh high-effort judges across three labs, because incomplete
+or correlated reads cannot establish independent judgment.
+
 - Handle one lookup directly. Use [T3](../axstack/references/t3-runtime.md)
   and `axstack-scout` for broad maps. Split independent source classes only
   for real gaps. Give each reader a bounded question, revision or date,

@@ -46,7 +46,7 @@ See [Seven roles plus Council](workflows.md#seven-roles-plus-council) for exact 
 
 - Claude and OpenAI usage comes from the configured CLIProxyAPI hub; Google Neon usage comes from the official `agy usage --json` CLI in T3's hashed usage home (`gemini-weekly` and `gemini-5h` only; `3p-*` buckets are ignored).
 - A private `0600` cache (`~/.cache/axstack/quota.json`) serves fresh reads for 90 seconds, falls back to stale telemetry for up to 6 hours, and drops individual failing seats without poisoning the pool.
-- `axstack dispatch` wraps `axstack quota pick`, validates the target against saved T3 `orchestrator_capabilities`, forces `isolation:"worktree"` for writers, blocks same-lab review, and shares [bounded review recovery](workflows.md#review-recovery) with `axstack pr facts`.
+- `axstack dispatch` wraps `axstack quota pick`, validates the target against saved T3 `orchestrator_capabilities`, forces `isolation:"worktree"` for writers, blocks same-lab review, and shares [review recovery](workflows.md#review-recovery) with `axstack pr facts`.
 
 ## Holds and stop paths
 
@@ -62,4 +62,4 @@ Read [t3-runtime.md](../skills/axstack/references/t3-runtime.md) before dispatch
 
 - Check child questions via `t3_pending_request_list(childThreadId)`; never answer trust or permission prompts for a worker.
 - Antigravity's `"background tasks stopped"` server-restart notice does not kill server-side T3 `delegate_task` children; verify child state via T3 reads before retrying.
-- Use real-disk scratch worktrees (`~/.cache/axstack-worktrees/`) rather than `/tmp` tmpfs for heavy builds.
+- Get every checkout from T3, including disposable ones, and keep build output inside it, because T3's storage cleanup removes only worktrees that belong to a thread. Never point `CARGO_TARGET_DIR` or similar elsewhere, so that cleanup deletes the output too. Keep heavy builds off `/tmp` tmpfs, because it can exhaust memory. [Implement](../skills/axstack-implement/SKILL.md#1-start-or-resume) covers other projects and handmade checkouts.

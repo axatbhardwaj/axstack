@@ -1,19 +1,17 @@
 import { FILES, PROFILE, STATE, requireSafe } from './context-files.js';
+import { ROLE_DIRS, SOURCE_DIRS, isSourcePath } from './context-layout.js';
 import { MANIFEST } from './context-state.js';
 import { hashContent } from './manifest.js';
 import { normalize } from './posixpath.js';
 
 export const SOURCE_STATE = `${STATE}/source.json`;
-export const SOURCE_DIRS = Object.freeze([
-  PROFILE, `${PROFILE}/modules`, `${PROFILE}/hosts`,
-]);
 
+const roleDirectories = ROLE_DIRS.map((path) => `${PROFILE}/${path}`);
 const destinations = [...FILES.map(([path]) => path), MANIFEST];
 const sourceFiles = [
   `${PROFILE}/core.md`, `${PROFILE}/legacy.md`, SOURCE_STATE,
 ];
 const parentOf = path => path.substring(0, path.lastIndexOf('/'));
-const nameOf = path => path.slice(path.lastIndexOf('/') + 1);
 const aliasDirs = FILES.flatMap(([, alias]) =>
   alias ? [parentOf(alias)] : [],
 );
@@ -23,7 +21,6 @@ const txIdPattern = new RegExp(
   '[0-9a-f]{12}$',
 );
 const hashPattern = /^[0-9a-f]{64}$/;
-const sourceName = /^[a-z0-9][a-z0-9-]{0,62}\.md$/;
 
 // The empty relative name denotes HOME. The writer checks its lock and
 // backups separately, so only data paths contribute ancestors here.
@@ -76,12 +73,6 @@ function validateMetadata(image, requiredMode) {
     Number.isInteger(gid) && gid >= 0 && gid < 0xffffffff);
 }
 
-function moduleOrHost(path) {
-  const parent = parentOf(path);
-  return SOURCE_DIRS.slice(1).includes(parent) &&
-    sourceName.test(nameOf(path));
-}
-
 function validateJournal(journal, stored) {
   requireSafe(hasFields(journal, ['txId', 'kind', 'entries', 'dirs']));
   const { txId, kind, entries, dirs } = journal;
@@ -91,8 +82,11 @@ function validateJournal(journal, stored) {
   const required = sync ?
     [...destinations, ...sourceFiles] : destinations;
   const field = stored ? 'hash' : 'text';
-  const files = validateRows(entries,
-    path => required.includes(path) || (sync && moduleOrHost(path)),
+  const files = validateRows(
+    entries,
+    (path) =>
+      required.includes(path) ||
+      (sync && path.startsWith(`${PROFILE}/`) && isSourcePath(path.slice(PROFILE.length + 1))),
     (image, path) => {
       requireSafe(hasFields(image, [field, 'mode', 'gid']));
       const stateFile = path.startsWith(`${STATE}/`);
@@ -112,7 +106,9 @@ function validateJournal(journal, stored) {
       validateMetadata(image, path === STATE ? 0o700 : undefined);
     },
   );
-  requireSafe(directories.size === dirPaths.length);
+  // Older on-disk sync journals predate both role directories.
+  const legacySync = stored && sync && !roleDirectories.some((path) => directories.has(path));
+  requireSafe(dirPaths.every((path) => directories.has(path) || (legacySync && roleDirectories.includes(path))));
   const root = directories.get('');
   requireSafe(root.before !== null && root.after !== null);
   for (const path of ['', ...aliasDirs]) {

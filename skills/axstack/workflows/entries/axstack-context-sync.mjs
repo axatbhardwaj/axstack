@@ -1,5 +1,5 @@
 import { runSync, syncBinding } from '../context-sync-runtime.mjs';
-import { activeQueries, busyRuns, classify, nextStep, pauseMessage, summarize, version, workflow } from '../context-sync.mjs';
+import { activeQueries, busyRuns, classify, nextStep, pauseDetail, summarize, version, workflow } from '../context-sync.mjs';
 
 const { every, step, store } = T3;
 const base = decodeURIComponent(new URL('../', import.meta.url).pathname).replace(/\/$/, '');
@@ -38,7 +38,7 @@ export default T3.workflow(workflow, {
       if (next.heldOnce !== prior) yield* entry.set(next.heldOnce);
       return next.action;
     }));
-    if (action === 'pause') return yield* Effect.fail(new Hold(pauseMessage));
+    if (action === 'pause') return yield* Effect.fail(new Hold(pauseDetail(summary)));
     return summary;
   }));
 }));

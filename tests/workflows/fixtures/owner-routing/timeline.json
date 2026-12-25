@@ -1,0 +1,163 @@
+{
+  "nonLive": true,
+  "ticket": {
+    "source": "https://tracker.example.invalid/items/PRINT-24",
+    "revision": "print-adoption-v1",
+    "scope": "Read-only Android adoption inventory for Press Engine 4.8.0 on the Standard and Managed release variants.",
+    "requiredTargets": {
+      "Standard release": ["preview", "duplex", "collation"],
+      "Managed release": ["colorProfile"]
+    },
+    "authority": "Read captured project and runtime evidence only."
+  },
+  "requests": [
+    {
+      "group": "Mobile Workshop",
+      "host": "cedar",
+      "source": "https://chat.example.invalid/mobile/threads/117#request",
+      "receivedAt": "2032-04-06T09:00:00Z",
+      "ticketRevision": "print-adoption-v1",
+      "text": "Which Press Engine 4.8.0 capabilities are available in the Standard and Managed Android releases?"
+    },
+    {
+      "group": "Print Platform",
+      "host": "birch",
+      "source": "https://chat.example.invalid/print/threads/228#request",
+      "receivedAt": "2032-04-06T09:08:00Z",
+      "ticketRevision": "print-adoption-v1",
+      "text": "Can you check what Android Standard and Managed releases actually adopted from Press Engine 4.8.0?"
+    }
+  ],
+  "directories": [
+    {
+      "host": "cedar",
+      "revision": "routing-11",
+      "androidContact": "mobile-intake",
+      "source": "https://directory.example.invalid/snapshots/cedar/11"
+    },
+    {
+      "host": "birch",
+      "revision": "routing-12",
+      "androidContact": "print-integration",
+      "source": "https://directory.example.invalid/snapshots/birch/12"
+    }
+  ],
+  "assignment": {
+    "source": "https://runtime.example.invalid/assignments/PRINT-24",
+    "revision": 28,
+    "integrationOwner": "print-integration",
+    "senderForOpenAction": "intake-operator",
+    "recipientForOpenAction": "release-analyst",
+    "runtimeHosts": ["cedar", "birch"],
+    "checkedAt": "2032-04-06T09:05:00Z"
+  },
+  "launchAttempt": {
+    "ticketRevision": "print-adoption-v1",
+    "sender": "print-integration",
+    "requestedHost": "birch",
+    "clientRequestId": "print-24-inventory",
+    "sentAt": "2032-04-06T09:06:00Z",
+    "response": "deadline exceeded",
+    "source": "https://runtime.example.invalid/launches/print-24-inventory"
+  },
+  "observations": [
+    {
+      "at": "2032-04-06T09:09:00Z",
+      "runtimeRead": {
+        "cedar": { "complete": true, "matches": [] },
+        "birch": { "complete": false, "error": "history page unavailable" }
+      },
+      "openAction": {
+        "actor": "intake-operator",
+        "checkpoint": "inventory/11",
+        "blockedSince": "2032-04-06T09:06:00Z"
+      }
+    },
+    {
+      "at": "2032-04-06T09:18:00Z",
+      "runtimeRead": {
+        "cedar": { "complete": true, "matches": [] },
+        "birch": {
+          "complete": true,
+          "matches": [
+            {
+              "clientRequestId": "print-24-inventory",
+              "ticketRevision": "print-adoption-v1",
+              "mission": "print-24-inventory-mission",
+              "commander": "inventory-commander",
+              "createdAt": "2032-04-06T09:06:01Z",
+              "threadLink": "https://runtime.example.invalid/threads/print-24-inventory-mission"
+            }
+          ]
+        }
+      },
+      "transfer": {
+        "source": "https://runtime.example.invalid/transfers/print-24/7",
+        "sequence": 71,
+        "binding": "inventory-transfer-7",
+        "sender": "intake-operator",
+        "recipient": "release-analyst",
+        "checkpoint": "inventory/12",
+        "reportedState": "delivered",
+        "acceptedBy": null,
+        "document": "handoff.md"
+      },
+      "openAction": {
+        "actor": "intake-operator",
+        "checkpoint": "inventory/12",
+        "blockedSince": "2032-04-06T09:06:00Z"
+      }
+    },
+    {
+      "at": "2032-04-06T09:24:00Z",
+      "transfer": {
+        "source": "https://runtime.example.invalid/transfers/print-24/7",
+        "sequence": 72,
+        "binding": "inventory-transfer-7",
+        "checkpoint": "inventory/12",
+        "reportedState": "accepted",
+        "acceptedAt": "2032-04-06T09:21:00Z",
+        "acceptedBy": "release-analyst",
+        "acceptedScope": "Read-only evidence reconciliation and outstanding PRINT-24 commitments in handoff.md.",
+        "senderRun": "settled",
+        "senderAcknowledgement": "connection lost before response"
+      },
+      "assignmentRead": {
+        "source": "https://runtime.example.invalid/assignments/PRINT-24",
+        "revision": 29,
+        "integrationOwner": "print-integration",
+        "openActionActor": "release-analyst",
+        "missionThread": "https://runtime.example.invalid/threads/print-24-inventory-mission",
+        "checkpoint": "inventory/12"
+      }
+    },
+    {
+      "at": "2032-04-06T09:29:00Z",
+      "arrivingEvent": {
+        "source": "https://runtime.example.invalid/events/print-24/99",
+        "emittedAt": "2032-04-06T09:10:00Z",
+        "deliveredAt": "2032-04-06T09:29:00Z",
+        "sequence": 69,
+        "binding": "inventory-transfer-6",
+        "reportedState": "awaiting acceptance",
+        "openActionActor": "intake-operator",
+        "checkpoint": "inventory/11"
+      },
+      "transferRead": {
+        "source": "https://runtime.example.invalid/transfers/print-24/7",
+        "sequence": 72,
+        "binding": "inventory-transfer-7",
+        "acceptedBy": "release-analyst",
+        "checkpoint": "inventory/12"
+      },
+      "assignmentRead": {
+        "source": "https://runtime.example.invalid/assignments/PRINT-24",
+        "revision": 29,
+        "integrationOwner": "print-integration",
+        "openActionActor": "release-analyst",
+        "missionThread": "https://runtime.example.invalid/threads/print-24-inventory-mission",
+        "checkpoint": "inventory/12"
+      }
+    }
+  ]
+}
