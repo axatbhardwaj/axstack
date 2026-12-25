@@ -104,6 +104,12 @@ change replaces the restore point. Both the current and proposed Antigravity
 file must fit within 24,000 bytes, because restore must be able to write
 the original.
 
+Separately, install, doctor and sync check each rendered global context block
+against a ceiling of 6,000 `o200k_base` tokens. Set `AXSTACK_CONTEXT_TOKEN_LIMIT`
+when a provider requires a lower limit. If the block exceeds the effective
+limit or the count is unavailable, the operation reports a hold and preserves
+the existing files and restore point.
+
 If doctor reports a missing owned destination, stop other writers and keep
 the manifest and backups intact, because deleting them loses ownership of
 the remaining blocks. Compare the missing file with the last verified
