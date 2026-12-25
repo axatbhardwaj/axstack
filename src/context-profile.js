@@ -1,10 +1,8 @@
 import { profileText } from './context-block.js';
 import { PROFILE, requireSafe } from './context-files.js';
 import { parseHostCard } from './context-hosts.js';
+import { isSourcePath } from './context-layout.js';
 import { parseModule } from './context-modules.js';
-
-export const isContextSourceName = name => typeof name === 'string' &&
-  /^[a-z0-9][a-z0-9-]{0,62}\.md$/.test(name);
 
 /**
  * Parse the complete in-memory sync profile keyed by PROFILE-relative path.
@@ -26,12 +24,10 @@ export function parseContextProfile(sources) {
   const hosts = [];
   for (const path of [...sources.keys()].sort()) {
     if (path === 'core.md' || path === 'legacy.md') continue;
-    const [directory, name, extra] = path.split('/');
-    requireSafe(extra === undefined && ['modules', 'hosts'].includes(directory) &&
-      isContextSourceName(name));
+    requireSafe(isSourcePath(path));
     const text = profileText(files, path.slice(0, -3));
-    if (directory === 'modules') modules.push(parseModule(name, text));
-    else hosts.push(parseHostCard(name, text));
+    if (path.startsWith('modules/')) modules.push(parseModule(path.slice('modules/'.length), text));
+    else hosts.push(parseHostCard(path.slice('hosts/'.length), text));
   }
   // Match readHosts' stem order, because a shared prefix sorts differently with the file extension.
   hosts.sort((left, right) => left.host < right.host ? -1 : 1);
