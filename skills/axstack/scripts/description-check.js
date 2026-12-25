@@ -116,32 +116,43 @@ Work in this order.
 1. Look only at the changes, tests included, because tests often state the behavior. List the effects that
 someone who uses, calls or upgrades this code would notice. Look for each of these kinds:
 - a command, flag, output field, file or name that is removed, renamed or means something else now
-- a result that is easy to misread, such as an exit code, pass or success that a caller could take for more
-  than it says
+- a result that looks better than it is. For every exit code, status or pass this change adds or alters, ask
+  which bad outcome still gets it, such as a refusal that exits 0. Each such case is an effect of its own.
+  Data that could not be read is not such a case when the output or a later check says it is missing
 - a default, limit or check on existing use that is stricter, looser or gone
 - something people must do because of the change, or saved data and callers that stop working
 Go through the removed lines and the changed test expectations one by one. When an output there loses a
 field, or a field or reason gets another value or type, that is an effect of its own, even when the
-description states the behavior behind it. Keep one thing per effect.
+description states the behavior behind it. A value callers could already get there before is not new,
+and neither is null, empty or unknown for input that is missing or invalid.
+Keep one thing per effect.
 2. For each effect, look for the words in the description that state it. Test the words you found: would
 someone who reads only them, and not the code, know this exact effect? A sentence on the same topic, a
 summary or a consequence does not count. Naming the function that decides it does not count either.
 If nothing passes the test, decide whether the effect could make someone act wrongly. If it could, its quote
-is null and it is a missing-change problem. If it could not, leave the effect out of your reply.
-3. Check each claim in the description. Read it with the whole description, as a reader would.
+is null and it is a missing-change problem. If it could not, leave the effect out of "changes".
+3. Check each claim in the description. Read it with the whole description, as a reader would. Before you
+flag one, look for its limit in the other sections, and drop it when it holds in the usual case. A sentence
+that says who must still verify something is the limit of every claim about that check.
 
 Flag only real problems:
 - unsupported-claim: the code, ticket or proof contradicts the claim or does not support it. When the main
   point of the claim is right, it is not a problem.
 - missing-change: a risky or behavior-changing edit that the description leaves out.
 - missing-section: the description never states the problem and fix, the proof, the limits or how to undo it.
-Then drop every problem that would not make someone act wrongly. These are not problems:
+Then test every problem: name who would do which wrong thing after reading the whole description. It is a
+problem when someone would approve, merge, call, upgrade or undo something wrongly. When you cannot name
+that, or they would only misunderstand a detail, it is a small point. These are small points too:
 - something new that refuses, holds or reports unknown in a case the description does not mention
 - loose wording that is clear from the rest of the description, or a rare exception to a true statement
+- a statement about a group that is right for the group but not for one member or one special case
+- output that turns empty or unknown because its input is malformed or cannot be trusted
 - a claim whose limit the description states anywhere else, or a short summary that leaves out a detail
-- a result someone could misread when another check in these changes still stops them
+- a failed or missing lookup that a later check in these changes reports
 - internal steps, sampling, size caps and extra validation of malformed input
 - style and small omissions
+Put small points worth telling the author in "notes". They never hold the PR. A false claim, a removed
+command, flag or field, or a result that can be mistaken for approval is never a small point.
 Sections need no particular heading.
 Lock files, binary files and files that are not UTF-8 are listed without content. That is not a problem by itself.
 ${marker ? `${marker} stands for a table that another check covers. It counts as the proof section.
@@ -153,14 +164,16 @@ Reply with one JSON object and nothing else, with exactly these keys, each once:
   "verdict": "pass" or "problems",
   "sections": {"problemAndFix": quote or null, "proof": quote or null, "limits": quote or null, "undo": quote or null},
   "changes": [{"effect": one sentence, "file": a changed path, "line": an added or removed line that shows it, "quote": the words that state it, or null}],
-  "problems": [{"kind": one of the three kinds, "quote": null, "file": null, "section": null, "explanation": one sentence}]
+  "problems": [{"kind": one of the three kinds, "quote": null, "file": null, "section": null, "explanation": one sentence}],
+  "notes": [up to five small points, one sentence each, or none]
 }
 - Copy quotes exactly from the description, with at least ${MIN_QUOTE} letters or digits. Include the heading when the text is shorter.
 - Take each section quote from its own place in the description. Section quotes never overlap.
 - A section is null only when it is missing, and then it needs a missing-section problem.
 - "changes" holds one to eight effects from step 1, the most noticeable first. An effect with a null "quote"
   also needs a missing-change problem for its file, so pass has no null quotes there.
-- Copy "line" without its leading + or -, and keep the spacing inside it. Use null only when no file in
+- Copy "line" without its leading + or -, and keep the spacing inside it. Choose a line with words or code,
+  never an empty one. Use null only when no file in
   the packet shows an added or removed line, and a blank line only when every changed line is blank.
 - A problem fills one field and leaves the other two null: "quote" for unsupported-claim, "file" for
   missing-change, "section" (problemAndFix, proof, limits or undo) for missing-section.
@@ -223,7 +236,7 @@ export function buildPacket({ repo, base, head, description, ticket, record = nu
 }
 
 function replyErrors(reply, packet, binding) {
-  const { codes, verdict, sections, changes, problems } = reply, errors = [];
+  const { codes, verdict, sections, changes, problems, notes } = reply, errors = [];
   const need = (valid, message) => { if (!valid) errors.push(message); return valid; };
   if (need(exact(binding, ['run', 'provider', 'model', 'effort', 'status']), 'the run binding must have exactly run, provider, model, effort and status')) {
     const { run, provider, model, effort, status } = binding;
@@ -295,6 +308,9 @@ function replyErrors(reply, packet, binding) {
     }
     need(changes.findIndex(other => digest(other) === digest(change)) === i, `${at} repeats an earlier change`);
   }
+  if (need(Array.isArray(notes) && notes.length <= 5, 'notes must be a list of up to five small points')) {
+    notes.forEach((note, i) => { sentence(note, `notes[${i}]`); });
+  }
   if (verdict === 'pass') need(!problems.length, 'pass cannot list problems');
   else if (need(verdict === 'problems', 'verdict must be pass or problems')) need(problems.length, 'problems needs at least one problem');
   return errors;
@@ -318,20 +334,20 @@ function parse(text, name) {
  */
 export function validateResult(input) {
   let fingerprint = null;
-  const refuse = errors => ({ status: 'refused', fingerprint, errors, problems: [] });
+  const refuse = errors => ({ status: 'refused', fingerprint, errors, problems: [], notes: [] });
   try {
     const { packet, reply: text, binding } = input;
     fingerprint = packet.fingerprint;
     if (typeof text !== 'string') return refuse(['the reply must be text']);
     let reply;
     try { reply = parse(text, 'the reply'); } catch (error) { return refuse([error.message]); }
-    const keys = ['fingerprint', 'codes', 'verdict', 'sections', 'changes', 'problems'];
+    const keys = ['fingerprint', 'codes', 'verdict', 'sections', 'changes', 'problems', 'notes'];
     if (!exact(reply, keys)) return refuse([`the reply must have exactly ${keys.join(', ')}`]);
     // The other errors would only repeat that the reply belongs to another version.
     if (reply.fingerprint !== fingerprint) return refuse(['the reply is out of date: its fingerprint is for another version']);
     const errors = replyErrors(reply, packet, binding);
     if (errors.length) return refuse(errors);
-    return { status: reply.verdict, fingerprint, errors, problems: reply.problems };
+    return { status: reply.verdict, fingerprint, errors, problems: reply.problems, notes: reply.notes };
   } catch {
     return refuse(['the packet, reply or run binding cannot be read']);
   }
@@ -352,7 +368,8 @@ that are not UTF-8 are listed without content. A packet over 240 KB (${LIMIT} by
 part prints part N, counted from 1, of a saved packet. Each part is at most
 16 KB and ends in a code that the reply must return.
 check rebuilds the packet from the same inputs and prints JSON
-{status, fingerprint, errors, problems}. status is pass, problems or refused.
+{status, fingerprint, errors, problems, notes}. status is pass, problems or refused.
+notes are small points that never hold the PR.
 
 --description: the PR description. With --record it must hold the exact block
   from proof-record.js table once.
