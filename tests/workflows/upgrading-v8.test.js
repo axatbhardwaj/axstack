@@ -70,8 +70,6 @@ test('PR facts holds an otherwise green v7 snapshot until both proofs pass', () 
     entrypoints: [{ subsystem: 'greeting', paths: ['greeting.txt'], entrypoint: { path: 'greeting.txt', line: 1 },
       tests: [{ path: 'greeting.txt', start: 1, end: 1 }], command: 'check greeting', result: { head, exitCode: 0 } }],
     isolation: { groups: [] },
-    logicalScope: { digest, run: 'fixture-sweep', status: 'completed', provider: 'claudeAgent',
-      model: 'claude-haiku-5-5', effort: 'medium', verdict: 'one', splitPoints: [], reason: 'One greeting' },
   };
   write(dir, 'pr.json', pr);
   write(dir, 'evidence.json', evidence);
