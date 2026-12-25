@@ -153,6 +153,26 @@ test('a PR with no comments and valid runs passes', () => {
   expect(result.data.terms.feedback.status).toBe('pass');
 });
 
+test('a reply larger than 200 KB passes without truncating stdout', () => {
+  const padding = `${'Reviewed line by line with full notes.\n'.repeat(6000)}`;
+  expect(padding.length).toBeGreaterThan(200 * 1024);
+  const approve = `Axstack-Review: APPROVE lane=normal base=${base} head=${head} digest=${digest}`;
+  const id = t3.putThread({
+    id: 'thread-large-reply',
+    base,
+    head,
+    digest,
+    model: 'claude-opus-5-6',
+    assistantText: `${padding}\n${approve}`,
+  });
+  const result = runFacts({
+    pr: basePr(),
+    evidence: baseEvidence({ reviews: [id] }),
+  });
+  expect(result.code, result.stderr || result.stdout).toBe(0);
+  expect(result.data.terms['outside-review'].status).toBe('pass');
+});
+
 test('one run passes on normal and fast work; sensitive needs two or a waiver', () => {
   const claudeId = t3.putThread({ id: 'thread-claude-1', base, head, digest, model: 'claude-opus-5-6', lane: 'normal' });
   const googleId = t3.putThread({ id: 'thread-google-1', base, head, digest, model: 'gemini-4-neon', lane: 'normal' });
