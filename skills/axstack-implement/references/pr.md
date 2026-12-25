@@ -68,14 +68,16 @@ partial evidence cannot prove green.
 
 For own PRs, run `axstack pr review` to get `requestLine` and `replyLine`,
 paste `requestLine` into each reviewer's single prompt on the driver's host,
-and have each reviewer end its final assistant message with `replyLine`. Name
-the completed T3 thread IDs in `evidence.reviews`, so that `axstack pr facts`
-can verify each outside run directly from this host's T3. The
-[lane](../../axstack/references/t3-runtime.md#outside-review) sets how many
+and have each reviewer start its final assistant message with `replyLine` (and
+if anything wakes the reviewer afterwards, start that later message with it
+too). Name the completed T3 thread IDs in `evidence.reviews`, so that
+`axstack pr facts` can verify each outside run directly from this host's T3.
+The [lane](../../axstack/references/t3-runtime.md#outside-review) sets how many
 approvals are needed. Use a fresh reviewer instead of asking a second question
 for any follow-up or revision, because a thread with more than one user
 message never passes. The CLI accepts an earlier base only for an identical
-change.
+change with whole git history, and both approvals must share one base when the
+base moves, because the check compares their digests.
 
 Our own reviews leave no comment, text, commit or issue on GitHub, clean passes
 included, because outside readers only need the change and its proof. Save no
