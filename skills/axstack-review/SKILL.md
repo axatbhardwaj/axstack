@@ -100,8 +100,9 @@ checks never dirty an active branch.
 
 - Run pull request code, including installing dependencies, building and
   running tests, only when all three hold:
-  1. The base repository is the user's own or a work repository named in the
-     user's own instructions.
+  1. The base repository is the user's own or a work repository, named in the
+     user's own instructions by exact repository or by its exact owner on the
+     forge.
   2. The head branch is in that same repository and never in a fork, because
      anyone can open a fork pull request on a public repository while pushing
      a branch needs write access.
