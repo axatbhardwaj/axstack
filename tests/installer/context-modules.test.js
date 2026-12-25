@@ -122,10 +122,10 @@ test('reject linked module inputs and directory', () => {
 });
 
 test('Antigravity counts UTF-8 index bytes after filtering', () => {
-  put(path, widget.replace(rule, '🐝'.repeat(6000)).replace('codex', 'claude,antigravity'));
+  put(path, widget.replace(rule, ' café'.repeat(4100)).replace('codex', 'claude,antigravity'));
   expect(run().action).toBe('held');
   expect(readdirSync(home)).toEqual(['.config']);
-  put(path, widget.replace(rule, '🐝'.repeat(6000)));
+  put(path, widget.replace(rule, ' café'.repeat(4100)));
   expect(run().action).toBe('applied');
 });
 
