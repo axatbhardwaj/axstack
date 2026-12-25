@@ -37,8 +37,13 @@ paperwork for simpler direct checks. In 11.0.0:
 - `axstack pr facts` cannot see a rejection that nobody named, how many rounds
   there were, or a review that never finished and was not named.
 - `axstack pr facts` does not notice PR text edited after the review.
+- `axstack pr facts` no longer fails when a UI change has no screenshot or when
+  an approved review left a requirement unproven, so only the reviewers stand in
+  the way.
 - `t3 thread show` reports the model chosen for the reviewer and not the model
   that really answered.
+- T3 labels some messages as `system`, and those do not count as a second
+  request.
 - A driver who wants to cheat can still do so, because the check trusts the
   driver for `authorLabs` and the thread IDs in `evidence.reviews`.
 
