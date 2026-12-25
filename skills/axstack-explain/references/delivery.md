@@ -17,7 +17,7 @@ preferences alone can remain if disclosed. For Anatomy and Publish allow
 a second round for cosmetic findings and disclose any that remain.
 
 Return repairs to the same author. Diagnose repeated failures before retry.
-Verify and reconcile every receipt under
+Verify and reconcile every outside review reply under
 [Review](../../axstack-review/SKILL.md#candidate-review). Require the lane's
 approvals for delivery, because a verified blocker survives another approval.
 Changed bytes require fresh checks and reviews, because prior approvals cover only
