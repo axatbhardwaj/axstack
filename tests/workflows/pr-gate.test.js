@@ -110,6 +110,7 @@ function complete(from, head, models = ['claude-opus-5-6']) {
   const ticket = {
     id: 'fixture', revision: 'v1', source: 'spec', outcome: 'Update the fixture', owner: 'Tester', target: 'fixture',
     paths: [...paths, deleted], testPaths: [deleted], dependencies: [], exclusions: [], requirementIds: ['fixture'],
+    proof: [{ requirement: 'fixture', name: 'Fixture check', kinds: ['bug-fix'], expected: 'Fixture passes' }],
     acceptanceChecks: ['Check fixture'], falseSuccess: 'No change', evidence: ['Test output'],
   };
   writeFileSync(file, JSON.stringify({ ticket, laneVote: laneVote(), reviews, entrypoints: [{
