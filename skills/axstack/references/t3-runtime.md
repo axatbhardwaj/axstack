@@ -13,6 +13,8 @@ tools, host policy, thermals and sustained CPU/RAM/I/O pressure and
 flag gaps before placing, because hosts must qualify.
 Place eligible read-only workers by [placement](worker-placement.md) and
 keep writers on their driver's host, because remote writers lack transfer proof.
+Keep own-PR outside reviewers on their driver's host too, because `axstack pr facts`
+reads their finished runs from that host's T3.
 
 Use `delegate_task` for **every child**, including stream drivers. Reserve
 `t3_thread_launch` with destination and `modelSelection` for explicitly
@@ -79,11 +81,15 @@ only Axat can lower it for one PR, because an author underrates their own risk.
 4. Add `--exclude <first-review-lab>` to the second dispatch, because each seat
    needs a distinct lab. Rerun the plans at review time with actual writing
    labs and current capabilities and quota, because eligibility can change.
-5. Launch fresh high-effort read-only delegates in parallel on the same
-   immutable review packet and round. Give each a private result path and
-   withhold the other result, because seeing another verdict can bias the
-   review. Verify actual T3 bindings and completed run IDs against the receipts
-   before sharing findings, because a plan cannot prove execution.
+5. Launch fresh high-effort read-only delegates in parallel on the driver's
+   host with the same immutable review packet, `requestLine`, `replyLine` and
+   round, because `axstack pr facts` reads finished runs from that host's T3.
+   Withhold each review from the other reviewer until all finish, because seeing
+   another verdict can bias the review. Give each reviewer one request with the
+   `requestLine` and start a fresh reviewer instead of asking a second question,
+   because a thread with more than one user message does not count. Verify the
+   completed T3 thread IDs and name them in `evidence.reviews` before sharing
+   findings, because a plan cannot prove execution.
 
 ## Roles
 
@@ -99,7 +105,7 @@ only Axat can lower it for one PR, because an author underrates their own risk.
 
 For [Council](../../axstack-council/SKILL.md) recovery the
 owner verifies three completed proposals, three judgments and round history in T3 before
-`--after-council` on both `dispatch` and `pr facts`, because plans and PR text
+`--after-council` on `dispatch`, because plans and PR text
 cannot prove completion. Reuse verified completions on restart, because a
 restart is no new evidence. Later rounds have no limit, so that count alone
 never holds work.
