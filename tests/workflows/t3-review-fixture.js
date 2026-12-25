@@ -56,21 +56,23 @@ const calls = ${JSON.stringify(callsPath)};
 const argv = process.argv.slice(2);
 appendFileSync(calls, JSON.stringify({ argv, cwd: process.cwd() }) + '\\n');
 if (argv[0] !== 'thread' || argv[1] !== 'show' || argv[3] !== '--messages' || argv[4] !== '1000' || argv[5] !== '--json') {
-  process.stderr.write('unexpected arguments: ' + argv.join(' ') + '\\n');
-  process.exit(1);
+  await Bun.write(Bun.stderr, 'unexpected arguments: ' + argv.join(' ') + '\\n');
+  process.exitCode = 1;
+} else {
+  const id = argv[2];
+  const file = store + '/' + encodeURIComponent(id) + '.json';
+  if (!existsSync(file)) {
+    await Bun.write(Bun.stderr, 'Thread ' + id + ' is no longer available.\\n');
+    process.exitCode = 1;
+  } else {
+    const entry = JSON.parse(readFileSync(file, 'utf8'));
+    if (entry.sleepMs) Bun.sleepSync(entry.sleepMs);
+    if (entry.stderr) await Bun.write(Bun.stderr, entry.stderr);
+    if (entry.raw !== undefined) await Bun.write(Bun.stdout, entry.raw);
+    else if (entry.json !== undefined) await Bun.write(Bun.stdout, JSON.stringify(entry.json) + '\\n');
+    process.exitCode = entry.exitCode ?? 0;
+  }
 }
-const id = argv[2];
-const file = store + '/' + encodeURIComponent(id) + '.json';
-if (!existsSync(file)) {
-  process.stderr.write('Thread ' + id + ' is no longer available.\\n');
-  process.exit(1);
-}
-const entry = JSON.parse(readFileSync(file, 'utf8'));
-if (entry.sleepMs) Bun.sleepSync(entry.sleepMs);
-if (entry.stderr) process.stderr.write(entry.stderr);
-if (entry.raw !== undefined) process.stdout.write(entry.raw);
-else if (entry.json !== undefined) process.stdout.write(JSON.stringify(entry.json) + '\\n');
-process.exit(entry.exitCode ?? 0);
 `,
   );
   writeFileSync(
