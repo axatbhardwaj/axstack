@@ -17,6 +17,9 @@ For material Research requiring independent investigation run the
 labs and three fresh high-effort judges across three labs, because incomplete
 or correlated reads cannot establish independent judgment.
 
+- A standing owner hands a multi-worker investigation to
+  [one Commander](../axstack/references/lifecycle.md#one-commander-per-job),
+  so that worker messages stay off the main thread.
 - Handle one lookup directly. Use [T3](../axstack/references/t3-runtime.md)
   and `axstack-scout` for broad maps. Split independent source classes only
   for real gaps. Give each reader a bounded question, revision or date,

@@ -54,8 +54,13 @@ If restricted, return on completion. Parent checks authorized sources first
 for request, user, actual failure or unmet outcome, current path, options
 including inaction, exclusions, unknowns and evidence that would change course.
 
-**Panel.** Parent alone runs [Council](../axstack-council/SKILL.md) alignment
-with live capabilities and quota, because solo interviews miss alternatives.
+**Panel.** Run [Council](../axstack-council/SKILL.md) alignment with live
+capabilities and quota, because solo interviews miss alternatives. A standing
+owner hands that Council to
+[one Commander](../axstack/references/lifecycle.md#one-commander-per-job) while
+an ordinary chat can run it directly, so that worker messages stay off the main
+thread. The parent still owns the questions, the readback and the acceptance,
+so that user decisions stay in one thread.
 Require three labs' blind trees covering need, coverage, simplest option,
 constraints and observable success. Give each question's prerequisites,
 recommendation, disproof, downside, evidence and answers opening or closing branches.

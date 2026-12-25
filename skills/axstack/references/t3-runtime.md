@@ -2,6 +2,8 @@
 
 ## Placement and ownership
 
+A standing owner hands each job to [one Commander](lifecycle.md#one-commander-per-job), so that the main thread stays short.
+
 This thread owns the task. Reuse matching drivers even from another project
 or linked host via `t3_thread_list` and `t3_thread_read`. Align shared
 contracts and infrastructure with owners first, because streams clash.
@@ -104,8 +106,10 @@ never holds work.
 
 ## Brief and return
 
-Spawn drivers with `axstack fleet brief --spec ID` after ticket-check passes,
-so that grants are explicit.
+Spawn drivers for jobs with a ticket map using `axstack fleet brief --spec ID`
+after ticket-check passes, so that grants are explicit. Give a job without a
+ticket map the plain brief in [One Commander per job](lifecycle.md#one-commander-per-job),
+because `axstack fleet brief` requires a spec and checked map.
 Each child verifies quoted authority at its source with `t3_thread_read`,
 because prompts can drift.
 Narrow grants with `--parent-brief`, because children inherit limits.
@@ -119,7 +123,9 @@ pushing, publishing or merging, because grants are bounded.
 Children return pending PR waits to their parent in `wait=`, because only
 the root watches PRs.
 Drivers coordinate children and forge actions only by explicit brief.
-Each driver's last line uses `axstack-status/1`, so that parents can read state.
+Each driver's last line uses `axstack-status/1` (using a no-space task name and
+revision such as `<task>@1` for `spec=` when the job has no spec), so that
+parents can read state.
 Hold for the owner only with `consent`, `credential` or `irreversible` and
 resolve all else from a source, a script or standing consent, because other
 holds are automatable.
