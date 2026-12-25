@@ -282,6 +282,30 @@ test('moved-base approval counts only with whole history and holds on shallow, g
   expect(moved().code).toBe(0);
 });
 
+test('both reviews judge the same review packet', () => {
+  expect(movedSameDigest).not.toBe(digest);
+  const oldClaude = t3.putThread({ id: 'thread-same-pkt-old-c', base, head, digest, model: 'claude-opus-5-6' });
+  const oldGoogle = t3.putThread({ id: 'thread-same-pkt-old-g', base, head, digest, model: 'gemini-4-neon' });
+  const newClaude = t3.putThread({ id: 'thread-same-pkt-new-c', base: movedBaseSame, head, digest: movedSameDigest, model: 'claude-opus-5-6' });
+  const newGoogle = t3.putThread({ id: 'thread-same-pkt-new-g', base: movedBaseSame, head, digest: movedSameDigest, model: 'gemini-4-neon' });
+  const checkPair = (reviews) => runFacts({
+    from: movedBaseSame,
+    pr: basePr({ from: movedBaseSame }),
+    evidence: baseEvidence({ lanes: ['sensitive', 'normal', 'normal'], reviews }),
+    extra: ['--ready'],
+  });
+
+  expect(checkPair([oldClaude, oldGoogle])).toMatchObject({ code: 0, data: { ready: 'pass' } });
+  expect(checkPair([newClaude, newGoogle])).toMatchObject({ code: 0, data: { ready: 'pass' } });
+  for (const pair of [[oldClaude, newGoogle], [newClaude, oldGoogle]]) {
+    const res = checkPair(pair);
+    expect(res.code, pair.join(',')).toBe(2);
+    expect(res.data.ready).toBe('hold');
+    expect(res.data.terms['outside-review'].status).toBe('fail');
+    expect(res.data.terms['outside-review'].evidence.errors).toContain('reviews need the same digest');
+  }
+});
+
 test('unfinished, re-asked, non-subagent, or errored runs fail', () => {
   const cases = [
     ['unfinished-status', { thread: { status: 'running' } }],
