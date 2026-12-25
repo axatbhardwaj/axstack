@@ -4,7 +4,8 @@ import { modelSpec } from './quota-pick.js';
 const pinned = modelSpec('haiku');
 
 export const HELP = `Record evidence.logicalScope from the maintenance sweeper for this review packet:
-  {digest, run, status, provider, model, effort, verdict, splitPoints, reason}.
+  {base, digest, run, status, provider, model, effort, verdict, splitPoints, reason}.
+base is the full base SHA the digest came from, so that the verdict survives a moved base.
 Only a completed ${pinned.provider}/${pinned.model} (${HAIKU_EFFORTS.join('/')}) run with a matching
 digest, verdict "one", empty splitPoints and a reason passes. A stale digest or "split" fails.
 Missing or invalid evidence holds Ready while Draft can continue.`;
