@@ -237,6 +237,8 @@ function changeRequests(entries, atHead) {
     staleBotDismissable, dismissRequiresComment: staleBotDismissable };
 }
 
+const REVIEW_STATES = Object.freeze(['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED', 'PENDING']);
+
 function feedback(pr, head) {
   if (pr.reviewsTruncated === true || pr.commentsTruncated === true || pr.truncated === true) {
     return fact('unknown', { reason: 'incomplete review or comment list' });
@@ -245,6 +247,9 @@ function feedback(pr, head) {
   const atHead = sha => typeof sha === 'string' && sha.length >= 7 && head.startsWith(sha.toLowerCase());
   const savedReviews = pr.reviews === undefined ? [] : pr.reviews;
   if (!Array.isArray(savedReviews)) return fact('unknown', { reason: 'invalid review list' });
+  if ([...savedReviews].some(entry => entry === null || typeof entry !== 'object' || Array.isArray(entry) || !REVIEW_STATES.includes(entry.state))) {
+    return fact('unknown', { reason: 'malformed review entry' });
+  }
   const requests = changeRequests(savedReviews, atHead);
   const requestEvidence = { head, unresolvedThreads, ...requests };
   if (savedReviews.some(entry => entry?.state === 'CHANGES_REQUESTED')) return fact('fail', requestEvidence);
