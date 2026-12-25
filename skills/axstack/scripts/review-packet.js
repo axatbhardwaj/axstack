@@ -3,10 +3,13 @@ import { gitArgv, gitEnv } from './git-argv.js';
 import { decodeUtf8 } from './lib/strict-input.js';
 import { LANES } from './lane-vote.js';
 import rubric from './review-rubric.json';
+import { reviewLines } from './t3-review.js';
 
 const help = `Usage: axstack pr review --repo R --base B --head H [--receipt FILE]
        [--requirements FILE] [--json]
 Read only Git objects in R from the unique merge-base of B and H through H.
+Prints requestLine (paste into the reviewer's prompt) and replyLine (the
+reviewer's final line template) alongside the packet, rubric and signals.
 No writes, network calls or approval. --json compacts the default indented JSON.
 --receipt reads JSON {digest, round (positive integer), lab, run (T3 run ID),
   angles: {angleId: response}, signals: {signalId: {disposition, evidence}},
@@ -284,7 +287,7 @@ function packetFor(repo, baseRef, headRef) {
   const files = [];
   const scope = packetScope(repo, base, head, files);
   if (!('mergeBase' in scope)) return { base, head, bases: scope.bases };
-  return { version: 1, ...scope, rubric, signals: signalsFor(repo, files) };
+  return { version: 1, ...scope, ...reviewLines(scope), rubric, signals: signalsFor(repo, files) };
 }
 
 /** Check receipts against the packet built from these revisions. Every problem is a failed term, never a throw. */
