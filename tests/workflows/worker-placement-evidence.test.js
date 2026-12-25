@@ -502,7 +502,7 @@ test('placement evidence rejects public files, symlinks, FIFOs and excess bytes'
 });
 
 test.each([
-  ['load', probe(9), /load/],
+  ['load', probe(9.1), /load/],
   ['memory', probe(0, 1), /memory/],
   ['disk', probe(0, 32, 5, 2001), /disk/],
   ['stall', probe(0, 32, 26), /stall/],
