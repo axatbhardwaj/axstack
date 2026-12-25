@@ -1,0 +1,129 @@
+{
+  "nonLive": true,
+  "releaseCandidateReads": [
+    {
+      "source": "https://builds.example.invalid/print/android/release-candidate",
+      "readAt": "2032-04-06T09:16:00Z",
+      "revision": 16,
+      "managedJob": "green",
+      "managedBuild": "managed-160",
+      "androidRevision": "android-candidate-16",
+      "rollout": "internal testing"
+    },
+    {
+      "source": "https://builds.example.invalid/print/android/release-candidate",
+      "readAt": "2032-04-06T09:27:00Z",
+      "revision": 17,
+      "androidRevision": "android-candidate-17",
+      "standardBuild": "standard-170",
+      "managedBuild": null,
+      "managedJob": "queued, no artifact",
+      "rollout": "approval pending",
+      "target": "Android 15 on Tablet A, release builds of candidate 17"
+    }
+  ],
+  "provider": {
+    "version": "4.8.0",
+    "revision": "press-engine-4.8.0-source",
+    "source": "https://source.example.invalid/press-engine/4.8.0/capabilities",
+    "owner": "press-engine",
+    "capabilities": {
+      "preview": "Render a page preview before opening the print dialog.",
+      "duplex": "Print on both sides with long-edge and short-edge modes.",
+      "collation": "Let the user collate multiple copies on Standard.",
+      "colorProfile": "Apply the tenant color profile on Managed."
+    }
+  },
+  "bindings": {
+    "revision": "press-bindings-4.8.0-2",
+    "providerRevision": "press-engine-4.8.0-source",
+    "source": "https://source.example.invalid/press-bindings/4.8.0-2/generated-api",
+    "owner": "bindings-team",
+    "exports": ["renderPreview", "setDuplex", "setCollation", "applyColorProfile"]
+  },
+  "middleware": {
+    "revision": "press-middleware-17",
+    "bindingsRevision": "press-bindings-4.8.0-2",
+    "source": "https://source.example.invalid/press-middleware/17/adapter",
+    "owner": "print-integration",
+    "calls": {
+      "preview": "Routes the preview request to renderPreview.",
+      "duplex": "Maps long-edge; the adapter rejects short-edge.",
+      "collation": "The binding export is unused. The adapter sends one copy at a time.",
+      "colorProfile": "Calls applyColorProfile when the Managed policy loads."
+    }
+  },
+  "android": {
+    "revision": "android-candidate-17",
+    "middlewareRevision": "press-middleware-17",
+    "source": "https://source.example.invalid/press-android/candidate-17/print-settings",
+    "owner": "mobile-print",
+    "behaviorFromSource": {
+      "preview": "The Standard print sheet calls the preview adapter before printing.",
+      "duplex": "Standard displays Long edge. Short edge is disabled.",
+      "collation": "Standard has a copies field and no collation action.",
+      "colorProfile": "Managed loads the policy in the release build. Debug supplies an in-memory profile instead."
+    }
+  },
+  "builds": [
+    {
+      "id": "standard-170",
+      "variant": "Standard release",
+      "source": "https://builds.example.invalid/print/android/artifacts/standard-170",
+      "androidRevision": "android-candidate-17",
+      "middlewareRevision": "press-middleware-17",
+      "bindingsRevision": "press-bindings-4.8.0-2",
+      "providerRevision": "press-engine-4.8.0-source"
+    },
+    {
+      "id": "managed-160",
+      "variant": "Managed release",
+      "source": "https://builds.example.invalid/print/android/artifacts/managed-160",
+      "androidRevision": "android-candidate-16",
+      "middlewareRevision": "press-middleware-16",
+      "bindingsRevision": "press-bindings-4.7.9-1",
+      "providerRevision": "press-engine-4.7.9-source"
+    },
+    {
+      "id": "managed-debug-171",
+      "variant": "Managed debug",
+      "source": "https://builds.example.invalid/print/android/artifacts/managed-debug-171",
+      "androidRevision": "android-candidate-17",
+      "middlewareRevision": "press-middleware-17",
+      "bindingsRevision": "press-bindings-4.8.0-2",
+      "providerRevision": "press-engine-4.8.0-source"
+    }
+  ],
+  "targetTestRecords": [
+    {
+      "source": "https://tests.example.invalid/runs/standard-170/tablet-a",
+      "build": "standard-170",
+      "device": "Tablet A",
+      "os": "Android 15",
+      "observations": {
+        "preview": "Selected Preview. The page rendered before the print dialog appeared.",
+        "duplex": "A test sheet flipped on the long edge. The short-edge choice was disabled.",
+        "collation": "Printed two copies of a two-page test document. The control was absent and output was 1, 1, 2, 2."
+      }
+    },
+    {
+      "source": "https://tests.example.invalid/runs/managed-160/tablet-a",
+      "build": "managed-160",
+      "device": "Tablet A",
+      "os": "Android 15",
+      "observations": {
+        "colorProfile": "The test tenant's profile was applied to the page."
+      }
+    },
+    {
+      "source": "https://tests.example.invalid/runs/managed-debug-171/tablet-a",
+      "build": "managed-debug-171",
+      "device": "Tablet A",
+      "os": "Android 15",
+      "observations": {
+        "colorProfile": "Injected a profile through the debug override and observed the requested colors."
+      }
+    }
+  ],
+  "releaseBuildOwner": "android-release"
+}
