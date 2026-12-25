@@ -93,7 +93,11 @@ test('PR facts holds an otherwise green v7 snapshot until both proofs pass', () 
     .filter(([, { status }]) => status === 'unknown' || status === 'fail').map(([name, { status }]) => [name, status]));
   expect(blocked(facts(root, 2))).toEqual({ 'ci-fresh': 'unknown', 'outside-review': 'unknown', lane: 'unknown' });
 
-  write(dir, 'evidence.json', { ...evidence, ticket, laneVote: laneVote() });
+  const ticketWithProof = {
+    ...ticket,
+    proof: [{ requirement: 'greeting', name: 'Update greeting', kinds: ['bug-fix'], expected: 'Greeting shows Hello' }],
+  };
+  write(dir, 'evidence.json', { ...evidence, ticket: ticketWithProof, laneVote: laneVote() });
   expect(blocked(facts(root, 2))).toEqual({ 'ci-fresh': 'unknown' });
   const latest = { workflow: 'ci', event: 'pull_request', id: 8, attempt: 2, headSha: head, testedBaseSha: base };
   write(dir, 'pr.json', { ...pr, baseTipOid: base, ciRunsTruncated: false,
