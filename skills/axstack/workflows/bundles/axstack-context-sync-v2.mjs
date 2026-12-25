@@ -9,7 +9,7 @@ function bindingMatches(expected, actual) {
 
 // context-sync.mjs
 var workflow = "axstack-context-sync";
-var version = 1;
+var version = 2;
 var identity = workflow + "@" + version;
 var syncTimeoutMs = 120000;
 var syncArgs = ["context", "sync", "--apply", "--json"];
@@ -35,11 +35,12 @@ function classify({ exitCode, timedOut, stdout }) {
     return hold(result.revision, gaps);
   return hold(result?.revision, ["context sync result was unexpected", ...gaps ?? []]);
 }
-var summarize = (observation) => ({
-  status: observation.status,
-  revision: observation.revision,
-  gapCount: observation.gaps.length
-});
+var rateLimitGap = /^GitHub API rate limit reached; (?:resets at \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z|reset time unknown)$/;
+function summarize({ status, revision, gaps }) {
+  const cause = gaps.find((gap) => rateLimitGap.test(gap));
+  return { status, revision, gapCount: gaps.length, ...cause && { cause } };
+}
+var pauseDetail = ({ cause }) => cause ? `${pauseMessage}. Last cause: ${cause}` : pauseMessage;
 function nextStep(heldOnce, { status }) {
   if (status === "ok")
     return { action: heldOnce ? "clear" : "quiet", heldOnce: false };
@@ -131,7 +132,7 @@ var axstack_context_sync_default = T3.workflow(workflow, {
       return next.action;
     }));
     if (action === "pause")
-      return yield* Effect.fail(new Hold(pauseMessage));
+      return yield* Effect.fail(new Hold(pauseDetail(summary)));
     return summary;
   }));
 }));

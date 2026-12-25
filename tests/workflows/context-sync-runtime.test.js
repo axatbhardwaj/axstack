@@ -63,7 +63,7 @@ function fixture(fields = {}, { mode = 0o600, link = false, digest } = {}) {
   if (link) symlinkSync(file, named);
   const bindingDigest = digest ?? new Bun.CryptoHasher('sha256').update(bytes).digest('hex');
   writeFileSync(join(base, '.axstack-workflows.json'), JSON.stringify({
-    version: 1, workflows: { 'axstack-context-sync@1': { binding: named, bindingDigest } },
+    version: 1, workflows: { 'axstack-context-sync@2': { binding: named, bindingDigest } },
   }), { mode: 0o600 });
   return { base, config };
 }

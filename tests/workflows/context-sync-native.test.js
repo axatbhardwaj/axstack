@@ -7,9 +7,10 @@ import { usingIsolatedT3 } from './isolated-t3.js';
 const root = join(import.meta.dir, '../..');
 const t3 = Bun.which('t3');
 const name = 'axstack-context-sync';
-const bundle = join(root, 'skills/axstack/workflows/bundles', `${name}-v1.mjs`);
+const bundle = join(root, 'skills/axstack/workflows/bundles', `${name}-v2.mjs`);
 const triggerId = `${name}/every:300000`;
 const secret = 'Differs from target: secret/path.md';
+const cause = 'GitHub API rate limit reached; resets at 2026-12-25T17:00:00.000Z';
 const sha256 = (bytes) => new Bun.CryptoHasher('sha256').update(bytes).digest('hex');
 const axstack = (env, args, stdin) => Bun.spawnSync([process.execPath, join(root, 'bin/axstack.js'), 'workflow', ...args], { env, stdin });
 if (!t3) console.log('Context sync native check skipped: no t3 binary on PATH.');
@@ -30,17 +31,17 @@ appendFileSync(${JSON.stringify(calls)}, 'call\\n');
 const m = await Bun.file(${JSON.stringify(mode)}).text();
 const revision = '${'a'.repeat(40)}';
 if (m === 'applied') console.log(JSON.stringify({ action: 'applied', revision, gaps: [] }));
-else { console.log(JSON.stringify({ action: 'held', revision, gaps: [${JSON.stringify(secret)}, m] })); process.exit(2); }
+else { console.log(JSON.stringify({ action: 'held', revision, gaps: [${JSON.stringify(secret)}, m === 'limited' ? ${JSON.stringify(cause)} : m] })); process.exit(2); }
 `);
     const invocations = () => existsSync(calls) ? readFileSync(calls, 'utf8').split('\n').length - 1 : 0;
     const binding = join(dir, 'binding.json');
     const bytes = JSON.stringify({ bun: process.execPath, axstack: cli, registryTokenFile: join(dir, 'token') });
     writeFileSync(binding, bytes, { mode: 0o600 });
     const manifest = (bindingDigest) => writeFileSync(join(server.base, '.axstack-workflows.json'), JSON.stringify({
-      version: 1, workflows: { [`${name}@1`]: { digest: sha256(readFileSync(bundle)), binding, bindingDigest } },
+      version: 1, workflows: { [`${name}@2`]: { digest: sha256(readFileSync(bundle)), binding, bindingDigest } },
     }), { mode: 0o600 });
     manifest('b'.repeat(64));
-    copyFileSync(bundle, join(server.workflows, `${name}-v1.mjs`));
+    copyFileSync(bundle, join(server.workflows, `${name}-v2.mjs`));
     Object.assign(fixture, { dir, mode, invocations, bytes, manifest });
   };
   await usingIsolatedT3({ t3, defaultLocation: true, beforeStart }, async (server) => {
@@ -84,9 +85,10 @@ else { console.log(JSON.stringify({ action: 'held', revision, gaps: [${JSON.stri
     writeFileSync(mode, 'held-a');
     expect((await tick('completed')).result.status).toBe('hold');
     // Alternating gaps still pause on the second consecutive failure.
-    writeFileSync(mode, 'held-b');
+    writeFileSync(mode, 'limited');
     const paused = await tick('paused');
     expect(paused.detail).toContain('two consecutive runs');
+    expect(paused.detail).toContain(`Last cause: ${cause}`);
 
     // Bury the paused run behind 505 newer completed rows, beyond T3's 500-row run list.
     await server.stop();
@@ -112,7 +114,7 @@ else { console.log(JSON.stringify({ action: 'held', revision, gaps: [${JSON.stri
     const observed = JSON.parse(axstack(server.env, ['observe', '--base-dir', server.base]).stdout.toString());
     const health = axstack(server.env, ['health', '--input', '-'], Buffer.from(JSON.stringify({ at: new Date().toISOString(), hosts: [{
       host: 'fixture-node', ...observed,
-      policies: { [`${name}@1`]: { kind: 'scheduled', intervalMs: 300000, firstDueAt: due, triggerId } },
+      policies: { [`${name}@2`]: { kind: 'scheduled', intervalMs: 300000, firstDueAt: due, triggerId } },
     }] })));
     const checks = JSON.parse(health.stdout.toString()).hosts[0].workflows.find((row) => row.name === name).checks;
     expect(checks.pausedRuns).toMatchObject({ status: 'fail', evidence: [{ runId: paused.runId }] });
@@ -121,7 +123,7 @@ else { console.log(JSON.stringify({ action: 'held', revision, gaps: [${JSON.stri
 
     server.command('workflow', 'resume', paused.runId, '--json');
     expect((await server.waitFor(paused.runId, 'completed', 60_000)).result.status).toBe('ok');
-    writeFileSync(mode, 'held-a');
-    expect((await tick('completed')).result.status).toBe('hold');
+    writeFileSync(mode, 'limited');
+    expect((await tick('completed')).result).toEqual({ status: 'hold', revision: 'a'.repeat(40), gapCount: 2, cause });
   });
 }, 240_000);
