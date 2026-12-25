@@ -17,6 +17,21 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          # A pull request's merge commit and its two parents.
+          fetch-depth: 2
+      # Keep this first. Main's rule decides before any code from the pull request runs and away from its files,
+      # so that a change cannot excuse itself. Later steps cannot rewrite a step output.
+      - name: Choose tests
+        id: tests
+        if: github.event_name == 'pull_request'
+        run: |
+          export GIT_DIR="$GITHUB_WORKSPACE/.git"
+          cd "$RUNNER_TEMP"
+          if [ "$GITHUB_BASE_REF" = main ] && git show HEAD^1:tests/select-tests.sh > select-tests.sh; then
+            chosen="$(bash select-tests.sh)"
+            printf 'chosen<<END_OF_TESTS\n%s\nEND_OF_TESTS\n' "$chosen" >> "$GITHUB_OUTPUT"
+          fi
       # oven-sh/setup-bun v2, pinned to the verified commit below
       # (refs/tags/v2). No invented SHAs.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
@@ -26,5 +41,14 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run lint
       - run: bun run typecheck
-      - run: bun test
+      - name: Run tests
+        env:
+          CHOSEN: ${{ steps.tests.outputs.chosen || 'all' }}
+        run: |
+          case "$CHOSEN" in
+            none) echo 'Only the version line changed, so no tests run.' ;;
+            all) bun test ;;
+            tests/*) echo "$CHOSEN" | xargs -d '\n' bun test ;;
+            *) echo "unexpected test choice: $CHOSEN" >&2; exit 1 ;;
+          esac
       - run: bun pm pack --dry-run
