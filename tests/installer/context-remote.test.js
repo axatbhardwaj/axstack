@@ -195,10 +195,17 @@ test('a complete tree must include core.md', () => {
 });
 
 test.each([
-  'modules/extra/path.md', 'modules/alias_name.md', `modules/${'a'.repeat(64)}.md`,
-  'modules/captains/subdir/checks.md', 'modules/yonkos/alias_name.md',
-  'hosts/captains/checks.md', 'modules/captains',
-  'hosts/io.md\n', 'hosts/IO.md', 'unmanaged.md', 'unknown/file.md',
+  'modules/extra/path.md',
+  'modules/alias_name.md',
+  `modules/${'a'.repeat(64)}.md`,
+  'modules/captains/subdir/checks.md',
+  'modules/yonkos/alias_name.md',
+  'hosts/captains/checks.md',
+  'modules/captains',
+  'hosts/io.md\n',
+  'hosts/IO.md',
+  'unmanaged.md',
+  'unknown/file.md',
 ])('a real Git tree with a disallowed path holds (%j)', path => {
   const { requests, run } = contextGhFixture(home, new Map([['core.md', coreText], [path, moduleText]]));
   const resolved = resolveContextRevision({ home, run });
