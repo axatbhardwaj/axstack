@@ -12,6 +12,8 @@ const REPLY_RE = /^Axstack-Review: (APPROVE|REQUEST_CHANGES|INCOMPLETE) lane=(fa
 const MAX_MESSAGES = 1000;
 
 const plainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const label = (value) => (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' || value == null
+  ? String(value) : typeof value);
 const unknown = (threadId, reason) => ({ status: 'unknown', threadId, reason });
 const validThreadId = (id) => typeof id === 'string' && id.length > 0 && id.isWellFormed()
   && !id.startsWith('-') && !/[\s\p{Cc}\p{Cf}]/u.test(id);
@@ -56,15 +58,15 @@ function parseReview(id, payload) {
   if (thread.status !== 'completed') return fail(`review thread status is ${thread.status}`);
   if (thread.activeRunId !== null) return fail('review thread still has an active run');
   if (thread.pendingRequestCount !== 0) return fail(`review thread has ${thread.pendingRequestCount} pending requests`);
-  if (thread.createdBy !== 'agent') return fail(`review thread createdBy is ${thread.createdBy}, expected agent`);
+  if (thread.createdBy !== 'agent') return fail(`review thread createdBy is ${label(thread.createdBy)}, expected agent`);
   if (thread.relationshipToParent !== 'subagent') {
-    return fail(`review thread relationshipToParent is ${thread.relationshipToParent}, expected subagent`);
+    return fail(`review thread relationshipToParent is ${label(thread.relationshipToParent)}, expected subagent`);
   }
   if (thread.runCount < 1) return fail(`review thread runCount is ${thread.runCount}, expected at least 1`);
   if (typeof thread.latestRunId !== 'string' || thread.latestRunId.trim() === '') {
     return fail('review thread missing latestRunId');
   }
-  if (!lab) return fail(`unpermitted reviewer model: ${String(thread.model)}`);
+  if (!lab) return fail(`unpermitted reviewer model: ${label(thread.model)}`);
 
   const userMessages = messages.filter((m) => m.role === 'user');
   if (userMessages.length !== 1) return fail(`expected 1 user message, found ${userMessages.length}`);
@@ -102,7 +104,7 @@ function parseReview(id, payload) {
     });
   }
   if (verdict !== 'APPROVE') return fail(`reviewer returned ${verdict}`, { verdict, lane, base, head, digest });
-  return { status: 'pass', ...meta, verdict, lane, base, head, digest };
+  return { status: 'pass', ...meta, latestRunId: thread.latestRunId, verdict, lane, base, head, digest };
 }
 
 /** Read and validate one completed T3 review thread via `t3 thread show`. */
