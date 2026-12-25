@@ -79,7 +79,7 @@ message never passes. The CLI accepts an earlier base only for an identical
 change with whole git history, and both approvals must share one base when the
 base moves, because the check compares their digests.
 
-Our own reviews leave no comment, text, commit or issue on GitHub, clean passes
+Our own reviews leave no comment, text, commit or issue on the forge, clean passes
 included, because outside readers only need the change and its proof. Save no
 separate review record or receipt file. When a fix needs explaining, describe
 the change itself without citing the internal review.
