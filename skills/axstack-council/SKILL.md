@@ -11,8 +11,12 @@ Run needed phases only. Recovery requires a changed approach and red-to-green
 regression proof before fresh independent review, because advice needs proof.
 Council never grants approval or resets [rounds](../axstack-implement/SKILL.md#3-publish-and-review).
 
-For brainstorming, [Research first](../axstack/references/routing.md#brainstorm),
-because ideas need evidence.
+A standing owner hands a Council to
+[one Commander](../axstack/references/lifecycle.md#one-commander-per-job),
+which starts the proposers and judges and returns one result, so that worker
+messages stay out of the main thread. For brainstorming,
+[Research first](../axstack/references/routing.md#brainstorm), because ideas
+need evidence.
 
 1. Draft one brief with question, revision, criteria, exclusions, evidence,
    output budget and format. Request proposal, trade-offs, strongest objection,
