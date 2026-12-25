@@ -107,7 +107,7 @@ resolved objections, decision and Council evidence reference.
 Require explicit acceptance of the exact readback in Axat's parent reply,
 because earlier answers cannot approve it. Edits invalidate affected answers
 and acceptance. Hold refusals or ambiguity. Accepted reuse closes. Accepted
-gaps open planning only. Spec approval, scope votes and execution stay separate.
+gaps open planning only. Spec approval, lane votes and execution stay separate.
 
 Log every disposition in parent history. Queue holds, cancellations and
 closures only to active drivers, retaining others until their next authorized
@@ -164,7 +164,7 @@ behavior and reconcile diagrams and prose with the glossary, because syntax
 cannot prove meaning. Show all three views and each map diagram inline to
 the owner, so that they can check them.
 On any diagram or text edit to an accepted spec return to draft, pin amendments
-separately and renew acceptance and scope votes before dependent work,
+separately and renew acceptance and any lane vote it affects before dependent work,
 because approval binds one revision.
 
 Read back the approved revision and split multi-ticket maps into concepts and syncs,
@@ -193,34 +193,31 @@ show. Name every kind that applies, because each one adds its own proof:
 | `no-visible-change` | docs or cleanup keep behavior | passing checks and the reason, never beside another kind |
 
 Leave a requirement to a later PR only by setting `laterPr` to another ticket in
-the map that proves it itself. Settle proof before scope votes, because later
-edits make them stale.
+the map that proves it itself.
 
 One authorized publisher files tickets and verifies links, scope, owners
 and dependency direction against draft. Return full URLs. Give
 [Implement](../axstack-implement/SKILL.md) the accepted revision, glossary
 terms, checked map and open decisions.
 
-## Before writing
+## Lane vote
 
-Audit every new or changed ticket including review additions and legacy maps
-before assigning authors, because drivers cannot self-exempt.
-Pin approved text and approval record in private `scopeAudit` and check each
-`source` against history, because only planned `spec` work can cite approval
-as need. Require independent evidence for a `finding`, `idea` or outside request
-even under a broad line, because a hypothetical case proves nothing.
+Before work starts three small models from three labs vote on each ticket, or on
+the same short summary of a request without one. The vote answers whether the
+work is needed and which [lane](../axstack/references/t3-runtime.md#outside-review)
+it takes. Write two or three sentences on what the change does and what could go
+wrong, because a title alone hides risk.
 
-Send identical frozen `ticket-check MAP --audit-packet` output to three blind
-read-only T3 tasks at medium, so that each judges independently. Bind
-antigravity/gemini-helium (thought_level), claudeAgent/claude-sonnet-5-6
-(effort) and codex/gpt-6.2-sol (reasoningEffort). Request one JSON vote per
-ticket following `--help` with its binding, exact line, need and costs.
-Drop without need, ask-axat for an open scope decision and proceed for
-covered need, so that unsupported work stops. Verify three distinct
-completed runs, identical inputs and cited sources before recording votes,
-because offline checks cannot prove relevance or truth.
+Send only the summary and the brief from `ticket-check --help` to
+antigravity/gemini-helium (thought_level), claudeAgent/claude-sonnet-5-6 (effort)
+and codex/gpt-6.2-sol (reasoningEffort) as separate read-only T3 tasks at medium.
+One task can vote on several summaries. Verify the completed runs and save
+`{summary, votes}` under the map's private `laneVotes`, because offline checks
+cannot prove a run.
 
-Follow [scope escalation](../axstack-council/references/scope-escalation.md) on any `escalate` result, because Council checks scope.
-Log drops and refusals outside the map in one line, because they block handoff.
-Reuse votes only for identical ticket and spec digests and revision, because
-new conditions can expand scope.
+- One sensitive vote makes the work sensitive. Fast needs all three votes.
+- Anything else or a missing model gives normal, because a gap never relaxes a check.
+- Drop work unless most voters call it needed. Ask Axat only when it serves a goal
+  not yet approved.
+- Vote again only when what the change does has changed, because small ticket
+  edits carry no new risk. The outside reviewer checks the lane on the real change.
