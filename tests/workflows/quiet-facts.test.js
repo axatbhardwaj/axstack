@@ -34,6 +34,16 @@ test('raw gh arrays and a T29 inventory plus ONE native prior read can stay quie
   expect(status(r, 'pr-list')).toBe('pass');
   for (const key of ['verdict', 'decision', 'admit', 'quiet', 'full', 'authority']) expect(r).not.toHaveProperty(key);
 });
+test('quiet-facts measures complete without reap and ignores legacy reap inputs', () => {
+  const withoutReap = run(d => { delete d.reap; });
+  expect(withoutReap.code).toBe(0);
+  expect(withoutReap.terms.every(t => t.status === 'pass')).toBe(true);
+  expect(withoutReap.terms.some(t => t.id === 'reap')).toBe(false);
+  const legacyFailingReap = run(d => { d.reap = { exitCode: 1, dockerAvailable: false }; });
+  expect(legacyFailingReap.code).toBe(0);
+  expect(legacyFailingReap.terms.every(t => t.status === 'pass')).toBe(true);
+  expect(legacyFailingReap.terms.some(t => t.id === 'reap')).toBe(false);
+});
 test('running guarded prior is busy, while older held terminal passes are inactive', () => {
   const r = run(d => { d.inventory.value.threads[0].status = 'running'; d.prior.thread.status = 'running';
     d.prior.thread.settled = false; d.inventory.value.threads[0].settled = false; },
