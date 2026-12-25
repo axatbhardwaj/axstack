@@ -1,10 +1,9 @@
 #!/usr/bin/env bun
 import { existsSync, readFileSync } from 'node:fs';
-import { reviewHistory, fullReview } from './review-marker.js';
 import { entrypointEvidence } from './entrypoint-evidence.js';
 import { authorIsolation, HELP as isolationHelp } from './author-isolation.js';
 import { logicalScope, HELP as scopeHelp, BRIEF as sweeperBrief } from './logical-scope.js';
-import { prLane, strictest } from './lane-vote.js';
+import { LANES, prLane, strictest } from './lane-vote.js';
 import { canonicalDigest } from './lib/canonical-digest.js';
 import { decodeUtf8, githubPrUrl } from './lib/strict-input.js';
 import { validateDecision } from './council-evidence.js';
@@ -12,8 +11,8 @@ import { validateProof } from './pr-scope-audit.js';
 import { checkRecord, fingerprint } from './proof-record.js';
 import { compareTable } from './proof-table.js';
 import { labOf } from './quota-pick.js';
-import { checkReceipts, packetScope, validateResults } from './review-packet.js';
-import { reviewBudget, reviewOverrun } from './review-budget.js';
+import { packetScope } from './review-packet.js';
+import { readReview as defaultReadReview } from './t3-review.js';
 import { gitArgv, gitEnv } from './git-argv.js';
 
 const authStops = ['**/*auth*', '**/*auth*/**'];
@@ -186,8 +185,6 @@ function ciFresh({ baseTipOid, ciRuns, ciRunsTruncated, ciRequired, truncated },
   return fact('pass', { baseTipOid, latestRuns, ...(ciRequired && { optionalWorkflows: ciRequired.optional }) });
 }
 
-export { parseMarkers } from './review-marker.js';
-
 function reviewLogin(entry) {
   const login = entry.author?.login ?? entry.author ?? entry.user?.login;
   return typeof login === 'string' ? login.toLowerCase() : '';
@@ -246,7 +243,7 @@ function changeRequests(entries, atHead) {
     staleBotDismissable, dismissRequiresComment: staleBotDismissable };
 }
 
-function crossLabReview(pr, head, budget) {
+function feedback(pr, head) {
   if (pr.reviewsTruncated === true || pr.commentsTruncated === true || pr.truncated === true) {
     return fact('unknown', { reason: 'incomplete review or comment list' });
   }
@@ -255,29 +252,14 @@ function crossLabReview(pr, head, budget) {
   const savedReviews = pr.reviews === undefined ? [] : pr.reviews;
   if (!Array.isArray(savedReviews)) return fact('unknown', { reason: 'invalid review list' });
   const requests = changeRequests(savedReviews, atHead);
-  const requestEvidence = { head, ...budget, unresolvedThreads, ...requests };
+  const requestEvidence = { head, unresolvedThreads, ...requests };
   if (savedReviews.some(entry => entry?.state === 'CHANGES_REQUESTED')) return fact('fail', requestEvidence);
   if (!Number.isSafeInteger(unresolvedThreads) || unresolvedThreads < 0) return fact('unknown', { reason: 'invalid unresolvedThreads' });
   if (unresolvedThreads > 0) return fact('fail', requestEvidence);
-  const history = reviewHistory(pr);
-  if (history.status) return history;
-  const { labs, reviews, highestRound } = history;
-  const evidence = { ...requestEvidence, authorLabs: [...labs], reviews };
-  if (!labs.size) return fact('unknown', { ...evidence, reason: 'missing author labs' });
-  if (!reviews.length) return fact('unknown', evidence);
-  if (!Number.isSafeInteger(highestRound)) return fact('fail', { ...evidence, reason: 'review round is too large' });
-  const overrun = reviewOverrun(highestRound, budget);
-  if (overrun) return fact('fail', { ...evidence, ...overrun });
-  const current = reviews.filter(({ sha }) => atHead(sha));
-  if (!current.length) return fact('fail', { ...evidence, reason: 'no review at head' });
-  if (!current.some(review => review.round === highestRound)) {
-    return fact('fail', { ...evidence, reason: 'round predates review history' });
-  }
-  const conflicts = current.filter(({ round, lab }) => round < 1 || labs.has(lab));
-  return fact(conflicts.length ? 'fail' : 'pass', { ...evidence, conflicts });
+  return fact('pass', requestEvidence);
 }
 
-const proofKeys = ['proofRecord', 'proofExceptions', 'receipts'];
+const proofKeys = ['proofRecord', 'proofExceptions'];
 const attempt = check => {
   try {
     return check();
@@ -347,56 +329,100 @@ const labName = value => {
   }
 };
 
-/** An accepted full-review marker already proves an independent lab, this head and the highest round. */
-function receiptsTerm({ repo, head, pr, evidence, terms, proof, waiver }) {
-  const { receipts, ticket } = evidence ?? {};
-  if (receipts === undefined) return fact('unknown', { reason: 'missing receipts in --evidence' });
-  if (proof.status !== 'pass') return fact('unknown', { reason: 'needs a passing proof term' });
-  if (terms['full-review'].status === 'unknown') return fact('unknown', { reason: 'needs complete review data for full-review' });
-  if (!Array.isArray(receipts) || ![1, 2].includes(receipts.length)) return fact('fail', { errors: ['expected one or two receipts'] });
-  const { highestRound: round, markers = [] } = terms['full-review'].evidence;
-  const history = reviewHistory(pr);
-  if (history.status) return history;
-  // Names and model ids resolve to one lab, so that no lab counts twice or reviews its own work.
-  const authors = [...history.labs].map(labName), labs = receipts.map(receipt => labName(String(receipt?.lab).toLowerCase()));
-  const reviews = receipts.map((receipt, i) => ({ lab: labs[i] ?? receipt?.lab, run: receipt?.run }));
-  const errors = [...history.labs, ...reviews.map(({ lab }) => lab)].filter(lab => !labName(lab)).map(lab => `invalid lab ${lab}`);
-  errors.push(...labs.filter(lab => authors.includes(lab)).map(lab => `${lab} is an author lab`));
-  if (receipts.length === 2) {
-    if (labs[0] === labs[1]) errors.push('receipts need distinct labs');
-    if (reviews[0].run === reviews[1].run) errors.push('receipts need distinct runs');
-    if (receipts[0]?.digest !== receipts[1]?.digest) errors.push('receipts need the same digest');
+function outsideReviewTerm({ repo, base, head, scope, pr, evidence, laneTerm, raisedBy, waiver, readReview }) {
+  if (!pr) return fact('unknown', { reason: 'missing --pr-file' });
+  if (!scope?.digest) return fact('unknown', { reason: 'no unique review scope', bases: scope?.bases });
+  const { baseRefOid } = pr;
+  if (typeof baseRefOid !== 'string' || !/^(?:[a-f\d]{40}|[a-f\d]{64})$/i.test(baseRefOid)) {
+    return fact('unknown', { reason: 'missing or invalid baseRefOid' });
   }
-  const lane = strictest([terms.lane.evidence.lane, ...receipts.map(receipt => receipt?.lane)]);
-  if (lane === 'sensitive' && receipts.length < 2 && !waiver) errors.push('sensitive work needs two outside reviews');
-  if (waiver && !githubPrUrl(pr.url)) errors.push('a waiver needs the verified PR url');
-  const flags = [];
-  for (const [i, receipt] of receipts.entries()) {
-    const { lab } = reviews[i];
-    const marker = markers.find(item => !item.reasons.length && labName(item.lab) === lab
-      && item.round === receipt?.round && item.digest === receipt?.digest);
-    if (!marker) {
-      errors.push(`${lab}: no accepted review marker for this round and digest`);
+  if (baseRefOid.toLowerCase() !== base) return fact('fail', { reason: 'forge base mismatch', baseRefOid, base });
+  const rawAuthors = pr.authorLabs;
+  if (rawAuthors === undefined || (Array.isArray(rawAuthors) && rawAuthors.length === 0)) {
+    return fact('unknown', { reason: 'missing author labs' });
+  }
+  if (!Array.isArray(rawAuthors) || !rawAuthors.every(lab => typeof lab === 'string' && lab.trim())) {
+    return fact('unknown', { reason: 'invalid authorLabs' });
+  }
+  const authorLabs = [];
+  const errors = [];
+  for (const raw of rawAuthors) {
+    const resolved = labName(raw.trim().toLowerCase());
+    if (!resolved) errors.push(`invalid lab ${raw}`);
+    else if (!authorLabs.includes(resolved)) authorLabs.push(resolved);
+  }
+  const threadIds = evidence?.reviews;
+  if (threadIds === undefined) return fact('unknown', { reason: 'missing reviews in --evidence' });
+  if (!Array.isArray(threadIds) || ![1, 2].includes(threadIds.length)) {
+    return fact('fail', { errors: ['expected one or two review thread IDs'] });
+  }
+  const ids = [...threadIds];
+  if (ids.length === 2 && ids[0] === ids[1]) errors.push('reviews need distinct threads');
+
+  const unknowns = [];
+  const results = [];
+  for (const id of ids) {
+    const review = readReview(id);
+    if (review.status === 'unknown') {
+      unknowns.push(`${String(id)}: ${review.reason}`);
+      results.push(review);
       continue;
     }
-    const { fingerprint: judged, excused } = proof.evidence;
-    const results = validateResults({ ticket, receipt, proof: judged, excused });
-    const [coverage] = checkReceipts(repo, marker.base, head, [receipt]);
-    const found = [...coverage.evidence.errors, ...results.errors];
-    if (!found.length && !results.approves) found.push('does not approve');
-    errors.push(...found.map(error => `${lab}: ${error}`));
-    flags.push(...results.flags.map(flag => `${lab}: ${flag}`));
+    if (review.status === 'fail') {
+      errors.push(`${String(id)}: ${review.reason}`);
+      results.push(review);
+      continue;
+    }
+    const itemErrors = [];
+    let patchEquivalent = false;
+    if (review.head !== head) itemErrors.push('head mismatch');
+    const reviewed = review.base !== base && review.head === head && reviewedPatch(repo, scope, review.base);
+    if (reviewed?.identical && reviewed.digest === review.digest) patchEquivalent = true;
+    if (review.base !== base && !patchEquivalent) itemErrors.push('base mismatch');
+    if (review.digest !== scope.digest && !patchEquivalent) itemErrors.push('digest mismatch');
+    if (authorLabs.includes(review.lab)) itemErrors.push(`${review.lab} is an author lab`);
+    for (const err of itemErrors) errors.push(`${review.lab}: ${err}`);
+    results.push({ ...review, ...(patchEquivalent && { patchEquivalent }), ...(itemErrors.length && { status: 'fail', reason: itemErrors.join('; ') }) });
   }
-  return fact(errors.length ? 'fail' : 'pass', { round, lane, ...(waiver && { waiver }), reviews, flags, errors });
+
+  const labs = results.map(r => r.lab).filter(Boolean);
+  if (ids.length === 2 && labs.length === 2 && labs[0] === labs[1]) errors.push('reviews need distinct labs');
+
+  const reviewLanes = results.map(r => r.lane).filter(l => LANES.includes(l));
+  let lane;
+  if (laneTerm.status === 'pass') {
+    lane = strictest([laneTerm.evidence.lane, ...reviewLanes]);
+  } else if (raisedBy.length > 0 || reviewLanes.includes('sensitive')) {
+    lane = 'sensitive';
+  }
+  if (lane === 'sensitive' && ids.length < 2 && !waiver) errors.push('sensitive work needs two outside reviews');
+  if (waiver && !githubPrUrl(pr.url)) errors.push('a waiver needs the verified PR url');
+
+  const output = {
+    base,
+    head,
+    digest: scope.digest,
+    authorLabs,
+    ...(lane && { lane }),
+    ...(waiver && { waiver }),
+    reviews: results,
+    ...(errors.length && { errors }),
+    ...(unknowns.length && { unknowns }),
+  };
+  if (errors.length) return fact('fail', output);
+  if (unknowns.length) return fact('unknown', { ...output, reason: unknowns.join('; ') });
+  if (laneTerm.status !== 'pass') return fact('unknown', { ...output, reason: 'needs a passing lane term' });
+  return fact('pass', output);
 }
 
 /** Evaluate one resolved Git comparison and its optional saved PR metadata. */
 export function evaluatePrGate({ paths, base, head, repo, scope, evidence, pr = null, stops = [], excludeStops = [], security = false,
-  allowPolicyMerge = false, afterCouncil = false, effect = undefined, comparisonError = '', hygiene = null, ready = false, waiver = null }) {
+  allowPolicyMerge = false, effect = undefined, comparisonError = '', hygiene = null, ready = false, waiver = null,
+  readReview = defaultReadReview }) {
   const unknownPaths = comparisonError ? fact('unknown', { reason: comparisonError }) : null;
   const ambiguous = scope && !scope.digest ? fact('unknown', { reason: 'no unique merge-base', bases: scope.bases }) : null;
   const stopped = unknownPaths ?? stopPaths(paths, stops, excludeStops, allowPolicyMerge === true);
-  const local = !pr && !evidence ? fact('n/a', { reason: 'no --pr-file or --evidence supplied' }) : null;
+  const local = !pr && !evidence && !ready ? fact('n/a', { reason: 'no --pr-file or --evidence supplied' }) : null;
   const always = unknownPaths ? [] : paths.filter(path => alwaysSensitive.some(pattern => matchGlob(pattern, path.toLowerCase())));
   const own = repo && base && git(repo, 'ls-tree', '--name-only', base, '--', ownCheck);
   const planned = Array.isArray(evidence?.ticket?.proof) ? evidence.ticket.proof.flatMap(entry => entry?.kinds ?? []) : [];
@@ -405,8 +431,7 @@ export function evaluatePrGate({ paths, base, head, repo, scope, evidence, pr = 
   const lane = local ?? ambiguous ?? unknownPaths ?? prLane({ ticket: evidence?.ticket, laneVote: evidence?.laneVote, paths, raisedBy });
   // An identical change keeps its one-deliverable verdict when only the base moved.
   const swept = scope?.digest && evidence?.logicalScope?.base ? reviewedPatch(repo, scope, evidence.logicalScope.base) : null;
-  const budget = reviewBudget(raisedBy.length > 0 || lane.evidence.lane === 'sensitive', afterCouncil);
-  const unknownRoundBudget = security ? null : unknownPaths;
+  const outside = local ?? attempt(() => outsideReviewTerm({ repo, base, head, scope, pr, evidence, laneTerm: lane, raisedBy, waiver, readReview }));
   const terms = {
     'stop-paths': stopped,
     effect: pr || effect !== undefined ? mergeEffect(effect) : noMetadata(),
@@ -418,26 +443,25 @@ export function evaluatePrGate({ paths, base, head, repo, scope, evidence, pr = 
     'head-match': pr ? headMatch(head, pr.headRefOid) : noMetadata(),
     checks: pr ? checkRuns(pr) : noMetadata(),
     'ci-fresh': pr ? ciFresh(pr, base, head) : noMetadata(),
-    'full-review': local ?? fullReview(pr, scope, oldBase => reviewedPatch(repo, scope, oldBase)),
+    'outside-review': outside,
     'entrypoint-evidence': local ?? ambiguous ?? unknownPaths ?? entrypointEvidence(repo, head, paths, evidence?.entrypoints),
     'author-isolation': local ?? authorIsolation({ repo, roster: evidence?.isolation }),
     lane,
     'logical-scope': local ?? logicalScope({ result: evidence?.logicalScope, digest: swept?.identical ? swept.digest : scope?.digest }),
-    'cross-lab-review': pr ? (unknownRoundBudget ?? crossLabReview(pr, head, budget)) : noMetadata(),
+    feedback: pr ? feedback(pr, head) : noMetadata(),
   };
   const proving = ready || proofKeys.some(key => Object.hasOwn(evidence ?? {}, key));
   const unchecked = proving ? null : fact('n/a', { reason: 'not checked without --ready or new proof evidence' });
   const proof = unchecked ?? attempt(() => proofTerm({ repo, reviewed: oldBase => reviewedPatch(repo, scope, oldBase), base, head, pr, evidence, terms }));
-  const receipts = unchecked ?? attempt(() => receiptsTerm({ repo, head, pr, evidence, terms, proof, waiver }));
-  Object.assign(terms, { proof, receipts });
+  Object.assign(terms, { proof });
   const summary = { pass: 0, fail: 0, unknown: 0, na: 0 };
   for (const { status } of Object.values(terms)) summary[status === 'n/a' ? 'na' : status]++;
-  const held = summary.fail || summary.unknown;
+  const held = summary.fail || summary.unknown || (ready && terms['outside-review'].status !== 'pass');
   return { terms, summary, ready: !ready ? 'not-checked' : held ? 'hold' : 'pass' };
 }
 
 const help = `Usage: bun skills/axstack/scripts/pr-gate.js facts --repo <path> --base <ref> --head <ref>
-       [--pr-file <json>] [--evidence FILE] [--effect <value>] [--stops <file>] [--security] [--after-council]
+       [--pr-file <json>] [--evidence FILE] [--effect <value>] [--stops <file>] [--security]
        [--allow-large] [--ready] [--waiver LINK] [--json]
 --repo, --base, --head  Compare the merge-base to the resolved head in this checkout.
 --pr-file  Read saved scope, head, checks, reviews, body, reviewer requests and merge queue metadata.
@@ -454,19 +478,20 @@ const help = `Usage: bun skills/axstack/scripts/pr-gate.js facts --repo <path> -
            Reviewers verify the real call chain, because this checks completeness only.
            ticket and laneVote ({summary, votes}): copy both from the approved ticket map. Ticket
            paths must cover all packet paths. The lane is the strictest of the votes, sensitive
-           files, --security, a staging or live --effect and each receipt. Nothing lowers it.
+           files, --security, a staging or live --effect and what the reviewers wrote. Nothing lowers it.
+           reviews: one or two T3 thread IDs of completed outside reviewer subagent runs on this host.
+           One is enough on fast and normal work. Sensitive work needs two (or --waiver).
            Either snapshot enables the snapshot terms. Missing proof holds.
 ${isolationHelp.replace(/^/gm, '           ')}
 ${scopeHelp.replace(/^/gm, '           ')}
            Sweeper brief (axstack dispatch --role axstack-sweeper --purpose maintenance --tokens N, N <= 80000):
 ${sweeperBrief.replace(/^/gm, '             ')}
            proofRecord: one axstack-proof/1 record. proofExceptions: Council evidence for each exception a
-           record names (optional). receipts: outside reviewer receipts made with pr review --requirements.
-           One is enough on fast and normal work. Sensitive work needs two.
+           record names (optional).
            proofBlockHtml: GitHub's rendering of the text that proof-record.js table prints from this record.
            Render that output (see proof-table.js --help), never a copy from the PR, which may be edited.
-           proofRecord, proofExceptions or receipts turns on the proof and receipts terms, so a draft can be checked early.
---ready    Require proof and receipts to pass. Use it before marking a PR Ready and again before merging.
+           proofRecord or proofExceptions turns on the proof term, so a draft can be checked early.
+--ready    Require proof and outside-review to pass. Use it before marking a PR Ready and again before merging.
            Prints ready: pass, hold or not-checked (without the flag). Missing evidence holds.
            Requirements come from the evidence ticket, never PR text. The generated table links each public
            attachment. This command cannot fetch them or see how a comment shows them, so the driver must
@@ -482,9 +507,7 @@ ${sweeperBrief.replace(/^/gm, '             ')}
            merges with "allowPolicyMerge": true. With --stops, the policy-file hold stays in force.
 --effect   Trusted driver assessment: below-staging | staging-or-higher | live | unknown.
            With --pr-file, missing or unknown holds. Include releases on any branch under live.
---security Review cap 3 instead of 2. Sensitive paths imply this even without a repository hold.
---after-council  Owner verified three proposals and three judgments against T3 history. Later rounds then
-           have no limit. Never approval or merge authority.
+--security Raise the lane to sensitive, requiring two outside reviews unless waived.
 --allow-large  Disclose but waive the ${MAX_COMMITS} non-merge commit and ${MAX_CHANGED_LINES} non-lockfile line limits.
            Single-file and Conventional Commit checks still apply to every non-merge commit.
 --json     Emit compact JSON (default: indented JSON).
@@ -515,22 +538,21 @@ Collect complete, current, paginated evidence. Include these fields in a JSON ob
   pull_request run and the optional workflows left out of ciRuns. A missing
   check makes ci-fresh unknown. Null or omitted means every run counts.
 - authorLabs from all actual writers, integrators who edited and repairers.
-  Include comments and reviews with bodies and real review states. For
+  Include reviews with real review states for the feedback term. For
   bot classification retain author identity and type, commit SHA, submission
   time and explicit finding or blocker counts. Mark incomplete reads unknown.
 - mergeQueueEnabled, autoMergeEnabled and mergeQueueEntry from current
   repository rules and the PR. Missing queue visibility blocks enqueue.
 
-A passing independent review is represented in comments or reviews by
-<!-- axstack-review r=N sha=FULLHEAD lab=L base=B scope=full digest=D -->
-Use the highest round N, independent lab L, full head and forge base SHAs
-and digest D from axstack pr review. Legacy and short markers count for history.
-An earlier base qualifies at the same head only when the new base contains it,
-with its own verified digest and identical raw changes from both merge-bases.
-The driver verifies the actual T3 run, because markers can be copied.
+Outside approvals are read directly from T3 via \`t3 thread show ID --messages 1000 --json\`.
+Paste requestLine from \`axstack pr review\` into each reviewer's prompt, and have the reviewer end
+its final message with the matching replyLine. An earlier base qualifies at the same head only
+when the new base contains it, with its own verified digest and identical raw changes from both
+merge-bases.
 
-See axstack pr review --help for the review packet and receipt.
-Read-only Git via git-argv.js and optional JSON input files. Writes nothing and retains no state.
+See axstack pr review --help for the review packet and prompt lines.
+Read-only Git via git-argv.js, read-only T3 via \`t3 thread show\`, and optional JSON input files.
+Writes nothing and retains no state.
 Run from a trusted cwd with bun --no-env-file when inspecting another checkout.
 Facts describe the supplied snapshots only. No merge or grant of authority.
 Exit 0: every term is pass or n/a. Exit 1: invalid arguments, Git or input error.
@@ -542,7 +564,7 @@ function options([command, ...argv]) {
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i];
     if (Object.hasOwn(args, key)) throw Error(`duplicate argument: ${key}`);
-    if (key === '--json' || key === '--security' || key === '--after-council' || key === '--allow-large' || key === '--ready') args[key] = true;
+    if (key === '--json' || key === '--security' || key === '--allow-large' || key === '--ready') args[key] = true;
     else if (['--repo', '--base', '--head', '--pr-file', '--evidence', '--stops', '--effect', '--waiver'].includes(key)) {
       const value = argv[++i];
       if (!value || value.startsWith('-')) throw Error(`missing value for ${key}`);
@@ -708,7 +730,7 @@ export function main(argv) {
     const scope = pr || evidence ? packetScope(repo, base, head) : undefined;
     const facts = evaluatePrGate({ ...comparison, repo, scope, evidence, base, head, stops, excludeStops, pr, comparisonError,
       allowPolicyMerge: !override && allowPolicyMerge,
-      security: args['--security'], afterCouncil: args['--after-council'], effect: args['--effect'],
+      security: args['--security'], effect: args['--effect'],
       ready: args['--ready'], waiver: args['--waiver'] });
     console.log(JSON.stringify({ base, head, mergeBase, ...facts }, null, args['--json'] ? 0 : 2));
     return facts.summary.fail || facts.summary.unknown ? 2 : 0;
