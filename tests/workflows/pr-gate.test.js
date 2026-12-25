@@ -115,10 +115,7 @@ function complete(from, head, models = ['claude-opus-5-6']) {
   writeFileSync(file, JSON.stringify({ ticket, laneVote: laneVote(), reviews, entrypoints: [{
     subsystem: 'fixture', paths, entrypoint: { path: paths.find(path => git('ls-tree', head, '--', path)), line: 1 },
     tests: [{ path: deleted, start: 1, end: 1 }], command: 'bun test', result: { head, exitCode: 0 },
-  }], isolation: { groups: [] }, logicalScope: {
-    digest, run: 'run-1', status: 'completed', provider: 'claudeAgent', model: 'claude-haiku-5-5', effort: 'medium',
-    verdict: 'one', splitPoints: [], reason: 'one fixture change',
-  } }));
+  }], isolation: { groups: [] } }));
   return { pr: { url, ...metadata(head), baseRefOid: from, baseTipOid: from, ciRuns: [ciRun(head, from)], ciRunsTruncated: false },
     flags: ['--evidence', file] };
 }
@@ -167,13 +164,13 @@ test('files, flags and effects raise a normal vote to sensitive and nothing lowe
   expect(facts(safe, metadata(safe), '--waiver', 'Axat said yes').code).toBe(1);
 });
 
-test('safe diff reports seventeen evidenced terms and counts without changing the repository', () => {
+test('safe diff reports fifteen evidenced terms and counts without changing the repository', () => {
   const index = readFileSync(`${repo}/.git/index`);
   const result = facts();
   expect(result.code, result.stderr).toBe(0);
-  expect(result.data.summary).toEqual({ pass: 2, fail: 0, unknown: 0, na: 15 });
+  expect(result.data.summary).toEqual({ pass: 2, fail: 0, unknown: 0, na: 13 });
   expect(Object.keys(result.data.terms).sort()).toEqual([
-    'author-isolation', 'checks', 'ci-fresh', 'commit-hygiene', 'effect', 'entrypoint-evidence', 'feedback', 'head-match', 'lane', 'logical-scope', 'merge-queue', 'outside-review', 'pr-body', 'proof', 'reviewers', 'scope-lock', 'stop-paths',
+    'author-isolation', 'checks', 'ci-fresh', 'commit-hygiene', 'effect', 'entrypoint-evidence', 'feedback', 'head-match', 'lane', 'merge-queue', 'outside-review', 'pr-body', 'reviewers', 'scope-lock', 'stop-paths',
   ]);
   for (const [name, term] of Object.entries(result.data.terms)) {
     expect(term.status).toBe(['stop-paths', 'commit-hygiene'].includes(name) ? 'pass' : 'n/a');
@@ -357,7 +354,7 @@ test('feedback enforces thread resolution and completeness while outside-review 
   const partial = facts(safe, pr, ...below);
   expect(partial.code).toBe(2);
   expect(partial.data.terms.feedback.status).toBe('pass');
-  for (const term of ['outside-review', 'entrypoint-evidence', 'author-isolation', 'logical-scope']) {
+  for (const term of ['outside-review', 'entrypoint-evidence', 'author-isolation']) {
     expect(partial.data.terms[term].status).toBe('unknown');
   }
   const proof = complete(base, safe);
