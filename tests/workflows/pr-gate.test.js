@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, w
 import { evaluatePrGate } from '../../skills/axstack/scripts/pr-gate.js';
 import { gitArgv, gitEnv } from '../../skills/axstack/scripts/git-argv.js';
 import { laneVote } from './lane-vote-fixture.js';
+import { createFakeT3 } from './t3-review-fixture.js';
 
 const root = `${import.meta.dir}/../..`;
 const cli = `${root}/skills/axstack/scripts/pr-gate.js`;
@@ -10,10 +11,11 @@ const policyPath = '.axstack/stops.json';
 const repoStops = `${root}/${policyPath}`;
 const owned = mkdtempSync(`${process.env.TMPDIR || '/tmp'}/pr-gate-`);
 const repo = `${owned}/repo`;
+const t3 = createFakeT3(owned);
 const moved = 'tests/workflows/prose-budget.json';
 const deleted = 'tests/workflows/prose-size.test.js';
 const renamed = 'tmp/name\twith\nwhitespace.js';
-const env = { ...gitEnv(), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: `${owned}/gitconfig` };
+const env = t3.env({ ...gitEnv(), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: `${owned}/gitconfig` });
 let base, safe, risk, advancedBase, malformedBase, absentBase, unrelated;
 
 function git(...args) {
@@ -90,36 +92,35 @@ function facts(head = safe, metadata, ...extra) {
 }
 
 const below = ['--effect', 'below-staging'];
-const marker = (sha, lab = 'anthropic', r = 1) => ({ body: `<!-- axstack-review r=${r} sha=${sha} lab=${lab} -->` });
 const check = (status = 'COMPLETED', conclusion = 'SUCCESS') => ({ name: 'CI', status, conclusion });
-const metadata = head => ({ headRefOid: head, comments: [marker(head.slice(0, 7))],
-  authorLabs: ['openai'], unresolvedThreads: 0, checks: [check()] });
+const metadata = head => ({ headRefOid: head, authorLabs: ['openai'], unresolvedThreads: 0, checks: [check()] });
 const ciRun = (headSha, testedBaseSha, changes = {}) => ({
   workflow: 'ci', event: 'pull_request', id: 50378633557, attempt: 1, headSha, testedBaseSha, ...changes,
 });
 
-function complete(from, head, round = 1, lab = 'anthropic') {
+let reviewSeq = 0;
+function complete(from, head, models = ['claude-opus-5-6']) {
   const run = Bun.spawnSync([process.execPath, '--no-env-file', cli.replace('pr-gate', 'review-packet'),
     '--repo', repo, '--base', from, '--head', head], { env, cwd: owned });
   expect(run.exitCode, run.stderr.toString()).toBe(0);
   const { paths, digest } = JSON.parse(run.stdout.toString());
   const file = `${owned}/evidence.json`;
   const url = 'https://github.com/example/repo/pull/7';
+  const reviews = models.map(model => t3.putThread({ id: `thread-gate-${++reviewSeq}`, base: from, head, digest, model }));
   const ticket = {
     id: 'fixture', revision: 'v1', source: 'spec', outcome: 'Update the fixture', owner: 'Tester', target: 'fixture',
     paths: [...paths, deleted], testPaths: [deleted], dependencies: [], exclusions: [], requirementIds: ['fixture'],
     acceptanceChecks: ['Check fixture'], falseSuccess: 'No change', evidence: ['Test output'],
   };
-  writeFileSync(file, JSON.stringify({ ticket, laneVote: laneVote(), entrypoints: [{
+  writeFileSync(file, JSON.stringify({ ticket, laneVote: laneVote(), reviews, entrypoints: [{
     subsystem: 'fixture', paths, entrypoint: { path: paths.find(path => git('ls-tree', head, '--', path)), line: 1 },
     tests: [{ path: deleted, start: 1, end: 1 }], command: 'bun test', result: { head, exitCode: 0 },
   }], isolation: { groups: [] }, logicalScope: {
     digest, run: 'run-1', status: 'completed', provider: 'claudeAgent', model: 'claude-haiku-5-5', effort: 'medium',
     verdict: 'one', splitPoints: [], reason: 'one fixture change',
   } }));
-  const body = `<!-- axstack-review r=${round} sha=${head} lab=${lab} base=${from} scope=full digest=${digest} -->`;
-  return { pr: { url, ...metadata(head), baseRefOid: from, baseTipOid: from, ciRuns: [ciRun(head, from)], ciRunsTruncated: false,
-    comments: [{ body }] }, flags: ['--evidence', file] };
+  return { pr: { url, ...metadata(head), baseRefOid: from, baseTipOid: from, ciRuns: [ciRun(head, from)], ciRunsTruncated: false },
+    flags: ['--evidence', file] };
 }
 
 test.each(['--pr-file', '--evidence'])('%s rejects invalid UTF-8 inside JSON strings', flag => {
@@ -166,13 +167,13 @@ test('files, flags and effects raise a normal vote to sensitive and nothing lowe
   expect(facts(safe, metadata(safe), '--waiver', 'Axat said yes').code).toBe(1);
 });
 
-test('safe diff reports eighteen evidenced terms and counts without changing the repository', () => {
+test('safe diff reports seventeen evidenced terms and counts without changing the repository', () => {
   const index = readFileSync(`${repo}/.git/index`);
   const result = facts();
   expect(result.code, result.stderr).toBe(0);
-  expect(result.data.summary).toEqual({ pass: 2, fail: 0, unknown: 0, na: 16 });
+  expect(result.data.summary).toEqual({ pass: 2, fail: 0, unknown: 0, na: 15 });
   expect(Object.keys(result.data.terms).sort()).toEqual([
-    'author-isolation', 'checks', 'ci-fresh', 'commit-hygiene', 'cross-lab-review', 'effect', 'entrypoint-evidence', 'full-review', 'head-match', 'lane', 'logical-scope', 'merge-queue', 'pr-body', 'proof', 'receipts', 'reviewers', 'scope-lock', 'stop-paths',
+    'author-isolation', 'checks', 'ci-fresh', 'commit-hygiene', 'effect', 'entrypoint-evidence', 'feedback', 'head-match', 'lane', 'logical-scope', 'merge-queue', 'outside-review', 'pr-body', 'proof', 'reviewers', 'scope-lock', 'stop-paths',
   ]);
   for (const [name, term] of Object.entries(result.data.terms)) {
     expect(term.status).toBe(['stop-paths', 'commit-hygiene'].includes(name) ? 'pass' : 'n/a');
@@ -328,9 +329,11 @@ test('scope checks both rename endpoints, deleted paths and multiline meta lists
 });
 
 test('head and exact review evidence use the resolved ref', () => {
-  const result = facts('HEAD', metadata(risk));
+  const proof = complete(base, risk, ['claude-opus-5-6', 'gemini-4-neon']);
+  const result = facts('HEAD', proof.pr, ...proof.flags);
   expect(result.data.terms['head-match'].status).toBe('pass');
-  expect(result.data.terms['cross-lab-review'].status).toBe('pass');
+  expect(result.data.terms['outside-review'].status).toBe('pass');
+  expect(result.data.terms.feedback.status).toBe('pass');
   expect(facts(safe, { headRefOid: risk }).data.terms['head-match'].status).toBe('fail');
   expect(facts(safe, {}).data.terms['head-match'].status).toBe('unknown');
 });
@@ -349,43 +352,34 @@ test('checks disclose blocking names and require a complete list including at le
   }
 });
 
-test('review matches current SHA, enforces all author labs, round budget and thread resolution', () => {
+test('feedback enforces thread resolution and completeness while outside-review checks author labs and T3 runs', () => {
   const pr = metadata(safe);
-  const legacy = facts(safe, pr, ...below);
-  expect(legacy.code).toBe(2);
-  expect(legacy.data.terms['cross-lab-review'].status).toBe('pass');
-  for (const term of ['full-review', 'entrypoint-evidence', 'author-isolation', 'logical-scope']) expect(legacy.data.terms[term].status).toBe('unknown');
-  const cases = [
-    [{ comments: [], reviews: [marker(safe)] }, 'pass'],
-    [{ comments: [marker(base), marker(safe)] }, 'pass'],
-    [{ comments: [marker(base)] }, 'fail'], [{ comments: [marker(safe.slice(0, 6))] }, 'fail'],
-    [{ authorLabs: ['openai', 'anthropic'] }, 'fail'],
-    [{ body: '<!-- axstack-author labs=openai,anthropic -->' }, 'fail'],
-    [{ comments: [...pr.comments, { body: '<!-- axstack-author labs=anthropic -->' }] }, 'fail'],
-    [{ comments: [marker(safe, 'anthropic', 3)] }, 'fail'],
-    [{ unresolvedThreads: 1 }, 'fail'], [{ commentsTruncated: true }, 'unknown'], [{ comments: [] }, 'unknown'],
-  ];
-  for (const [change, status] of cases) {
-    const result = facts(safe, { ...pr, ...change }, ...below);
-    expect(result.data.terms['cross-lab-review'].status, JSON.stringify(change)).toBe(status);
-    expect(result.code).toBe(2);
+  const partial = facts(safe, pr, ...below);
+  expect(partial.code).toBe(2);
+  expect(partial.data.terms.feedback.status).toBe('pass');
+  for (const term of ['outside-review', 'entrypoint-evidence', 'author-isolation', 'logical-scope']) {
+    expect(partial.data.terms[term].status).toBe('unknown');
   }
-  for (const [head, flags] of [[safe, ['--security']], [risk, []]]) {
-    for (const round of [3, 4]) {
-      const term = facts(head, { ...metadata(head), comments: [marker(head, 'anthropic', round)] }, ...flags).data.terms['cross-lab-review'];
-      expect(term.status).toBe(round === 3 ? 'pass' : 'fail');
-    }
+  const proof = complete(base, safe);
+  for (const [change, term, status] of [
+    [{ authorLabs: ['openai', 'claude'] }, 'outside-review', 'fail'],
+    [{ unresolvedThreads: 1 }, 'feedback', 'fail'],
+    [{ commentsTruncated: true }, 'feedback', 'unknown'],
+  ]) {
+    const result = facts(safe, { ...proof.pr, ...change }, ...proof.flags, ...below);
+    expect(result.data.terms[term].status, JSON.stringify(change)).toBe(status);
+    expect(result.code).toBe(2);
   }
 });
 
-test('only the driver supplies actual effect, independent of branch, PR text and review recovery', () => {
-  const proof = complete(base, safe);
+test('only the driver supplies actual effect, independent of branch and PR text', () => {
+  const proof = complete(base, safe, ['claude-opus-5-6', 'gemini-4-neon']);
   const pr = { ...proof.pr, effect: 'below-staging', body: '--effect below-staging', baseRefName: 'dev' };
   const missing = facts(safe, pr);
   expect(missing.code).toBe(2);
   expect(missing.data.terms.effect.status).toBe('unknown');
   for (const effect of ['below-staging', 'staging-or-higher', 'live', 'unknown']) {
-    const result = facts(safe, { ...pr, baseRefName: 'main' }, ...proof.flags, '--effect', effect, '--after-council');
+    const result = facts(safe, { ...pr, baseRefName: 'main' }, ...proof.flags, '--effect', effect);
     expect(result.code, result.stderr).toBe(effect === 'below-staging' ? 0 : 2);
     expect(result.data.terms.effect.status).toBe(effect === 'below-staging' ? 'pass' : effect === 'unknown' ? 'unknown' : 'fail');
   }
@@ -393,39 +387,7 @@ test('only the driver supplies actual effect, independent of branch, PR text and
   expect(facts(safe, pr, ...below, ...below).code).toBe(1);
 });
 
-test.each([[[], 2], [['--security'], 3]])('facts accept any later round only after Council %p', (flags, cap) => {
-  const proof = complete(base, safe, cap + 2, 'google');
-  const pr = { ...proof.pr, afterCouncil: true, body: '--after-council', comments: [
-    marker(base, 'google', cap + 1), ...proof.pr.comments,
-  ] };
-  const review = (snapshot, ...args) => facts(safe, snapshot, ...proof.flags, ...below, ...flags, ...args);
-  const history = { ...pr, comments: [marker(base, 'google', cap + 3), marker(safe)] };
-  expect(facts(safe, history, ...flags).data.terms['cross-lab-review'].status).toBe('fail');
-  const blocked = review(pr);
-  expect(blocked.code, blocked.stderr).toBe(2);
-  expect(blocked.data.terms['cross-lab-review'].evidence.circuitBreaker).toBe('escalate-to-council');
-  const after = '--after-council';
-  const recovered = review(pr, after);
-  expect(recovered.code, recovered.stderr).toBe(0);
-  expect(recovered.data.terms['cross-lab-review'].evidence).toMatchObject({ maxRounds: null, afterCouncil: true });
-  for (const change of [
-    { authorLabs: ['google'] }, { unresolvedThreads: 1 }, { checks: [] }, { headRefOid: base },
-    { comments: [marker(base)] }, { comments: [marker(base, 'google', cap + 1), marker(safe)] },
-    { reviews: [{ state: 'CHANGES_REQUESTED' }] },
-    { mergeQueueEnabled: true, autoMergeEnabled: true }, { commentsTruncated: true },
-  ]) expect(review({ ...pr, ...change }, after).code).toBe(2);
-  const late = complete(base, safe, 40, 'google');
-  const lateFacts = (...args) => facts(safe, late.pr, ...late.flags, ...below, ...flags, ...args);
-  expect(lateFacts().data.terms['cross-lab-review'].evidence.circuitBreaker).toBe('escalate-to-council');
-  expect(lateFacts(after).code).toBe(0);
-  const huge = complete(base, safe, '99999999999999999999', 'google');
-  expect(facts(safe, huge.pr, ...huge.flags, ...below, ...flags, after).data.terms['cross-lab-review'].status).toBe('fail');
-  const stale = review({ ...pr, comments: [marker(base, 'google', cap + 3), marker(safe)] }, after);
-  expect(stale.data.terms['cross-lab-review'].evidence.reason).toBe('round predates review history');
-  expect(review(pr, after, after).code).toBe(1);
-});
-
-test('sensitive renames raise the review limit on either side while explicit restrictions still block', () => {
+test('sensitive renames raise the lane on either side while explicit restrictions still block', () => {
   git('checkout', '--detach', '-q', safe);
   const sensitive = 'auth.js';
   renameSync(`${repo}/src/file.js`, `${repo}/${sensitive}`);
@@ -435,28 +397,34 @@ test('sensitive renames raise the review limit on either side while explicit res
   git('checkout', '--detach', '-q', risk);
   for (const [from, head] of [[safe, moved], [moved, returned]]) {
     const file = `${owned}/rename.json`;
-    const proof = complete(from, head, 3, 'google');
-    writeFileSync(file, JSON.stringify(proof.pr));
-    const result = compare(from, head, repo, '--pr-file', file, ...proof.flags, ...below);
+    const one = complete(from, head, ['gemini-4-neon']);
+    writeFileSync(file, JSON.stringify(one.pr));
+    const heldOne = compare(from, head, repo, '--pr-file', file, ...one.flags, ...below);
+    expect(heldOne.code).toBe(2);
+    expect(heldOne.data.terms['outside-review'].status).toBe('fail');
+
+    const pair = complete(from, head, ['gemini-4-neon', 'claude-opus-5-6']);
+    writeFileSync(file, JSON.stringify(pair.pr));
+    const result = compare(from, head, repo, '--pr-file', file, ...pair.flags, ...below);
     expect(result.code, result.stderr).toBe(0);
     expect(result.data.terms['stop-paths']).toMatchObject({ status: 'pass', evidence: {
       pathsChecked: 2, matches: [{ path: sensitive }], blockedPaths: [],
     } });
-    expect(result.data.terms['cross-lab-review'].evidence.maxRounds).toBe(3);
+    expect(result.data.terms.lane.evidence.lane).toBe('sensitive');
   }
   const policy = `${owned}/policy.json`;
   writeFileSync(policy, JSON.stringify({ stops: [sensitive], excludeStops: ['**'] }));
-  const pr = { ...metadata(moved), comments: [marker(moved, 'google', 5)] };
-  const held = facts(moved, pr, '--stops', policy, '--after-council', ...below);
+  const pair = complete(base, moved, ['gemini-4-neon', 'claude-opus-5-6']);
+  const held = facts(moved, pair.pr, ...pair.flags, '--stops', policy, ...below);
   expect(held.code).toBe(2);
   expect(held.data.terms['stop-paths']).toMatchObject({ status: 'fail', evidence: { blockedPaths: [sensitive] } });
-  expect(held.data.terms['cross-lab-review'].status).toBe('pass');
+  expect(held.data.terms['outside-review'].status).toBe('pass');
 });
 
 test('help documents inputs, effects and exits, and invalid input exits 1', () => {
   const help = invoke('--help');
   expect(help.code).toBe(0);
-  for (const flag of ['facts', '--repo', '--base', '--head', '--pr-file', '--evidence', '--stops', '--security', '--after-council', '--effect', '--allow-large', '--json', '--help']) expect(help.stdout).toContain(flag);
+  for (const flag of ['facts', '--repo', '--base', '--head', '--pr-file', '--evidence', '--stops', '--security', '--effect', '--allow-large', '--ready', '--waiver', '--json', '--help']) expect(help.stdout).toContain(flag);
   for (const field of ['ci-fresh', 'baseTipOid', 'ciRuns', 'ciRunsTruncated', 'testedBaseSha', 'pull_requests[].base.sha']) {
     expect(help.stdout).toContain(field);
   }
@@ -521,44 +489,41 @@ test("every change to Axstack's own repository is sensitive, and the same path e
   }
 });
 
-test('author provenance must come from a field or an author marker', () => {
-  const pr = { ...metadata(safe), authorLabs: [] };
-  expect(facts(safe, pr).data.terms['cross-lab-review'].status).toBe('unknown');
+test('author provenance must come from PR metadata and ignores hidden author comments', () => {
+  const proof = complete(base, safe);
+  const pr = { ...proof.pr, authorLabs: [] };
+  expect(facts(safe, pr, ...proof.flags).data.terms['outside-review'].status).toBe('unknown');
   pr.body = '<!-- axstack-author labs=openai -->';
-  expect(facts(safe, pr).data.terms['cross-lab-review'].status).toBe('pass');
+  expect(facts(safe, pr, ...proof.flags).data.terms['outside-review'].status).toBe('unknown');
+  pr.authorLabs = ['openai'];
+  expect(facts(safe, pr, ...proof.flags).data.terms['outside-review'].status).toBe('pass');
 });
 
 test.each([undefined, null, -1, 0.5, '0'])('unresolvedThreads %p is incomplete', count => {
   const result = facts(safe, { ...metadata(safe), unresolvedThreads: count });
-  expect(result.data.terms['cross-lab-review'].status).toBe('unknown');
+  expect(result.data.terms.feedback.status).toBe('unknown');
   expect(result.code).toBe(2);
 });
 
-test('a change request at head blocks both review and comment markers', () => {
+test('a change request blocks feedback until dismissed', () => {
   for (const review of [
-    { ...marker(safe), state: 'CHANGES_REQUESTED' },
+    { body: 'Please fix', state: 'CHANGES_REQUESTED' },
     { body: 'Please fix', state: 'CHANGES_REQUESTED', commit: { oid: safe } },
     { body: 'Please fix', state: 'CHANGES_REQUESTED', commit_id: safe },
   ]) {
     const result = facts(safe, { ...metadata(safe), reviews: [review] });
-    expect(result.data.terms['cross-lab-review'].status).toBe('fail');
+    expect(result.data.terms.feedback.status).toBe('fail');
     expect(result.code).toBe(2);
   }
-  const stale = { ...marker(base), state: 'CHANGES_REQUESTED', commit: { oid: base } };
+  const stale = { body: 'Please fix', state: 'CHANGES_REQUESTED', commit: { oid: base } };
   expect(facts(safe, { ...metadata(safe), reviews: [stale] }).code).toBe(2);
   const proof = complete(base, safe);
   expect(facts(safe, { ...proof.pr, reviews: [{ ...stale, state: 'DISMISSED' }] }, ...proof.flags, ...below).code).toBe(0);
 });
 
-test.each(['APPROVED', 'COMMENTED', 'DISMISSED', 'PENDING'])('review state %s controls marker eligibility', state => {
-  const pr = { ...metadata(safe), comments: [], reviews: [{ ...marker(safe), state }] };
-  expect(facts(safe, pr).data.terms['cross-lab-review'].status)
-    .toBe(['APPROVED', 'COMMENTED'].includes(state) ? 'pass' : 'unknown');
-});
-
 test.each([
-  ['reviewsTruncated', 'cross-lab-review'], ['commentsTruncated', 'cross-lab-review'],
-  ['truncated', 'cross-lab-review'], ['checksTruncated', 'checks'], ['truncated', 'checks'],
+  ['reviewsTruncated', 'feedback'], ['commentsTruncated', 'feedback'],
+  ['truncated', 'feedback'], ['checksTruncated', 'checks'], ['truncated', 'checks'],
 ])('%s marks %s incomplete', (flag, term) => {
   const result = facts(safe, { ...metadata(safe), [flag]: true });
   expect(result.data.terms[term].status).toBe('unknown');
@@ -625,26 +590,29 @@ test('trusted base policy permits edits while preserving enhanced independent re
   git('checkout', '--detach', '-q', risk);
 
   const file = `${owned}/policy-pr.json`;
-  const proof = complete(trusted, changed, 3, 'google');
-  const checkPolicy = pr => {
+  const one = complete(trusted, changed, ['gemini-4-neon']);
+  const checkPolicy = (pr, flags) => {
     writeFileSync(file, JSON.stringify(pr));
-    return compare(trusted, changed, repo, '--pr-file', file, ...proof.flags, ...below);
+    return compare(trusted, changed, repo, '--pr-file', file, ...flags, ...below);
   };
-  const result = checkPolicy(proof.pr);
+  expect(checkPolicy(one.pr, one.flags).data.terms['outside-review'].status).toBe('fail');
+
+  const proof = complete(trusted, changed, ['gemini-4-neon', 'claude-opus-5-6']);
+  const result = checkPolicy(proof.pr, proof.flags);
   expect(result.data.terms['stop-paths']).toMatchObject({ status: 'pass', evidence: {
     matches: [{ path: policyPath }], excluded: [], blockedPaths: [],
   } });
-  expect(result.data.terms['cross-lab-review'].evidence.maxRounds).toBe(3);
+  expect(result.data.terms.lane.evidence.lane).toBe('sensitive');
   expect(result.code, result.stderr).toBe(0);
 
   const override = compare(trusted, changed, repo, '--stops', repoStops);
   expect(override.code).toBe(2);
   expect(override.data.terms['stop-paths'].evidence.blockedPaths).toEqual([policyPath]);
 
-  const selfReview = checkPolicy({ ...proof.pr, authorLabs: ['google'] });
+  const selfReview = checkPolicy({ ...proof.pr, authorLabs: ['google'] }, proof.flags);
   expect(selfReview.code).toBe(2);
-  expect(selfReview.data.terms['cross-lab-review'].status).toBe('fail');
-  const staleCI = checkPolicy({ ...proof.pr, ciRuns: [ciRun(changed, base)] });
+  expect(selfReview.data.terms['outside-review'].status).toBe('fail');
+  const staleCI = checkPolicy({ ...proof.pr, ciRuns: [ciRun(changed, base)] }, proof.flags);
   expect(staleCI.code).toBe(2);
   expect(staleCI.data.terms['ci-fresh'].status).toBe('fail');
 });
@@ -700,7 +668,7 @@ test('PR description, reviewers and queue enforce their independent limits only 
 });
 
 test('human and bot requests block until dismissal, with stale evidence only after a clean same-bot review', () => {
-  const review = reviews => facts(safe, { ...metadata(safe), reviews }).data.terms['cross-lab-review'];
+  const review = reviews => facts(safe, { ...metadata(safe), reviews }).data.terms.feedback;
   const request = { id: 1, state: 'CHANGES_REQUESTED', commit_id: base, author: 'alice' };
   const bot = { ...request, id: 2, author: { login: 'Scan[bot]' } };
   const clean = { state: 'COMMENTED', author: 'scan[bot]', commit: { oid: safe }, findings: 0, blockers: [], body: '' };
@@ -728,7 +696,7 @@ test('human and bot requests block until dismissal, with stale evidence only aft
 
 function requestEvidence(...reviews) {
   const pr = { ...metadata(safe), reviews };
-  return evaluatePrGate({ paths: [], head: safe, pr }).terms['cross-lab-review'].evidence;
+  return evaluatePrGate({ paths: [], head: safe, pr }).terms.feedback.evidence;
 }
 
 test('bare bot endings and explicit human signals keep change requests human', () => {
