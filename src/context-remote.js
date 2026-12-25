@@ -63,6 +63,20 @@ function verifyRepository({ home, run, record }) {
   return verified.repo;
 }
 
+/**
+ * Check the live repository against its record without reading any content.
+ * @param {Connection & {record: Binding}} options
+ * @returns {Hold | null}
+ */
+export function confirmContextRepository({ home, record, run = defaultRun }) {
+  try {
+    verifyRepository({ home, run, record });
+    return null;
+  } catch (error) {
+    return holdFor(error);
+  }
+}
+
 function readBound(connection, suffix) {
   const repo = verifyRepository(connection);
   const { home, run, record } = connection;
@@ -226,12 +240,13 @@ function readBlob(connection, entry, path) {
 /**
  * Read the pinned tree from resolveContextRevision and return all validated
  * source text and the parsed profile in memory. Only trees and files whose Git
- * ID matches nothing in `local` are downloaded. `applied` is the commit that an
- * earlier sync recorded.
- * @param {Connection & {resolved: Resolved, local?: Map<string, string>, applied?: string}} options
+ * ID matches nothing in `local` are downloaded. Without a download nothing has
+ * checked the live repository since the commit read, so call
+ * confirmContextRepository before writing.
+ * @param {Connection & {resolved: Resolved, local?: Map<string, string>}} options
  * @returns {{sources: Map<string, string>, profile: ReturnType<typeof parseContextProfile>} | Hold}
  */
-export function fetchContextProfile({ home, resolved, local = new Map(), applied, run = defaultRun }) {
+export function fetchContextProfile({ home, resolved, local = new Map(), run = defaultRun }) {
   if (!objectId(resolved?.revision) || !objectId(resolved?.tree) || !resolved.record) {
     return { hold: 'invalid resolved context commit' };
   }
@@ -250,9 +265,8 @@ export function fetchContextProfile({ home, resolved, local = new Map(), applied
     collect(resolved.tree, '');
     const sources = new Map();
     for (const path of [...entries.keys()].sort()) sources.set(path, readBlob(connection, entries.get(path), path));
-    // The commit read can be the last one, so check that a new commit still came from the bound repository.
-    if (resolved.revision === applied) requireBinding(home, resolved.record);
-    else verifyRepository(connection);
+    // Matching local files need no download, so check the binding here too.
+    requireBinding(home, resolved.record);
     return { sources, profile: parseContextProfile(sources) };
   } catch (error) {
     return holdFor(error);
