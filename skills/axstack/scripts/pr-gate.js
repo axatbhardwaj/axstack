@@ -1,15 +1,9 @@
 #!/usr/bin/env bun
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { entrypointEvidence } from './entrypoint-evidence.js';
 import { authorIsolation, HELP as isolationHelp } from './author-isolation.js';
-import { logicalScope, HELP as scopeHelp, BRIEF as sweeperBrief } from './logical-scope.js';
 import { LANES, prLane, strictest } from './lane-vote.js';
-import { canonicalDigest } from './lib/canonical-digest.js';
 import { decodeUtf8, githubPrUrl } from './lib/strict-input.js';
-import { validateDecision } from './council-evidence.js';
-import { validateProof } from './pr-scope-audit.js';
-import { checkRecord, fingerprint } from './proof-record.js';
-import { compareTable } from './proof-table.js';
 import { labOf } from './quota-pick.js';
 import { packetScope } from './review-packet.js';
 import { readReview as defaultReadReview } from './t3-review.js';
@@ -259,7 +253,6 @@ function feedback(pr, head) {
   return fact('pass', requestEvidence);
 }
 
-const proofKeys = ['proofRecord', 'proofExceptions'];
 const attempt = check => {
   try {
     return check();
@@ -267,59 +260,6 @@ const attempt = check => {
     return fact('unknown', { reason: `evidence cannot be checked: ${error.message}` });
   }
 };
-
-/** Excuse only what three judges granted. validateDecision refuses any exception that covers a screenshot. */
-function applyExceptions({ record, exceptions, head, missing }) {
-  if (!Array.isArray(exceptions)) return { excused: [], errors: ['proofExceptions must be an array'] };
-  const digests = exceptions.map(item => item?.exception ? canonicalDigest(item.exception) : null);
-  const named = record.requirements.filter(entry => entry.exception);
-  const errors = digests.filter(digest => !named.some(entry => entry.exception === digest))
-    .map(digest => `no record names the supplied exception ${digest}`);
-  const excused = [];
-  for (const { requirement, exception } of named) {
-    const found = exceptions.filter((_, i) => digests[i] === exception);
-    if (found.length !== 1) {
-      errors.push(`${requirement} needs exactly one supplied exception ${exception}`);
-      continue;
-    }
-    const decision = validateDecision({ evidence: found[0], requirement, head, ticketDigest: record.ticketDigest });
-    const absent = missing[requirement] ?? [];
-    errors.push(...decision.errors.map(error => `${requirement}: ${error}`));
-    if (!decision.covers.every(role => absent.includes(role))) errors.push(`${requirement}: exception covers proof that is not missing`);
-    const left = absent.filter(role => !decision.covers.includes(role));
-    if (left.length) missing[requirement] = left;
-    else delete missing[requirement];
-    if (decision.granted) excused.push(requirement);
-  }
-  return { excused, errors };
-}
-
-/** A shallow clone, a graft or a replaced commit can hide that part of the PR already landed. */
-const wholeHistory = repo => git(repo, 'rev-parse', '--is-shallow-repository').trim() === 'false'
-  && !existsSync(git(repo, 'rev-parse', '--path-format=absolute', '--git-path', 'info/grafts').replace(/\n$/, ''))
-  && git(repo, 'replace', '--list').trim() === '';
-
-function proofTerm({ repo, reviewed, base, head, pr, evidence, terms }) {
-  const { proofRecord: record, proofBlockHtml: blockHtml, proofExceptions: exceptions = [], ticket } = evidence ?? {};
-  if (!pr || !record) return fact('unknown', { reason: `missing ${pr ? 'proofRecord in --evidence' : '--pr-file'}` });
-  if (terms.lane.status !== 'pass') return fact('unknown', { reason: 'needs a passing lane term' });
-  const checked = checkRecord({ ticket, record, base, head,
-    samePatch: oldBase => wholeHistory(repo) && reviewed(oldBase)?.identical === true });
-  const { missing, moved } = checked;
-  const errors = [...validateProof(ticket), ...checked.errors];
-  const result = { ticket: ticket.id, fingerprint: fingerprint(record), moved, missing, excused: [], errors };
-  if (errors.length) return fact('fail', result);
-
-  const applied = applyExceptions({ record, exceptions, head, missing });
-  result.excused = applied.excused;
-  errors.push(...applied.errors);
-  const table = compareTable({ ticket, record, body: pr.body, html: pr.bodyHTML, blockHtml });
-  if (table) errors.push(table);
-  if (errors.length || Object.keys(missing).length) return fact('fail', result);
-  const ci = moved ? [terms.checks.status, terms['ci-fresh'].status] : [];
-  if (ci.every(status => status === 'pass')) return fact('pass', result);
-  return fact(ci.includes('fail') ? 'fail' : 'unknown', { ...result, reason: 'the base moved, so checks and ci-fresh must pass' });
-}
 
 const labName = value => {
   try {
@@ -429,8 +369,6 @@ export function evaluatePrGate({ paths, base, head, repo, scope, evidence, pr = 
   const raisedBy = [...(own ? ["Axstack's own repository"] : []), ...(planned.includes('migration') ? ['planned migration'] : []), ...new Set([...always, ...(stopped.evidence.matches ?? []).map(({ path }) => path)]),
     ...(['staging-or-higher', 'live'].includes(effect) ? [`effect ${effect}`] : []), ...(security ? ['--security'] : [])];
   const lane = local ?? ambiguous ?? unknownPaths ?? prLane({ ticket: evidence?.ticket, laneVote: evidence?.laneVote, paths, raisedBy });
-  // An identical change keeps its one-deliverable verdict when only the base moved.
-  const swept = scope?.digest && evidence?.logicalScope?.base ? reviewedPatch(repo, scope, evidence.logicalScope.base) : null;
   const outside = local ?? attempt(() => outsideReviewTerm({ repo, base, head, scope, pr, evidence, laneTerm: lane, raisedBy, waiver, readReview }));
   const terms = {
     'stop-paths': stopped,
@@ -447,13 +385,8 @@ export function evaluatePrGate({ paths, base, head, repo, scope, evidence, pr = 
     'entrypoint-evidence': local ?? ambiguous ?? unknownPaths ?? entrypointEvidence(repo, head, paths, evidence?.entrypoints),
     'author-isolation': local ?? authorIsolation({ repo, roster: evidence?.isolation }),
     lane,
-    'logical-scope': local ?? logicalScope({ result: evidence?.logicalScope, digest: swept?.identical ? swept.digest : scope?.digest }),
     feedback: pr ? feedback(pr, head) : noMetadata(),
   };
-  const proving = ready || proofKeys.some(key => Object.hasOwn(evidence ?? {}, key));
-  const unchecked = proving ? null : fact('n/a', { reason: 'not checked without --ready or new proof evidence' });
-  const proof = unchecked ?? attempt(() => proofTerm({ repo, reviewed: oldBase => reviewedPatch(repo, scope, oldBase), base, head, pr, evidence, terms }));
-  Object.assign(terms, { proof });
   const summary = { pass: 0, fail: 0, unknown: 0, na: 0 };
   for (const { status } of Object.values(terms)) summary[status === 'n/a' ? 'na' : status]++;
   const held = summary.fail || summary.unknown || (ready && terms['outside-review'].status !== 'pass');
@@ -483,19 +416,8 @@ const help = `Usage: bun skills/axstack/scripts/pr-gate.js facts --repo <path> -
            One is enough on fast and normal work. Sensitive work needs two (or --waiver).
            Either snapshot enables the snapshot terms. Missing proof holds.
 ${isolationHelp.replace(/^/gm, '           ')}
-${scopeHelp.replace(/^/gm, '           ')}
-           Sweeper brief (axstack dispatch --role axstack-sweeper --purpose maintenance --tokens N, N <= 80000):
-${sweeperBrief.replace(/^/gm, '             ')}
-           proofRecord: one axstack-proof/1 record. proofExceptions: Council evidence for each exception a
-           record names (optional).
-           proofBlockHtml: GitHub's rendering of the text that proof-record.js table prints from this record.
-           Render that output (see proof-table.js --help), never a copy from the PR, which may be edited.
-           proofRecord or proofExceptions turns on the proof term, so a draft can be checked early.
---ready    Require proof and outside-review to pass. Use it before marking a PR Ready and again before merging.
+--ready    Require outside-review and all supplied terms to pass before marking a PR Ready or merging.
            Prints ready: pass, hold or not-checked (without the flag). Missing evidence holds.
-           Requirements come from the evidence ticket, never PR text. The generated table links each public
-           attachment. This command cannot fetch them or see how a comment shows them, so the driver must
-           download each one and compare its SHA-256 with the record before trusting a pass.
 --waiver   Link to Axat's own T3 message (t3-thread://...) that accepts one review for this sensitive PR.
            It needs the PR url in the snapshot and clears nothing else.
 --stops    Read {"stops":[...],"excludeStops":[...]} (default: .axstack/stops.json in the resolved base commit).
@@ -515,8 +437,7 @@ ${sweeperBrief.replace(/^/gm, '             ')}
 
 Collect complete, current, paginated evidence. Include these fields in a JSON object.
 
-- url from verified forge reads, headRefOid, baseRefOid, body, requestedReviewers, requestedTeams. The proof
-  term also reads bodyHTML, the page GitHub rendered from body (GraphQL bodyHTML, REST body_html). Check team
+- url from verified forge reads, headRefOid, baseRefOid, body, requestedReviewers, requestedTeams. Check team
   and individual requests against authority. Never re-request on each push.
 - checks with name, status and conclusion, and unresolvedThreads as a
   count. Preserve truncation flags, because partial data cannot prove green.
