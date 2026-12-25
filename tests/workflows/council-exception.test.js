@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import {
   checkEvidence, exceptionBlock, exceptionText, seatRules, validateDecision,
 } from '../../skills/axstack/scripts/council-evidence.js';
-import { ticketDigest } from '../../skills/axstack/scripts/scope-audit.js';
+import { canonicalDigest } from '../../skills/axstack/scripts/lib/canonical-digest.js';
 
 const script = new URL('../../skills/axstack/scripts/council-evidence.js', import.meta.url).pathname;
 const sha = (text) => new Bun.CryptoHasher('sha256').update(text).digest('hex');
@@ -39,7 +39,7 @@ function council(value = exception(), decisions = ['grant', 'grant', 'grant']) {
     judges: seats.map(([lab, model], i) => ({
       lab, model, effort: 'high', run: run(`j${i}`), rank: ['A', 'B', 'C'],
       objections: [{ label: 'C', evidence: 'src/invites.js:12 has no replay' }], strongestIdea: 'Replay it',
-      decision: decisions[i], decisionReason: 'No sandbox exists', exceptionDigest: ticketDigest(value),
+      decision: decisions[i], decisionReason: 'No sandbox exists', exceptionDigest: canonicalDigest(value),
     })),
   }, `${seatRules}\n## Proposal A\nReplay.\n## Exception\n${exceptionBlock(value)}\n`);
 }
@@ -54,10 +54,10 @@ function refused(evidence, reason, changes) {
 test('three grants excuse exactly the frozen exception', () => {
   const value = exception();
   expect(decide(council(value))).toEqual({
-    granted: true, errors: [], covers: ['trigger', 'saved-result'], digest: ticketDigest(value),
+    granted: true, errors: [], covers: ['trigger', 'saved-result'], digest: canonicalDigest(value),
   });
   // The judged text and the digest name the same bytes whatever the key order.
-  expect(sha(exceptionText(value))).toBe(ticketDigest(value));
+  expect(sha(exceptionText(value))).toBe(canonicalDigest(value));
   expect(exceptionText(Object.fromEntries(Object.entries(value).reverse()))).toBe(exceptionText(value));
 });
 
@@ -102,7 +102,7 @@ test('an exception that differs from the frozen packet fails', () => {
   // The digest judges copy must sit directly under the text it names.
   const block = exceptionBlock(exception());
   const [text, line] = block.split('\n');
-  expect(line).toBe(`Exception SHA-256: ${ticketDigest(exception())}`);
+  expect(line).toBe(`Exception SHA-256: ${canonicalDigest(exception())}`);
   for (const packet of [text, `${line}\n${text}`, `${text}\nAnother request\n${line}`, block.slice(0, -1)]) {
     refused(freeze(council(), `${seatRules}\n${packet}\n`), /exact exception block/);
   }
@@ -118,8 +118,8 @@ test('every answer must name the exact exception it decides', () => {
   // A second request is harmless, because nobody answered it.
   expect(decide(both()).granted).toBe(true);
   refused(both(), /requirement/, { requirement: 'other' });
-  const digest = ticketDigest(exception());
-  for (const answer of [undefined, null, '', digest.slice(1), digest.toUpperCase(), [digest], ticketDigest(other)]) {
+  const digest = canonicalDigest(exception());
+  for (const answer of [undefined, null, '', digest.slice(1), digest.toUpperCase(), [digest], canonicalDigest(other)]) {
     for (const i of [0, 1, 2]) {
       const evidence = both();
       evidence.judges[i].exceptionDigest = answer;
