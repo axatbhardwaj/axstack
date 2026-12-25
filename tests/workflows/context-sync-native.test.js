@@ -7,7 +7,7 @@ import { usingIsolatedT3 } from './isolated-t3.js';
 const root = join(import.meta.dir, '../..');
 const t3 = Bun.which('t3');
 const name = 'axstack-context-sync';
-const bundle = join(root, 'skills/axstack/workflows/bundles', `${name}-v1.mjs`);
+const bundle = join(root, 'skills/axstack/workflows/bundles', `${name}-v2.mjs`);
 const triggerId = `${name}/every:300000`;
 const secret = 'Differs from target: secret/path.md';
 const sha256 = (bytes) => new Bun.CryptoHasher('sha256').update(bytes).digest('hex');
@@ -37,10 +37,10 @@ else { console.log(JSON.stringify({ action: 'held', revision, gaps: [${JSON.stri
     const bytes = JSON.stringify({ bun: process.execPath, axstack: cli, registryTokenFile: join(dir, 'token') });
     writeFileSync(binding, bytes, { mode: 0o600 });
     const manifest = (bindingDigest) => writeFileSync(join(server.base, '.axstack-workflows.json'), JSON.stringify({
-      version: 1, workflows: { [`${name}@1`]: { digest: sha256(readFileSync(bundle)), binding, bindingDigest } },
+      version: 1, workflows: { [`${name}@2`]: { digest: sha256(readFileSync(bundle)), binding, bindingDigest } },
     }), { mode: 0o600 });
     manifest('b'.repeat(64));
-    copyFileSync(bundle, join(server.workflows, `${name}-v1.mjs`));
+    copyFileSync(bundle, join(server.workflows, `${name}-v2.mjs`));
     Object.assign(fixture, { dir, mode, invocations, bytes, manifest });
   };
   await usingIsolatedT3({ t3, defaultLocation: true, beforeStart }, async (server) => {
@@ -112,7 +112,7 @@ else { console.log(JSON.stringify({ action: 'held', revision, gaps: [${JSON.stri
     const observed = JSON.parse(axstack(server.env, ['observe', '--base-dir', server.base]).stdout.toString());
     const health = axstack(server.env, ['health', '--input', '-'], Buffer.from(JSON.stringify({ at: new Date().toISOString(), hosts: [{
       host: 'fixture-node', ...observed,
-      policies: { [`${name}@1`]: { kind: 'scheduled', intervalMs: 300000, firstDueAt: due, triggerId } },
+      policies: { [`${name}@2`]: { kind: 'scheduled', intervalMs: 300000, firstDueAt: due, triggerId } },
     }] })));
     const checks = JSON.parse(health.stdout.toString()).hosts[0].workflows.find((row) => row.name === name).checks;
     expect(checks.pausedRuns).toMatchObject({ status: 'fail', evidence: [{ runId: paused.runId }] });
