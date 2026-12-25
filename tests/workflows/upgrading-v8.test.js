@@ -71,12 +71,24 @@ test('PR facts holds an otherwise green v7 snapshot until both proofs pass', () 
       tests: [{ path: 'greeting.txt', start: 1, end: 1 }], command: 'check greeting', result: { head, exitCode: 0 } }],
     isolation: { groups: [] },
   };
-  write(dir, 'pr.json', pr);
-  write(dir, 'evidence.json', evidence);
   const facts = (tree, code) => JSON.parse(check(example(dir, tree, 'pr-facts',
     'axstack pr facts --repo . --base "$BASE" --head "$HEAD" --pr-file pr.json --evidence evidence.json --effect below-staging --json',
     { '"$BASE"': base, '"$HEAD"': head }, t3.binDir), code)).terms;
-  if (before) facts(before, 0);
+  if (before) {
+    const { reviews: _, ...legacyEvidence } = evidence;
+    write(dir, 'pr.json', {
+      ...pr,
+      comments: [{ body: `<!-- axstack-review r=1 sha=${head} lab=anthropic base=${base} scope=full digest=${digest} -->` }],
+    });
+    write(dir, 'evidence.json', {
+      ...legacyEvidence,
+      logicalScope: { digest, run: 'fixture-sweep', status: 'completed', provider: 'claudeAgent',
+        model: 'claude-haiku-5-5', effort: 'medium', verdict: 'one', splitPoints: [], reason: 'One greeting' },
+    });
+    facts(before, 0);
+  }
+  write(dir, 'pr.json', pr);
+  write(dir, 'evidence.json', evidence);
   const blocked = entries => Object.fromEntries(Object.entries(entries)
     .filter(([, { status }]) => status === 'unknown' || status === 'fail').map(([name, { status }]) => [name, status]));
   expect(blocked(facts(root, 2))).toEqual({ 'ci-fresh': 'unknown', 'outside-review': 'unknown', lane: 'unknown' });
