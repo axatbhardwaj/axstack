@@ -5,13 +5,15 @@ import {
 import { classify } from '../../src/context-classify.js';
 import { FILES, PROFILE, STATE } from '../../src/context-files.js';
 import {
-  SOURCE_DIRS, SOURCE_STATE, decodeJournal, encodeJournal,
+  SOURCE_STATE, decodeJournal, encodeJournal,
   journalDirectories,
 } from '../../src/context-journal.js';
+import { ROLE_DIRS, SOURCE_DIRS } from '../../src/context-layout.js';
 import { MANIFEST } from '../../src/context-state.js';
 import { hashContent } from '../../src/manifest.js';
 
-const [modules, hosts] = SOURCE_DIRS.slice(1);
+const modules = `${PROFILE}/modules`;
+const hosts = `${PROFILE}/hosts`;
 const core = `${PROFILE}/core.md`;
 const legacy = `${PROFILE}/legacy.md`;
 const module = `${modules}/ui.md`;
@@ -45,6 +47,7 @@ function transaction(kind = 'sync') {
     directories.set(PROFILE, dir);
     directories.set(modules, dir);
     directories.set(hosts, null);
+    for (const path of ROLE_DIRS) directories.set(`${PROFILE}/${path}`, null);
   }
   return {
     txId: '37c3f940-aa65-4abc-801c-a0d031930eaf', kind, entries,
@@ -347,6 +350,21 @@ test('rejects invalid journal text before reading backups', () => {
   const otherHome = `${fixtureHome}/other`;
   expect(() => decodeJournal(otherHome, raw, readBackup)).toThrow();
   expect(recovered).toEqual([]);
+});
+
+test('reads legacy sync journals with both role directories absent', () => {
+  const { raw, backups } = persisted(transaction());
+  const { checksum, ...data } = JSON.parse(raw);
+  const [captains, yonkos] = ROLE_DIRS.map(path => `${PROFILE}/${path}`);
+  function decodeWithout(paths) {
+    const journal = { ...data, dirs: data.dirs.filter(row => !paths.includes(row.path)) };
+    const text = JSON.stringify({ ...journal, checksum: hashContent(journal) });
+    expect(text).not.toContain(checksum);
+    return decodeJournal(fixtureHome, text, hash => backups.get(hash));
+  }
+  const legacy = decodeWithout([captains, yonkos]);
+  expect(classify(legacy, observe(legacy, 'after')).state).toBe('after');
+  expect(() => decodeWithout([captains])).toThrow();
 });
 
 test('uses fixed destinations in every render transaction', () => {
