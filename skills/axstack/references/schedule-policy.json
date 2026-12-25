@@ -118,7 +118,7 @@
   },
   "workflow": {
     "name": "axstack-review-manager",
-    "version": 1,
+    "version": 2,
     "host": "axat-vps",
     "trigger": "every 30m",
     "intervalMs": 1800000,
