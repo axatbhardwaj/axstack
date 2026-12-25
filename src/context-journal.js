@@ -6,7 +6,7 @@ import { normalize } from './posixpath.js';
 
 export const SOURCE_STATE = `${STATE}/source.json`;
 
-const roleDirectories = ROLE_DIRS.map(path => `${PROFILE}/${path}`);
+const roleDirectories = ROLE_DIRS.map((path) => `${PROFILE}/${path}`);
 const destinations = [...FILES.map(([path]) => path), MANIFEST];
 const sourceFiles = [
   `${PROFILE}/core.md`, `${PROFILE}/legacy.md`, SOURCE_STATE,
@@ -82,9 +82,11 @@ function validateJournal(journal, stored) {
   const required = sync ?
     [...destinations, ...sourceFiles] : destinations;
   const field = stored ? 'hash' : 'text';
-  const files = validateRows(entries,
-    path => required.includes(path) || (sync && path.startsWith(`${PROFILE}/`) &&
-      isSourcePath(path.slice(PROFILE.length + 1))),
+  const files = validateRows(
+    entries,
+    (path) =>
+      required.includes(path) ||
+      (sync && path.startsWith(`${PROFILE}/`) && isSourcePath(path.slice(PROFILE.length + 1))),
     (image, path) => {
       requireSafe(hasFields(image, [field, 'mode', 'gid']));
       const stateFile = path.startsWith(`${STATE}/`);
@@ -105,9 +107,8 @@ function validateJournal(journal, stored) {
     },
   );
   // Older on-disk sync journals predate both role directories.
-  const legacySync = stored && sync && !roleDirectories.some(path => directories.has(path));
-  requireSafe(dirPaths.every(path =>
-    directories.has(path) || (legacySync && roleDirectories.includes(path))));
+  const legacySync = stored && sync && !roleDirectories.some((path) => directories.has(path));
+  requireSafe(dirPaths.every((path) => directories.has(path) || (legacySync && roleDirectories.includes(path))));
   const root = directories.get('');
   requireSafe(root.before !== null && root.after !== null);
   for (const path of ['', ...aliasDirs]) {
