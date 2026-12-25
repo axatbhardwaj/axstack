@@ -1,6 +1,9 @@
 # Native automation
 
-Only explicitly enabled T3 workflows and schedules may run unattended.
+Only explicitly enabled T3 workflows and schedules may run unattended, because
+host automation needs recorded authority. The one exception is a scheduled
+[lasting worker](lifecycle.md#one-commander-per-job) that a standing owner or
+Commander starts within its remit, because standing areas need steady care.
 Check the host binding, project, permissions, time and resource limits, and
 owner first. Verify the destination with [T3 bindings](t3-runtime.md#preflight-and-binding).
 Workflow inputs, timers and stored answers never confer authority. Never create
