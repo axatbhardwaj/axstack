@@ -127,7 +127,6 @@ export async function gather(o) {
     const hubAge = o.now - Date.parse(cache?.fetchedAt);
     if (!o.noCache && hubAge >= 0 && hubAge <= FRESH_TTL) {
       sources.hub = 'cache';
-      if (cache) cached.push(...fromCache(cache, o.now, HUB_DRIVERS));
     } else {
       sources.hub = 'live';
       try {
@@ -187,6 +186,9 @@ export async function gather(o) {
   const cleanAuth = authoritative ? restorableCache(authoritative, o.now) : null;
   const fallbackCache = cleanAuth ?? cache;
   if (fallbackCache) accounts = fillFailed(fallbackCache, accounts, o.now);
+  if (sources.hub === 'cache' && fallbackCache) {
+    cached.push(...fromCache(fallbackCache, o.now, HUB_DRIVERS));
+  }
   if (hubError) {
     const hubCached = fallbackCache ? fromCache(fallbackCache, o.now, HUB_DRIVERS) : [];
     cached.push(...hubCached);
