@@ -3858,3 +3858,419 @@ test('all six completion orders across overlap matrices preserve pool invariants
     }
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('reconcileDriverPool preserves current blocks under future failed inventory while rejecting ghost and post-reset resurrections', async () => {
+  const dir = fs.mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/quota-future-fail-guards-`);
+  const t0 = NOW;
+  const tPre = NOW - 2_000;
+  const tReset = NOW + 10_000;
+  const tPost = NOW + 30_000;
+  const tFail = NOW + 60_000;
+  const nextWeek = iso(tPost + 7 * 24 * 3600_000);
+  const codexSeat = (id, ws, used, atMs, resetsAt = iso(atMs + 84 * 3600_000)) => ({
+    ...account(id, 'codex', [{ id: 'primary', kind: 'weekly', usedPercent: used, ...(resetsAt ? { resetsAt } : {}), windowDurationMins: 10080 }], { workspaceId: ws }),
+    usageLimits: {
+      checkedAt: iso(atMs),
+      windows: [{ id: 'primary', kind: 'weekly', usedPercent: used, ...(resetsAt ? { resetsAt } : {}), windowDurationMins: 10080 }],
+      notApplicable: { session: 'verified Codex weekly-only response' },
+    },
+  });
+  const healthyGoogle = pacePool('google', [account('g1', 'antigravity', [weekly(10, 84, 'gemini_weekly')])], { now: t0 });
+  const idleCodexOwner = {
+    threadId: 'owner-ff', environmentId: 'local', title: 'Owner', status: 'idle', role: 'axstack-owner',
+    providerInstanceId: 'codex', model: 'gpt-6.3-astra', settled: false, archived: false, snoozed: false,
+    pinned: false, activeRunId: null, parentThreadId: null, relationshipToParent: null, blockedOnThreadWait: false,
+    pendingBackgroundTasks: [], pendingRequestCount: 0,
+  };
+  const idleGoogleOwner = { ...idleCodexOwner, threadId: 'owner-ff-g', providerInstanceId: 'antigravity', model: 'gemini-4-neon' };
+
+  try {
+    // 1. Untimed 100% weekly under future failed inventory collapses to historicalBlock exhaustion (respects rebalance cooldown).
+    const keyG = accountKey({ driver: 'antigravity', id: 'antigravity' });
+    const untimedAgy = {
+      id: 'antigravity',
+      driver: 'antigravity',
+      attempt: { at: iso(t0), ok: true },
+      usageLimits: {
+        checkedAt: iso(tPre),
+        windows: [{ id: 'gemini_weekly', kind: 'weekly', label: 'gemini_weekly', usedPercent: 100, windowDurationMins: 10080 }],
+      },
+    };
+    const localExh = pacePool('google', [untimedAgy], { now: t0, inventory: { antigravity: { at: iso(t0), ok: true } }, readingClock: true });
+    expect(localExh.state).toBe('exhausted');
+    const authUntimed = {
+      version: 1,
+      fetchedAt: iso(t0),
+      holds: {},
+      inventory: { antigravity: { at: iso(tFail), ok: false } },
+      cohorts: { antigravity: { at: iso(t0), members: [{ key: keyG, checkedAt: iso(tPre) }] } },
+      accounts: {
+        [keyG]: {
+          driver: 'antigravity',
+          checkedAt: iso(tPre),
+          verified: true,
+          attempt: { at: iso(t0), ok: true },
+          usageLimits: untimedAgy.usageLimits,
+        },
+      },
+    };
+    const resUntimed = reconcileDriverPool('antigravity', localExh, authUntimed, [untimedAgy], t0, null, {
+      live: true, readingClock: true, keyOf: accountKey,
+    }).pool;
+    expect(resUntimed).toMatchObject({
+      state: 'exhausted',
+      historicalBlock: true,
+      stale: true,
+      degraded: true,
+      knownAccounts: 0,
+      degradedAccounts: 1,
+      oldestCheckedAt: null,
+    });
+    const rebalG = planRebalance({
+      threads: [idleGoogleOwner],
+      pools: { google: resUntimed, openai: pacePool('openai', [codexSeat('x1', 'ws-1', 10, t0)], { now: t0 }) },
+      settings: settings(),
+      catalogs: catalogs(),
+      now: t0,
+      lastSwitched: { 'owner-ff-g': iso(t0 - 60_000) },
+    });
+    expect(rebalG.switches).toEqual([]);
+
+    // 2. Missing-cohort reserve under future failed inventory collapses to historicalBlock reserve (no cooldown bypass).
+    const reserveAgy = {
+      id: 'antigravity',
+      driver: 'antigravity',
+      attempt: { at: iso(t0), ok: true },
+      usageLimits: {
+        checkedAt: iso(tPre),
+        windows: [{ id: 'gemini_weekly', kind: 'weekly', label: 'gemini_weekly', usedPercent: 95, resetsAt: nextWeek, windowDurationMins: 10080 }],
+      },
+    };
+    const localReserve = pacePool('google', [reserveAgy], { now: t0, inventory: { antigravity: { at: iso(t0), ok: true } }, readingClock: true });
+    const authNoCohort = {
+      version: 1,
+      fetchedAt: iso(tPre),
+      holds: {},
+      inventory: { antigravity: { at: iso(tFail), ok: false } },
+      cohorts: {},
+      accounts: {
+        [keyG]: {
+          driver: 'antigravity',
+          checkedAt: iso(tPre - 30_000),
+          verified: true,
+          attempt: { at: iso(tPre - 30_000), ok: true },
+          usageLimits: {
+            checkedAt: iso(tPre - 30_000),
+            windows: [{ id: 'gemini_weekly', kind: 'weekly', label: 'gemini_weekly', usedPercent: 95, resetsAt: nextWeek, windowDurationMins: 10080 }],
+          },
+        },
+      },
+    };
+    const resNoCohort = reconcileDriverPool('antigravity', localReserve, authNoCohort, [reserveAgy], t0, null, {
+      live: true, readingClock: true, keyOf: accountKey,
+    }).pool;
+    expect(resNoCohort).toMatchObject({
+      state: 'reserve',
+      historicalBlock: true,
+      stale: true,
+      degraded: true,
+      knownAccounts: 0,
+      degradedAccounts: 1,
+      oldestCheckedAt: null,
+    });
+
+    // 3. Ghost-block guard: T 2-seat reserve [A:86%, B:96%] -> T+1s omit B [A:86%] -> T+2s 503 MUST NOT resurrect reserve.
+    const t1 = t0 + 1_000;
+    const t2 = t0 + 2_000;
+    for (const [modeLabel, opts] of [['write', {}], ['no-cache', { noCache: true, readOnly: true }]]) {
+      const cachePath = `${dir}/ghost-omit-503-${modeLabel}.json`;
+      await gather({ usage: [hub([codexSeat('a', 'ws-a', 86, t1)], t1)], cachePath, now: t1, readingClock: true });
+      await gather({ usage: [{ id: 'hub', kind: 'cliproxy', accounts: [], error: 'hub unavailable' }], cachePath, now: t2, readingClock: true });
+      const delayed = await gather({
+        usage: [hub([codexSeat('a', 'ws-a', 86, t0), codexSeat('b', 'ws-b', 96, t0)], t0)],
+        cachePath,
+        now: t0,
+        readingClock: true,
+        ...opts,
+      });
+      expect(delayed.pools.openai, `ghost guard (${modeLabel})`).toMatchObject({
+        state: 'unknown',
+        knownAccounts: 0,
+        degradedAccounts: 1,
+        degraded: true,
+        oldestCheckedAt: null,
+      });
+      expect(delayed.pools.openai.historicalBlock, `ghost guard no historicalBlock (${modeLabel})`).toBeUndefined();
+    }
+
+    // 4. Post-reset guard (Hub + Antigravity): T-2s pre-reset 100% -> T+30s post-reset 0% -> T+60s failed inventory MUST NOT resurrect exhaustion.
+    for (const [modeLabel, opts] of [['write', {}], ['no-cache', { noCache: true, readOnly: true }]]) {
+      const cachePath = `${dir}/postreset-hub-${modeLabel}.json`;
+      await gather({ usage: [hub([codexSeat('x1', 'ws-1', 0, tPost, nextWeek)], tPost)], cachePath, now: tPost, readingClock: true });
+      await gather({ usage: [{ id: 'hub', kind: 'cliproxy', accounts: [], error: 'hub unavailable' }], cachePath, now: tFail, readingClock: true });
+      const delayed = await gather({
+        usage: [hub([codexSeat('x1', 'ws-1', 100, tPre, iso(tReset))], t0)],
+        cachePath,
+        now: t0,
+        readingClock: true,
+        ...opts,
+      });
+      expect(delayed.pools.openai, `post-reset hub (${modeLabel})`).toMatchObject({
+        state: 'unknown',
+        knownAccounts: 0,
+        degradedAccounts: 1,
+        degraded: true,
+        oldestCheckedAt: null,
+      });
+      expect(delayed.pools.openai.historicalBlock, `post-reset hub no historicalBlock (${modeLabel})`).toBeUndefined();
+    }
+
+    // Antigravity post-reset guard through live gather and direct reconcileDriverPool.
+    fs.mkdirSync(`${dir}/t3/userdata`, { recursive: true });
+    fs.mkdirSync(`${dir}/t3/caches`, { recursive: true });
+    const settingsPath = `${dir}/t3/userdata/settings.json`;
+    const agyPath = `${dir}/t3/caches/antigravity.json`;
+    const s = settings();
+    s.usageLimitSources = {};
+    fs.writeFileSync(settingsPath, JSON.stringify(s));
+    const writeAgy = (used, atMs, resetsAt) => fs.writeFileSync(agyPath, JSON.stringify({
+      instanceId: 'antigravity',
+      driver: 'antigravity',
+      checkedAt: iso(atMs),
+      usageLimits: {
+        checkedAt: iso(atMs),
+        windows: [{ id: 'gemini-weekly', kind: 'weekly', usedPercent: used, resetsAt, windowDurationMins: 10080 }],
+      },
+    }));
+    for (const [modeLabel, opts] of [['write', {}], ['no-cache', { noCache: true, readOnly: true }]]) {
+      const cachePath = `${dir}/postreset-agy-${modeLabel}.json`;
+      writeAgy(0, tPost, nextWeek);
+      await gather({ settings: s, settingsPath, agySettingsPath: settingsPath, cachePath, now: tPost, readingClock: true });
+      fs.rmSync(agyPath);
+      await gather({ settings: s, settingsPath, agySettingsPath: settingsPath, cachePath, now: tFail, readingClock: true });
+      writeAgy(100, tPre, iso(tReset));
+      const delayed = await gather({
+        settings: s, settingsPath, agySettingsPath: settingsPath, cachePath, now: t0, readingClock: true, ...opts,
+      });
+      expect(delayed.pools.google, `post-reset agy (${modeLabel})`).toMatchObject({
+        state: 'unknown',
+        knownAccounts: 0,
+        degradedAccounts: 1,
+        degraded: true,
+        oldestCheckedAt: null,
+      });
+      expect(delayed.pools.google.historicalBlock, `post-reset agy no historicalBlock (${modeLabel})`).toBeUndefined();
+    }
+    expect(healthyGoogle.state).toBe('ok');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('cache-hit gather materializes post-lock hub rows on concurrent seat failure across write, readOnly, and forward-skewed writes', async () => {
+  const dir = fs.mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/quota-cachehit-contention-`);
+  const tInit = NOW - 10_000;
+  const tRead = NOW;
+  const tSkew = NOW + 1_000;
+  const codexSeat = (id, ws, used, atMs) => ({
+    ...account(id, 'codex', [weekly(used, 84, 'primary')], { workspaceId: ws }),
+    usageLimits: {
+      checkedAt: iso(atMs),
+      windows: [weekly(used, 84, 'primary')],
+      notApplicable: { session: 'verified Codex weekly-only response' },
+    },
+  });
+  fs.mkdirSync(`${dir}/t3/userdata`, { recursive: true });
+  fs.mkdirSync(`${dir}/t3/caches`, { recursive: true });
+  const settingsPath = `${dir}/t3/userdata/settings.json`;
+  const agyPath = `${dir}/t3/caches/antigravity.json`;
+  const baseSettings = settings();
+  baseSettings.usageLimitSources = {};
+  fs.writeFileSync(settingsPath, JSON.stringify(baseSettings));
+  fs.writeFileSync(agyPath, JSON.stringify({
+    instanceId: 'antigravity',
+    driver: 'antigravity',
+    checkedAt: iso(tRead - 2_000),
+    usageLimits: {
+      checkedAt: iso(tRead - 2_000),
+      windows: [{ id: 'gemini-weekly', kind: 'weekly', usedPercent: 20, resetsAt: iso(tRead + 84 * 3600_000), windowDurationMins: 10080 }],
+    },
+  }));
+
+  const seedInitial = (cachePath) => {
+    const seeded = remember(
+      readCache('/nonexistent/quota.json'),
+      [codexSeat('x1', 'ws-1', 10, tInit), codexSeat('x2', 'ws-2', 95, tInit)],
+      tInit,
+      ['codex'],
+    );
+    writeCache(cachePath, seeded);
+  };
+
+  const commitWriterB = (cachePath, atMs, x2Used = 95) => {
+    updateCache(cachePath, (disk) => remember(
+      disk,
+      [failed('x1', 'codex', { workspaceId: 'ws-1' }), codexSeat('x2', 'ws-2', x2Used, atMs)],
+      atMs,
+      ['codex'],
+    ));
+  };
+
+  const makeContendingSettings = (onPreLockRead) => {
+    let fired = false;
+    return {
+      ...baseSettings,
+      get providerInstances() {
+        if (!fired) {
+          fired = true;
+          onPreLockRead();
+        }
+        return baseSettings.providerInstances;
+      },
+    };
+  };
+
+  try {
+    // 1. Same-clock Writer B (tB = tRead): write mode and readOnly mode MUST both see 5% remaining reserve on the very first read.
+    for (const [modeLabel, opts] of [['write', {}], ['readOnly', { readOnly: true }]]) {
+      const cachePath = `${dir}/contend-same-${modeLabel}.json`;
+      seedInitial(cachePath);
+      const first = await gather({
+        settings: makeContendingSettings(() => commitWriterB(cachePath, tRead, 95)),
+        settingsPath,
+        agySettingsPath: settingsPath,
+        cachePath,
+        now: tRead,
+        readingClock: true,
+        ...opts,
+      });
+      expect(first.sources.hub, `${modeLabel} hub source`).toBe('cache');
+      expect(first.pools.openai, `${modeLabel} first read`).toMatchObject({
+        state: 'reserve',
+        knownAccounts: 1,
+        viableAccounts: 1,
+        degradedAccounts: 1,
+        partial: true,
+        degraded: true,
+      });
+      expect(first.pools.openai.remaining, `${modeLabel} first remaining`).toBeCloseTo(5);
+      expect(pick({ role: 'axstack-verifier', pools: first.pools, settings: baseSettings }).action,
+        `${modeLabel} holds placement`).toBe('held');
+
+      const second = await gather({
+        settings: baseSettings,
+        settingsPath,
+        agySettingsPath: settingsPath,
+        cachePath,
+        now: tRead,
+        readingClock: true,
+        ...opts,
+      });
+      expect(second.pools.openai, `${modeLabel} matches subsequent read`).toEqual(first.pools.openai);
+    }
+
+    // 2. Forward-skewed Writer B (tB = tRead + 1s): MUST fail closed and never report pre-lock 47.5% healthy capacity.
+    for (const [caseLabel, x2Used, expectedState] of [['reserve-survivor', 95, 'reserve'], ['healthy-survivor', 20, 'unknown']]) {
+      for (const [modeLabel, opts] of [['write', {}], ['readOnly', { readOnly: true }]]) {
+        const cachePath = `${dir}/contend-skew-${caseLabel}-${modeLabel}.json`;
+        seedInitial(cachePath);
+        const first = await gather({
+          settings: makeContendingSettings(() => commitWriterB(cachePath, tSkew, x2Used)),
+          settingsPath,
+          agySettingsPath: settingsPath,
+          cachePath,
+          now: tRead,
+          readingClock: true,
+          ...opts,
+        });
+        expect(first.pools.openai, `skew ${caseLabel} (${modeLabel})`).toMatchObject({
+          state: expectedState,
+          knownAccounts: 0,
+          viableAccounts: 0,
+          degradedAccounts: 2,
+          remaining: null,
+          degraded: true,
+          oldestCheckedAt: null,
+        });
+        if (expectedState === 'reserve') {
+          expect(first.pools.openai.historicalBlock, `skew ${caseLabel} historicalBlock (${modeLabel})`).toBe(true);
+        }
+      }
+    }
+
+    // 3. Real two-process updateCache lock contention: Reader A blocks on quota.json.lock while Writer B commits failed x1.
+    const lockCache = `${dir}/two-proc-lock.json`;
+    seedInitial(lockCache);
+    const readyFile = `${dir}/reader-past-prelock`;
+    const childScript = `${dir}/reader-child.mjs`;
+    fs.writeFileSync(childScript, `
+import * as fs from 'node:fs';
+import { gather } from ${JSON.stringify(`${import.meta.dir}/../../skills/axstack/scripts/quota-sources.js`)};
+const [settingsPath, cachePath, readyFile, nowStr] = process.argv.slice(2);
+const raw = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+let signaled = false;
+const hooked = {
+  ...raw,
+  get providerInstances() {
+    if (!signaled) {
+      signaled = true;
+      fs.writeFileSync(readyFile, '1');
+    }
+    return raw.providerInstances;
+  },
+};
+const res = await gather({
+  settings: hooked,
+  settingsPath,
+  agySettingsPath: settingsPath,
+  cachePath,
+  now: Number(nowStr),
+  readingClock: true,
+});
+console.log(JSON.stringify(res));
+`);
+    fs.mkdirSync(`${lockCache}.lock`, { mode: 0o700 });
+    const child = Bun.spawn([process.execPath, childScript, settingsPath, lockCache, readyFile, String(tRead)], {
+      stdout: 'pipe', stderr: 'pipe',
+    });
+    try {
+      const deadline = Date.now() + 3_000;
+      while (!fs.existsSync(readyFile) && Date.now() < deadline) Bun.sleepSync(5);
+      expect(fs.existsSync(readyFile), 'reader reached post-prelock stage').toBe(true);
+      // Let child enter lock() retry loop, commit Writer B directly under our held lock, then release.
+      Bun.sleepSync(25);
+      writeCache(lockCache, remember(
+        readCache(lockCache),
+        [failed('x1', 'codex', { workspaceId: 'ws-1' }), codexSeat('x2', 'ws-2', 95, tRead)],
+        tRead,
+        ['codex'],
+      ));
+    } finally {
+      try { fs.rmdirSync(`${lockCache}.lock`); } catch { /* already removed */ }
+    }
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    expect(exitCode, `two-proc child stderr: ${stderr}`).toBe(0);
+    const contended = JSON.parse(stdout.trim());
+    expect(contended.sources.hub).toBe('cache');
+    expect(contended.pools.openai).toMatchObject({
+      state: 'reserve',
+      knownAccounts: 1,
+      viableAccounts: 1,
+      degradedAccounts: 1,
+      partial: true,
+      degraded: true,
+    });
+    expect(contended.pools.openai.remaining).toBeCloseTo(5);
+    const followUp = await gather({
+      settings: baseSettings,
+      settingsPath,
+      agySettingsPath: settingsPath,
+      cachePath: lockCache,
+      now: tRead,
+      readingClock: true,
+    });
+    expect(followUp.pools.openai).toEqual(contended.pools.openai);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
