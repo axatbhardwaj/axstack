@@ -83,12 +83,20 @@ export function readCacheState(path) {
   catch {
     return { ok: false, missing: false, ioError: false, error: 'quota cache invalid', cache: empty() };
   }
-  if (data?.version !== 1 || typeof data.accounts !== 'object' || Array.isArray(data.accounts) || data.accounts === null
-    || typeof data.holds !== 'object' || Array.isArray(data.holds) || data.holds === null) {
+  if (!plainObj(data) || data.version !== 1) {
     return { ok: false, missing: false, ioError: false, error: 'quota cache invalid', cache: empty() };
   }
-  if (!data.rebalance || typeof data.rebalance !== 'object' || Array.isArray(data.rebalance)) delete data.rebalance;
-  if (data.cohorts !== undefined && (!data.cohorts || typeof data.cohorts !== 'object' || Array.isArray(data.cohorts))) {
+  const hasValidHolds = plainObj(data.holds);
+  const hasValidAccounts = plainObj(data.accounts);
+  const hasValidRebalance = plainObj(data.rebalance);
+  if (!hasValidHolds || !hasValidAccounts) {
+    const recovered = empty();
+    if (hasValidHolds) recovered.holds = data.holds;
+    if (hasValidRebalance) recovered.rebalance = data.rebalance;
+    return { ok: false, missing: false, ioError: false, error: 'quota cache invalid', cache: recovered };
+  }
+  if (!hasValidRebalance) delete data.rebalance;
+  if (data.cohorts !== undefined && !plainObj(data.cohorts)) {
     delete data.cohorts;
   }
   if (data.history !== undefined) {
@@ -96,7 +104,7 @@ export function readCacheState(path) {
     if (cleanHistory) data.history = cleanHistory;
     else delete data.history;
   }
-  if (!data.inventory || typeof data.inventory !== 'object' || Array.isArray(data.inventory)) data.inventory = {};
+  if (!plainObj(data.inventory)) data.inventory = {};
   return { ok: true, missing: false, ioError: false, error: null, cache: { ...empty(), ...data } };
 }
 
@@ -153,7 +161,7 @@ export function updateCache(path, change, { requireValid = false } = {}) {
   lock(`${path}.lock`);
   try {
     const state = readCacheState(path);
-    if (!state.ok && (state.ioError || requireValid)) throw Error(state.error);
+    if (!state.ok && (!state.missing || requireValid)) throw Error(state.error);
     const next = change(state.cache);
     writeCache(path, next);
     return next;
@@ -1036,14 +1044,14 @@ export function clearHold(cache, name) {
 }
 
 // Plan against the latest cooldowns inside the writer lock, so that concurrent batches cannot lose updates.
-export function recordRebalance(path, now, plan) {
+export function recordRebalance(path, now, plan, { requireValid = false } = {}) {
   let result;
   updateCache(path, (cache) => {
     const history = cache.rebalance ?? {};
-    result = plan(history);
+    result = plan(history, activeHolds(cache, now));
     const keep = Object.entries(history).filter(([, at]) => Date.parse(at) >= now - 7 * 86400000);
     const changes = result.switches.map(({ threadId }) => [threadId, iso(now)]);
     return { ...cache, rebalance: Object.fromEntries([...keep, ...changes]) };
-  });
+  }, { requireValid });
   return result;
 }
