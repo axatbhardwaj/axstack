@@ -236,6 +236,7 @@ test('wrong head, digest, or base fails; moved base passes only with identical p
     const r = runFacts({ pr: basePr(), evidence: baseEvidence({ reviews: [id] }) });
     expect(r.code, id).toBe(2);
     expect(r.data.terms['outside-review'].status, id).toBe('fail');
+    if (id === wrongHead) expect(r.data.terms['outside-review'].evidence.errors.join(' ')).toContain('head mismatch');
   }
 
   // Review done on original base carries over when base moves with identical patch.
@@ -401,6 +402,7 @@ test('request and reply line parsing requires first-line bare reply and single t
   const failCases = [
     ['missing-request', { userText: 'Please review this PR.' }],
     ['doubled-request', { userText: `${req}\n${req}` }],
+    ['doubled-request-indented', { userText: `${req}\n  ${req}` }],
     ['missing-reply', { assistantText: 'Looks good to me!' }],
     ['verdict-request-changes', { assistantText: `${reject}\n\nFound a bug.` }],
     ['verdict-incomplete', { assistantText: `${incomplete}\n\nCould not run tests.` }],
@@ -431,6 +433,13 @@ test('request and reply line parsing requires first-line bare reply and single t
     ['last-message-user', {
       messages: [
         { role: 'user', runId: 'r1', text: req },
+      ],
+    }],
+    ['last-message-system-approve', {
+      thread: { latestRunId: 'r1' },
+      messages: [
+        { role: 'user', runId: 'r1', text: req },
+        { role: 'system', runId: 'r1', text: `${approve}\n\nSystem text.` },
       ],
     }],
   ];
@@ -493,6 +502,9 @@ test('author lab, same lab twice, same thread twice, bare labs and non-reviewer 
     const r = runFacts({ pr: basePr(), evidence: baseEvidence({ reviews }) });
     expect(r.code, label).toBe(2);
     expect(r.data.terms['outside-review'].status, label).toBe('fail');
+    if (label === 'same thread twice') {
+      expect(r.data.terms['outside-review'].evidence.errors).toContain('reviews need distinct threads');
+    }
   }
 
   // Two distinct threads from distinct labs sharing one latestRunId fail.
@@ -561,11 +573,75 @@ test('missing t3, garbage output, thread not found, and wrong threadId give unkn
   expect(noT3.code).toBe(2);
   expect(noT3.data.terms['outside-review'].status).toBe('unknown');
 
-  // t3 printing garbage
+  // t3 printing garbage, non-object JSON, missing error field, malformed messages, or non-zero exit with valid JSON
   t3.put('thread-garbage', { raw: 'not json at all\n' });
-  const garbage = runFacts({ pr: basePr(), evidence: baseEvidence({ reviews: ['thread-garbage'] }) });
-  expect(garbage.code).toBe(2);
-  expect(garbage.data.terms['outside-review'].status).toBe('unknown');
+  t3.put('thread-null-json', { json: null });
+  const { error: _, ...noErrorPayload } = reviewThread({ id: 'thread-no-error', base, head, digest });
+  t3.put('thread-no-error', { json: noErrorPayload });
+  t3.put('thread-bad-msg', {
+    json: {
+      ...reviewThread({ id: 'thread-bad-msg', base, head, digest, thread: { latestRunId: 'r1' } }),
+      messages: [
+        { role: 'user', runId: 'r1', text: `Axstack-Review: base=${base} head=${head} digest=${digest}` },
+        { role: 'assistant', runId: 'r1', text: 123 },
+        { role: 'assistant', runId: 'r1', text: `Axstack-Review: APPROVE lane=normal base=${base} head=${head} digest=${digest}` },
+      ],
+    },
+  });
+  t3.put('thread-nonzero-json', { exitCode: 1, json: reviewThread({ id: 'thread-nonzero-json', base, head, digest }) });
+  for (const id of ['thread-garbage', 'thread-null-json', 'thread-no-error', 'thread-bad-msg', 'thread-nonzero-json']) {
+    const r = runFacts({ pr: basePr(), evidence: baseEvidence({ reviews: [id] }) });
+    expect(r.code, id).toBe(2);
+    expect(r.data.terms['outside-review'].status, id).toBe('unknown');
+  }
+
+  // invalid UTF-8 bytes in t3 stdout give unknown even inside otherwise valid JSON
+  const badUtf8Bin = `${owned}/bad-utf8-bin`;
+  mkdirSync(badUtf8Bin, { recursive: true });
+  const validPayload = JSON.stringify(reviewThread({ id: 'thread-bad-utf8', base, head, digest, assistantText: `Axstack-Review: APPROVE lane=normal base=${base} head=${head} digest=${digest}\n\nMARKER` }));
+  const [beforeMarker, afterMarker] = validPayload.split('MARKER');
+  const badUtf8Script = `${badUtf8Bin}/emit.mjs`;
+  writeFileSync(
+    badUtf8Script,
+    `await Bun.write(Bun.stdout, Buffer.concat([Buffer.from(${JSON.stringify(beforeMarker)}), Buffer.from([0xff]), Buffer.from(${JSON.stringify(afterMarker)})]));\n`,
+  );
+  writeFileSync(
+    `${badUtf8Bin}/t3`,
+    `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} --no-env-file ${JSON.stringify(badUtf8Script)}\n`,
+    { mode: 0o755 },
+  );
+  const badUtf8 = runFacts({
+    pr: basePr(),
+    evidence: baseEvidence({ reviews: ['thread-bad-utf8'] }),
+    runEnv: { ...baseEnv, PATH: `${badUtf8Bin}:/usr/bin:/bin` },
+  });
+  expect(badUtf8.code).toBe(2);
+  expect(badUtf8.data.terms['outside-review'].status).toBe('unknown');
+
+  // invalid authorLabs and invalid reviews list give unknown
+  for (const authorLabs of ['openai', [' ']]) {
+    const r = runFacts({ pr: basePr({ authorLabs }), evidence: baseEvidence({ reviews: [goodId] }) });
+    expect(r.code, JSON.stringify(authorLabs)).toBe(2);
+    expect(r.data.terms['outside-review'].status, JSON.stringify(authorLabs)).toBe('unknown');
+  }
+  for (const reviews of ['none', {}]) {
+    const r = runFacts({ pr: basePr({ reviews }), evidence: baseEvidence({ reviews: [goodId] }) });
+    expect(r.code, JSON.stringify(reviews)).toBe(2);
+    expect(r.data.terms.feedback.status, JSON.stringify(reviews)).toBe('unknown');
+  }
+
+  // ambiguous merge-base holds outside-review as unknown even when reviews are supplied
+  const sibling = git('commit-tree', `${head}^{tree}`, '-m', 'sibling', '-p', base);
+  const crissA = git('commit-tree', `${head}^{tree}`, '-m', 'merge a', '-p', head, '-p', sibling);
+  const crissB = git('commit-tree', `${head}^{tree}`, '-m', 'merge b', '-p', sibling, '-p', head);
+  const crissRes = runFacts({
+    from: crissA,
+    to: crissB,
+    pr: basePr({ from: crissA, to: crissB }),
+    evidence: baseEvidence({ to: crissB, reviews: [goodId] }),
+  });
+  expect(crissRes.code).toBe(2);
+  expect(crissRes.data.terms['outside-review'].status).toBe('unknown');
 
   // t3 returning wrong threadId
   t3.put('thread-wrong-id', reviewThread({ id: 'thread-different', base, head, digest }));
@@ -584,9 +660,26 @@ test('missing t3, garbage output, thread not found, and wrong threadId give unkn
   expect(missing.code).toBe(2);
   expect(missing.data.terms['outside-review'].status).toBe('unknown');
 
-  // system messages are allowed, while any other message role gives unknown.
+  // thread at the 1,000-message limit gives unknown
   const req = `Axstack-Review: base=${base} head=${head} digest=${digest}`;
   const approve = `Axstack-Review: APPROVE lane=normal base=${base} head=${head} digest=${digest}`;
+  t3.putThread({
+    id: 'thread-1000-msgs',
+    base,
+    head,
+    digest,
+    thread: { latestRunId: 'r1' },
+    messages: [
+      { role: 'user', runId: 'r1', text: req },
+      ...Array.from({ length: 998 }, () => ({ role: 'assistant', runId: 'r1', text: 'Working...' })),
+      { role: 'assistant', runId: 'r1', text: `${approve}\n\nAll good.` },
+    ],
+  });
+  const capped = runFacts({ pr: basePr(), evidence: baseEvidence({ reviews: ['thread-1000-msgs'] }) });
+  expect(capped.code).toBe(2);
+  expect(capped.data.terms['outside-review'].status).toBe('unknown');
+
+  // system messages are allowed, while any other message role gives unknown.
   t3.putThread({
     id: 'thread-system-msg',
     base,
@@ -698,6 +791,15 @@ test('pr facts rejects removed --after-council flag and enforces --ready, waiver
   // --ready passes only when outside-review and every other term pass.
   expect(runFacts({ pr: basePr(), evidence: baseEvidence({ reviews: [id] }), extra: ['--ready'] }).data.ready).toBe('pass');
   expect(runFacts({ pr: basePr(), evidence: baseEvidence(), extra: ['--ready'] }).data.ready).toBe('hold');
+  for (const [label, opts] of [
+    ['no pr-file or evidence', {}],
+    ['evidence only', { evidence: baseEvidence({ reviews: [id] }) }],
+  ]) {
+    const r = runFacts({ ...opts, extra: ['--ready'] });
+    expect(r.code, label).toBe(2);
+    expect(r.data.ready, label).toBe('hold');
+    expect(r.data.terms['outside-review'].status, label).toBe('unknown');
+  }
   expect(runFacts({
     pr: basePr({ checks: [{ name: 'ci', status: 'COMPLETED', conclusion: 'FAILURE' }] }),
     evidence: baseEvidence({ reviews: [id] }),
