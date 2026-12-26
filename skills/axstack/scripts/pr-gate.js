@@ -483,11 +483,12 @@ Collect complete, current, paginated evidence. Include these fields in a JSON ob
   repository rules and the PR. Missing queue visibility blocks enqueue.
 
 Outside approvals are read directly from T3 via \`t3 thread show ID --messages 1000 --json\`.
-Paste requestLine from \`axstack pr review\` into each reviewer's prompt, and have the reviewer start
-its final message with the matching replyLine (and start any later message with it too if anything
-wakes the reviewer afterwards). An earlier base qualifies at the same head only with whole git
-history when the new base contains it, with its own verified digest, identical raw changes from
-both merge-bases, and one shared digest across both reviews.
+Paste requestLine from \`axstack pr review\` exactly once into each reviewer's prompt (a second one,
+quoted from an earlier round too, holds the review), and have the reviewer start its final message
+with the matching replyLine (and start any later message with it too if anything wakes the reviewer
+afterwards). An earlier base qualifies at the same head only with whole git history when the new
+base contains it, with its own verified digest, identical raw changes from both merge-bases, and
+one shared digest across both reviews.
 
 See axstack pr review --help for the review packet and prompt lines.
 Read-only Git via git-argv.js, read-only T3 via \`t3 thread show\`, and optional JSON input files.
