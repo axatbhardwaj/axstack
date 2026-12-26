@@ -150,24 +150,30 @@ export async function gather(o) {
     }
   }
   if (hubSeen && !hubError) refreshed.push(...HUB_DRIVERS);
+  const reloadInMemory = (merge) => {
+    const disk = readCache(o.cachePath);
+    holds = activeHolds(disk, o.now);
+    if (merge) {
+      const merged = mergeCache(disk, accounts, o.now, { refreshed, inventoryUpdate, keyOf: accountKey });
+      if (!hubSeen || hubError) {
+        merged.fetchedAt = validPersistedAt(disk.fetchedAt, o.now) ? disk.fetchedAt : null;
+      }
+      authoritative = merged;
+    } else {
+      authoritative = disk;
+    }
+  };
   let authoritative = null;
   if (cache) {
     const shouldMerge = refreshed.length > 0 || Object.keys(inventoryUpdate).length > 0 || Boolean(o.usage && !hubError);
     if (o.readOnly || o.noCache) {
       // A hold may have changed during either probe. Merge purely in memory with zero disk writes.
       try {
-        const disk = readCache(o.cachePath);
-        holds = activeHolds(disk, o.now);
-        if (shouldMerge) {
-          const merged = mergeCache(disk, accounts, o.now, { refreshed, inventoryUpdate, keyOf: accountKey });
-          if (!hubSeen || hubError) {
-            merged.fetchedAt = validPersistedAt(disk.fetchedAt, o.now) ? disk.fetchedAt : null;
-          }
-          authoritative = merged;
-        } else {
-          authoritative = disk;
-        }
-      } catch (error) { warnings.push(error.message); }
+        reloadInMemory(shouldMerge);
+      } catch (error) {
+        warnings.push(error.message);
+        cache = null;
+      }
     } else if (shouldMerge) {
       // Merge concurrent holds under the lock. Only a successful hub inventory renews the hub clock.
       try {
@@ -180,16 +186,30 @@ export async function gather(o) {
         });
         authoritative = next;
         holds = activeHolds(next, o.now);
-      } catch (error) { warnings.push(error.message); }
+      } catch (error) {
+        warnings.push(error.message);
+        try {
+          reloadInMemory(true);
+        } catch (readError) {
+          if (readError.message !== error.message) warnings.push(readError.message);
+          cache = null;
+        }
+      }
     }
   }
   const cleanAuth = authoritative ? restorableCache(authoritative, o.now) : null;
   const fallbackCache = cleanAuth ?? cache;
+  const hubCacheUnavailable = sources.hub === 'cache'
+    && (!fallbackCache || !validPersistedAt(fallbackCache.fetchedAt, o.now));
+  if (hubCacheUnavailable) {
+    sources.hub = 'unavailable';
+    hubError = hubError ?? 'quota cache unavailable';
+  }
   if (fallbackCache) accounts = fillFailed(fallbackCache, accounts, o.now);
   if (sources.hub === 'cache' && fallbackCache) {
     cached.push(...fromCache(fallbackCache, o.now, HUB_DRIVERS));
   }
-  if (hubError) {
+  if (hubError && !hubCacheUnavailable) {
     const hubCached = fallbackCache ? fromCache(fallbackCache, o.now, HUB_DRIVERS) : [];
     cached.push(...hubCached);
     if (o.usage == null) sources.hub = hubCached.length ? 'cache' : 'unavailable';
