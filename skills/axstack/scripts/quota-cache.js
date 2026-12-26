@@ -952,6 +952,17 @@ export function reconcileDriverPool(
   const diskLiveRank = diskPool.historicalBlock === true ? 0 : diskRank;
   if (!projected.hold) {
     if (diskRank > projectedRank) return collapseBlock(diskPool.state);
+    if (diskInventoryFailed && localLiveRank > Math.max(diskRank, projectedRank) && ownHealthyByKey.size > 0) {
+      const diskById = new Map(diskRows.map((r) => [r.id, r]));
+      const corroborated = [...ownHealthyByKey.entries()].every(([k, localRow]) => {
+        const r = diskById.get(k);
+        if (!r) return false;
+        const diskMs = Date.parse(r.usageLimits?.checkedAt);
+        const localMs = Date.parse(localRow.usageLimits?.checkedAt);
+        return !(diskMs > localMs && activeSeatBlockRank(r, now) === 0);
+      });
+      if (corroborated) return collapseBlock(localPool.state);
+    }
     if (projectedRank > 0 && projected.historicalBlock !== true) {
       const agreed = !diskInventoryFailed
         && projectedRank === localLiveRank
