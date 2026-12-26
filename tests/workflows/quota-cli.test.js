@@ -1540,3 +1540,105 @@ test('CLI: concurrent roster pruning, multi-seat reserve, singleton cohort, comm
     expect(asymSt.json().pools.openai.historicalBlock).toBeUndefined();
   }
 }));
+
+test('CLI: delayed 503, 429 shrunken reserve, and omit-then-relist stay consistent across status, pick, and rebalance', () => withHome(async ({ dir, cli, put }) => {
+  const sPath = put('settings.json', settings());
+  const catDir = `${dir}/catalogs`;
+  fs.mkdirSync(catDir, { recursive: true });
+  for (const c of catalogs()) fs.writeFileSync(`${catDir}/${c.instanceId}.json`, JSON.stringify(c));
+  const t0 = NOW;
+  const t1 = NOW + 1_000;
+  const t2 = NOW + 2_000;
+  const codexSeat = (id, ws, used, atMs) => ({
+    ...account(id, 'codex', [weekly(used, 84, 'primary')], { workspaceId: ws }),
+    usageLimits: {
+      checkedAt: iso(atMs),
+      windows: [weekly(used, 84, 'primary')],
+      notApplicable: { session: 'verified Codex weekly-only response' },
+    },
+  });
+  const agyOk = agy({ neonWeekly: 0.5 });
+  const threadsPath = put('threads.json', [{
+    threadId: 'owner-cli', environmentId: 'local', title: 'Owner', status: 'idle', role: 'axstack-owner',
+    providerInstanceId: 'codex', model: 'gpt-6.3-astra', settled: false, archived: false, snoozed: false,
+    pinned: false, activeRunId: null, parentThreadId: null, relationshipToParent: null, blockedOnThreadWait: false,
+    pendingBackgroundTasks: [], pendingRequestCount: 0,
+  }]);
+
+  // 1. Delayed 14%/4% after newer inventory 503 -> historical reserve (degradedAccounts: 2) and no emergency rebalance inside cooldown.
+  const u503 = put('u-503.json', [{ id: 'hub', kind: 'cliproxy', accounts: [], error: 'hub unavailable' }]);
+  const u14_4 = put('u-14-4.json', [hub([codexSeat('a', 'ws-a', 86, t0), codexSeat('b', 'ws-b', 96, t0)], t0), agy({ neonWeekly: 0.9 })]);
+  for (const extraFlags of [[], ['--no-cache']]) {
+    const label = extraFlags.length ? 'no-cache' : 'write';
+    const cacheFile = `${dir}/cli-503-${label}.json`;
+    expect((await cli('status', '--settings', sPath, '--usage-file', u503, '--cache-file', cacheFile, ...at(t1), '--json')).code).toBe(0);
+    const cacheObj = readCache(cacheFile);
+    writeCache(cacheFile, { ...cacheObj, rebalance: { 'owner-cli': iso(t0 - 60_000) } });
+
+    const st = await cli('status', '--settings', sPath, '--usage-file', u14_4, '--cache-file', cacheFile, ...at(t0), ...extraFlags, '--json');
+    expect(st.code, `503 status (${label})`).toBe(0);
+    expect(st.json().pools.openai, `503 pool (${label})`).toMatchObject({
+      state: 'reserve',
+      historicalBlock: true,
+      knownAccounts: 0,
+      degradedAccounts: 2,
+      stale: true,
+      degraded: true,
+      oldestCheckedAt: null,
+    });
+
+    const reb = await cli('rebalance', '--threads', threadsPath, '--settings', sPath, '--catalog-dir', catDir,
+      '--usage-file', u14_4, '--cache-file', cacheFile, ...at(t0), ...extraFlags, '--json');
+    expect(reb.code, `503 rebalance (${label})`).toBe(0);
+    expect(reb.json().switches, `503 no emergency switch (${label})`).toEqual([]);
+  }
+
+  // 2. Delayed 14%/4% after newer [429, 4%] -> collapses to historical reserve (degradedAccounts: 2) without emergency switch.
+  const u429_4 = put('u-429-4.json', [hub([failed('a', 'codex', { workspaceId: 'ws-a' }), codexSeat('b', 'ws-b', 96, t1)], t1)]);
+  for (const extraFlags of [[], ['--no-cache']]) {
+    const label = extraFlags.length ? 'no-cache' : 'write';
+    const cacheFile = `${dir}/cli-429-4-${label}.json`;
+    expect((await cli('status', '--settings', sPath, '--usage-file', u429_4, '--cache-file', cacheFile, ...at(t1), '--json')).code).toBe(0);
+    const cacheObj = readCache(cacheFile);
+    writeCache(cacheFile, { ...cacheObj, rebalance: { 'owner-cli': iso(t0 - 60_000) } });
+
+    const st = await cli('status', '--settings', sPath, '--usage-file', u14_4, '--cache-file', cacheFile, ...at(t0), ...extraFlags, '--json');
+    expect(st.code, `429-4 status (${label})`).toBe(0);
+    expect(st.json().pools.openai, `429-4 pool (${label})`).toMatchObject({
+      state: 'reserve',
+      historicalBlock: true,
+      knownAccounts: 0,
+      degradedAccounts: 2,
+      stale: true,
+      degraded: true,
+      oldestCheckedAt: null,
+    });
+
+    const reb = await cli('rebalance', '--threads', threadsPath, '--settings', sPath, '--catalog-dir', catDir,
+      '--usage-file', u14_4, '--cache-file', cacheFile, ...at(t0), ...extraFlags, '--json');
+    expect(reb.code, `429-4 rebalance (${label})`).toBe(0);
+    expect(reb.json().switches, `429-4 no emergency switch (${label})`).toEqual([]);
+  }
+
+  // 3. Omit-then-relist (T+2s both, T+1s omit B, T both) keeps OpenAI at 0.84x / 42% (2 known) and picks Google for driver.
+  const uRelistT2 = put('u-relist-t2.json', [hub([codexSeat('a', 'ws-a', 20, t2), codexSeat('b', 'ws-b', 96, t2)], t2)]);
+  const uRelistT1 = put('u-relist-t1.json', [hub([codexSeat('a', 'ws-a', 20, t1)], t1)]);
+  const uRelistT0 = put('u-relist-t0.json', [hub([codexSeat('a', 'ws-a', 20, t0), codexSeat('b', 'ws-b', 96, t0)], t0), agyOk]);
+  for (const extraFlags of [[], ['--no-cache']]) {
+    const label = extraFlags.length ? 'no-cache' : 'write';
+    const cacheFile = `${dir}/cli-relist-${label}.json`;
+    expect((await cli('status', '--settings', sPath, '--usage-file', uRelistT2, '--cache-file', cacheFile, ...at(t2), '--json')).code).toBe(0);
+    expect((await cli('status', '--settings', sPath, '--usage-file', uRelistT1, '--cache-file', cacheFile, ...at(t1), '--json')).code).toBe(0);
+
+    const picked = await cli('pick', '--role', 'axstack-driver', '--settings', sPath, '--catalog-dir', catDir,
+      '--usage-file', uRelistT0, '--cache-file', cacheFile, ...at(t0), ...extraFlags, '--json');
+    expect(picked.code, `relist pick (${label})`).toBe(0);
+    const body = picked.json();
+    expect(body.lab, `relist driver stays google (${label})`).toBe('google');
+    expect(body.pools.openai, `relist openai seats (${label})`).toMatchObject({
+      state: 'ok', knownAccounts: 2, degradedAccounts: 0, partial: false, degraded: false,
+    });
+    expect(body.pools.openai.quotaPressure, `relist openai pressure (${label})`).toBeCloseTo(0.84);
+    expect(body.pools.openai.remaining, `relist openai remaining (${label})`).toBeCloseTo(42);
+  }
+}));
