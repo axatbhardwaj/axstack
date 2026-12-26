@@ -1,7 +1,8 @@
 import * as nodePath from 'node:path';
 import { readPublishedAntigravity } from './agy-usage.js';
 import {
-  accountKey, activeHolds, cohortsFor, defaultCachePath, fromCache, readCache, reconcileDriverPool, restorableCache,
+  accountKey, activeHolds, cohortsFor, defaultCachePath, fromCache, mergeCache, readCache, reconcileDriverPool,
+  restorableCache,
 } from './quota-cache.js';
 import { identity, LAB_OF, pacePools } from './quota-pace.js';
 import { pick } from './quota-pick.js';
@@ -101,8 +102,15 @@ function workflowInputs(snapshot, providers, role, cachePath, t3BaseDir = undefi
     ).pool;
   }
   if (typeof t3BaseDir === 'string' && t3BaseDir) {
+    const agyAuthoritative = typeof keyOf === 'function'
+      ? mergeCache(rawCache, agyLocalAccounts, now, {
+        refreshed: agyLocalAccounts.length ? ['antigravity'] : [],
+        inventoryUpdate: { antigravity: inventory.antigravity },
+        keyOf,
+      })
+      : rawCache;
     pools.google = reconcileDriverPool(
-      'antigravity', pools.google, rawCache, agyLocalAccounts, now, holds.google ?? null, { live: true, keyOf },
+      'antigravity', pools.google, agyAuthoritative, agyLocalAccounts, now, holds.google ?? null, { live: true, keyOf },
     ).pool;
   } else {
     pools.google = reconcileDriverPool(
