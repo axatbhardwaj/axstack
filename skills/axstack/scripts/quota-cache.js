@@ -872,20 +872,7 @@ export function reconcileDriverPool(
   }
   // Future-stamped disk records protect merge ordering only; never emit oldestCheckedAt > now,
   // synthesize positive measured capacity, or trigger emergency rebalance from a clock ahead of now.
-  if (localRank > diskRank) return { pool: localPool, superseded: false };
-  if (diskRank > 0) {
-    if (localRank === diskRank) return { pool: localPool, superseded: false };
-    const base = pacePool(lab, [], { now, holdUntil, readingClock });
-    const next = { ...base, state: diskPool.state, stale: true, degraded: true, historicalBlock: true };
-    if (lab === 'claude') {
-      const gate = fableGate([], next);
-      next.fable = { ...gate, councilOk: gate.councilOk && diskPool.fable?.councilOk !== false };
-    }
-    return { pool: next, superseded: false };
-  }
-  if (diskPool.state === 'unknown') {
-    return { pool: { ...pacePool(lab, [], { now, holdUntil, readingClock }), degraded: true }, superseded: false };
-  }
+  let effectivePool = localPool;
   if (localPool.knownAccounts > 0) {
     const driverLocal = Array.isArray(localAccounts) ? localAccounts.filter((a) => a?.driver === driver) : [];
     if (typeof keyOf === 'function' && driverLocal.length > 0) {
@@ -900,7 +887,6 @@ export function reconcileDriverPool(
       const localKeys = new Set();
       for (const a of driverLocal) {
         const k = keyOf(a);
-        localKeys.add(k);
         const absTs = absentAt?.[k];
         const removedByAbsent = validPersistedAt(absTs, now) && Date.parse(absTs) > now;
         const authEntry = Object.hasOwn(authAccounts, k) ? authAccounts[k] : null;
@@ -909,6 +895,7 @@ export function reconcileDriverPool(
           changed = true;
           continue;
         }
+        localKeys.add(k);
         if (persistedStamp(authEntry?.attempt, now) && authEntry.attempt.ok === false && Date.parse(authEntry.attempt.at) > now) {
           changed = true;
           reconciledLocal.push({ ...a, usageLimits: undefined, attempt: { at: iso(now), ok: false } });
@@ -930,18 +917,37 @@ export function reconcileDriverPool(
           inventory: { [driver]: { at: iso(now), ok: true } },
           readingClock,
         });
-        if (repaced.knownAccounts === 0) {
-          return { pool: { ...pacePool(lab, [], { now, holdUntil, readingClock }), degraded: true }, superseded: false };
-        }
-        return { pool: repaced, superseded: false };
+        effectivePool = repaced.knownAccounts === 0
+          ? { ...pacePool(lab, [], { now, holdUntil, readingClock }), degraded: true }
+          : repaced;
       }
-      return { pool: localPool, superseded: false };
+    } else if (diskPool.partial || diskPool.degradedAccounts > 0 || diskPool.knownAccounts !== localPool.knownAccounts) {
+      effectivePool = { ...pacePool(lab, [], { now, holdUntil, readingClock }), degraded: true };
     }
-    if (diskPool.partial || diskPool.degradedAccounts > 0 || diskPool.knownAccounts !== localPool.knownAccounts) {
-      return { pool: { ...pacePool(lab, [], { now, holdUntil, readingClock }), degraded: true }, superseded: false };
-    }
-    return { pool: localPool, superseded: false };
   }
+  const effectiveRank = BLOCK_RANK[effectivePool.state] ?? 0;
+  const historicalBlockPool = (state) => {
+    const base = pacePool(lab, [], { now, holdUntil, readingClock });
+    const next = { ...base, state, stale: true, degraded: true, historicalBlock: true };
+    if (lab === 'claude') {
+      const gate = fableGate([], next);
+      next.fable = { ...gate, councilOk: gate.councilOk && diskPool.fable?.councilOk !== false };
+    }
+    return { pool: next, superseded: false };
+  };
+  if (effectiveRank > diskRank) {
+    return localRank >= effectiveRank
+      ? { pool: effectivePool, superseded: false }
+      : historicalBlockPool(effectivePool.state);
+  }
+  if (diskRank > 0) {
+    if (effectiveRank === diskRank && localRank >= diskRank) return { pool: effectivePool, superseded: false };
+    return historicalBlockPool(diskPool.state);
+  }
+  if (diskPool.state === 'unknown') {
+    return { pool: { ...pacePool(lab, [], { now, holdUntil, readingClock }), degraded: true }, superseded: false };
+  }
+  if (effectivePool.knownAccounts > 0) return { pool: effectivePool, superseded: false };
   return { pool: { ...pacePool(lab, [], { now, holdUntil, readingClock }), degraded: true }, superseded: false };
 }
 
