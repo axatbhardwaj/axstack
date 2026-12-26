@@ -93,11 +93,14 @@ function summarySource({ hub, agy }) {
 export async function gather(o) {
   const warnings = [];
   let cache = null;
-  let initialCacheOk = false;
+  let initialCachePresent = false;
   if (o.cachePath) {
     try {
       const initial = readCacheState(o.cachePath);
-      initialCacheOk = initial.ok;
+      initialCachePresent = !initial.missing;
+      if (!initial.ok && !initial.missing && initial.error && !warnings.includes(initial.error)) {
+        warnings.push(initial.error);
+      }
       cache = restorableCache(initial.cache, o.now);
     } catch (error) { warnings.push(error.message); }
   }
@@ -158,9 +161,10 @@ export async function gather(o) {
   const reloadInMemory = (merge) => {
     const state = readCacheState(o.cachePath);
     if (!state.ok) {
-      if (!(state.missing && !initialCacheOk) && state.error && !warnings.includes(state.error)) {
+      if (!(state.missing && !initialCachePresent) && state.error && !warnings.includes(state.error)) {
         warnings.push(state.error);
       }
+      holds = { ...holds, ...activeHolds(state.cache, o.now) };
       cache = null;
       authoritative = null;
       return;
@@ -197,15 +201,15 @@ export async function gather(o) {
             merged.fetchedAt = validPersistedAt(disk.fetchedAt, o.now) ? disk.fetchedAt : null;
           }
           return merged;
-        }, { requireValid: initialCacheOk });
+        }, { requireValid: initialCachePresent });
         authoritative = next;
         holds = activeHolds(next, o.now);
       } catch (error) {
-        warnings.push(error.message);
+        if (!warnings.includes(error.message)) warnings.push(error.message);
         try {
           reloadInMemory(true);
         } catch (readError) {
-          if (readError.message !== error.message) warnings.push(readError.message);
+          if (!warnings.includes(readError.message)) warnings.push(readError.message);
           cache = null;
         }
       }
