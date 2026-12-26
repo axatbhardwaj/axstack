@@ -1154,3 +1154,154 @@ console.log(JSON.stringify(result));
     expect(reconciled.fable.autoOk, `fable sanitize autoOk ${label}`).toBe(false);
   }
 });
+
+test('workflowSeat and resolveWorkflowSeat block exhausted, reserve, or throttled Google overlays under future failed inventory', async () => {
+  const { resolveWorkflowSeat, workflowSeat } = await import('../../skills/axstack/scripts/pr-triage-binding.js');
+  const root = makeTempRoot('workflow-google-future-fail-');
+  const base = `${root}/t3`;
+  mkdirSync(`${base}/caches`, { recursive: true });
+  const owner = { id: 'axstack-owner', provider: 'antigravity', model: 'gemini-4-neon', thinkingOptionId: 'high', modeId: 'full-access' };
+  const sweeper = { id: 'axstack-sweeper', provider: 'antigravity', model: 'gemini-4-neon', thinkingOptionId: 'medium', modeId: 'full-access' };
+  const snapshot = { version: 1, roles: [owner, sweeper] };
+  const neon = {
+    instanceId: 'antigravity-pool',
+    driver: 'antigravity',
+    enabled: true,
+    installed: true,
+    status: 'ready',
+    models: [{ slug: 'gemini-4-neon', capabilities: { optionDescriptors: [{ id: 'thought_level', options: [{ id: 'medium' }, { id: 'high' }] }] } }],
+  };
+  const opus = {
+    instanceId: 'claudeAgent-pool',
+    driver: 'claudeAgent',
+    enabled: true,
+    installed: true,
+    status: 'ready',
+    models: [{ slug: 'claude-opus-5-6', capabilities: { optionDescriptors: [{ id: 'effort', options: [{ id: 'medium' }, { id: 'high' }] }] } }],
+  };
+
+  const now = Date.now();
+  const tFutureFail = new Date(now + 60_000).toISOString();
+  const tOld = new Date(now - 30_000).toISOString();
+  const tFresh = new Date(now - 2_000).toISOString();
+  const weeklyReset = new Date(now + 84 * 3600_000).toISOString();
+  const sessionReset = new Date(now + 2 * 3600_000).toISOString();
+  const keyG = accountKey({ driver: 'antigravity', id: 'antigravity-pool' });
+
+  const cacheBackgrounds = [
+    ['empty', {
+      version: 1,
+      fetchedAt: tOld,
+      holds: {},
+      inventory: { antigravity: { at: tFutureFail, ok: false } },
+      accounts: {},
+    }],
+    ['older-healthy', {
+      version: 1,
+      fetchedAt: tOld,
+      holds: {},
+      inventory: { antigravity: { at: tFutureFail, ok: false } },
+      accounts: {
+        [keyG]: {
+          driver: 'antigravity',
+          checkedAt: tOld,
+          verified: true,
+          attempt: { at: tOld, ok: true },
+          usageLimits: {
+            checkedAt: tOld,
+            windows: [{ id: 'gemini_weekly', kind: 'weekly', label: 'gemini_weekly', usedPercent: 10, resetsAt: weeklyReset, windowDurationMins: 10080 }],
+          },
+        },
+      },
+    }],
+    ['missing-cohort-reserve', {
+      version: 1,
+      fetchedAt: tOld,
+      holds: {},
+      inventory: { antigravity: { at: tFutureFail, ok: false } },
+      cohorts: {},
+      accounts: {
+        [keyG]: {
+          driver: 'antigravity',
+          checkedAt: tOld,
+          verified: true,
+          attempt: { at: tOld, ok: true },
+          usageLimits: {
+            checkedAt: tOld,
+            windows: [{ id: 'gemini_weekly', kind: 'weekly', label: 'gemini_weekly', usedPercent: 95, resetsAt: weeklyReset, windowDurationMins: 10080 }],
+          },
+        },
+      },
+    }],
+  ];
+
+  const publications = [
+    ['timed-exhausted', [
+      { id: 'gemini-weekly', kind: 'weekly', usedPercent: 100, resetsAt: weeklyReset, windowDurationMins: 10080 },
+    ]],
+    ['untimed-exhausted', [
+      { id: 'gemini-weekly', kind: 'weekly', usedPercent: 100, windowDurationMins: 10080 },
+    ]],
+    ['timed-reserve', [
+      { id: 'gemini-weekly', kind: 'weekly', usedPercent: 95, resetsAt: weeklyReset, windowDurationMins: 10080 },
+    ]],
+    ['timed-session-throttle', [
+      { id: 'gemini-weekly', kind: 'weekly', usedPercent: 20, resetsAt: weeklyReset, windowDurationMins: 10080 },
+      { id: 'gemini-5h', kind: 'session', usedPercent: 95, resetsAt: sessionReset, windowDurationMins: 300 },
+    ]],
+  ];
+
+  // Build pure Node bundle for resolveWorkflowSeat to confirm Node parity as well.
+  const seatEntry = `${root}/future-fail-entry.mjs`;
+  const seatBundle = `${root}/future-fail.bundle.mjs`;
+  writeFileSync(seatEntry, `export { resolveWorkflowSeat } from ${JSON.stringify(CLI)};\n`);
+  const built = Bun.spawnSync([
+    process.execPath, 'build', seatEntry, '--target=node', '--format=esm', '--outfile', seatBundle,
+  ], { stdout: 'pipe', stderr: 'pipe' });
+  expect(built.exitCode, new TextDecoder().decode(built.stderr)).toBe(0);
+  const bundleCode = await Bun.file(seatBundle).text();
+  expect(bundleCode).not.toMatch(/\bBun\./);
+  expect(bundleCode).not.toContain('node:crypto');
+
+  const nodeRunner = `${root}/run-future-fail-node.mjs`;
+  writeFileSync(nodeRunner, `
+import { resolveWorkflowSeat } from ${JSON.stringify(seatBundle)};
+if (typeof globalThis.Bun !== 'undefined') throw new Error('expected Node without Bun global');
+const cfg = JSON.parse(process.argv[2]);
+console.log(JSON.stringify(await resolveWorkflowSeat(cfg.snapshot, cfg.providers, cfg.role, cfg.cachePath, cfg.base)));
+`);
+  const runNode = (providers, role, cachePath) => {
+    const proc = Bun.spawnSync(['node', nodeRunner, JSON.stringify({ snapshot, providers, role, cachePath, base })], {
+      stdout: 'pipe', stderr: 'pipe',
+    });
+    expect(proc.exitCode, new TextDecoder().decode(proc.stderr)).toBe(0);
+    return JSON.parse(new TextDecoder().decode(proc.stdout).trim());
+  };
+
+  const agyPath = `${base}/caches/antigravity-pool.json`;
+  for (const [pubLabel, windows] of publications) {
+    writeFileSync(agyPath, JSON.stringify({
+      instanceId: 'antigravity-pool',
+      driver: 'antigravity',
+      checkedAt: tFresh,
+      usageLimits: { checkedAt: tFresh, windows },
+    }));
+    for (const [bgLabel, cacheObj] of cacheBackgrounds) {
+      const cachePath = `${root}/cache-${pubLabel}-${bgLabel}.json`;
+      const cacheBytes = JSON.stringify(cacheObj);
+      writeFileSync(cachePath, cacheBytes, { mode: 0o600 });
+      for (const role of ['axstack-owner', 'axstack-sweeper']) {
+        const tag = `${pubLabel}/${bgLabel}/${role}`;
+        expect(workflowSeat(snapshot, [neon], role, cachePath, base), `sync alone ${tag}`).toBeNull();
+        expect(await resolveWorkflowSeat(snapshot, [neon], role, cachePath, base), `async alone ${tag}`).toBeNull();
+        expect(workflowSeat(snapshot, [neon, opus], role, cachePath, base)?.model.model, `sync fallback ${tag}`).toBe('claude-opus-5-6');
+        expect((await resolveWorkflowSeat(snapshot, [neon, opus], role, cachePath, base))?.model.model, `async fallback ${tag}`).toBe('claude-opus-5-6');
+        expect(await Bun.file(cachePath).text(), `read-only ${tag}`).toBe(cacheBytes);
+      }
+      if (pubLabel === 'timed-exhausted' || pubLabel === 'untimed-exhausted') {
+        expect(runNode([neon], 'axstack-owner', cachePath), `node alone ${pubLabel}/${bgLabel}`).toBeNull();
+        expect(runNode([neon, opus], 'axstack-owner', cachePath)?.model.model, `node fallback ${pubLabel}/${bgLabel}`).toBe('claude-opus-5-6');
+      }
+    }
+  }
+});
