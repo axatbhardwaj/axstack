@@ -4274,3 +4274,295 @@ console.log(JSON.stringify(res));
     expect(followUp.pools.openai).toEqual(contended.pools.openai);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('newer Google weekly exhaustion persists over older session throttle under future failed inventory', async () => {
+  const dir = fs.mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/quota-google-crossed-window-`);
+  const tNow = NOW;
+  const tOld = tNow - 100_000;
+  const tPub = tNow - 2_000;
+  const tSessionReset = tNow + 30_000;
+  const tFutureFail = tNow + 60_000;
+  const tAfter = tNow + 61_000;
+  const tWeeklyReset = tNow + 24 * 3600_000;
+  const tNewSessionReset = tNow + 5 * 3600_000;
+  const keyG = accountKey({ driver: 'antigravity', id: 'antigravity' });
+
+  fs.mkdirSync(`${dir}/t3/userdata`, { recursive: true });
+  fs.mkdirSync(`${dir}/t3/caches`, { recursive: true });
+  const settingsPath = `${dir}/t3/userdata/settings.json`;
+  const agyPath = `${dir}/t3/caches/antigravity.json`;
+  const baseSettings = settings();
+  baseSettings.usageLimitSources = {};
+  fs.writeFileSync(settingsPath, JSON.stringify(baseSettings));
+
+  const seedCrossedCache = (extraAttempt = null) => ({
+    version: 1,
+    fetchedAt: iso(tOld),
+    holds: {},
+    inventory: { antigravity: { at: iso(tFutureFail), ok: false } },
+    cohorts: { antigravity: { at: iso(tOld), members: [{ key: keyG, checkedAt: iso(tOld) }] } },
+    accounts: {
+      [keyG]: {
+        driver: 'antigravity',
+        checkedAt: iso(tOld),
+        verified: true,
+        attempt: extraAttempt ?? { at: iso(tOld), ok: true },
+        usageLimits: {
+          checkedAt: iso(tOld),
+          windows: [
+            { id: 'gemini_weekly', kind: 'weekly', label: 'gemini_weekly', usedPercent: 50, resetsAt: iso(tWeeklyReset), windowDurationMins: 10080 },
+            { id: 'gemini_5h', kind: 'session', label: 'gemini_5h', usedPercent: 95, resetsAt: iso(tSessionReset), windowDurationMins: 300 },
+          ],
+        },
+      },
+    },
+  });
+
+  const newerExhaustedAccount = {
+    id: 'antigravity',
+    driver: 'antigravity',
+    attempt: { at: iso(tNow), ok: true },
+    usageLimits: {
+      checkedAt: iso(tPub),
+      windows: [
+        { id: 'gemini_weekly', kind: 'weekly', label: 'gemini_weekly', usedPercent: 100, resetsAt: iso(tWeeklyReset), windowDurationMins: 10080 },
+        { id: 'gemini_5h', kind: 'session', label: 'gemini_5h', usedPercent: 0, resetsAt: iso(tNewSessionReset), windowDurationMins: 300 },
+      ],
+    },
+  };
+
+  try {
+    // 1. Direct remember() persists strictly newer weekly 100% reading while preserving future failed inventory and future attempt provenance.
+    const futureAttempt = { at: iso(tNow + 50_000), ok: false };
+    const mergedDirect = remember(
+      seedCrossedCache(futureAttempt),
+      [newerExhaustedAccount],
+      tNow,
+      ['antigravity'],
+      { antigravity: { at: iso(tNow), ok: true } },
+    );
+    expect(mergedDirect.accounts[keyG].checkedAt).toBe(iso(tPub));
+    expect(mergedDirect.accounts[keyG].usageLimits.windows.find((w) => w.kind === 'weekly')?.usedPercent).toBe(100);
+    expect(mergedDirect.accounts[keyG].attempt).toEqual(futureAttempt);
+    expect(mergedDirect.inventory.antigravity).toEqual({ at: iso(tFutureFail), ok: false });
+    expect(cohortFor(mergedDirect, 'antigravity', tAfter)?.[0]?.checkedAt).toBe(iso(tPub));
+    expect(fromCache(mergedDirect, tAfter, ['antigravity'])[0]?.usageLimits?.windows?.find((w) => w.kind === 'weekly')?.usedPercent).toBe(100);
+
+    // 2. End-to-end gather(): write newer publication at T, then remove antigravity.json at T+61s (after old T+30s session reset).
+    const cachePath = `${dir}/crossed-window.json`;
+    writeCache(cachePath, seedCrossedCache());
+    fs.writeFileSync(agyPath, JSON.stringify({
+      instanceId: 'antigravity',
+      driver: 'antigravity',
+      checkedAt: iso(tPub),
+      usageLimits: {
+        checkedAt: iso(tPub),
+        windows: [
+          { id: 'gemini-weekly', kind: 'weekly', usedPercent: 100, resetsAt: iso(tWeeklyReset), windowDurationMins: 10080 },
+          { id: 'gemini-5h', kind: 'session', usedPercent: 0, resetsAt: iso(tNewSessionReset), windowDurationMins: 300 },
+        ],
+      },
+    }));
+
+    const atT = await gather({
+      settings: baseSettings,
+      settingsPath,
+      agySettingsPath: settingsPath,
+      cachePath,
+      now: tNow,
+      readingClock: true,
+    });
+    expect(atT.pools.google).toMatchObject({
+      state: 'exhausted',
+      historicalBlock: true,
+      knownAccounts: 0,
+      degraded: true,
+    });
+    const persisted = readCache(cachePath);
+    expect(persisted.accounts[keyG].checkedAt).toBe(iso(tPub));
+    expect(persisted.accounts[keyG].usageLimits.windows.find((w) => w.kind === 'weekly')?.usedPercent).toBe(100);
+    expect(persisted.inventory.antigravity).toEqual({ at: iso(tFutureFail), ok: false });
+
+    // At T+61s with antigravity.json unavailable, Google must remain exhausted via historicalBlock.
+    fs.rmSync(agyPath, { force: true });
+    const atAfter = await gather({
+      settings: baseSettings,
+      settingsPath,
+      agySettingsPath: settingsPath,
+      cachePath,
+      now: tAfter,
+      readingClock: true,
+    });
+    expect(atAfter.pools.google).toMatchObject({
+      state: 'exhausted',
+      historicalBlock: true,
+      stale: true,
+      degraded: true,
+      knownAccounts: 0,
+    });
+    const googleOnly = { providerInstances: { antigravity: baseSettings.providerInstances.antigravity }, usageLimitSources: {} };
+    expect(pick({ role: 'axstack-owner', pools: atAfter.pools, settings: googleOnly }).action).toBe('held');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('updateCache lock timeout re-reads post-lock disk state and fails closed when cache becomes unreadable', async () => {
+  const dir = fs.mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/quota-lock-timeout-`);
+  const tInit = NOW - 10_000;
+  const tRead = NOW;
+  const codexSeat = (id, ws, used, atMs) => ({
+    ...account(id, 'codex', [weekly(used, 84, 'primary')], { workspaceId: ws }),
+    usageLimits: {
+      checkedAt: iso(atMs),
+      windows: [weekly(used, 84, 'primary')],
+      notApplicable: { session: 'verified Codex weekly-only response' },
+    },
+  });
+
+  fs.mkdirSync(`${dir}/t3/userdata`, { recursive: true });
+  fs.mkdirSync(`${dir}/t3/caches`, { recursive: true });
+  const settingsPath = `${dir}/t3/userdata/settings.json`;
+  const agyPath = `${dir}/t3/caches/antigravity.json`;
+  const baseSettings = settings();
+  baseSettings.usageLimitSources = {};
+  fs.writeFileSync(settingsPath, JSON.stringify(baseSettings));
+  fs.writeFileSync(agyPath, JSON.stringify({
+    instanceId: 'antigravity',
+    driver: 'antigravity',
+    checkedAt: iso(tRead - 2_000),
+    usageLimits: {
+      checkedAt: iso(tRead - 2_000),
+      windows: [{ id: 'gemini-weekly', kind: 'weekly', usedPercent: 20, resetsAt: iso(tRead + 84 * 3600_000), windowDurationMins: 10080 }],
+    },
+  }));
+
+  const seedInitial = (cachePath) => {
+    const seeded = remember(
+      readCache('/nonexistent/quota.json'),
+      [codexSeat('x1', 'ws-1', 10, tInit), codexSeat('x2', 'ws-2', 95, tInit)],
+      tInit,
+      ['codex'],
+    );
+    writeCache(cachePath, seeded);
+  };
+
+  const makeContendingSettings = (onPreLockRead) => {
+    let fired = false;
+    return {
+      ...baseSettings,
+      get providerInstances() {
+        if (!fired) {
+          fired = true;
+          onPreLockRead();
+        }
+        return baseSettings.providerInstances;
+      },
+    };
+  };
+
+  try {
+    // 1. Writer B commits failed x1 + 5% x2 and retains .lock past Reader A's retry budget.
+    const lockTimeoutCache = `${dir}/lock-timeout-valid.json`;
+    seedInitial(lockTimeoutCache);
+    const res = await gather({
+      settings: makeContendingSettings(() => {
+        writeCache(lockTimeoutCache, remember(
+          readCache(lockTimeoutCache),
+          [failed('x1', 'codex', { workspaceId: 'ws-1' }), codexSeat('x2', 'ws-2', 95, tRead)],
+          tRead,
+          ['codex'],
+        ));
+        fs.mkdirSync(`${lockTimeoutCache}.lock`, { mode: 0o700 });
+      }),
+      settingsPath,
+      agySettingsPath: settingsPath,
+      cachePath: lockTimeoutCache,
+      now: tRead,
+      readingClock: true,
+    });
+    expect(res.warnings).toContain('quota cache locked');
+    expect(res.sources.hub).toBe('cache');
+    expect(res.pools.openai).toMatchObject({
+      state: 'reserve',
+      knownAccounts: 1,
+      viableAccounts: 1,
+      degradedAccounts: 1,
+      partial: true,
+      degraded: true,
+    });
+    expect(res.pools.openai.remaining).toBeCloseTo(5);
+    expect(pick({ role: 'axstack-verifier', pools: res.pools, settings: baseSettings }).action).toBe('held');
+    fs.rmdirSync(`${lockTimeoutCache}.lock`);
+
+    // 2. Lock timeout + symlinked cache on disk: re-read fails and must fail closed without falling back to pre-lock cache.
+    const symlinkCache = `${dir}/lock-timeout-symlink.json`;
+    const symlinkTarget = `${dir}/symlink-target.json`;
+    fs.writeFileSync(symlinkTarget, '{}');
+    seedInitial(symlinkCache);
+    const symRes = await gather({
+      settings: makeContendingSettings(() => {
+        fs.rmSync(symlinkCache);
+        fs.symlinkSync(symlinkTarget, symlinkCache);
+        fs.mkdirSync(`${symlinkCache}.lock`, { mode: 0o700 });
+      }),
+      settingsPath,
+      agySettingsPath: settingsPath,
+      cachePath: symlinkCache,
+      now: tRead,
+      readingClock: true,
+    });
+    expect(symRes.warnings?.some((w) => w.includes('symlink refused'))).toBe(true);
+    expect(symRes.sources.hub).toBe('unavailable');
+    expect(symRes.hubError).toBe('quota cache unavailable');
+    expect(symRes.pools.openai).toMatchObject({ state: 'unknown', knownAccounts: 0, remaining: null, degraded: true });
+    expect(symRes.pools.claude).toMatchObject({ state: 'unknown', knownAccounts: 0, remaining: null, degraded: true });
+    expect(pick({ role: 'axstack-verifier', rebalance: 'normal', pools: symRes.pools, settings: baseSettings }).action).toBe('held');
+    expect(pick({ role: 'axstack-driver', pools: symRes.pools, settings: baseSettings }).lab).toBe('google');
+    fs.rmdirSync(`${symlinkCache}.lock`);
+
+    // 3. Lock timeout + corrupt cache on disk: re-read returns empty and must fail closed without falling back to pre-lock cache.
+    const corruptCache = `${dir}/lock-timeout-corrupt.json`;
+    seedInitial(corruptCache);
+    const corruptRes = await gather({
+      settings: makeContendingSettings(() => {
+        fs.writeFileSync(corruptCache, '{not-valid-json');
+        fs.mkdirSync(`${corruptCache}.lock`, { mode: 0o700 });
+      }),
+      settingsPath,
+      agySettingsPath: settingsPath,
+      cachePath: corruptCache,
+      now: tRead,
+      readingClock: true,
+    });
+    expect(corruptRes.warnings).toContain('quota cache locked');
+    expect(corruptRes.sources.hub).toBe('unavailable');
+    expect(corruptRes.hubError).toBe('quota cache unavailable');
+    expect(corruptRes.pools.openai).toMatchObject({ state: 'unknown', knownAccounts: 0, remaining: null, degraded: true });
+    expect(corruptRes.pools.claude).toMatchObject({ state: 'unknown', knownAccounts: 0, remaining: null, degraded: true });
+    expect(pick({ role: 'axstack-verifier', rebalance: 'normal', pools: corruptRes.pools, settings: baseSettings }).action).toBe('held');
+    expect(pick({ role: 'axstack-driver', pools: corruptRes.pools, settings: baseSettings }).lab).toBe('google');
+    fs.rmdirSync(`${corruptCache}.lock`);
+
+    // 4. readOnly mid-probe symlinked cache must also fail closed and never fall back to pre-lock cache.
+    const readOnlySymCache = `${dir}/readonly-symlink.json`;
+    seedInitial(readOnlySymCache);
+    const roRes = await gather({
+      settings: makeContendingSettings(() => {
+        fs.rmSync(readOnlySymCache);
+        fs.symlinkSync(symlinkTarget, readOnlySymCache);
+      }),
+      settingsPath,
+      agySettingsPath: settingsPath,
+      cachePath: readOnlySymCache,
+      now: tRead,
+      readOnly: true,
+      readingClock: true,
+    });
+    expect(roRes.warnings?.some((w) => w.includes('symlink refused'))).toBe(true);
+    expect(roRes.sources.hub).toBe('unavailable');
+    expect(roRes.hubError).toBe('quota cache unavailable');
+    expect(roRes.pools.openai).toMatchObject({ state: 'unknown', knownAccounts: 0, remaining: null, degraded: true });
+    expect(roRes.pools.claude).toMatchObject({ state: 'unknown', knownAccounts: 0, remaining: null, degraded: true });
+    expect(pick({ role: 'axstack-verifier', rebalance: 'normal', pools: roRes.pools, settings: baseSettings }).action).toBe('held');
+    expect(pick({ role: 'axstack-driver', pools: roRes.pools, settings: baseSettings }).lab).toBe('google');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
