@@ -145,7 +145,7 @@ function lock(path) {
 }
 
 // Read-modify-write under a sibling lock, so that a concurrent hold is merged rather than overwritten.
-export function updateCache(path, change) {
+export function updateCache(path, change, { requireValid = false } = {}) {
   const dir = nodePath.dirname(nodePath.resolve(path));
   refuseLinks(path);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -153,7 +153,7 @@ export function updateCache(path, change) {
   lock(`${path}.lock`);
   try {
     const state = readCacheState(path);
-    if (!state.ok && state.ioError) throw Error(state.error);
+    if (!state.ok && (state.ioError || requireValid)) throw Error(state.error);
     const next = change(state.cache);
     writeCache(path, next);
     return next;
