@@ -1,7 +1,6 @@
 import { afterAll, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { laterIssues, validateProof } from '../../skills/axstack/scripts/pr-scope-audit.js';
-import { validateResults } from '../../skills/axstack/scripts/review-packet.js';
 import { voted } from './lane-vote-fixture.js';
 
 const script = `${import.meta.dir}/../../skills/axstack/scripts/ticket-check.js`;
@@ -81,15 +80,10 @@ test('bad maps return issues instead of throwing', () => {
   for (const second of [null, {}, { id: 'page' }, { id: 'page', proof: [null] }]) expect(laterIssues([store('page'), second])).toHaveLength(1);
 });
 
-test('a ticket that leaves its only requirement to another passes and its receipt can be complete', () => {
+test('a ticket that leaves its only requirement to another passes', () => {
   const only = ticket('groundwork', ['refused'], [entry('refused', { laterPr: 'page' })]);
   const tickets = [only, page([entry('refused'), entry('stored')], ['refused', 'stored'])];
   expect(run(tickets)).toMatchObject({ code: 0, err: '' });
-  const receipt = { verdict: 'APPROVE', lane: 'normal', proof: 'a'.repeat(64), unrequested: [], results: { refused: { result: 'Not proven', checked: 'Left to page' } } };
-  const result = change => validateResults({ ticket: only, proof: 'a'.repeat(64), receipt: { ...receipt, ...change } });
-  expect(result()).toEqual({ errors: [], approves: true, flags: [] });
-  expect(result({ results: {} })).toMatchObject({ approves: false, errors: ['missing result: refused'] });
-  expect(result({ results: { refused: { result: 'Not met', checked: 'Breaks it' } } }).approves).toBe(false);
 });
 
 test('help documents how to leave a requirement to a later ticket', () => {

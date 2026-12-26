@@ -2,11 +2,13 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { gitArgv, gitEnv } from '../../skills/axstack/scripts/git-argv.js';
 import { laneVote } from './lane-vote-fixture.js';
+import { createFakeT3 } from './t3-review-fixture.js';
 
 const dir = mkdtempSync(`${process.env.TMPDIR || '/tmp'}/review-proof-`);
 const repo = `${dir}/repo`;
+const t3 = createFakeT3(dir);
 const scripts = `${import.meta.dir}/../../skills/axstack/scripts`;
-const env = { ...gitEnv(), GIT_CONFIG_GLOBAL: `${dir}/gitconfig`, GIT_CONFIG_NOSYSTEM: '1', GIT_NO_LAZY_FETCH: '1' };
+const env = t3.env({ ...gitEnv(), GIT_CONFIG_GLOBAL: `${dir}/gitconfig`, GIT_CONFIG_NOSYSTEM: '1', GIT_NO_LAZY_FETCH: '1' });
 const put = (path, text) => writeFileSync(`${repo}/${path}`, text);
 let base, prior, head, digest;
 function git(...args) {
@@ -58,23 +60,22 @@ function facts(pr, evidence, to = head, from = base) {
   }
   return cli('pr-gate', ...args);
 }
-const marker = (fields = {}) => {
-  const attrs = { r: 1, sha: head, lab: 'google', base, scope: 'full', digest, ...fields };
-  return `<!-- axstack-review ${Object.entries(attrs).map(([k, v]) => k + '=' + v).join(' ')} -->`;
-};
+let threadSeq = 0;
+const reviewRun = (fields = {}) => t3.putThread({
+  id: `thread-ev-${++threadSeq}`, base, head, digest, model: 'gemini-4-neon', ...fields,
+});
 const url = 'https://github.com/example/repo/pull/7';
 const snapshot = () => ({
   url,
-  baseRefOid: base, baseTipOid: base, headRefOid: head, comments: [marker()], authorLabs: ['openai'],
+  baseRefOid: base, baseTipOid: base, headRefOid: head, comments: [], authorLabs: ['openai'],
   ciRuns: [{ workflow: 'ci', event: 'pull_request', id: 1, attempt: 1, headSha: head, testedBaseSha: base }],
   ciRunsTruncated: false,
   checks: [{ status: 'COMPLETED', conclusion: 'SUCCESS' }], unresolvedThreads: 0,
 });
-const full = changes => facts({ ...snapshot(), ...changes }).terms['full-review'];
-
-test('full review accepts uppercase scope and digest', () => {
-  expect(full({ comments: [marker({ scope: 'FULL', digest: digest.toUpperCase() })] }).status).toBe('pass');
-});
+const outside = (prChanges = {}, evChanges = {}) => {
+  const evidence = { ...vote(), reviews: [reviewRun()], ...evChanges };
+  return facts({ ...snapshot(), ...prChanges }, evidence).terms['outside-review'];
+};
 
 test('retargeting a child preserves review only for the same head and verified patch', () => {
   const tree = prior + '^{tree}';
@@ -83,17 +84,18 @@ test('retargeting a child preserves review only for the same head and verified p
   const amended = git('commit-tree', head + '^{tree}', '-m', 'amend child', '-p', prior);
   const reviewed = { base: prior, digest: packet(prior, head).digest };
   function retarget(from, to = head, fields = {}) {
-    const pr = { ...snapshot(), baseRefOid: from, headRefOid: to, comments: [marker({ ...reviewed, ...fields })] };
-    return facts(pr, undefined, to, from).terms['full-review'];
+    const id = reviewRun({ ...reviewed, ...fields });
+    const pr = { ...snapshot(), baseRefOid: from, headRefOid: to };
+    return facts(pr, { ...vote(), reviews: [id] }, to, from).terms['outside-review'];
   }
-  expect(retarget(squash)).toMatchObject({ status: 'fail', evidence: { markers: [{ reasons: ['base', 'digest'] }] } });
+  expect(retarget(squash).status).toBe('fail');
   expect(retarget(merged, amended).status).toBe('fail');
   for (const fields of [
     { digest: packet(merged, head).digest }, { base: prior.slice(0, 8) }, { base: 'f'.repeat(head.length) },
     { base: git('rev-parse', tree) },
   ]) expect(retarget(merged, head, fields).status).toBe('fail');
   expect(retarget(merged)).toMatchObject({
-    status: 'pass', evidence: { markers: [{ patchEquivalent: true, reasons: [] }] },
+    status: 'pass', evidence: { reviews: [{ patchEquivalent: true, status: 'pass' }] },
   });
 });
 
@@ -103,9 +105,9 @@ test('an earlier base qualifies only when the new base contains it', () => {
   const commit = (from, ...parents) => git('commit-tree', tree(from), '-m', `graph ${n++}`,
     ...parents.flatMap(p => ['-p', p]));
   const review = (oldBase, sha, newBase) => {
-    const comment = marker({ sha, base: oldBase, digest: packet(oldBase, sha).digest });
-    const pr = { ...snapshot(), headRefOid: sha, baseRefOid: newBase, comments: [comment] };
-    return facts(pr, undefined, sha, newBase).terms['full-review'].status;
+    const id = reviewRun({ head: sha, base: oldBase, digest: packet(oldBase, sha).digest });
+    const pr = { ...snapshot(), headRefOid: sha, baseRefOid: newBase };
+    return facts(pr, { ...vote(), reviews: [id] }, sha, newBase).terms['outside-review'].status;
   };
   // Distinct but tree-identical merge-bases on an ancestor chain keep the review.
   const prior2 = commit(prior, prior);
@@ -119,41 +121,38 @@ test('an earlier base qualifies only when the new base contains it', () => {
   expect(review(empty, empty, base)).toBe('fail');
 });
 
-test('full review rejects deltas, copied markers, short SHAs and non-independent labs', () => {
+test('outside review rejects deltas, mismatched SHAs and author labs', () => {
   const delta = packet(prior, head);
-  for (const comment of [
-    marker({ base: prior, digest: delta.digest }), marker({ digest: delta.digest }),
-    marker({ sha: prior, digest: packet(base, prior).digest }), marker({ sha: head.slice(0, 8) }),
-    marker({ lab: 'OpenAI' }), marker({ scope: 'delta' }), marker({ base: prior }),
-    `<!-- axstack-review r=1 sha=${head} lab=google -->`,
+  for (const fields of [
+    { base: prior, digest: delta.digest }, { digest: delta.digest },
+    { head: prior, digest: packet(base, prior).digest }, { head: head.slice(0, 8) },
+    { model: 'gpt-6.3-astra' }, { base: prior },
   ]) {
-    const term = full({ comments: [comment] });
-    expect(term.status, comment).toBe('fail');
-    expect(term.evidence.markers[0].reasons.length).toBeGreaterThan(0);
+    const term = outside({}, { reviews: [reviewRun(fields)] });
+    expect(term.status, JSON.stringify(fields)).toBe('fail');
   }
-  expect(full({ body: '<!-- axstack-author labs=google -->' }).status).toBe('fail');
-  expect(full({ baseRefOid: prior }).status).toBe('fail');
+  expect(outside({ baseRefOid: prior }).status).toBe('fail');
+  // Hidden axstack-author comment is ignored; authorLabs in PR metadata is required.
+  expect(outside({ authorLabs: [], body: '<!-- axstack-author labs=openai -->' }).status).toBe('unknown');
 });
 
-test('legacy and abbreviated markers still raise the highest round', () => {
-  for (const sha of [head, head.slice(0, 7)]) {
-    const legacy = `<!-- axstack-review r=2 sha=${sha} lab=google -->`;
-    expect(full({ comments: [marker(), legacy] }).status).toBe('fail');
-    expect(full({ comments: [legacy], reviews: [{ body: marker({ r: 2 }), state: 'APPROVED' }] }).status).toBe('pass');
+test('incomplete history, missing reviews and ambiguous ancestry hold', () => {
+  for (const [prChange, evChange, term] of [
+    [{}, { reviews: undefined }, 'outside-review'],
+    [{ commentsTruncated: true }, {}, 'feedback'],
+    [{ reviewsTruncated: true }, {}, 'feedback'],
+    [{ authorLabs: [] }, {}, 'outside-review'],
+    [{ baseRefOid: undefined }, {}, 'outside-review'],
+    [{ baseRefOid: base.slice(0, 7) }, {}, 'outside-review'],
+  ]) {
+    const result = facts({ ...snapshot(), ...prChange }, { ...vote(), reviews: [reviewRun()], ...evChange });
+    expect(result.terms[term].status, JSON.stringify({ prChange, evChange })).toBe('unknown');
   }
-});
-
-test('incomplete history, ineligible reviews and ambiguous ancestry hold', () => {
-  for (const change of [
-    { comments: [] }, { commentsTruncated: true }, { reviewsTruncated: true }, { authorLabs: [] },
-    { baseRefOid: undefined }, { baseRefOid: base.slice(0, 7) },
-    { comments: [], reviews: [{ body: marker(), state: 'DISMISSED' }] },
-  ]) expect(full(change).status).toBe('unknown');
   const sibling = git('commit-tree', 'HEAD^{tree}', '-m', 'sibling', '-p', base);
   const merge = (a, b) => git('commit-tree', 'HEAD^{tree}', '-m', 'merge', '-p', a, '-p', b);
   const from = merge(head, sibling);
   const result = facts({ ...snapshot(), baseRefOid: from }, { entrypoints: [] }, merge(sibling, head), from);
-  expect(result.terms['full-review'].status).toBe('unknown');
+  expect(result.terms['outside-review'].status).toBe('unknown');
   const entrypoint = result.terms['entrypoint-evidence'];
   expect(entrypoint).toMatchObject({ status: 'unknown', evidence: { reason: 'no unique merge-base' } });
   expect(entrypoint.evidence.bases.sort()).toEqual([head, sibling].sort());
@@ -170,12 +169,13 @@ function vote(paths = ['*.js']) {
   const ticket = {
     id: 'orders', revision: 'v1', source: 'spec', outcome: 'Update orders', owner: 'Tester', target: 'orders',
     paths, testPaths: ['gone.test.js'], dependencies: [], exclusions: [], requirementIds: ['orders'],
+    proof: [{ requirement: 'orders', name: 'Update orders', kinds: ['bug-fix'], expected: 'Orders updated' }],
     acceptanceChecks: ['Check orders'], falseSuccess: 'No change', evidence: ['Test output'],
   };
   return { ticket, laneVote: laneVote() };
 }
 
-const complete = voted => ({ ...voted, entrypoints: [proof()], isolation: { groups: [] }, logicalScope: scoped() });
+const complete = voted => ({ ...voted, reviews: [reviewRun()], entrypoints: [proof()], isolation: { groups: [] } });
 
 test('the lane needs a valid vote and a ticket that covers every changed path', () => {
   const lane = evidence => facts(snapshot(), complete(evidence)).terms.lane;
@@ -202,7 +202,7 @@ test('the lane needs a valid vote and a ticket that covers every changed path', 
 test('a complete snapshot passes using an unchanged test from head despite working tree edits', () => {
   const result = facts(snapshot(), complete(vote()));
   expect(result.terms['entrypoint-evidence'].status).toBe('pass');
-  expect(result.terms['full-review'].status).toBe('pass');
+  expect(result.terms['outside-review'].status).toBe('pass');
   expect(result.code).toBe(0);
 });
 
@@ -217,26 +217,9 @@ test('pr facts reads the parallel writer roster from evidence', () => {
   expect(facts(undefined, undefined).terms['author-isolation'].status).toBe('n/a');
 });
 
-const scoped = (changes = {}) => ({
-  digest, run: 'run-1', status: 'completed', provider: 'claudeAgent', model: 'claude-haiku-5-5', effort: 'medium',
-  verdict: 'one', splitPoints: [], reason: 'one deliverable', ...changes,
-});
-
-test('pr facts binds the sweeper scope verdict to the current packet', () => {
-  const scope = changes => facts(undefined, { logicalScope: scoped(changes) });
-  expect(scope().terms['logical-scope'].status).toBe('pass');
-  expect(scope({ verdict: 'split', splitPoints: ['new.js'] }).terms['logical-scope'].status).toBe('fail');
-  expect(scope({ digest: packet(prior, head).digest }).terms['logical-scope'].status).toBe('fail');
-  const unavailable = scope({ status: 'unavailable' });
-  expect(unavailable.terms['logical-scope'].status).toBe('unknown');
-  expect(unavailable.code).toBe(2);
-  expect(facts(undefined, {}).terms['logical-scope'].status).toBe('unknown');
-  expect(facts(undefined, undefined).terms['logical-scope'].status).toBe('n/a');
-});
-
 test('missing proof holds and reports uncovered deletions and both sides of renames', () => {
   const partial = facts(undefined, {});
-  expect(partial.terms['full-review'].status).toBe('unknown');
+  expect(partial.terms['outside-review'].status).toBe('unknown');
   expect(partial.terms['entrypoint-evidence'].status).toBe('unknown');
   for (const change of [{ command: ' ' }, { result: null }, { tests: [] }, { entrypoint: null }, { subsystem: '' }]) {
     expect(entry(change).status).toBe('unknown');

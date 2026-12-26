@@ -687,8 +687,8 @@ const atFixture = (nodes, oid) => {
 
 test('prFile loads in pr-gate facts --pr-file with no schema error', () => {
   const terms = gate(collect(responses({ pr: atFixture([run('ci')]) })).data.prFile);
-  for (const term of ['head-match', 'checks', 'reviewers', 'merge-queue', 'pr-body']) expect(terms[term].status).toBe('pass');
-  expect(terms['cross-lab-review'].evidence.reason).toBe('missing author labs');
+  for (const term of ['head-match', 'checks', 'reviewers', 'merge-queue', 'pr-body', 'feedback']) expect(terms[term].status).toBe('pass');
+  expect(terms['outside-review'].evidence.reason).toBe('missing author labs');
 });
 
 test('truncated checks stay unknown in pr-gate', () => {

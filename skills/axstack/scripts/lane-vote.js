@@ -44,14 +44,14 @@ const fields = { id: run, revision: run, dependencies: texts, exclusions: texts,
   paths: items => list(items, repoPath) };
 
 /** The PR's lane before review. Signals from the real change can only raise the vote. */
-export function prLane({ ticket, laneVote, paths, raisedBy }) {
+export function prLane({ ticket, laneVote, paths, raisedBy, requireProof = false }) {
   const unknown = reason => ({ status: 'unknown', evidence: { reason } });
   const { verdict, reason, lane: planned } = countVotes(laneVote);
   if (verdict === 'hold') return unknown(`invalid laneVote: ${reason}`);
   const invalid = Object.keys(fields).filter(key => !fields[key](ticket?.[key]));
   if (invalid.length) return unknown(`missing or invalid ticket ${invalid.join(', ')}`);
   if (!list(paths, repoPath)) return unknown('missing changed paths');
-  const issues = Object.hasOwn(ticket, 'proof') ? validateProof(ticket) : [];
+  const issues = requireProof || Object.hasOwn(ticket, 'proof') ? validateProof(ticket) : [];
   if (issues.length) return unknown(`invalid ticket proof: ${issues.join('; ')}`);
   if (verdict === 'drop') return { status: 'fail', evidence: { ticket: ticket.id, verdict, reason } };
   const globs = ticket.paths.map(pattern => new Bun.Glob(pattern));

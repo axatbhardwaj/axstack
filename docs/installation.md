@@ -277,7 +277,7 @@ The npm package also declares `axstack-quota` and `axnet-load` bins, so that npm
 Installed under `<skills-dir>/axstack/scripts/`:
 
 - **Quota & routing:** `quota.js`, `quota-pace.js`, `quota-pick.js`, `quota-cache.js`, `quota-rebalance.js`, `quota-sources.js`, `agy-usage.js`, `hub-usage.js`, `hub-secret.js`, `default-settings.js`, `sync-default.js`, `dispatch.js`, `model-binding.js`, `council-evidence.js`, `writer-race.js`, `race-dispatch.js`, `race-evidence.js`.
-- **Git & PR gates:** `pr-gate.js`, `review-budget.js`, `pr-shape.js`, `pr-digest.js`, `git-argv.js`, `test-repository.js`.
+- **Git & PR gates:** `pr-gate.js`, `t3-review.js`, `review-packet.js`, `review-budget.js`, `pr-shape.js`, `pr-digest.js`, `git-argv.js`, `test-repository.js`.
 - **Visuals:** `mermaid-check.js`, `mermaid-export.js`, `mermaid-figure.js`, `image-evidence.js`.
 - **Runtime & timer dependencies:** `single-server.js`, `wait-record.js`, `schedule-drift.js`, `pr-triage-binding.js`, `t3-workflow-read.js`, `command-capture.js` (`killGroup`, used by `mermaid-export.js`).
 

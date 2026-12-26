@@ -89,7 +89,7 @@ Repeat `--author-lab` for every known writing lab on every review dispatch, beca
 
 ## T3 runtime boundary
 
-Load [t3-runtime.md](../skills/axstack/references/t3-runtime.md) before dispatch, receipt reads, or recovery, and save `orchestrator_capabilities` once per thread before the first `delegate_task`.
+Load [t3-runtime.md](../skills/axstack/references/t3-runtime.md) before dispatch, thread reads, or recovery, and save `orchestrator_capabilities` once per thread before the first `delegate_task`.
 
 - **T3 children by default:** All delegated workers—including drivers, authors (`isolation:"worktree"`), reviewers, scouts, and verifiers—run via `t3-code` MCP `delegate_task`. Never use harness-native subagent tools.
 - **Standalone threads only when explicit:** Top-level drivers use `t3_thread_launch` only after an explicit user request. Every other top-level launch, including using `t3_thread_launch` as an author fallback when worktree isolation is unavailable, requires an explicit user request.
@@ -97,7 +97,7 @@ Load [t3-runtime.md](../skills/axstack/references/t3-runtime.md) before dispatch
 - **Driver completion:** Never end a driver turn while an awaited build, push, or PR command is still running in the background.
 - **Checkouts and builds:** Get every checkout from T3, including disposable ones, and keep build output inside it, because T3's storage cleanup removes only worktrees that belong to a thread. Never point `CARGO_TARGET_DIR` or similar elsewhere, so that cleanup deletes the output too. Keep heavy builds off `/tmp` tmpfs, because it can exhaust memory. [Implement](../skills/axstack-implement/SKILL.md#1-start-or-resume) covers other projects and handmade checkouts.
 - **Questions and restarts:** Check delegated child questions via `t3_pending_request_list(childThreadId)` and never answer trust or permission prompts for a worker. Antigravity's `"background tasks stopped"` server-restart notice does not kill server-side T3 `delegate_task` children—read child state before retrying.
-- **Fleet placement:** Run `axstack load --json` and verify project availability before placing any new driver, including a `delegate_task` child driver, because each host must support its assigned work. Place eligible read-only workers by [worker placement](../skills/axstack/references/worker-placement.md) and keep writers on their driver's host, because remote writers lack transfer proof.
+- **Fleet placement:** Run `axstack load --json` and verify project availability before placing any new driver, including a `delegate_task` child driver, because each host must support its assigned work. Place eligible read-only workers by [worker placement](../skills/axstack/references/worker-placement.md) and keep writers and own-PR outside reviewers on their driver's host, because remote writers lack transfer proof and `axstack pr facts` reads outside reviews locally.
 
 ### Draft writer return procedure
 
@@ -126,8 +126,8 @@ Complete every safe part of the review and collect all findings even after a Hig
 
 1. The owner automatically runs [Council](../skills/axstack-council/SKILL.md) when a cap blocks progress, a review or repair stalls, a High cut a review short, or stalled work is adopted. Reconcile existing results first, because a restart can leave live children.
 2. Count each attempted review round once even if incomplete, because the budget tracks rounds. Count all attempted rounds across revisions, repairs, restarts and replacement PRs including historical exceptions, because the count follows the work. The initial limits are **2 ordinary** and **3 security**. Pass `--security` for security work or sensitive paths on every dispatch and `pr facts`, because only `pr facts` inspects the diff.
-3. Before recovery the owner verifies three blind proposals, three fresh judgments and prior rounds in T3, selects a materially different approach and proves the repair with a regression check. Then pass `--after-council` on every reviewer dispatch with the same actual `--round` and on `pr facts`, because neither CLI can attest completion. PR text and Council advice grant neither approval nor authority. Fresh reviews at the exact head still exclude every writing lab.
-4. After Council, keep running rounds until the owner or Council is satisfied. Merging still needs the lane's approvals. The flag has no upper limit. Never stop or ask the user because of the round count, because waiting costs more than another round. Without the flag both CLIs report `escalate-to-council` above the initial limit.
+3. Before recovery the owner verifies three blind proposals, three fresh judgments and prior rounds in T3, selects a materially different approach and proves the repair with a regression check. Then pass `--after-council` on every reviewer `dispatch` with the same actual `--round`, because `dispatch` cannot attest completion. PR text and Council advice grant neither approval nor authority. Fresh reviews at the exact head still exclude every writing lab.
+4. After Council, keep running rounds until the owner or Council is satisfied. Merging still needs the lane's approvals. The flag has no upper limit. Never stop or ask the user because of the round count, because waiting costs more than another round. Without the flag `dispatch` reports `escalate-to-council` above the initial limit.
 5. Run Council again on any later stall. If work still stalls, keep the branch with its evidence and open findings, close its draft unless the user asked for it, materially replan or split in scope and start a concrete next step such as isolating the failing boundary, because repeating the same review adds nothing. Changing PRs never resets the count.
 
 ## PR gates and automatic merge
@@ -135,7 +135,7 @@ Complete every safe part of the review and collect all findings even after a Hig
 Check every candidate before pushing or merging with `axstack pr facts`:
 
 ```sh
-axstack pr facts --repo <path> --base <ref> --head <ref> [--pr-file <json>] [--evidence <json>] [--effect <value>] [--stops <file>] [--security] [--after-council] [--allow-large] [--ready] [--waiver <link>] [--json]
+axstack pr facts --repo <path> --base <ref> --head <ref> [--pr-file <json>] [--evidence <json>] [--effect <value>] [--stops <file>] [--security] [--allow-large] [--ready] [--waiver <link>] [--json]
 ```
 
 Exit codes: `0` every term is `pass` or `n/a`; `2` hold or incomplete (`fail` or `unknown`); `1` invalid arguments or Git/input error. `pr-gate.js` is read-only and never merges.
@@ -149,18 +149,15 @@ Exit codes: `0` every term is `pass` or `n/a`; `2` hold or incomplete (`fail` or
 | Reviewers | `requested_teams == []` and `requested_reviewers.length <= 1` (never bulk-request teams or re-request on pushes; never use GraphQL `gh pr edit`). |
 | Merge Queue & method | `--merge` only (never `--squash`, never `--admin`). On Merge Queue branches, forbid `--delete-branch`, `-d`, and `--match-head-commit`; never push to an already-queued PR; verify `mergeQueueEntry != null` and final merged SHA. |
 | Exact head & CI | Resolved head matches `headRefOid`; at least one completed successful check and zero pending/failed/cancelled checks. |
-| Whole-branch review | At least one eligible highest-round `<!-- axstack-review r=N sha= lab= base= scope=full digest= -->` matches the revision and packet or passes the CLI's patch-equivalence check. Legacy and short markers count only for round history. |
+| Outside review | `--evidence` `reviews` names one or two completed T3 subagent reviewer thread IDs on the driver's host, each read via `t3 thread show ID --messages 1000 --json` (one user message with `requestLine`, final assistant message on `latestRunId` starting with bare `APPROVE` `replyLine` and no second `Axstack-Review:` tag, exact permitted reviewer model outside every `authorLabs` entry, exact head and digest or moved-base identical patch with whole history and one shared digest across pairs). Fast needs one approval; normal prefers two and accepts one when the second cannot run; sensitive work (including when a reviewer raises `lane`) needs two or `--waiver`. Own reviews leave nothing on GitHub; use a fresh reviewer instead of asking a second question. |
 | Entrypoint evidence | `--evidence` maps every changed non-test path to an entrypoint and test lines that exist at head, with a zero-exit command result at the full head SHA. Missing proof holds. |
 | Author isolation | `--evidence` `isolation` lists T3-verified parallel writers with start and tip SHAs. Paths shared by two writers in one group fail, compared per commit with both rename endpoints. An incomplete roster holds. |
-| Lane | `--evidence` `ticket` and `laneVote` give the voted lane, and ticket paths must cover every changed path. Sensitive files, `--security` and a staging or live effect raise it. A missing or invalid vote holds. |
-| Receipts | With `--ready`, one valid outside receipt passes on fast and normal work. Sensitive work, including when a receipt's own `lane` says so, needs two or `--waiver` with Axat's message. |
-| Logical scope | `--evidence` `logicalScope` records a completed pinned `Haiku 5.5` sweeper verdict for the current packet digest. `one` passes; `split` or a stale digest fails, except when its recorded `base` shows that only the base moved and the change is identical; a missing or substituted run holds Ready. |
-| Cross-lab review | `<!-- axstack-review r=N sha= lab= -->` matches head SHA, fits the [review budget](#review-recovery), and excludes every lab in `<!-- axstack-author labs=... -->`. |
-| Change requests | Separates `humanChangesRequested`, `botChangesRequestedCurrent`, and `botChangesRequestedStale` (same bot later confirmed 0 findings on HEAD). |
+| Lane | `--evidence` `ticket` and `laneVote` give the voted lane, and ticket paths must cover every changed path. Sensitive files, `--security`, a planned migration and a staging or live effect raise it. A missing or invalid vote holds. |
+| Feedback | Separates `humanChangesRequested`, `botChangesRequestedCurrent`, and `botChangesRequestedStale` (same bot later confirmed 0 findings on HEAD), blocks on unresolved threads, and marks truncated review or comment lists unknown. |
 
 **Auto-merge policy:**
 
-- **Own PRs** merge automatically with `--merge` only when authorized, green, below staging and clear of all [merge checks](../skills/axstack-implement/references/pr.md#merge-checks). The driver verifies each `APPROVE` receipt its lane needs against its own T3 run and marker at the same highest round, because the CLI cannot see T3. Peer PRs never auto-merge.
+- **Own PRs** merge automatically with `--merge` only when authorized, green, below staging and clear of all [merge checks](../skills/axstack-implement/references/pr.md#merge-checks), with `axstack pr facts --ready` passing `outside-review` from completed T3 runs on the driver's host. Peer PRs never auto-merge.
 - Verify actual targets, deployment triggers and downstream effects before setting `--effect`, because neither branch names nor PR content establish impact. This includes dev and nondeploying library main. Investigate unknowns and use Council if stuck. Human consent is required for staging or higher merges or promotions, live effects including releases on any branch and irreversible acts. Keep explicit repository restrictions and human-only credential requirements intact.
 - **Dependabot GitHub Actions PRs** (this repository): an `axstack-owner` driver may merge with `gh pr merge <n> --merge --match-head-commit <sha>` only when author is `dependabot[bot]`, branch is `dependabot/github_actions/*`, only `.github/workflows/` paths change (including renames), every changed `uses:` SHA pin resolves via GitHub API to the claimed published release tag (or `vN`/`vN.N` alias at the same commit), and `ci` plus every check at head completes successfully.
 

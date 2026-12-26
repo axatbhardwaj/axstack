@@ -104,11 +104,13 @@ PR URL, target and check state. Link the PR in T3 immediately on creation,
 adoption or push. Investigate an ambiguous write before retrying.
 
 Run the blind [outside reviews](../axstack-review/SKILL.md#candidate-review) in
-parallel at the verified base and head on the branch, because race judging is
-pre-review evidence. Give each the planned PR body, so that their approvals
-carry over to the PR while every reviewed input stays identical. Linking
-[attached files](references/pr.md#proof) is the one allowed change, because
-the same reviewers confirm it. Include weekly test audits before publication when
+parallel on the driver's host at the verified base and head on the branch,
+because race judging is pre-review evidence and `axstack pr facts` reads
+finished runs from that host's T3. Give each reviewer one prompt containing the
+`requestLine` and planned PR body, so that their approvals carry over to the PR
+while every reviewed input stays identical. Use a fresh reviewer instead of
+asking a second question whenever anything changes, because a run asked twice
+does not count. Include weekly test audits before publication when
 review is required. Route reconciled findings to the writer and refresh proof,
 reviews and facts when the change itself changes, because prior approvals apply
 only to the reviewed revision. When only the base moves and the change is

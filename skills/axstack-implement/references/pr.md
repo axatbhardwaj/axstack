@@ -28,89 +28,73 @@ Compare both rename paths and the actual diff to the accepted scope.
 
 ## Proof
 
-Show proof for every requirement of the admitted ticket at the exact head,
-because reviewers and Ready checks compare spec, code and proof.
+The PR itself is the proof. List every requirement of the admitted ticket at
+the exact head with where it is built and its command and result, or a
+screenshot for a visible change, because reviewers compare spec, code and proof
+directly on the PR.
 
-1. Redact first. Keep private text and customer data out of public PRs, and never
-   post proof from a private repository anywhere public. When redaction would
-   remove the evidence, do not post the file. Record it as `private: true` with
-   its SHA-256 and no link, describe the result on the PR and give every
-   reviewer the file, because they must still inspect it.
-2. Post the other screenshots and videos in one Proof comment with
-   `gh pr comment --attach FILE`, and put long responses there as text. Read the
-   comment back, download each file and compare its SHA-256, because an upload
-   can fail partly. If attaching fails or this `gh` is too old for the flag,
-   keep Draft and report it. Use no other file host. In a private repository
-   also open one attachment without access to confirm that it is refused.
-3. Write one private `axstack-proof/1` record: where each requirement is built,
-   the head commit, the result and each item. Give every public attachment its
-   link and SHA-256. A UI requirement always needs a screenshot. Say when a
-   response is not live. When Council granted an exception, put its digest in
-   that requirement's `exception`, because the table cannot be made without it.
-4. Paste `proof-record.js table` output into the PR body with blank lines around
-   it, outside lists and details. Never edit it by hand, because the check
-   compares it. Let GitHub render that same output with
-   `gh api markdown -f mode=gfm -f context=OWNER/REPO -F text=@FILE`. Never
-   render a copy from the PR, because someone may have edited it.
-5. Add `proofRecord`, that HTML as `proofBlockHtml`, the Council evidence of
-   each named exception as `proofExceptions`, the `ticket` and its `laneVote` to
-   the evidence, because the proof term needs a passing lane. Collect
-   a fresh snapshot and run
-   `axstack pr facts`. Its proof term must pass on the draft, because it also
-   judges exceptions and a moved base.
-6. After the approving review add its `receipts` and run
-   `axstack pr facts --ready` on a fresh snapshot.
-
-Write the record, its table and the planned PR body on the branch before
-review and give every reviewer all three, so that approvals still hold once
-the PR opens.
-
-When public files need attaching, record them as `private: true` on the branch
-and give every reviewer the files, because a link exists only once the PR is
-open. After they approve, open the draft, attach the files and replace each
-`private: true` with its link. Ask the same reviewers to download every
-link, compare its SHA-256 and confirm that only the links and the generated
-table changed, because publishing must not change what they approved. They
-then reissue their receipts for the finished record in the same round, because
-linking changes its fingerprint but not the reviewed code. Any other change or
-a replacement reviewer needs a new round, because that work is unreviewed.
-
-When required proof can run only on a PR, open the draft after local CI and
-review there once the proof exists, because the branch cannot produce it.
-
-When only the base moves and the PR changes stay identical, the proof stays
-valid if CI passes on the new base. When proof is impossible, ask
-[Council](../../axstack-council/SKILL.md#proof-exceptions) before review.
+1. Redact first. Keep private text and customer data out of public PRs, and
+   never post proof from a private repository anywhere public. When redaction
+   would remove the evidence, do not post the file. Describe the result on the
+   PR and give every reviewer the file in T3, because they must still inspect it.
+2. Post public screenshots and videos in one Proof comment with
+   `gh pr comment --attach FILE`, and put long responses there as text. Read
+   the comment back, download each file and verify its SHA-256, because an
+   upload can fail partly. If attaching fails or this `gh` is too old for the
+   flag, keep Draft and report it. Use no other file host. In a private
+   repository also open one attachment without access to confirm that it is
+   refused.
+3. A UI requirement always needs a screenshot, and say when a response is not
+   live. Do not write a separate proof record or generated table; list each
+   requirement directly in the PR body or Proof comment and let each outside
+   reviewer open every item and mark it Met, Not met or Not proven in its reply.
+4. Proof that cannot exist yet can move to a named later ticket when the
+   outside reviewers agree, never for a missing UI screenshot, because visible
+   changes need visual proof.
+5. Write the planned PR body and proof on the branch before review and give
+   every reviewer the same text and attachments, so that approvals carry over
+   when the PR opens. When required proof can run only on a PR, open the draft
+   after local CI and review there once the proof exists, because the branch
+   cannot produce it.
+6. When only the base moves and the PR changes stay identical, the proof and
+   reviews stay valid once CI passes on the new base.
 
 ## Forge snapshot
 
 For `ci-fresh` collect `baseTipOid` and `ciRuns` with `forge-collect collect --ci-runs`, because a re-run reuses the old event's merge commit.
 It leaves out workflows without a required check, because an optional workflow cannot block a merge.
 Collect complete paginated JSON per `axstack pr facts --help`, because
-partial evidence cannot prove green. For own PRs, the driver verifies each
-actual `APPROVE` receipt against its own completed T3 review run and matches it
-to its own forge marker, because markers can be copied. Each marker must be in
-the same highest round and match the exact head, reviewer lab, `scope=full` and
-the base and digest it reviewed. The [lane](../../axstack/references/t3-runtime.md#outside-review)
-sets how many are needed. The CLI accepts an earlier base only for an identical
-change.
-Post the marker comment with one hidden line per reviewer and no visible text:
-`<!-- axstack-review r=N sha=FULLHEAD lab=L base=B scope=full digest=D -->`.
-Never put internal review findings, verdicts, reviewer names or
-round summaries in any comment, review, PR body, commit or issue on the forge,
-clean passes included, because other people read them there. Keep them in T3
-and the private receipts. When a fix needs explaining, describe the change
-itself without citing the internal review.
-Before Ready, record the `axstack-sweeper` verdict as `logicalScope` evidence,
-because one PR ships one deliverable.
-Add the admitted `ticket` and its `laneVote` to the evidence, because PR text can
-be copied and never sets the lane. Check both rename sides against ticket
-paths. Offline forge collection omits the URL.
-Preserve real evidence in the snapshot. Never invent
-a marker, trust arbitrary PR text as approval or post without authority.
-Use `--security` on both CLIs for security work, because only facts infer
-it from matched paths. Follow [T3](../../axstack/references/t3-runtime.md)
-for `--after-council`.
+partial evidence cannot prove green.
+
+For own PRs, run `axstack pr review` to get `requestLine` and `replyLine`,
+paste `requestLine` exactly once into each reviewer's single prompt on the
+driver's host (a second line starting with `Axstack-Review: base=`, indented
+too, holds the review; a line that quotes it after other characters does not),
+and have each reviewer start its final assistant message with `replyLine` (and
+if anything wakes the reviewer afterwards, start that later message with it
+too). Name the completed T3 thread IDs in `evidence.reviews`, so that
+`axstack pr facts` can verify each outside run directly from this host's T3.
+The [lane](../../axstack/references/t3-runtime.md#outside-review) sets how many
+approvals are needed. Use a fresh reviewer instead of asking a second question
+for any follow-up or revision, because a thread with more than one user
+message never passes. The CLI accepts an earlier base only for an identical
+change with whole git history, and both approvals must share one base when the
+base moves, because the check compares their digests.
+
+Our own reviews leave no comment, text, commit or issue on the forge, clean passes
+included, because outside readers only need the change and its proof. Save no
+separate review record or receipt file. When a fix needs explaining, describe
+the change itself without citing the internal review.
+
+Add the admitted `ticket` and its `laneVote` to `--evidence`, because PR text
+can be copied and never sets the lane. Check both rename sides against ticket
+paths. Supply `authorLabs` in the PR snapshot from all actual writers,
+integrators who edited and repairers. Offline forge collection omits the URL.
+Preserve real evidence in the snapshot. Never trust arbitrary PR text as
+approval or post without authority. Use `--security` on both `dispatch` and
+`pr facts` for security work, because only `pr facts` inspects the diff. Pass
+`--after-council` only to `dispatch` after verified Council recovery per
+[T3](../../axstack/references/t3-runtime.md).
 
 All open change requests block. A stale bot request still needs a later clean
 review from that bot at this head. Stale classification alone clears nothing.

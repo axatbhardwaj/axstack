@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { makeTempDir } from '../temp-dir.js';
 import { laneVote, voted } from './lane-vote-fixture.js';
+import { createFakeT3 } from './t3-review-fixture.js';
 
 // Set UPGRADE_V8_BEFORE_ROOT to an extracted git archive of v7.0.0 to replay the old inputs.
 const root = new URL('../..', import.meta.url).pathname.replace(/\/$/, '');
@@ -12,9 +13,9 @@ const url = 'https://github.com/example/repo/pull/7';
 const write = (dir, name, value) => writeFileSync(`${dir}/${name}`, JSON.stringify(value));
 const scratch = () => makeTempDir(`${process.env.TMPDIR ?? '/tmp'}/upgrade-v8-`);
 
-function run(dir, argv) {
+function run(dir, argv, pathPrefix = '') {
   const { exitCode, stdout, stderr } = Bun.spawnSync(argv, {
-    cwd: dir, env: { HOME: dir, PATH: '/usr/bin:/bin', TMPDIR: dir, GIT_CONFIG_NOSYSTEM: '1' },
+    cwd: dir, env: { HOME: dir, PATH: pathPrefix ? `${pathPrefix}:/usr/bin:/bin` : '/usr/bin:/bin', TMPDIR: dir, GIT_CONFIG_NOSYSTEM: '1' },
   });
   return { code: exitCode, out: stdout.toString(), err: stderr.toString() };
 }
@@ -28,14 +29,14 @@ function bun(dir, tree, script, ...args) {
   return run(dir, [process.execPath, '--no-env-file', `${tree}/${script}`, ...args]);
 }
 
-function example(dir, tree, id, command, vars = {}) {
+function example(dir, tree, id, command, vars = {}, pathPrefix = '') {
   const marker = '```sh case=' + id + '\n';
   const snippet = guide.split(marker)[1]?.split('\n```')[0];
   expect(snippet).toBe(command);
   // Only the fixed argv declared by the test runs. The guide never executes as shell.
   const [runner, ...words] = command.split(' ');
   const [script, ...args] = runner === 'bun' ? words : ['bin/axstack-entry.js', ...words];
-  return bun(dir, tree, script, ...args.map(word => vars[word] ?? word));
+  return run(dir, [process.execPath, '--no-env-file', `${tree}/${script}`, ...args.map(word => vars[word] ?? word)], pathPrefix);
 }
 
 const ticket = {
@@ -59,28 +60,44 @@ test('PR facts holds an otherwise green v7 snapshot until both proofs pass', () 
   const head = git('rev-parse', 'HEAD');
   const { digest } = JSON.parse(check(bun(dir, root, `${scripts}/review-packet.js`,
     '--repo', '.', '--base', base, '--head', head), 0));
+  const t3 = createFakeT3(dir);
+  const reviewId = t3.putThread({ id: 'thread-v8-review', base, head, digest, model: 'claude-opus-5-6' });
   const pr = { url, headRefOid: head, baseRefOid: base, authorLabs: ['openai'], unresolvedThreads: 0,
     checks: [{ name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }],
-    comments: [{ body: `<!-- axstack-review r=1 sha=${head} lab=anthropic base=${base} scope=full digest=${digest} -->` }],
   };
   const evidence = {
+    reviews: [reviewId],
     entrypoints: [{ subsystem: 'greeting', paths: ['greeting.txt'], entrypoint: { path: 'greeting.txt', line: 1 },
       tests: [{ path: 'greeting.txt', start: 1, end: 1 }], command: 'check greeting', result: { head, exitCode: 0 } }],
     isolation: { groups: [] },
-    logicalScope: { digest, run: 'fixture-sweep', status: 'completed', provider: 'claudeAgent',
-      model: 'claude-haiku-5-5', effort: 'medium', verdict: 'one', splitPoints: [], reason: 'One greeting' },
   };
-  write(dir, 'pr.json', pr);
-  write(dir, 'evidence.json', evidence);
   const facts = (tree, code) => JSON.parse(check(example(dir, tree, 'pr-facts',
     'axstack pr facts --repo . --base "$BASE" --head "$HEAD" --pr-file pr.json --evidence evidence.json --effect below-staging --json',
-    { '"$BASE"': base, '"$HEAD"': head }), code)).terms;
-  if (before) facts(before, 0);
+    { '"$BASE"': base, '"$HEAD"': head }, t3.binDir), code)).terms;
+  if (before) {
+    const { reviews: _, ...legacyEvidence } = evidence;
+    write(dir, 'pr.json', {
+      ...pr,
+      comments: [{ body: `<!-- axstack-review r=1 sha=${head} lab=anthropic base=${base} scope=full digest=${digest} -->` }],
+    });
+    write(dir, 'evidence.json', {
+      ...legacyEvidence,
+      logicalScope: { digest, run: 'fixture-sweep', status: 'completed', provider: 'claudeAgent',
+        model: 'claude-haiku-5-5', effort: 'medium', verdict: 'one', splitPoints: [], reason: 'One greeting' },
+    });
+    facts(before, 0);
+  }
+  write(dir, 'pr.json', pr);
+  write(dir, 'evidence.json', evidence);
   const blocked = entries => Object.fromEntries(Object.entries(entries)
     .filter(([, { status }]) => status === 'unknown' || status === 'fail').map(([name, { status }]) => [name, status]));
-  expect(blocked(facts(root, 2))).toEqual({ 'ci-fresh': 'unknown', lane: 'unknown' });
+  expect(blocked(facts(root, 2))).toEqual({ 'ci-fresh': 'unknown', 'outside-review': 'unknown', lane: 'unknown' });
 
-  write(dir, 'evidence.json', { ...evidence, ticket, laneVote: laneVote() });
+  const ticketWithProof = {
+    ...ticket,
+    proof: [{ requirement: 'greeting', name: 'Update greeting', kinds: ['bug-fix'], expected: 'Greeting shows Hello' }],
+  };
+  write(dir, 'evidence.json', { ...evidence, ticket: ticketWithProof, laneVote: laneVote() });
   expect(blocked(facts(root, 2))).toEqual({ 'ci-fresh': 'unknown' });
   const latest = { workflow: 'ci', event: 'pull_request', id: 8, attempt: 2, headSha: head, testedBaseSha: base };
   write(dir, 'pr.json', { ...pr, baseTipOid: base, ciRunsTruncated: false,

@@ -42,6 +42,8 @@ for MEMBER in \
   skills/axstack/scripts/dispatch.js \
   skills/axstack/scripts/model-binding.js \
   skills/axstack/scripts/pr-gate.js \
+  skills/axstack/scripts/t3-review.js \
+  skills/axstack/scripts/review-packet.js \
   skills/axstack/scripts/pr-shape.js \
   skills/axstack/scripts/pr-digest.js \
   skills/axstack/scripts/git-argv.js \

@@ -1,18 +1,6 @@
 import { expect, test } from 'bun:test';
 import { countVotes } from '../../skills/axstack/scripts/lane-vote.js';
-import { canonicalDigest } from '../../skills/axstack/scripts/lib/canonical-digest.js';
 import { laneVote } from './lane-vote-fixture.js';
-
-test('canonical JSON preserves arrays, text and nested keys including __proto__', () => {
-  const raw = '{"A":[{"__proto__":true,"a":"é "},2],"z":3}';
-  const expected = new Bun.CryptoHasher('sha256').update(raw).digest('hex');
-  const data = JSON.parse('{"z":3,"A":[{"a":"é ","__proto__":true},2]}');
-  expect(canonicalDigest(data)).toBe(expected);
-  data.A.reverse();
-  expect(canonicalDigest(data)).not.toBe(expected);
-  data.A.reverse()[0].a = 'é';
-  expect(canonicalDigest(data)).not.toBe(expected);
-});
 
 test.each([
   [['fast', 'fast', 'fast'], 'fast'],
