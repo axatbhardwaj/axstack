@@ -1,8 +1,8 @@
-// dependabot-runtime.mjs
+// skills/axstack/workflows/dependabot-runtime.mjs
 import { execFile } from "node:child_process";
 import { lstat, readFile, realpath } from "node:fs/promises";
 
-// ../scripts/t3-workflow-read.js
+// skills/axstack/scripts/t3-workflow-read.js
 var t3_workflow_read_default = `import { lstatSync } from 'node:fs';
 
 const LOOPBACK = new Set(['127.0.0.1', '[::1]', 'localhost']);
@@ -52,12 +52,12 @@ function firstReply(url, token, tag, payload) {
 }
 `;
 
-// binding.mjs
+// skills/axstack/workflows/binding.mjs
 function bindingMatches(expected, actual) {
   return typeof expected === "string" && /^[a-f0-9]{64}$/.test(expected) && expected === actual;
 }
 
-// dependabot-runtime.mjs
+// skills/axstack/workflows/dependabot-runtime.mjs
 var baseEnvironment = ["PATH", "HOME", "TMPDIR"];
 var forgeEnvironment = ["XDG_CONFIG_HOME", "GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN"];
 function run(program, args, { cwd, input, forge = false } = {}) {
@@ -126,14 +126,14 @@ async function driverReadback(base, binding, expected, worktree, threadId, { exc
   return observed;
 }
 
-// role-binding.mjs
+// skills/axstack/workflows/role-binding.mjs
 import { readFile as readFile2 } from "node:fs/promises";
 
-// ../scripts/agy-usage.js
+// skills/axstack/scripts/agy-usage.js
 import * as fs from "node:fs";
 import * as nodePath from "node:path";
 
-// ../scripts/quota-pace.js
+// skills/axstack/scripts/quota-pace.js
 var LABS = ["claude", "openai", "google"];
 var DRIVERS = { claude: "claudeAgent", openai: "codex", google: "antigravity" };
 var LAB_OF = { claudeAgent: "claude", codex: "openai", antigravity: "google" };
@@ -470,7 +470,7 @@ function rank(pools, prefer = null) {
   return out;
 }
 
-// ../scripts/agy-usage.js
+// skills/axstack/scripts/agy-usage.js
 var INSTANCE_ID = /^[a-zA-Z0-9_-]+$/;
 var UNAVAILABLE = Object.freeze({ accounts: [], error: "antigravity usage unavailable" });
 var plain2 = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -552,7 +552,7 @@ function readPublishedAntigravity(t3BaseDir, instanceId, now = Date.now()) {
   }
 }
 
-// ../scripts/quota-cache.js
+// skills/axstack/scripts/quota-cache.js
 import * as fs2 from "node:fs";
 import * as nodePath2 from "node:path";
 var MAX_FUTURE_SKEW_MS = 5 * 60000;
@@ -662,9 +662,6 @@ function readCacheState(path) {
   if (!plainObj(data.inventory))
     data.inventory = {};
   return { ok: true, missing: false, ioError: false, error: null, cache: { ...empty(), ...data } };
-}
-function readCache(path) {
-  return readCacheState(path).cache;
 }
 var age = (entry, now) => now - Date.parse(entry?.checkedAt);
 var within = (entry, now) => age(entry, now) >= 0 && age(entry, now) <= STALE_TTL;
@@ -1430,7 +1427,7 @@ function activeHolds(cache, now) {
   return Object.fromEntries(Object.entries(cache.holds ?? {}).filter(([k, v]) => LABS.includes(k) && Date.parse(v) > now));
 }
 
-// ../scripts/quota-pick.js
+// skills/axstack/scripts/quota-pick.js
 var MODELS = {
   neon: ["google", "antigravity", "gemini-4-neon", "thought_level"],
   astra: ["openai", "codex", "gpt-6.3-astra", "reasoningEffort"],
@@ -1793,7 +1790,7 @@ function pick(o) {
   return { ...base, action: "pick", reason: ctx.why, lab: chosen.lab, target: chosen.target, modelSelection: chosen.modelSelection };
 }
 
-// ../scripts/pr-triage-binding.js
+// skills/axstack/scripts/pr-triage-binding.js
 var HUB_DRIVERS2 = ["claudeAgent", "codex"];
 var iso2 = (ms) => new Date(ms).toISOString();
 async function sha256Hex(text) {
@@ -1838,7 +1835,10 @@ function workflowInputs(snapshot, providers, role, cachePath, t3BaseDir = undefi
   }
   const providerInstances = Object.fromEntries(providers.map((p) => [p.instanceId, p]));
   const now = Date.now();
-  const rawCache = readCache(cachePath);
+  const cacheState = readCacheState(cachePath);
+  if (!cacheState.ok && !cacheState.missing)
+    return null;
+  const rawCache = cacheState.cache;
   const cache = restorableCache(rawCache, now);
   const holds = activeHolds(cache, now);
   const inventory = { ...cache.inventory ?? {} };
@@ -1899,7 +1899,7 @@ function bindingFor({ providerInstanceId, model, options }) {
 }
 if (false) {}
 
-// role-binding.mjs
+// skills/axstack/workflows/role-binding.mjs
 async function workflowBinding(base, binding, role, cachePath = undefined) {
   try {
     const [roles, state] = await Promise.all([
@@ -1917,7 +1917,7 @@ async function workflowBinding(base, binding, role, cachePath = undefined) {
   }
 }
 
-// release-reinstall-claims.mjs
+// skills/axstack/workflows/release-reinstall-claims.mjs
 var records = (host, release) => [
   T3.store.entry("release-reinstall:host:" + host, Schema.Json),
   T3.store.entry("release-reinstall:release:" + release + ":" + host, Schema.Json)
@@ -1968,12 +1968,12 @@ function firstPause(runId, round) {
   }));
 }
 
-// release-reinstall-runtime.mjs
+// skills/axstack/workflows/release-reinstall-runtime.mjs
 import { execFile as execFile2 } from "node:child_process";
 import { lstat as lstat2, readFile as readFile3, realpath as realpath2 } from "node:fs/promises";
 import { hostname } from "node:os";
 
-// release-reinstall-host.sh
+// skills/axstack/workflows/release-reinstall-host.sh
 var release_reinstall_host_default = `set -u
 set -o pipefail
 export LC_ALL=C npm_config_registry=https://registry.npmjs.org
@@ -2137,7 +2137,7 @@ if ((status != 0)); then emit "failure install $status"; exit 0; fi
 if ready; then receipt 'done'; else receipt mismatch; fi
 `;
 
-// release-reinstall-runtime.mjs
+// skills/axstack/workflows/release-reinstall-runtime.mjs
 var NAME = "axstack-release-reinstall";
 var VERSION = 14;
 var IDENTITY = NAME + "@" + VERSION;
@@ -2294,7 +2294,7 @@ async function hostRead(config, host, version, action) {
   return result(stdout, version, host, action) ?? { state: "unknown-transport" };
 }
 
-// entries/axstack-release-reinstall.mjs
+// skills/axstack/workflows/entries/axstack-release-reinstall.mjs
 var { agent, sleep, step, workflow } = T3;
 var base = decodeURIComponent(new URL("../", import.meta.url).pathname).replace(/\/$/, "");
 var hold = (reason) => Effect.fail(new Error(reason));
