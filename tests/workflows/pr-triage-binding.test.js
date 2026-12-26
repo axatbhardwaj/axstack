@@ -1305,3 +1305,91 @@ console.log(JSON.stringify(await resolveWorkflowSeat(cfg.snapshot, cfg.providers
     }
   }
 });
+
+test('workflowSeat and resolveWorkflowSeat hold Neon at T+61s after merged crossed-window weekly exhaustion under future failed inventory', async () => {
+  const { resolveWorkflowSeat, workflowSeat } = await import('../../skills/axstack/scripts/pr-triage-binding.js');
+  const { remember } = await import('../../skills/axstack/scripts/quota-cache.js');
+  const root = makeTempRoot('workflow-crossed-window-');
+  const base = `${root}/t3`;
+  mkdirSync(`${base}/caches`, { recursive: true });
+  const owner = { id: 'axstack-owner', provider: 'antigravity', model: 'gemini-4-neon', thinkingOptionId: 'high', modeId: 'full-access' };
+  const sweeper = { id: 'axstack-sweeper', provider: 'antigravity', model: 'gemini-4-neon', thinkingOptionId: 'medium', modeId: 'full-access' };
+  const snapshot = { version: 1, roles: [owner, sweeper] };
+  const neon = {
+    instanceId: 'antigravity-pool',
+    driver: 'antigravity',
+    enabled: true,
+    installed: true,
+    status: 'ready',
+    models: [{ slug: 'gemini-4-neon', capabilities: { optionDescriptors: [{ id: 'thought_level', options: [{ id: 'medium' }, { id: 'high' }] }] } }],
+  };
+  const opus = {
+    instanceId: 'claudeAgent-pool',
+    driver: 'claudeAgent',
+    enabled: true,
+    installed: true,
+    status: 'ready',
+    models: [{ slug: 'claude-opus-5-6', capabilities: { optionDescriptors: [{ id: 'effort', options: [{ id: 'medium' }, { id: 'high' }] }] } }],
+  };
+
+  // Place T at now - 61s so workflowSeat/resolveWorkflowSeat run at T+61s (after old T+30s session reset, with antigravity.json missing).
+  const now = Date.now();
+  const t = now - 61_000;
+  const tOld = t - 100_000;
+  const tPub = t - 2_000;
+  const tSessionReset = t + 30_000;
+  const tFutureFail = t + 60_000;
+  const tWeeklyReset = t + 24 * 3600_000;
+  const tNewSessionReset = t + 5 * 3600_000;
+  const keyG = accountKey({ driver: 'antigravity', id: 'antigravity-pool' });
+
+  const prevCache = {
+    version: 1,
+    fetchedAt: new Date(tOld).toISOString(),
+    holds: {},
+    inventory: { antigravity: { at: new Date(tFutureFail).toISOString(), ok: false } },
+    cohorts: { antigravity: { at: new Date(tOld).toISOString(), members: [{ key: keyG, checkedAt: new Date(tOld).toISOString() }] } },
+    accounts: {
+      [keyG]: {
+        driver: 'antigravity',
+        checkedAt: new Date(tOld).toISOString(),
+        verified: true,
+        attempt: { at: new Date(tOld).toISOString(), ok: true },
+        usageLimits: {
+          checkedAt: new Date(tOld).toISOString(),
+          windows: [
+            { id: 'gemini_weekly', kind: 'weekly', label: 'gemini_weekly', usedPercent: 50, resetsAt: new Date(tWeeklyReset).toISOString(), windowDurationMins: 10080 },
+            { id: 'gemini_5h', kind: 'session', label: 'gemini_5h', usedPercent: 95, resetsAt: new Date(tSessionReset).toISOString(), windowDurationMins: 300 },
+          ],
+        },
+      },
+    },
+  };
+
+  const newerExhausted = {
+    id: 'antigravity-pool',
+    driver: 'antigravity',
+    attempt: { at: new Date(t).toISOString(), ok: true },
+    usageLimits: {
+      checkedAt: new Date(tPub).toISOString(),
+      windows: [
+        { id: 'gemini_weekly', kind: 'weekly', label: 'gemini_weekly', usedPercent: 100, resetsAt: new Date(tWeeklyReset).toISOString(), windowDurationMins: 10080 },
+        { id: 'gemini_5h', kind: 'session', label: 'gemini_5h', usedPercent: 0, resetsAt: new Date(tNewSessionReset).toISOString(), windowDurationMins: 300 },
+      ],
+    },
+  };
+
+  const merged = remember(prevCache, [newerExhausted], t, ['antigravity'], {
+    antigravity: { at: new Date(t).toISOString(), ok: true },
+  });
+  const cachePath = `${root}/crossed-window-quota.json`;
+  writeFileSync(cachePath, JSON.stringify(merged), { mode: 0o600 });
+
+  // No antigravity.json in base/caches: both scheduled roles must hold Neon and never select it.
+  for (const role of ['axstack-owner', 'axstack-sweeper']) {
+    expect(workflowSeat(snapshot, [neon], role, cachePath, base), `sync alone ${role}`).toBeNull();
+    expect(await resolveWorkflowSeat(snapshot, [neon], role, cachePath, base), `async alone ${role}`).toBeNull();
+    expect(workflowSeat(snapshot, [neon, opus], role, cachePath, base)?.model.model, `sync fallback ${role}`).toBe('claude-opus-5-6');
+    expect((await resolveWorkflowSeat(snapshot, [neon, opus], role, cachePath, base))?.model.model, `async fallback ${role}`).toBe('claude-opus-5-6');
+  }
+});
