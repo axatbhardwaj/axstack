@@ -1,7 +1,7 @@
 // Quota inputs: settings, catalogs, usage snapshots, live hub, native Antigravity cache and private cache.
 import * as fs from 'node:fs';
 import {
-  accountKey, activeHolds, cohortFor, cohortsFor, FRESH_TTL, fillFailed, freshTtlFor, fromCache, mergeCache, readCache,
+  accountKey, activeHolds, cohortFor, cohortsFor, FRESH_TTL, fillFailed, freshTtlFor, fromCache, mergeCache, readCacheState,
   reconcileDriverPool, remember, restorableCache, STALE_TTL, updateCache, validPersistedAt,
 } from './quota-cache.js';
 import { DRIVERS, LAB_OF, normalizeWindow, pacePool, pacePools, usable } from './quota-pace.js';
@@ -93,8 +93,13 @@ function summarySource({ hub, agy }) {
 export async function gather(o) {
   const warnings = [];
   let cache = null;
+  let initialCacheOk = false;
   if (o.cachePath) {
-    try { cache = restorableCache(readCache(o.cachePath), o.now); } catch (error) { warnings.push(error.message); }
+    try {
+      const initial = readCacheState(o.cachePath);
+      initialCacheOk = initial.ok;
+      cache = restorableCache(initial.cache, o.now);
+    } catch (error) { warnings.push(error.message); }
   }
   let holds = cache ? activeHolds(cache, o.now) : {};
   const sources = { hub: 'usage-file', agy: 'usage-file' };
@@ -151,7 +156,16 @@ export async function gather(o) {
   }
   if (hubSeen && !hubError) refreshed.push(...HUB_DRIVERS);
   const reloadInMemory = (merge) => {
-    const disk = readCache(o.cachePath);
+    const state = readCacheState(o.cachePath);
+    if (!state.ok) {
+      if (!(state.missing && !initialCacheOk) && state.error && !warnings.includes(state.error)) {
+        warnings.push(state.error);
+      }
+      cache = null;
+      authoritative = null;
+      return;
+    }
+    const disk = state.cache;
     holds = activeHolds(disk, o.now);
     if (merge) {
       const merged = mergeCache(disk, accounts, o.now, { refreshed, inventoryUpdate, keyOf: accountKey });
