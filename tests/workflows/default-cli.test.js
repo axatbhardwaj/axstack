@@ -13,12 +13,17 @@ test('--help keeps the timer-compatible flags and discloses writes', () => {
   expect(r.exitCode).toBe(0);
   for (const flag of ['--settings', '--dry-run', '--apply', '--usage-file', '--catalog-dir', '--cache-file', '--now',
     'defaultModelSelection']) expect(r.stdout.toString()).toContain(flag);
-  // Opus is a normal owner candidate with the same -20 floor, so that help never promises overflow-only Opus.
-  expect(r.stdout.toString()).toContain('gemini-4-neon high, gpt-6.3-astra high and claude-opus-5-6 medium at or above -20 headroom');
+  // Opus is a normal owner candidate with the same 0.60x floor, so that help never promises overflow-only Opus.
+  expect(r.stdout.toString()).toContain('gemini-4-neon high, gpt-6.3-astra high and claude-opus-5-6 medium at or above 0.60x quotaPressure');
   expect(r.stdout.toString()).not.toContain('only when both are blocked');
   // The mixed owner prefers Opus inside the band, so that help names the actual near-tie winner.
-  expect(r.stdout.toString()).toContain('Opus first inside 3 points');
+  expect(r.stdout.toString()).toContain('Opus first inside 0.06x band');
   expect(r.stdout.toString()).not.toContain('Astra first');
+  expect(r.stdout.toString()).toContain('--no-cache         Skip the 90s fresh-cache read and never write quota.json');
+  expect(r.stdout.toString()).toContain(
+    'When every pool is unknown the saved default in --settings is kept; probe provenance may still update the quota cache unless --no-cache is given.',
+  );
+  expect(r.stdout.toString()).not.toContain('When every pool is unknown nothing is written.');
   expect(Bun.spawnSync([process.execPath, script, '--role', 'axstack-owner'], { stderr: 'pipe' }).exitCode).toBe(1);
 });
 
