@@ -1491,3 +1491,84 @@ test('workflowBinding forwards base so an exhausted 301s native antigravity.json
     await server.stop(true);
   }
 });
+
+test('workflowSeat and resolveWorkflowSeat fail closed on corrupt or unreadable quota.json while missing ENOENT still overlays native Antigravity', async () => {
+  const { resolveWorkflowSeat, workflowSeat } = await import('../../skills/axstack/scripts/pr-triage-binding.js');
+  const root = makeTempRoot('workflow-corrupt-quota-');
+  const base = `${root}/t3`;
+  mkdirSync(`${base}/caches`, { recursive: true });
+  const owner = { id: 'axstack-owner', provider: 'antigravity', model: 'gemini-4-neon', thinkingOptionId: 'high', modeId: 'full-access' };
+  const sweeper = { id: 'axstack-sweeper', provider: 'antigravity', model: 'gemini-4-neon', thinkingOptionId: 'medium', modeId: 'full-access' };
+  const snapshot = { version: 1, roles: [owner, sweeper] };
+  const neon = {
+    instanceId: 'antigravity-pool',
+    driver: 'antigravity',
+    enabled: true,
+    installed: true,
+    status: 'ready',
+    models: [{ slug: 'gemini-4-neon', capabilities: { optionDescriptors: [{ id: 'thought_level', options: [{ id: 'medium' }, { id: 'high' }] }] } }],
+  };
+
+  const now = Date.now();
+  const t301 = new Date(now - 301_000).toISOString();
+  const resets = new Date(now + 84 * 3600_000).toISOString();
+  const futureHold = new Date(now + 3600_000).toISOString();
+  writeFileSync(`${base}/caches/antigravity-pool.json`, JSON.stringify({
+    instanceId: 'antigravity-pool',
+    driver: 'antigravity',
+    checkedAt: t301,
+    usageLimits: {
+      checkedAt: t301,
+      windows: [{ id: 'gemini-weekly', kind: 'weekly', usedPercent: 20, resetsAt: resets, windowDurationMins: 10080 }],
+    },
+  }));
+
+  // 1. Genuine missing quota.json (ENOENT) still resolves native 301s Antigravity Neon binding.
+  const missingCache = `${root}/missing-quota.json`;
+  expect(workflowSeat(snapshot, [neon], 'axstack-owner', missingCache, base)?.model).toEqual({
+    instanceId: 'antigravity-pool',
+    model: 'gemini-4-neon',
+    options: [{ id: 'thought_level', value: 'high' }],
+  });
+  expect((await resolveWorkflowSeat(snapshot, [neon], 'axstack-sweeper', missingCache, base))?.model).toEqual({
+    instanceId: 'antigravity-pool',
+    model: 'gemini-4-neon',
+    options: [{ id: 'thought_level', value: 'medium' }],
+  });
+
+  // 2. Existing corrupt, invalid-schema, malformed-field, or directory quota.json fails closed (returns null).
+  const invalidCases = [
+    ['invalid-json', '{not-json}'],
+    ['version-2', JSON.stringify({ version: 2, accounts: {}, holds: {} })],
+    ['accounts-null-with-hold', JSON.stringify({ version: 1, accounts: null, inventory: {}, holds: { claude: futureHold } })],
+    ['holds-null', JSON.stringify({ version: 1, accounts: {}, inventory: {}, holds: null })],
+  ];
+  for (const [label, payload] of invalidCases) {
+    const badPath = `${root}/bad-${label}.json`;
+    writeFileSync(badPath, payload, { mode: 0o600 });
+    for (const role of ['axstack-owner', 'axstack-sweeper']) {
+      expect(workflowSeat(snapshot, [neon], role, badPath, base), `workflowSeat ${label} ${role}`).toBeNull();
+      expect(await resolveWorkflowSeat(snapshot, [neon], role, badPath, base), `resolveWorkflowSeat ${label} ${role}`).toBeNull();
+    }
+    expect(await Bun.file(badPath).text(), `${label} unchanged`).toBe(payload);
+  }
+
+  const dirPath = `${root}/quota-dir.json`;
+  mkdirSync(dirPath, { mode: 0o700 });
+  for (const role of ['axstack-owner', 'axstack-sweeper']) {
+    expect(workflowSeat(snapshot, [neon], role, dirPath, base), `workflowSeat dir ${role}`).toBeNull();
+    expect(await resolveWorkflowSeat(snapshot, [neon], role, dirPath, base), `resolveWorkflowSeat dir ${role}`).toBeNull();
+  }
+
+  // 3. CLI readBinding also fails closed on corrupt quota.json while resolving when quota.json is missing (ENOENT).
+  const missingCli = await binding({ noQuota: true, agy: { quotaAge: 301_000, usedPercent: 20 } });
+  expect(missingCli.exitCode).toBe(0);
+  expect(missingCli.out).toEqual({ status: 'pass', binding: { model: selection, runtimeMode: 'full-access' } });
+
+  for (const [label, payload] of invalidCases) {
+    const res = await binding({ quota: payload, agy: { quotaAge: 301_000, usedPercent: 20 } });
+    expect(res.exitCode, `readBinding ${label} exit`).toBe(2);
+    expect(res.out, `readBinding ${label} out`).toEqual({ status: 'unknown', reason: HELD });
+    expect(res.unchanged, `readBinding ${label} unchanged`).toBe(true);
+  }
+});
