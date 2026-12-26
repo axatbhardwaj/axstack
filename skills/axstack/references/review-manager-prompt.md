@@ -55,7 +55,7 @@ Follow [peer review](../../axstack-review/SKILL.md#peer-mode) in every
 peer-review brief and reviewing seat.
 For each eligible PR, admit the blind pair only when both seats fit the
 authorized limits, because this pass cannot expand capacity or replace a missing
-seat. The authorized owner reconciles both receipts and submits at most one
+seat. The authorized owner reconciles both replies and submits at most one
 peer verdict, because each seat returns private evidence.
 
 At pass end an unbound pass calls `t3_thread_organize` with `action: settle` on its
