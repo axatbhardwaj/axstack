@@ -1050,15 +1050,54 @@ var persistedStamp = (record, now) => record !== null && typeof record === "obje
 var restorableWithWindows = (e, now) => canonical(e?.checkedAt) && e.checkedAt === e.usageLimits?.checkedAt && within(e, now);
 var persistedWithWindows = (e, now) => canonical(e?.checkedAt) && e.checkedAt === e.usageLimits?.checkedAt && validPersistedAt(e.checkedAt, now);
 var isVerifiedPersisted = (cache, entry, now) => Boolean(entry && persistedWithWindows(entry, now) && (entry.verified === true || persistedStamp(entry.attempt, now) && entry.attempt.ok === true && persistedStamp(cache?.inventory?.[entry.driver], now) && cache.inventory[entry.driver].ok === true));
+var isPersistedHealthy = (cache, entry, now) => {
+  if (!entry || !persistedWithWindows(entry, now))
+    return false;
+  const healthyNow = within(entry, now) && age(entry, now) <= freshTtlFor(entry.driver) && validStamp(entry.attempt, now) && entry.attempt.ok === true && validStamp(cache?.inventory?.[entry.driver], now) && cache.inventory[entry.driver].ok === true;
+  if (healthyNow)
+    return true;
+  const checkedMs = Date.parse(entry.checkedAt);
+  return checkedMs > now && persistedStamp(entry.attempt, now) && entry.attempt.ok === true && persistedStamp(cache?.inventory?.[entry.driver], now) && cache.inventory[entry.driver].ok === true;
+};
 function persistedBlockRank(cache, entry, now) {
   if (!entry || !persistedWithWindows(entry, now))
     return 0;
-  const healthyNow = within(entry, now) && age(entry, now) <= freshTtlFor(entry.driver) && validStamp(entry.attempt, now) && entry.attempt.ok === true && validStamp(cache?.inventory?.[entry.driver], now) && cache.inventory[entry.driver].ok === true;
-  if (healthyNow)
+  if (isPersistedHealthy(cache, entry, now))
     return activeSeatBlockRank(entry, now);
-  const checkedMs = Date.parse(entry.checkedAt);
-  const healthyFuture = checkedMs > now && persistedStamp(entry.attempt, now) && entry.attempt.ok === true && persistedStamp(cache?.inventory?.[entry.driver], now) && cache.inventory[entry.driver].ok === true;
-  return healthyFuture ? activeSeatBlockRank(entry, now) : historicalSeatBlockRank(entry, Math.max(now, checkedMs), now);
+  return historicalSeatBlockRank(entry, Math.max(now, Date.parse(entry.checkedAt)), now);
+}
+function windowBlock(w, at, nonExhaustedRank, requireReset) {
+  if (!w || typeof w.usedPercent !== "number")
+    return { rank: 0, resetsAt: Number.NEGATIVE_INFINITY };
+  const resetMs = typeof w.resetsAt === "string" ? Date.parse(w.resetsAt) : Number.NaN;
+  const hasReset = Number.isFinite(resetMs);
+  if (hasReset ? resetMs <= at : requireReset)
+    return { rank: 0, resetsAt: Number.NEGATIVE_INFINITY };
+  const rank2 = w.usedPercent >= 99 ? BLOCK_RANK.exhausted : !atLeast(100 - w.usedPercent, 10) ? nonExhaustedRank : 0;
+  if (!rank2)
+    return { rank: 0, resetsAt: Number.NEGATIVE_INFINITY };
+  return { rank: rank2, resetsAt: hasReset ? resetMs : Number.NEGATIVE_INFINITY };
+}
+function windowBlocks(account, at, requireReset = false) {
+  const none = {
+    weekly: { rank: 0, resetsAt: Number.NEGATIVE_INFINITY },
+    session: { rank: 0, resetsAt: Number.NEGATIVE_INFINITY }
+  };
+  if (!account || paceAccount(account, at).unavailable)
+    return none;
+  const windows = account.usageLimits.windows;
+  const weekly = windows.find((w) => w?.kind === "weekly" && !String(w.id ?? "").startsWith("seven_day_"));
+  const session = windows.find((w) => w?.kind === "session") ?? null;
+  return {
+    weekly: windowBlock(weekly, at, BLOCK_RANK.reserve, requireReset),
+    session: windowBlock(session, at, BLOCK_RANK.throttled, requireReset)
+  };
+}
+function hasUncoveredBlock(prev, entry, at, prevRequireReset = false) {
+  const p = windowBlocks(prev, at, prevRequireReset);
+  const e = windowBlocks(entry, at, false);
+  const uncovered = (pb, eb) => pb.rank > 0 && !(eb.rank >= pb.rank && eb.resetsAt >= pb.resetsAt);
+  return uncovered(p.weekly, e.weekly) || uncovered(p.session, e.session);
 }
 var hasFailedAttempt = (e, now) => ALL_DRIVERS.includes(e?.driver) && validStamp(e?.attempt, now) && e.attempt.ok === false;
 var demoteFailed = (e) => ({ driver: e.driver, attempt: { at: e.attempt.at, ok: false } });
@@ -1232,7 +1271,7 @@ function supersededClock(merged, localAccounts, driver, now, { live = false, key
       if (!Object.hasOwn(merged.accounts ?? {}, k))
         continue;
       const e = merged.accounts[k];
-      if (e?.driver === driver && isVerifiedPersisted(merged, e, now) && Date.parse(e.checkedAt) > localMs && activeSeatBlockRank(a, now) < persistedBlockRank(merged, e, now)) {
+      if (e?.driver === driver && isVerifiedPersisted(merged, e, now) && Date.parse(e.checkedAt) > localMs && (activeSeatBlockRank(a, now) < persistedBlockRank(merged, e, now) || hasUncoveredBlock(e, a, now, !isPersistedHealthy(merged, e, now)))) {
         newerLiveReading = true;
         break;
       }
@@ -1277,8 +1316,62 @@ function reconcileDriverPool(driver, localPool, authoritative, localAccounts, no
   if (diskPool.state === "unknown") {
     return { pool: { ...pacePool(lab, [], { now, holdUntil, readingClock }), degraded: true }, superseded: false };
   }
-  if (localPool.knownAccounts > 0)
+  if (localPool.knownAccounts > 0) {
+    const driverLocal = Array.isArray(localAccounts) ? localAccounts.filter((a) => a?.driver === driver) : [];
+    if (typeof keyOf === "function" && driverLocal.length > 0) {
+      const hist = plainObj(authoritative?.history?.[driver]) ? authoritative.history[driver] : null;
+      const inv = authoritative?.inventory?.[driver];
+      const newerListed = validPersistedAt(hist?.listedAt, now) && Date.parse(hist.listedAt) > now || persistedStamp(inv, now) && inv.ok === true && Date.parse(inv.at) > now;
+      const absentAt = plainObj(hist?.absentAt) ? hist.absentAt : null;
+      const authAccounts = plainObj(authoritative?.accounts) ? authoritative.accounts : {};
+      let changed = false;
+      const reconciledLocal = [];
+      const localKeys = new Set;
+      for (const a of driverLocal) {
+        const k = keyOf(a);
+        localKeys.add(k);
+        const absTs = absentAt?.[k];
+        const removedByAbsent = validPersistedAt(absTs, now) && Date.parse(absTs) > now;
+        const authEntry = Object.hasOwn(authAccounts, k) ? authAccounts[k] : null;
+        const removedByRoster = newerListed && !authEntry;
+        if (removedByAbsent || removedByRoster) {
+          changed = true;
+          continue;
+        }
+        if (persistedStamp(authEntry?.attempt, now) && authEntry.attempt.ok === false && Date.parse(authEntry.attempt.at) > now) {
+          changed = true;
+          reconciledLocal.push({ ...a, usageLimits: undefined, attempt: { at: iso(now), ok: false } });
+        } else {
+          reconciledLocal.push(a);
+        }
+      }
+      for (const [k, authEntry] of Object.entries(authAccounts)) {
+        if (authEntry?.driver !== driver || localKeys.has(k))
+          continue;
+        if (persistedStamp(authEntry.attempt, now) && authEntry.attempt.ok === false && Date.parse(authEntry.attempt.at) > now) {
+          changed = true;
+          reconciledLocal.push({ id: k, driver, attempt: { at: iso(now), ok: false } });
+        }
+      }
+      if (changed) {
+        const repaced = pacePool(lab, reconciledLocal, {
+          now,
+          holdUntil,
+          inventory: { [driver]: { at: iso(now), ok: true } },
+          readingClock
+        });
+        if (repaced.knownAccounts === 0) {
+          return { pool: { ...pacePool(lab, [], { now, holdUntil, readingClock }), degraded: true }, superseded: false };
+        }
+        return { pool: repaced, superseded: false };
+      }
+      return { pool: localPool, superseded: false };
+    }
+    if (diskPool.partial || diskPool.degradedAccounts > 0 || diskPool.knownAccounts !== localPool.knownAccounts) {
+      return { pool: { ...pacePool(lab, [], { now, holdUntil, readingClock }), degraded: true }, superseded: false };
+    }
     return { pool: localPool, superseded: false };
+  }
   return { pool: { ...pacePool(lab, [], { now, holdUntil, readingClock }), degraded: true }, superseded: false };
 }
 function activeHolds(cache, now) {
@@ -1721,8 +1814,14 @@ function workflowInputs(snapshot, providers, role, cachePath, t3BaseDir = undefi
     accounts = fromCache(cache, now);
   }
   const pools = pacePools(accounts, { now, holds, inventory, cohorts: cohortsFor(cache, now) });
+  for (const driver of HUB_DRIVERS2) {
+    const lab = LAB_OF[driver];
+    pools[lab] = reconcileDriverPool(driver, pools[lab], rawCache, [], now, holds[lab] ?? null, { live: false }).pool;
+  }
   if (typeof t3BaseDir === "string" && t3BaseDir) {
     pools.google = reconcileDriverPool("antigravity", pools.google, rawCache, agyLocalAccounts, now, holds.google ?? null, { live: true, keyOf }).pool;
+  } else {
+    pools.google = reconcileDriverPool("antigravity", pools.google, rawCache, [], now, holds.google ?? null, { live: false }).pool;
   }
   return { cache, now, request: { role, current: seat.model, pools, settings: { providerInstances }, catalogs } };
 }
