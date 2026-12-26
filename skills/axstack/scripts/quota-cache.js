@@ -536,8 +536,9 @@ function mergeAntigravityDriver({
       };
 
       const prevRequireReset = !isPersistedHealthy(cache, prev, now);
-      if (!prevVerified) {
-        accept({ at: iso(now), ok: true });
+      if (!prevVerified || pubMs > prevCheckedMs) {
+        const attempt = prevAttemptMs > now ? prev.attempt : { at: iso(now), ok: true };
+        accept(attempt);
       } else if (prevCheckedMs > pubMs && hasUncoveredBlock(prev, entry, now, prevRequireReset)) {
         // Older publication fails to cover a verified unexpired block: keep prev untouched.
       } else if (prevInvAt > now || prevAttemptMs > now) {
