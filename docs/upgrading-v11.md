@@ -14,7 +14,7 @@ guides describe their own release and are no longer all replayed on newer code.
 | `ticket-check` on a single ticket without `paths` | Passes and then fails in the PR check | Exit 1. Name the paths. |
 | `axstack pr facts --evidence` | Reads `scopeAudit`, `proofRecord`, `proofBlockHtml`, `proofExceptions`, `receipts` and `logicalScope` | Reads `ticket` (with a valid proof plan), `laneVote` and `reviews` (one or two T3 reviewer thread IDs). The removed fields are ignored or no longer checked. |
 | Hidden `<!-- axstack-review ... -->` and `<!-- axstack-author labs=... -->` comments | Read from PR body, comments and reviews | Ignored and never posted. Supply `authorLabs` in `--pr-file` and completed T3 thread IDs in `evidence.reviews`. Own reviews leave nothing on GitHub. |
-| `axstack pr facts` terms | `scope-audit`, `full-review`, `receipts`, `cross-lab-review`, `proof`, `logical-scope` | `scope-audit` is now `lane`. `full-review`, `receipts` and the marker half of `cross-lab-review` are replaced by `outside-review`; the change-request and unresolved-thread half is now `feedback`. `proof` and `logical-scope` are gone. |
+| `axstack pr facts` terms | `scope-audit`, `full-review`, `receipts`, `cross-lab-review`, `proof`, `logical-scope` | `scope-audit` is now `lane`. `full-review`, `receipts` and the marker half of `cross-lab-review` are replaced by `outside-review`; the change-request and unresolved-thread half is now `feedback`, which gives `unknown` for a review entry without a known state. `proof` and `logical-scope` are gone. |
 | `axstack pr facts --ready` | Needs `proof` and two `receipts` | Requires `outside-review`, a nonblank PR body, a ticket with a valid proof plan and all other supplied terms to pass. Fast needs one outside T3 approval; normal prefers two and accepts one when the second cannot run; sensitive needs two or `--waiver` with a link to Axat's message. |
 | `axstack pr facts --after-council` | Waives the PR check round cap | Removed (exits 1). `dispatch` and `race-dispatch` keep `--after-council` and round caps. |
 | `axstack pr review --receipt` and `--requirements` | Checks reviewer receipt files and proof comparison (`terms.receipt`, comparison term) | Removed (exits 1), along with `terms.receipt` and the comparison term. `axstack pr review` now prints `requestLine` and `replyLine` alongside the packet, rubric and signals. |
@@ -44,8 +44,8 @@ paperwork for simpler direct checks. In 11.0.0:
   and signal.
 - `t3 thread show` reports the model chosen for the reviewer and not the model
   that really answered.
-- T3 labels some messages as `system`, and those do not count as a second
-  request.
+- T3 labels some messages as `system`, and those would not count as a second
+  request, because nobody has seen one on a review thread.
 - A driver who wants to cheat can still do so, because the check trusts the
   driver for `authorLabs` and the thread IDs in `evidence.reviews`.
 
