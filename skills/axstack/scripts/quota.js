@@ -3,7 +3,7 @@
 import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 import { commit } from './default-settings.js';
-import { clearHold, defaultCachePath, readCache, recordRebalance, setHold, updateCache } from './quota-cache.js';
+import { activeHolds, clearHold, defaultCachePath, readCacheState, recordRebalance, setHold, updateCache } from './quota-cache.js';
 import { LABS } from './quota-pace.js';
 import { checkRequest, labOf, PHASES, pick, provenanceGap, ROLES } from './quota-pick.js';
 import { planRebalance } from './quota-rebalance.js';
@@ -228,11 +228,16 @@ async function inputs(f, required) {
   });
   const now = f['--now'] ? Date.parse(f['--now']) : Date.now();
   if (!Number.isFinite(now)) throw Error('invalid --now');
+  let initialCache = null;
+  if (cachePath) {
+    try { initialCache = readCacheState(cachePath); }
+    catch (error) { initialCache = { ok: false, missing: false, ioError: true, error: error.message, cache: null }; }
+  }
   const g = await gather({ settings: loaded?.settings, settingsPath: loaded?.path, usage, cachePath,
     agySettingsPath,
     noCache: f['--no-cache'] === true, readOnly: f['--no-cache'] === true || (f.command === 'rebalance' && !f['--record']),
     readingClock: f.command === 'status', now });
-  return { now, loaded, g, cachePath };
+  return { now, loaded, g, cachePath, initialCache };
 }
 
 async function runRebalance(f) {
@@ -240,15 +245,42 @@ async function runRebalance(f) {
   if (!Array.isArray(threads) || threads.some((t) => typeof t?.threadId !== 'string' || !t.threadId.trim() || t.threadId !== t.threadId.trim())) {
     throw Error('--threads must hold an array of thread summaries with threadId');
   }
-  const { now, loaded, g, cachePath } = await inputs(f, false);
+  const { now, loaded, g, cachePath, initialCache } = await inputs(f, false);
   const settings = loaded?.settings;
   const catalogs = f['--catalog-dir'] ? loadCatalogs(settings, f['--catalog-dir']) : null;
-  const plan = (lastSwitched) => planRebalance({ threads, pools: g.pools, settings, catalogs, now, lastSwitched,
-    cooldownMs: f['--cooldown-mins'] === undefined ? undefined : Number(f['--cooldown-mins']) * 60000,
-    threshold: f['--threshold'] === undefined ? undefined : Number(f['--threshold']) });
+  const poolsWithHolds = (lockedHolds) => {
+    if (!lockedHolds || !Object.keys(lockedHolds).length) return g.pools;
+    return Object.fromEntries(Object.entries(g.pools).map(([lab, pool]) => {
+      const hold = lockedHolds[lab];
+      if (!hold) return [lab, pool];
+      const next = { ...pool, hold, state: 'exhausted' };
+      delete next.historicalBlock;
+      if (lab === 'claude' && next.fable) next.fable = { ...next.fable, autoOk: false, councilOk: false };
+      return [lab, next];
+    }));
+  };
+  let finalPools = g.pools;
+  let finalHolds = g.holds;
+  const plan = (lastSwitched, lockedHolds) => {
+    finalPools = poolsWithHolds(lockedHolds);
+    finalHolds = lockedHolds && Object.keys(lockedHolds).length ? { ...g.holds, ...lockedHolds } : g.holds;
+    return planRebalance({ threads, pools: finalPools, settings, catalogs, now, lastSwitched,
+      cooldownMs: f['--cooldown-mins'] === undefined ? undefined : Number(f['--cooldown-mins']) * 60000,
+      threshold: f['--threshold'] === undefined ? undefined : Number(f['--threshold']) });
+  };
   const record = Boolean(f['--record']);
-  const result = record ? recordRebalance(cachePath, now, plan) : plan(cachePath ? readCache(cachePath).rebalance : {});
-  return { action: 'rebalance', recorded: record, ...result, ...g };
+  const requireValid = Boolean(initialCache && !initialCache.missing);
+  let result;
+  if (record) {
+    result = recordRebalance(cachePath, now, plan, { requireValid });
+  } else if (cachePath) {
+    const state = readCacheState(cachePath);
+    if (!state.ok && (!state.missing || requireValid)) throw Error(state.error);
+    result = plan(state.cache.rebalance ?? {}, state.ok ? activeHolds(state.cache, now) : undefined);
+  } else {
+    result = plan({});
+  }
+  return { action: 'rebalance', recorded: record, ...result, ...g, pools: finalPools, holds: finalHolds };
 }
 
 export function decideDefault(settings, pools, catalogs) {
