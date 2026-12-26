@@ -62,7 +62,8 @@ Reads: settings, provider catalogs, usage and thread files, quota cache, T3's pu
 (<t3Base>/caches/<instanceId>.json, 390s fresh, read-only, zero CLI probe) and the configured cliproxy hub
 (read-only usage endpoints; masked keys resolved in memory, never printed).
 Writes: only the quota cache file (0600, new dirs 0700, sibling .lock dir, atomic, hashed account keys, no emails
-or secrets; skipped by --no-cache and read-only calls; refused when it names --settings, --threads, --usage-file or T3's Antigravity cache) and, on default --apply, the global defaultModelSelection in settings (lock + atomic rename).`;
+or secrets; skipped by --no-cache and read-only calls; refused when it names --settings, --threads, --usage-file or T3's Antigravity cache;
+refuses to overwrite a corrupt cache file until fixed or removed) and, on default --apply, the global defaultModelSelection in settings (lock + atomic rename).`;
 
 const VALUE = ['--settings', '--usage-file', '--cache-file', '--now', '--catalog-dir', '--role', '--lab', '--tokens',
   '--mode', '--current', '--until', '--threads', '--threshold', '--cooldown-mins', '--purpose', '--phase'];
@@ -233,11 +234,12 @@ async function inputs(f, required) {
     try { initialCache = readCacheState(cachePath); }
     catch (error) { initialCache = { ok: false, missing: false, ioError: true, error: error.message, cache: null }; }
   }
+  let classify = null;
   const g = await gather({ settings: loaded?.settings, settingsPath: loaded?.path, usage, cachePath,
     agySettingsPath,
     noCache: f['--no-cache'] === true, readOnly: f['--no-cache'] === true || (f.command === 'rebalance' && !f['--record']),
-    readingClock: f.command === 'status', now });
-  return { now, loaded, g, cachePath, initialCache };
+    readingClock: f.command === 'status', onClassify: (fn) => { classify = fn; }, now });
+  return { now, loaded, g, cachePath, initialCache, classify };
 }
 
 async function runRebalance(f) {
@@ -245,25 +247,19 @@ async function runRebalance(f) {
   if (!Array.isArray(threads) || threads.some((t) => typeof t?.threadId !== 'string' || !t.threadId.trim() || t.threadId !== t.threadId.trim())) {
     throw Error('--threads must hold an array of thread summaries with threadId');
   }
-  const { now, loaded, g, cachePath, initialCache } = await inputs(f, false);
+  const { now, loaded, g, cachePath, initialCache, classify } = await inputs(f, false);
   const settings = loaded?.settings;
   const catalogs = f['--catalog-dir'] ? loadCatalogs(settings, f['--catalog-dir']) : null;
-  const poolsWithHolds = (lockedHolds) => {
-    if (!lockedHolds || !Object.keys(lockedHolds).length) return g.pools;
-    return Object.fromEntries(Object.entries(g.pools).map(([lab, pool]) => {
-      const hold = lockedHolds[lab];
-      if (!hold) return [lab, pool];
-      const next = { ...pool, hold, state: 'exhausted' };
-      delete next.historicalBlock;
-      if (lab === 'claude' && next.fable) next.fable = { ...next.fable, autoOk: false, councilOk: false };
-      return [lab, next];
-    }));
-  };
   let finalPools = g.pools;
   let finalHolds = g.holds;
   const plan = (lastSwitched, lockedHolds) => {
-    finalPools = poolsWithHolds(lockedHolds);
-    finalHolds = lockedHolds && Object.keys(lockedHolds).length ? { ...g.holds, ...lockedHolds } : g.holds;
+    if (lockedHolds !== undefined) {
+      finalHolds = lockedHolds;
+      finalPools = classify(lockedHolds);
+    } else {
+      finalHolds = g.holds;
+      finalPools = g.pools;
+    }
     return planRebalance({ threads, pools: finalPools, settings, catalogs, now, lastSwitched,
       cooldownMs: f['--cooldown-mins'] === undefined ? undefined : Number(f['--cooldown-mins']) * 60000,
       threshold: f['--threshold'] === undefined ? undefined : Number(f['--threshold']) });
@@ -276,7 +272,7 @@ async function runRebalance(f) {
   } else if (cachePath) {
     const state = readCacheState(cachePath);
     if (!state.ok && (!state.missing || requireValid)) throw Error(state.error);
-    result = plan(state.cache.rebalance ?? {}, state.ok ? activeHolds(state.cache, now) : undefined);
+    result = plan(state.cache.rebalance ?? {}, state.ok ? activeHolds(state.cache, now) : {});
   } else {
     result = plan({});
   }
@@ -383,8 +379,16 @@ async function run(f) {
         catalogDir: f['--catalog-dir'],
       });
       const now = Date.now();
-      const next = updateCache(path, (cache) => (f.command === 'hold' ? setHold(cache, f['--lab'], f['--until'], now)
-        : clearHold(cache, f['--lab'])));
+      let next;
+      try {
+        next = updateCache(path, (cache) => (f.command === 'hold' ? setHold(cache, f['--lab'], f['--until'], now)
+          : clearHold(cache, f['--lab'])));
+      } catch (error) {
+        if (error?.message === 'quota cache invalid') {
+          throw Error(`quota cache invalid (${path}); fix or remove the corrupt cache file before running ${f.command}`);
+        }
+        throw error;
+      }
       print({ action: f.command, lab: f['--lab'], holds: next.holds });
       return 0;
     }
