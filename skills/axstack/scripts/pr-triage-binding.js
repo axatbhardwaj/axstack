@@ -3,7 +3,7 @@ import { readPublishedAntigravity } from './agy-usage.js';
 import {
   accountKey, activeHolds, cohortsFor, defaultCachePath, fromCache, readCache, reconcileDriverPool, restorableCache,
 } from './quota-cache.js';
-import { identity, pacePools } from './quota-pace.js';
+import { identity, LAB_OF, pacePools } from './quota-pace.js';
 import { pick } from './quota-pick.js';
 import { classificationTarget } from './classification.js';
 
@@ -94,9 +94,19 @@ function workflowInputs(snapshot, providers, role, cachePath, t3BaseDir = undefi
     accounts = fromCache(cache, now);
   }
   const pools = pacePools(accounts, { now, holds, inventory, cohorts: cohortsFor(cache, now) });
+  for (const driver of HUB_DRIVERS) {
+    const lab = LAB_OF[driver];
+    pools[lab] = reconcileDriverPool(
+      driver, pools[lab], rawCache, [], now, holds[lab] ?? null, { live: false },
+    ).pool;
+  }
   if (typeof t3BaseDir === 'string' && t3BaseDir) {
     pools.google = reconcileDriverPool(
       'antigravity', pools.google, rawCache, agyLocalAccounts, now, holds.google ?? null, { live: true, keyOf },
+    ).pool;
+  } else {
+    pools.google = reconcileDriverPool(
+      'antigravity', pools.google, rawCache, [], now, holds.google ?? null, { live: false },
     ).pool;
   }
   return { cache, now, request: { role, current: seat.model, pools, settings: { providerInstances }, catalogs } };
