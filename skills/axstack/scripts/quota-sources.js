@@ -87,13 +87,14 @@ function summarySource({ hub, agy }) {
   return agyLive ? 'agy' : 'unavailable';
 }
 
-/** readingClock adds pools[lab].oldestCheckedAt for quota status only, so that other callers keep their output bytes.
+/** Probe live/fixture quota inputs and read initial cache state outside any lock.
  * @param {{ settings?: any, settingsPath?: string, agySettingsPath?: string, usage?: any[] | null, cachePath?: string | null, noCache?: boolean, readOnly?: boolean,
- *   readingClock?: boolean, onClassify?: (classify: (nextHolds?: Record<string, string>) => any) => void, now: number }} o */
-export async function gather(o) {
+ *   readingClock?: boolean, now: number }} o */
+export async function probeQuota(o) {
   const warnings = [];
-  let cache = null;
+  let initialCache = null;
   let initialCachePresent = false;
+  let initialError = null;
   if (o.cachePath) {
     try {
       const initial = readCacheState(o.cachePath);
@@ -101,16 +102,19 @@ export async function gather(o) {
       if (!initial.ok && !initial.missing && initial.error && !warnings.includes(initial.error)) {
         warnings.push(initial.error);
       }
-      cache = restorableCache(initial.cache, o.now);
-    } catch (error) { warnings.push(error.message); }
+      initialCache = restorableCache(initial.cache, o.now);
+    } catch (error) {
+      initialCachePresent = true;
+      initialError = error;
+      if (!warnings.includes(error.message)) warnings.push(error.message);
+    }
   }
-  let holds = cache ? activeHolds(cache, o.now) : {};
+  const initialHolds = initialCache ? activeHolds(initialCache, o.now) : {};
   const sources = { hub: 'usage-file', agy: 'usage-file' };
   let accounts = [];
   let hubError = null;
   let agyError = null;
   let hubSeen = false;
-  const cached = [];
   const refreshed = [];
   const inventoryUpdate = {};
   if (o.usage != null) {
@@ -132,7 +136,7 @@ export async function gather(o) {
     // Read T3's local Antigravity publication BEFORE awaiting the hub so a mid-probe T3 publish never looks future-clocked.
     const probe = readAgy(o.settings, o.now, o.agySettingsPath ?? o.settingsPath);
 
-    const hubAge = o.now - Date.parse(cache?.fetchedAt);
+    const hubAge = o.now - Date.parse(initialCache?.fetchedAt);
     if (!o.noCache && hubAge >= 0 && hubAge <= FRESH_TTL) {
       sources.hub = 'cache';
     } else {
@@ -158,65 +162,48 @@ export async function gather(o) {
     }
   }
   if (hubSeen && !hubError) refreshed.push(...HUB_DRIVERS);
-  const reloadInMemory = (merge) => {
-    const state = readCacheState(o.cachePath);
-    if (!state.ok) {
-      if (!(state.missing && !initialCachePresent) && state.error && !warnings.includes(state.error)) {
-        warnings.push(state.error);
-      }
-      holds = { ...holds, ...activeHolds(state.cache, o.now) };
-      cache = null;
-      authoritative = null;
-      return;
-    }
-    const disk = state.cache;
-    holds = activeHolds(disk, o.now);
-    if (merge) {
-      const merged = mergeCache(disk, accounts, o.now, { refreshed, inventoryUpdate, keyOf: accountKey });
-      if (!hubSeen || hubError) {
-        merged.fetchedAt = validPersistedAt(disk.fetchedAt, o.now) ? disk.fetchedAt : null;
-      }
-      authoritative = merged;
-    } else {
-      authoritative = disk;
-    }
+  const shouldMerge = refreshed.length > 0 || Object.keys(inventoryUpdate).length > 0 || Boolean(o.usage && !hubError);
+  return {
+    o,
+    initialCache,
+    initialCachePresent,
+    initialError,
+    initialHolds,
+    warnings,
+    sources,
+    accounts,
+    hubError,
+    agyError,
+    hubSeen,
+    refreshed,
+    inventoryUpdate,
+    shouldMerge,
   };
-  let authoritative = null;
-  if (cache) {
-    const shouldMerge = refreshed.length > 0 || Object.keys(inventoryUpdate).length > 0 || Boolean(o.usage && !hubError);
-    if (o.readOnly || o.noCache) {
-      // A hold may have changed during either probe. Merge purely in memory with zero disk writes.
-      try {
-        reloadInMemory(shouldMerge);
-      } catch (error) {
-        warnings.push(error.message);
-        cache = null;
-      }
-    } else if (shouldMerge) {
-      // Merge concurrent holds under the lock. Only a successful hub inventory renews the hub clock.
-      try {
-        const next = updateCache(o.cachePath, (disk) => {
-          const merged = remember(disk, accounts, o.now, refreshed, inventoryUpdate);
-          if (!hubSeen || hubError) {
-            merged.fetchedAt = validPersistedAt(disk.fetchedAt, o.now) ? disk.fetchedAt : null;
-          }
-          return merged;
-        }, { requireValid: initialCachePresent });
-        authoritative = next;
-        holds = activeHolds(next, o.now);
-      } catch (error) {
-        if (!warnings.includes(error.message)) warnings.push(error.message);
-        try {
-          reloadInMemory(true);
-        } catch (readError) {
-          if (!warnings.includes(readError.message)) warnings.push(readError.message);
-          cache = null;
-        }
-      }
-    }
+}
+
+export function mergeProbeIntoDisk(probe, disk, useRemember = false) {
+  if (!probe.shouldMerge) return useRemember ? { ...disk } : disk;
+  const merged = useRemember
+    ? remember(disk, probe.accounts, probe.o.now, probe.refreshed, probe.inventoryUpdate)
+    : mergeCache(disk, probe.accounts, probe.o.now, {
+      refreshed: probe.refreshed,
+      inventoryUpdate: probe.inventoryUpdate,
+      keyOf: accountKey,
+    });
+  if (!probe.hubSeen || probe.hubError) {
+    merged.fetchedAt = validPersistedAt(disk.fetchedAt, probe.o.now) ? disk.fetchedAt : null;
   }
+  return merged;
+}
+
+export function finalizeQuota(probe, authoritative, holds, extraWarnings = []) {
+  const { o, agyError, inventoryUpdate } = probe;
+  const sources = { ...probe.sources };
+  let accounts = [...probe.accounts];
+  let hubError = probe.hubError;
+  const cached = [];
   const cleanAuth = authoritative ? restorableCache(authoritative, o.now) : null;
-  const fallbackCache = cleanAuth ?? cache;
+  const fallbackCache = cleanAuth;
   const hubCacheUnavailable = sources.hub === 'cache'
     && (!fallbackCache || !validPersistedAt(fallbackCache.fetchedAt, o.now));
   if (hubCacheUnavailable) {
@@ -247,33 +234,96 @@ export async function gather(o) {
   const cohorts = fallbackCache ? cohortsFor(fallbackCache, o.now) : undefined;
   const effectiveInventory = { ...(fallbackCache?.inventory ?? {}), ...inventoryUpdate };
   const all = [...accounts, ...cached];
-  const classify = (nextHolds) => {
-    const resolvedHolds = nextHolds ?? {};
-    const nextPools = pacePools(all, {
-      now: o.now,
-      holds: resolvedHolds,
-      inventory: effectiveInventory,
-      cohorts,
-      readingClock: o.readingClock,
-    });
-    const supersededLabs = new Set();
-    if (authoritative) {
-      for (const d of ALL_DRIVERS) {
-        const lab = LAB_OF[d];
-        const reconciled = reconcileDriverPool(
-          d, nextPools[lab], authoritative, accounts, o.now, resolvedHolds[lab] ?? null,
-          { live: o.usage == null, readingClock: o.readingClock, keyOf: accountKey },
-        );
-        nextPools[lab] = reconciled.pool;
-        if (reconciled.superseded) supersededLabs.add(lab);
-      }
+  const resolvedHolds = holds ?? {};
+  const pools = pacePools(all, {
+    now: o.now,
+    holds: resolvedHolds,
+    inventory: effectiveInventory,
+    cohorts,
+    readingClock: o.readingClock,
+  });
+  const supersededLabs = new Set();
+  if (authoritative) {
+    for (const d of ALL_DRIVERS) {
+      const lab = LAB_OF[d];
+      const reconciled = reconcileDriverPool(
+        d, pools[lab], authoritative, accounts, o.now, resolvedHolds[lab] ?? null,
+        { live: o.usage == null, readingClock: o.readingClock, keyOf: accountKey },
+      );
+      pools[lab] = reconciled.pool;
+      if (reconciled.superseded) supersededLabs.add(lab);
     }
-    if (hubError) for (const lab of ['claude', 'openai']) if (!supersededLabs.has(lab)) nextPools[lab].degraded = true;
-    if (agyError && !supersededLabs.has('google')) nextPools.google.degraded = true;
-    return nextPools;
+  }
+  if (hubError) for (const lab of ['claude', 'openai']) if (!supersededLabs.has(lab)) pools[lab].degraded = true;
+  if (agyError && !supersededLabs.has('google')) pools.google.degraded = true;
+  const warnings = [...new Set([...probe.warnings, ...extraWarnings.filter(Boolean)])];
+  return {
+    source: summarySource(sources),
+    sources,
+    pools,
+    holds: resolvedHolds,
+    ...(hubError ? { hubError } : {}),
+    ...(agyError ? { agyError } : {}),
+    ...(warnings.length ? { warnings } : {}),
   };
-  if (typeof o.onClassify === 'function') o.onClassify(classify);
-  const pools = classify(holds);
-  return { source: summarySource(sources), sources, pools, holds, ...(hubError ? { hubError } : {}), ...(agyError ? { agyError } : {}),
-    ...(warnings.length ? { warnings } : {}) };
+}
+
+/** readingClock adds pools[lab].oldestCheckedAt for quota status only, so that other callers keep their output bytes.
+ * @param {{ settings?: any, settingsPath?: string, agySettingsPath?: string, usage?: any[] | null, cachePath?: string | null, noCache?: boolean, readOnly?: boolean,
+ *   readingClock?: boolean, now: number }} o */
+export async function gather(o) {
+  const probe = await probeQuota(o);
+  const extraWarnings = [];
+  const warn = (message) => {
+    if (message && !probe.warnings.includes(message) && !extraWarnings.includes(message)) {
+      extraWarnings.push(message);
+    }
+  };
+  let holds = { ...probe.initialHolds };
+  let authoritative = null;
+  const reloadInMemory = (merge) => {
+    const state = readCacheState(o.cachePath);
+    if (!state.ok) {
+      if (!(state.missing && !probe.initialCachePresent)) warn(state.error);
+      holds = { ...holds, ...activeHolds(state.cache, o.now) };
+      authoritative = null;
+      return;
+    }
+    const disk = state.cache;
+    holds = activeHolds(disk, o.now);
+    authoritative = merge ? mergeProbeIntoDisk(probe, disk, false) : disk;
+  };
+  if (probe.initialCache) {
+    if (o.readOnly || o.noCache) {
+      // A hold may have changed during either probe. Merge purely in memory with zero disk writes.
+      try {
+        reloadInMemory(probe.shouldMerge);
+      } catch (error) {
+        warn(error.message);
+        authoritative = null;
+      }
+    } else if (probe.shouldMerge) {
+      // Merge concurrent holds under the lock. Only a successful hub inventory renews the hub clock.
+      try {
+        const next = updateCache(
+          o.cachePath,
+          (disk) => mergeProbeIntoDisk(probe, disk, true),
+          { requireValid: probe.initialCachePresent },
+        );
+        authoritative = next;
+        holds = activeHolds(next, o.now);
+      } catch (error) {
+        warn(error.message);
+        try {
+          reloadInMemory(true);
+        } catch (readError) {
+          warn(readError.message);
+          authoritative = null;
+        }
+      }
+    } else {
+      authoritative = probe.initialCache;
+    }
+  }
+  return finalizeQuota(probe, authoritative, holds, extraWarnings);
 }
