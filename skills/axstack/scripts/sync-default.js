@@ -4,19 +4,19 @@ import { main } from './quota.js';
 const help = `Usage: bun sync-default.js [--settings FILE] [--dry-run | --apply] [--usage-file FILE]
   [--catalog-dir DIR] [--cache-file FILE] [--no-cache] [--now ISO]
 Runs axstack quota default, pacing axstack-owner across
-gemini-4-neon high, gpt-6.3-astra high and claude-opus-5-6 medium at or above -20 headroom.
-Opus first inside 3 points.
-Any eligible incumbent stays until another leads by 10.
+gemini-4-neon high, gpt-6.3-astra high and claude-opus-5-6 medium at or above 0.60x quotaPressure.
+Opus first inside 0.06x band.
+Any eligible incumbent stays until another leads by 0.20x.
   --settings FILE    T3 settings (default ~/.t3/userdata/settings.json)
   --usage-file FILE  Snapshot array instead of the configured cliproxy hub
   --catalog-dir DIR  T3 provider caches (default: caches beside userdata)
   --cache-file FILE  Quota cache (default $XDG_CACHE_HOME or ~/.cache, /axstack/quota.json)
-  --no-cache         Skip the 90s fresh-cache read
+  --no-cache         Skip the 90s fresh-cache read and never write quota.json
   --now ISO          Fixture clock; requires --usage-file
   --help             Print this help
 Dry-run is the default and writes only the quota cache (never --settings or --usage-file). --apply writes ONLY global
 defaultModelSelection in --settings via a sibling lock and atomic rename; symlinks refused.
-When every pool is unknown nothing is written. Output contains no secrets or emails.
+When every pool is unknown the saved default in --settings is kept; probe provenance may still update the quota cache unless --no-cache is given. Output contains no secrets or emails.
 Exit: 0 decision/unchanged, 1 input/I/O error, 2 held.`;
 
 const VALUES = ['--settings', '--usage-file', '--catalog-dir', '--cache-file', '--now'];
