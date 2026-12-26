@@ -1,12 +1,12 @@
 import { expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import {
-  accountKey, activeHolds, AGY_FRESH_TTL, clearHold, defaultCachePath, fillFailed, FRESH_TTL, freshTtlFor,
+  accountKey, activeHolds, AGY_FRESH_TTL, clearHold, cohortFor, defaultCachePath, fillFailed, FRESH_TTL, freshTtlFor,
   fromCache, readCache, reconcileDriverPool, remember, restorableCache, setHold, supersededClock, updateCache, writeCache,
 } from '../../skills/axstack/scripts/quota-cache.js';
 import { quotaCapture } from '../../skills/axstack/scripts/placement-capacity.js';
 import { classificationTarget } from '../../skills/axstack/scripts/classification.js';
-import { pacePool, pacePools } from '../../skills/axstack/scripts/quota-pace.js';
+import { BLOCK_RANK, LAB_OF, pacePool, pacePools } from '../../skills/axstack/scripts/quota-pace.js';
 import { pick } from '../../skills/axstack/scripts/quota-pick.js';
 import { planRebalance } from '../../skills/axstack/scripts/quota-rebalance.js';
 import { gather } from '../../skills/axstack/scripts/quota-sources.js';
@@ -3225,4 +3225,636 @@ test('blocked-to-partial overlap reconciles per-seat failure before block rankin
     server.stop(true);
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('delayed 14%/4% probe after newer inventory 503 emits historical reserve without emergency rebalance', async () => {
+  const dir = fs.mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/quota-delay-503-`);
+  const t0 = NOW;
+  const t1 = NOW + 1_000;
+  const codexSeat = (id, ws, used, atMs) => ({
+    ...account(id, 'codex', [weekly(used, 84, 'primary')], { workspaceId: ws }),
+    usageLimits: {
+      checkedAt: iso(atMs),
+      windows: [weekly(used, 84, 'primary')],
+      notApplicable: { session: 'verified Codex weekly-only response' },
+    },
+  });
+  const healthyGoogle = pacePool('google', [account('g1', 'antigravity', [weekly(10, 84, 'gemini_weekly')])], { now: t0 });
+  const idleCodexOwner = {
+    threadId: 'owner-503', environmentId: 'local', title: 'Owner', status: 'idle', role: 'axstack-owner',
+    providerInstanceId: 'codex', model: 'gpt-6.3-astra', settled: false, archived: false, snoozed: false,
+    pinned: false, activeRunId: null, parentThreadId: null, relationshipToParent: null, blockedOnThreadWait: false,
+    pendingBackgroundTasks: [], pendingRequestCount: 0,
+  };
+  try {
+    for (const [modeLabel, opts] of [['write', {}], ['no-cache', { noCache: true, readOnly: true }]]) {
+      const cachePath = `${dir}/delay-503-${modeLabel}.json`;
+      await gather({
+        usage: [{ id: 'hub', kind: 'cliproxy', accounts: [], error: 'hub unavailable' }],
+        cachePath,
+        now: t1,
+        readingClock: true,
+      });
+      const delayed = await gather({
+        usage: [hub([codexSeat('a', 'ws-a', 86, t0), codexSeat('b', 'ws-b', 96, t0)], t0)],
+        cachePath,
+        now: t0,
+        readingClock: true,
+        ...opts,
+      });
+      expect(delayed.pools.openai, `503 delayed (${modeLabel})`).toMatchObject({
+        state: 'reserve',
+        historicalBlock: true,
+        knownAccounts: 0,
+        viableAccounts: 0,
+        degradedAccounts: 2,
+        stale: true,
+        degraded: true,
+        oldestCheckedAt: null,
+      });
+      const rebal = planRebalance({
+        threads: [idleCodexOwner],
+        pools: { ...delayed.pools, google: healthyGoogle },
+        settings: settings(),
+        catalogs: catalogs(),
+        now: t0,
+        lastSwitched: { 'owner-503': iso(t0 - 60_000) },
+      });
+      expect(rebal.switches, `503 no emergency switch (${modeLabel})`).toEqual([]);
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('delayed probes after newer per-seat 429 failures preserve exact seat counts and collapse shrunken reserve blocks', async () => {
+  const dir = fs.mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/quota-delay-429-matrix-`);
+  const t0 = NOW;
+  const t1 = NOW + 1_000;
+  const codexSeat = (id, ws, used, atMs) => ({
+    ...account(id, 'codex', [weekly(used, 84, 'primary')], { workspaceId: ws }),
+    usageLimits: {
+      checkedAt: iso(atMs),
+      windows: [weekly(used, 84, 'primary')],
+      notApplicable: { session: 'verified Codex weekly-only response' },
+    },
+  });
+  const healthyGoogle = pacePool('google', [account('g1', 'antigravity', [weekly(10, 84, 'gemini_weekly')])], { now: t0 });
+  const idleCodexOwner = {
+    threadId: 'owner-429', environmentId: 'local', title: 'Owner', status: 'idle', role: 'axstack-owner',
+    providerInstanceId: 'codex', model: 'gpt-6.3-astra', settled: false, archived: false, snoozed: false,
+    pinned: false, activeRunId: null, parentThreadId: null, relationshipToParent: null, blockedOnThreadWait: false,
+    pendingBackgroundTasks: [], pendingRequestCount: 0,
+  };
+  const f = (id, ws) => failed(id, 'codex', { workspaceId: ws });
+
+  const cases = [
+    {
+      name: '80-70-zero-429',
+      t1Rows: [codexSeat('a', 'ws-a', 20, t1), codexSeat('b', 'ws-b', 30, t1)],
+      t0Rows: [codexSeat('a', 'ws-a', 20, t0), codexSeat('b', 'ws-b', 30, t0)],
+      expected: { state: 'ok', knownAccounts: 2, degradedAccounts: 0, partial: false, stale: false, degraded: false, oldestCheckedAt: iso(t0) },
+      historical: false,
+    },
+    {
+      name: '80-70-one-429',
+      t1Rows: [codexSeat('a', 'ws-a', 20, t1), f('b', 'ws-b')],
+      t0Rows: [codexSeat('a', 'ws-a', 20, t0), codexSeat('b', 'ws-b', 30, t0)],
+      expected: { state: 'ok', knownAccounts: 1, degradedAccounts: 1, partial: true, stale: false, degraded: true, oldestCheckedAt: iso(t0) },
+      historical: false,
+    },
+    {
+      name: '80-70-two-429',
+      t1Rows: [f('a', 'ws-a'), f('b', 'ws-b')],
+      t0Rows: [codexSeat('a', 'ws-a', 20, t0), codexSeat('b', 'ws-b', 30, t0)],
+      expected: { state: 'unknown', knownAccounts: 0, degradedAccounts: 2, partial: false, stale: true, degraded: true, oldestCheckedAt: null },
+      historical: false,
+    },
+    {
+      name: '14-4-zero-429',
+      t1Rows: [codexSeat('a', 'ws-a', 86, t1), codexSeat('b', 'ws-b', 96, t1)],
+      t0Rows: [codexSeat('a', 'ws-a', 86, t0), codexSeat('b', 'ws-b', 96, t0)],
+      expected: { state: 'reserve', knownAccounts: 2, degradedAccounts: 0, partial: false, stale: false, degraded: false, oldestCheckedAt: iso(t0) },
+      historical: false,
+    },
+    {
+      name: '14-4-one-429-survivor-14',
+      t1Rows: [codexSeat('a', 'ws-a', 86, t1), f('b', 'ws-b')],
+      t0Rows: [codexSeat('a', 'ws-a', 86, t0), codexSeat('b', 'ws-b', 96, t0)],
+      expected: { state: 'behind', knownAccounts: 1, degradedAccounts: 1, partial: true, stale: false, degraded: true, oldestCheckedAt: iso(t0) },
+      historical: false,
+    },
+    {
+      name: '14-4-one-429-survivor-4',
+      t1Rows: [f('a', 'ws-a'), codexSeat('b', 'ws-b', 96, t1)],
+      t0Rows: [codexSeat('a', 'ws-a', 86, t0), codexSeat('b', 'ws-b', 96, t0)],
+      expected: { state: 'reserve', historicalBlock: true, knownAccounts: 0, degradedAccounts: 2, partial: false, stale: true, degraded: true, oldestCheckedAt: null },
+      historical: true,
+    },
+    {
+      name: '14-4-two-429',
+      t1Rows: [f('a', 'ws-a'), f('b', 'ws-b')],
+      t0Rows: [codexSeat('a', 'ws-a', 86, t0), codexSeat('b', 'ws-b', 96, t0)],
+      expected: { state: 'reserve', historicalBlock: true, knownAccounts: 0, degradedAccounts: 2, partial: false, stale: true, degraded: true, oldestCheckedAt: null },
+      historical: true,
+    },
+    {
+      name: 'three-seat-partial-14-4-429-to-429-4-429',
+      t1Rows: [f('a', 'ws-a'), codexSeat('b', 'ws-b', 96, t1), f('c', 'ws-c')],
+      t0Rows: [codexSeat('a', 'ws-a', 86, t0), codexSeat('b', 'ws-b', 96, t0), f('c', 'ws-c')],
+      expected: { state: 'reserve', historicalBlock: true, knownAccounts: 0, degradedAccounts: 3, partial: false, stale: true, degraded: true, oldestCheckedAt: null },
+      historical: true,
+    },
+  ];
+
+  try {
+    for (const c of cases) {
+      for (const [modeLabel, opts] of [['write', {}], ['no-cache', { noCache: true, readOnly: true }]]) {
+        const cachePath = `${dir}/${c.name}-${modeLabel}.json`;
+        await gather({ usage: [hub(c.t1Rows, t1)], cachePath, now: t1, readingClock: true });
+        const delayed = await gather({
+          usage: [hub(c.t0Rows, t0)],
+          cachePath,
+          now: t0,
+          readingClock: true,
+          ...opts,
+        });
+        expect(delayed.pools.openai, `${c.name} (${modeLabel})`).toMatchObject(c.expected);
+        if (!c.historical) {
+          expect(delayed.pools.openai.historicalBlock, `${c.name} non-historical (${modeLabel})`).toBeUndefined();
+        } else {
+          const rebal = planRebalance({
+            threads: [idleCodexOwner],
+            pools: { ...delayed.pools, google: healthyGoogle },
+            settings: settings(),
+            catalogs: catalogs(),
+            now: t0,
+            lastSwitched: { 'owner-429': iso(t0 - 60_000) },
+          });
+          expect(rebal.switches, `${c.name} no emergency switch (${modeLabel})`).toEqual([]);
+        }
+      }
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('three-probe omit then re-list projects authoritative roster on both healthy and failed re-list', async () => {
+  const dir = fs.mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/quota-omit-relist-`);
+  const t0 = NOW;
+  const t1 = NOW + 1_000;
+  const t2 = NOW + 2_000;
+  const codexSeat = (id, ws, used, atMs) => ({
+    ...account(id, 'codex', [weekly(used, 84, 'primary')], { workspaceId: ws }),
+    usageLimits: {
+      checkedAt: iso(atMs),
+      windows: [weekly(used, 84, 'primary')],
+      notApplicable: { session: 'verified Codex weekly-only response' },
+    },
+  });
+  const agyAt = (frac, atMs) => ({ ...agy({ neonWeekly: frac }), checkedAt: iso(atMs) });
+
+  try {
+    // 1. Successful re-list at T+2s -> omit B at T+1s -> delayed T [A:20% used, B:96% used] keeps both seats (0.84x / 42%) and picks Google.
+    for (const [modeLabel, opts] of [['write', {}], ['no-cache', { noCache: true, readOnly: true }]]) {
+      const cachePath = `${dir}/relist-ok-${modeLabel}.json`;
+      await gather({ usage: [hub([codexSeat('a', 'ws-a', 20, t2), codexSeat('b', 'ws-b', 96, t2)], t2)], cachePath, now: t2, readingClock: true });
+      await gather({ usage: [hub([codexSeat('a', 'ws-a', 20, t1)], t1)], cachePath, now: t1, readingClock: true });
+      const delayed = await gather({
+        usage: [
+          hub([codexSeat('a', 'ws-a', 20, t0), codexSeat('b', 'ws-b', 96, t0)], t0),
+          agyAt(0.5, t0),
+        ],
+        cachePath,
+        now: t0,
+        readingClock: true,
+        ...opts,
+      });
+      expect(delayed.pools.openai, `relist ok (${modeLabel})`).toMatchObject({
+        state: 'ok',
+        knownAccounts: 2,
+        viableAccounts: 2,
+        degradedAccounts: 0,
+        partial: false,
+        degraded: false,
+        oldestCheckedAt: iso(t0),
+      });
+      expect(delayed.pools.openai.quotaPressure, `relist ok pressure (${modeLabel})`).toBeCloseTo(0.84);
+      expect(delayed.pools.openai.remaining, `relist ok remaining (${modeLabel})`).toBeCloseTo(42);
+      const picked = pick({ role: 'axstack-driver', pools: delayed.pools, settings: settings(), catalogs: catalogs() });
+      expect(picked.action, `relist ok pick action (${modeLabel})`).toBe('pick');
+      expect(picked.lab, `relist ok keeps google (${modeLabel})`).toBe('google');
+    }
+
+    // 2. Failed 429 re-list at T+2s -> omit B at T+1s -> delayed T projects 1 known + 1 degraded partial pool.
+    for (const [modeLabel, opts] of [['write', {}], ['no-cache', { noCache: true, readOnly: true }]]) {
+      const cachePath = `${dir}/relist-429-${modeLabel}.json`;
+      await gather({ usage: [hub([codexSeat('a', 'ws-a', 20, t2), failed('b', 'codex', { workspaceId: 'ws-b' })], t2)], cachePath, now: t2, readingClock: true });
+      await gather({ usage: [hub([codexSeat('a', 'ws-a', 20, t1)], t1)], cachePath, now: t1, readingClock: true });
+      const delayed = await gather({
+        usage: [hub([codexSeat('a', 'ws-a', 20, t0), codexSeat('b', 'ws-b', 96, t0)], t0)],
+        cachePath,
+        now: t0,
+        readingClock: true,
+        ...opts,
+      });
+      expect(delayed.pools.openai, `relist 429 (${modeLabel})`).toMatchObject({
+        state: 'ok',
+        knownAccounts: 1,
+        viableAccounts: 1,
+        degradedAccounts: 1,
+        partial: true,
+        degraded: true,
+        oldestCheckedAt: iso(t0),
+      });
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('delayed pre-reset exhaustion, recovering third seat, and fresh-at-now Antigravity rollback project conservatively', async () => {
+  const dir = fs.mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/quota-proj-edge-`);
+  const t0 = NOW;
+  const tReset = NOW + 500;
+  const t1 = NOW + 1_000;
+  const nextWeek = iso(t1 + 7 * 24 * 3600_000);
+  const codexSeat = (id, ws, used, atMs, resetsAt = iso(atMs + 84 * 3600_000)) => ({
+    ...account(id, 'codex', [{ id: 'primary', kind: 'weekly', usedPercent: used, resetsAt, windowDurationMins: 10080 }], { workspaceId: ws }),
+    usageLimits: {
+      checkedAt: iso(atMs),
+      windows: [{ id: 'primary', kind: 'weekly', usedPercent: used, resetsAt, windowDurationMins: 10080 }],
+      notApplicable: { session: 'verified Codex weekly-only response' },
+    },
+  });
+  const healthyGoogle = pacePool('google', [account('g1', 'antigravity', [weekly(10, 84, 'gemini_weekly')])], { now: t0 });
+  const idleCodexOwner = {
+    threadId: 'owner-edge', environmentId: 'local', title: 'Owner', status: 'idle', role: 'axstack-owner',
+    providerInstanceId: 'codex', model: 'gpt-6.3-astra', settled: false, archived: false, snoozed: false,
+    pinned: false, activeRunId: null, parentThreadId: null, relationshipToParent: null, blockedOnThreadWait: false,
+    pendingBackgroundTasks: [], pendingRequestCount: 0,
+  };
+
+  try {
+    // 1. Delayed pre-reset 100% at T vs post-reset 0% at T+1s collapses to historicalBlock (no live emergency).
+    for (const [modeLabel, opts] of [['write', {}], ['no-cache', { noCache: true, readOnly: true }]]) {
+      const cachePath = `${dir}/prereset-no-emerg-${modeLabel}.json`;
+      await gather({ usage: [hub([codexSeat('x1', 'ws-1', 0, t1, nextWeek)], t1)], cachePath, now: t1, readingClock: true });
+      const delayed = await gather({
+        usage: [hub([codexSeat('x1', 'ws-1', 100, t0, iso(tReset))], t0)],
+        cachePath,
+        now: t0,
+        readingClock: true,
+        ...opts,
+      });
+      expect(delayed.pools.openai, `prereset delayed (${modeLabel})`).toMatchObject({
+        state: 'exhausted',
+        historicalBlock: true,
+        knownAccounts: 0,
+        degradedAccounts: 1,
+        stale: true,
+        degraded: true,
+        oldestCheckedAt: null,
+      });
+      const rebal = planRebalance({
+        threads: [idleCodexOwner],
+        pools: { ...delayed.pools, google: healthyGoogle },
+        settings: settings(),
+        catalogs: catalogs(),
+        now: t0,
+        lastSwitched: { 'owner-edge': iso(t0 - 60_000) },
+      });
+      expect(rebal.switches, `prereset no emergency (${modeLabel})`).toEqual([]);
+    }
+
+    // 2. Recovering third seat: [96%, 96%, 429] at T vs [96%, 96%, 20%] at T+1s never emits live emergency reserve.
+    for (const [modeLabel, opts] of [['write', {}], ['no-cache', { noCache: true, readOnly: true }]]) {
+      const cachePath = `${dir}/recover-third-${modeLabel}.json`;
+      await gather({
+        usage: [hub([codexSeat('a', 'ws-a', 96, t1), codexSeat('b', 'ws-b', 96, t1), codexSeat('c', 'ws-c', 20, t1)], t1)],
+        cachePath,
+        now: t1,
+        readingClock: true,
+      });
+      const delayed = await gather({
+        usage: [hub([codexSeat('a', 'ws-a', 96, t0), codexSeat('b', 'ws-b', 96, t0), failed('c', 'codex', { workspaceId: 'ws-c' })], t0)],
+        cachePath,
+        now: t0,
+        readingClock: true,
+        ...opts,
+      });
+      expect(delayed.pools.openai, `recovering third (${modeLabel})`).toMatchObject({
+        state: 'reserve',
+        historicalBlock: true,
+        knownAccounts: 0,
+        degradedAccounts: 3,
+        stale: true,
+        degraded: true,
+        oldestCheckedAt: null,
+      });
+      const rebal = planRebalance({
+        threads: [idleCodexOwner],
+        pools: { ...delayed.pools, google: healthyGoogle },
+        settings: settings(),
+        catalogs: catalogs(),
+        now: t0,
+        lastSwitched: { 'owner-edge': iso(t0 - 60_000) },
+      });
+      expect(rebal.switches, `recovering third no emergency (${modeLabel})`).toEqual([]);
+    }
+
+    // 3. Fresh-at-now Antigravity rollback (tNative = now - 350s, clock = now + 60s) stays live with knownAccounts: 1.
+    fs.mkdirSync(`${dir}/t3/userdata`, { recursive: true });
+    fs.mkdirSync(`${dir}/t3/caches`, { recursive: true });
+    const settingsPath = `${dir}/t3/userdata/settings.json`;
+    const agyPath = `${dir}/t3/caches/antigravity.json`;
+    const s = settings();
+    s.usageLimitSources = {};
+    fs.writeFileSync(settingsPath, JSON.stringify(s));
+    const tClock = NOW + 60_000;
+    const tNative = NOW - 350_000;
+    const writeAgy = (used, atMs) => fs.writeFileSync(agyPath, JSON.stringify({
+      instanceId: 'antigravity',
+      driver: 'antigravity',
+      checkedAt: iso(atMs),
+      usageLimits: {
+        checkedAt: iso(atMs),
+        windows: [{ id: 'gemini-weekly', kind: 'weekly', usedPercent: used, resetsAt: iso(tClock + 84 * 3600_000), windowDurationMins: 10080 }],
+      },
+    }));
+    for (const [modeLabel, opts] of [['write', {}], ['no-cache', { noCache: true, readOnly: true }]]) {
+      const cachePath = `${dir}/agy-rollback-fresh-${modeLabel}.json`;
+      writeAgy(20, tClock);
+      await gather({ settings: s, settingsPath, agySettingsPath: settingsPath, cachePath, now: tClock, readingClock: true });
+      writeAgy(25, tNative);
+      const rolled = await gather({
+        settings: s,
+        settingsPath,
+        agySettingsPath: settingsPath,
+        cachePath,
+        now: NOW,
+        readingClock: true,
+        ...opts,
+      });
+      expect(rolled.pools.google, `fresh rollback (${modeLabel})`).toMatchObject({
+        state: 'ok',
+        knownAccounts: 1,
+        viableAccounts: 1,
+        degradedAccounts: 0,
+        degraded: false,
+        oldestCheckedAt: iso(tNative),
+      });
+      expect(rolled.pools.google.remaining, `fresh rollback remaining (${modeLabel})`).toBeCloseTo(75);
+    }
+
+    // 4. Native Google delayed pre-reset 100% at T vs post-reset 0% at T+1s never emits live emergency exhaustion.
+    const idleGoogleOwner = { ...idleCodexOwner, threadId: 'owner-g', providerInstanceId: 'antigravity', model: 'gemini-4-neon' };
+    const healthyCodex = pacePool('openai', [codexSeat('x1', 'ws-1', 10, t0)], { now: t0 });
+    const writeAgyReset = (used, atMs, resetsAt) => fs.writeFileSync(agyPath, JSON.stringify({
+      instanceId: 'antigravity',
+      driver: 'antigravity',
+      checkedAt: iso(atMs),
+      usageLimits: {
+        checkedAt: iso(atMs),
+        windows: [{ id: 'gemini-weekly', kind: 'weekly', usedPercent: used, resetsAt, windowDurationMins: 10080 }],
+      },
+    }));
+    for (const [modeLabel, opts] of [['write', {}], ['no-cache', { noCache: true, readOnly: true }]]) {
+      const cachePath = `${dir}/agy-prereset-no-emerg-${modeLabel}.json`;
+      writeAgyReset(0, t1, nextWeek);
+      await gather({ settings: s, settingsPath, agySettingsPath: settingsPath, cachePath, now: t1, readingClock: true });
+      writeAgyReset(100, t0, iso(tReset));
+      const delayed = await gather({
+        settings: s, settingsPath, agySettingsPath: settingsPath, cachePath, now: t0, readingClock: true, ...opts,
+      });
+      expect(delayed.pools.google, `google prereset delayed (${modeLabel})`).toMatchObject({
+        state: 'exhausted',
+        historicalBlock: true,
+        knownAccounts: 0,
+        degradedAccounts: 1,
+        stale: true,
+        degraded: true,
+        oldestCheckedAt: null,
+      });
+      const rebal = planRebalance({
+        threads: [idleGoogleOwner],
+        pools: { ...delayed.pools, openai: healthyCodex },
+        settings: settings(),
+        catalogs: catalogs(),
+        now: t0,
+        lastSwitched: { 'owner-g': iso(t0 - 60_000) },
+      });
+      expect(rebal.switches, `google prereset no emergency (${modeLabel})`).toEqual([]);
+    }
+
+    // 5. Newly-blocked seat at T+1s (exhausted or reserve) is never priced from T's stale healthy reading.
+    for (const [modeLabel, opts] of [['write', {}], ['no-cache', { noCache: true, readOnly: true }]]) {
+      const cachePath = `${dir}/newly-blocked-seat-${modeLabel}.json`;
+      await gather({
+        usage: [hub([codexSeat('a', 'ws-a', 80, t1), codexSeat('b', 'ws-b', 96, t1)], t1)],
+        cachePath,
+        now: t1,
+        readingClock: true,
+      });
+      const delayed = await gather({
+        usage: [hub([codexSeat('a', 'ws-a', 80, t0), codexSeat('b', 'ws-b', 0, t0)], t0)],
+        cachePath,
+        now: t0,
+        readingClock: true,
+        ...opts,
+      });
+      expect(delayed.pools.openai, `newly blocked seat degraded (${modeLabel})`).toMatchObject({
+        state: 'behind',
+        knownAccounts: 1,
+        viableAccounts: 1,
+        degradedAccounts: 1,
+        partial: true,
+        degraded: true,
+        oldestCheckedAt: iso(t0),
+      });
+      expect(delayed.pools.openai.remaining, `newly blocked seat remaining (${modeLabel})`).toBeCloseTo(20);
+    }
+
+    // 6. Duplicate counts from localPool are preserved across both projected and collapsed exits.
+    const dupCache = `${dir}/dup-preserve.json`;
+    await gather({ usage: [hub([codexSeat('a', 'ws-a', 96, t1)], t1)], cachePath: dupCache, now: t1, readingClock: true });
+    const dupDelayed = await gather({
+      usage: [hub([codexSeat('a1', 'ws-a', 20, t0), codexSeat('a2', 'ws-a', 30, t0)], t0)],
+      cachePath: dupCache,
+      now: t0,
+      readingClock: true,
+    });
+    expect(dupDelayed.pools.openai).toMatchObject({
+      state: 'reserve',
+      historicalBlock: true,
+      knownAccounts: 0,
+      degradedAccounts: 1,
+      duplicates: 1,
+    });
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('all six completion orders across overlap matrices preserve pool invariants and write/no-cache parity', async () => {
+  const dir = fs.mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/quota-perm-invariants-`);
+  const t0 = NOW;
+  const t1 = NOW + 1_000;
+  const t2 = NOW + 2_000;
+  const nextWeek = iso(t2 + 7 * 24 * 3600_000);
+  const perms = [
+    [0, 1, 2],
+    [0, 2, 1],
+    [1, 0, 2],
+    [1, 2, 0],
+    [2, 0, 1],
+    [2, 1, 0],
+  ];
+  const codexSeat = (id, ws, used, atMs, resetsAt = iso(atMs + 84 * 3600_000)) => ({
+    ...account(id, 'codex', [{ id: 'primary', kind: 'weekly', usedPercent: used, resetsAt, windowDurationMins: 10080 }], { workspaceId: ws }),
+    usageLimits: {
+      checkedAt: iso(atMs),
+      windows: [{ id: 'primary', kind: 'weekly', usedPercent: used, resetsAt, windowDurationMins: 10080 }],
+      notApplicable: { session: 'verified Codex weekly-only response' },
+    },
+  });
+  const claudeSeat = (id, email, used, fableUsed, atMs) => ({
+    ...account(id, 'claudeAgent', [weekly(used), scoped('Fable', fableUsed)], { email }),
+    usageLimits: {
+      checkedAt: iso(atMs),
+      windows: [weekly(used), scoped('Fable', fableUsed)],
+      notApplicable: { session: 'verified Claude weekly-only response' },
+    },
+  });
+  const hubErr = () => [{ id: 'hub', kind: 'cliproxy', accounts: [], error: 'hub unavailable' }];
+  const f = (id, ws) => failed(id, 'codex', { workspaceId: ws });
+
+  const matrices = [
+    {
+      name: 'two-seat-429-and-503',
+      driver: 'codex',
+      steps: [
+        { now: t0, usage: [hub([codexSeat('a', 'ws-a', 86, t0), codexSeat('b', 'ws-b', 96, t0)], t0)] },
+        { now: t1, usage: [hub([f('a', 'ws-a'), codexSeat('b', 'ws-b', 96, t1)], t1)] },
+        { now: t2, usage: hubErr() },
+      ],
+    },
+    {
+      name: 'two-seat-omit-relist-ok',
+      driver: 'codex',
+      steps: [
+        { now: t0, usage: [hub([codexSeat('a', 'ws-a', 20, t0), codexSeat('b', 'ws-b', 96, t0)], t0)] },
+        { now: t1, usage: [hub([codexSeat('a', 'ws-a', 20, t1)], t1)] },
+        { now: t2, usage: [hub([codexSeat('a', 'ws-a', 20, t2), codexSeat('b', 'ws-b', 96, t2)], t2)] },
+      ],
+    },
+    {
+      name: 'two-seat-omit-relist-429',
+      driver: 'codex',
+      steps: [
+        { now: t0, usage: [hub([codexSeat('a', 'ws-a', 20, t0), codexSeat('b', 'ws-b', 30, t0)], t0)] },
+        { now: t1, usage: [hub([codexSeat('a', 'ws-a', 20, t1)], t1)] },
+        { now: t2, usage: [hub([codexSeat('a', 'ws-a', 20, t2), f('b', 'ws-b')], t2)] },
+      ],
+    },
+    {
+      name: 'two-seat-prereset-and-429',
+      driver: 'codex',
+      steps: [
+        { now: t0, usage: [hub([codexSeat('a', 'ws-a', 100, t0, iso(t0 + 500)), codexSeat('b', 'ws-b', 100, t0, iso(t0 + 500))], t0)] },
+        { now: t1, usage: [hub([codexSeat('a', 'ws-a', 0, t1, nextWeek), codexSeat('b', 'ws-b', 0, t1, nextWeek)], t1)] },
+        { now: t2, usage: [hub([codexSeat('a', 'ws-a', 0, t2, nextWeek), f('b', 'ws-b')], t2)] },
+      ],
+    },
+    {
+      name: 'three-seat-partial-shrink-and-recover',
+      driver: 'codex',
+      steps: [
+        { now: t0, usage: [hub([codexSeat('a', 'ws-a', 86, t0), codexSeat('b', 'ws-b', 96, t0), f('c', 'ws-c')], t0)] },
+        { now: t1, usage: [hub([f('a', 'ws-a'), codexSeat('b', 'ws-b', 96, t1), f('c', 'ws-c')], t1)] },
+        { now: t2, usage: [hub([codexSeat('a', 'ws-a', 96, t2), codexSeat('b', 'ws-b', 96, t2), codexSeat('c', 'ws-c', 20, t2)], t2)] },
+      ],
+    },
+    {
+      name: 'two-seat-active-hold',
+      driver: 'codex',
+      holdUntil: iso(t2 + 3600_000),
+      steps: [
+        { now: t0, usage: [hub([codexSeat('a', 'ws-a', 20, t0), codexSeat('b', 'ws-b', 30, t0)], t0)] },
+        { now: t1, usage: [hub([codexSeat('a', 'ws-a', 96, t1), f('b', 'ws-b')], t1)] },
+        { now: t2, usage: hubErr() },
+      ],
+    },
+    {
+      name: 'claude-fable-cap-and-503',
+      driver: 'claudeAgent',
+      steps: [
+        { now: t0, usage: [hub([claudeSeat('c1', 'c1@example.test', 86, 10, t0), claudeSeat('c2', 'c2@example.test', 96, 10, t0)], t0)] },
+        { now: t1, usage: [hub([claudeSeat('c1', 'c1@example.test', 95, 97, t1), failed('c2', 'claudeAgent', { email: 'c2@example.test' })], t1)] },
+        { now: t2, usage: hubErr() },
+      ],
+    },
+  ];
+
+  try {
+    for (const m of matrices) {
+      const lab = LAB_OF[m.driver];
+      for (const perm of perms) {
+        const prefixCache = `${dir}/${m.name}-${perm.join('')}-prefix.json`;
+        if (m.holdUntil) writeCache(prefixCache, setHold(readCache(prefixCache), lab, m.holdUntil, t0));
+        for (const idx of perm.slice(0, 2)) {
+          const step = m.steps[idx];
+          await gather({ usage: step.usage, cachePath: prefixCache, now: step.now, readingClock: true });
+        }
+        const finalStep = m.steps[perm[2]];
+        const writeCachePath = `${dir}/${m.name}-${perm.join('')}-write.json`;
+        const noCachePath = `${dir}/${m.name}-${perm.join('')}-nocache.json`;
+        fs.copyFileSync(prefixCache, writeCachePath);
+        fs.copyFileSync(prefixCache, noCachePath);
+
+        const resWrite = await gather({ usage: finalStep.usage, cachePath: writeCachePath, now: finalStep.now, readingClock: true });
+        const resNoCache = await gather({
+          usage: finalStep.usage, cachePath: noCachePath, now: finalStep.now, readingClock: true, noCache: true, readOnly: true,
+        });
+        const tag = `${m.name} [${perm.join(',')}]`;
+        const out = resWrite.pools[lab];
+        expect(resNoCache.pools[lab], `${tag} write === no-cache`).toEqual(out);
+
+        // Invariant 1: oldestCheckedAt never exceeds caller's clock.
+        if (out.oldestCheckedAt !== null) {
+          expect(Date.parse(out.oldestCheckedAt), `${tag} oldestCheckedAt <= now`).toBeLessThanOrEqual(finalStep.now);
+        }
+
+        // Compute authoritative disk view and caller local view for invariant verification.
+        const saved = readCache(writeCachePath);
+        const clock = supersededClock(saved, [], m.driver, finalStep.now, { live: false });
+        const evalClock = clock ?? finalStep.now;
+        const cleanDisk = restorableCache(saved, evalClock);
+        const diskRows = fromCache(cleanDisk, evalClock, [m.driver]);
+        const diskPool = pacePool(lab, diskRows, {
+          now: evalClock,
+          decisionNow: finalStep.now,
+          holdUntil: m.holdUntil ?? null,
+          inventory: cleanDisk.inventory,
+          cohort: cohortFor(cleanDisk, m.driver, evalClock),
+          readingClock: true,
+        });
+
+        // Invariant 2: knownAccounts + degradedAccounts equals authoritative roster size.
+        expect(out.knownAccounts + out.degradedAccounts, `${tag} roster size`).toBe(diskRows.length);
+
+        // Invariant 3: monotonic block rank against authoritative disk state.
+        const outRank = BLOCK_RANK[out.state] ?? 0;
+        const diskRank = BLOCK_RANK[diskPool.state] ?? 0;
+        expect(outRank, `${tag} block rank >= disk`).toBeGreaterThanOrEqual(diskRank);
+
+        // Invariant 4: when superseded by a future stamp, any live non-hold emergency block requires
+        // both caller and disk live agreement, intact inventory, and unchanged supporting population.
+        if (clock !== null && clock > finalStep.now && outRank > 0 && out.historicalBlock !== true && !out.hold) {
+          const localOnly = await gather({ usage: finalStep.usage, now: finalStep.now, readingClock: true });
+          const localPool = localOnly.pools[lab];
+          const localLiveRank = localPool.historicalBlock === true ? 0 : (BLOCK_RANK[localPool.state] ?? 0);
+          const diskLiveRank = diskPool.historicalBlock === true ? 0 : diskRank;
+          expect(cleanDisk.inventory?.[m.driver]?.ok !== false, `${tag} live emergency requires intact inventory`).toBe(true);
+          expect(localLiveRank, `${tag} live emergency matches caller`).toBe(outRank);
+          expect(diskLiveRank, `${tag} live emergency matches disk`).toBe(outRank);
+          expect(out.knownAccounts, `${tag} live emergency unchanged known`).toBe(localPool.knownAccounts);
+          expect(out.degradedAccounts, `${tag} live emergency unchanged degraded`).toBe(localPool.degradedAccounts);
+        }
+      }
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
