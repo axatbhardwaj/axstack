@@ -631,12 +631,23 @@ function readCacheState(path) {
   } catch {
     return { ok: false, missing: false, ioError: false, error: "quota cache invalid", cache: empty() };
   }
-  if (data?.version !== 1 || typeof data.accounts !== "object" || Array.isArray(data.accounts) || data.accounts === null || typeof data.holds !== "object" || Array.isArray(data.holds) || data.holds === null) {
+  if (!plainObj(data) || data.version !== 1) {
     return { ok: false, missing: false, ioError: false, error: "quota cache invalid", cache: empty() };
   }
-  if (!data.rebalance || typeof data.rebalance !== "object" || Array.isArray(data.rebalance))
+  const hasValidHolds = plainObj(data.holds);
+  const hasValidAccounts = plainObj(data.accounts);
+  const hasValidRebalance = plainObj(data.rebalance);
+  if (!hasValidHolds || !hasValidAccounts) {
+    const recovered = empty();
+    if (hasValidHolds)
+      recovered.holds = data.holds;
+    if (hasValidRebalance)
+      recovered.rebalance = data.rebalance;
+    return { ok: false, missing: false, ioError: false, error: "quota cache invalid", cache: recovered };
+  }
+  if (!hasValidRebalance)
     delete data.rebalance;
-  if (data.cohorts !== undefined && (!data.cohorts || typeof data.cohorts !== "object" || Array.isArray(data.cohorts))) {
+  if (data.cohorts !== undefined && !plainObj(data.cohorts)) {
     delete data.cohorts;
   }
   if (data.history !== undefined) {
@@ -646,7 +657,7 @@ function readCacheState(path) {
     else
       delete data.history;
   }
-  if (!data.inventory || typeof data.inventory !== "object" || Array.isArray(data.inventory))
+  if (!plainObj(data.inventory))
     data.inventory = {};
   return { ok: true, missing: false, ioError: false, error: null, cache: { ...empty(), ...data } };
 }
