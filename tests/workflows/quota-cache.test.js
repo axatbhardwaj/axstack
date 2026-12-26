@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import {
   accountKey, activeHolds, AGY_FRESH_TTL, clearHold, cohortFor, defaultCachePath, fillFailed, FRESH_TTL, freshTtlFor,
-  fromCache, readCache, readCacheState, reconcileDriverPool, remember, restorableCache, setHold, supersededClock, updateCache, writeCache,
+  fromCache, readCache, readCacheState, reconcileDriverPool, recordRebalance, remember, restorableCache, setHold, supersededClock, updateCache, writeCache,
 } from '../../skills/axstack/scripts/quota-cache.js';
 import { quotaCapture } from '../../skills/axstack/scripts/placement-capacity.js';
 import { classificationTarget } from '../../skills/axstack/scripts/classification.js';
@@ -5267,6 +5267,392 @@ console.log(JSON.stringify(res));
     expect(firstCli.json()).toMatchObject({ action: 'pick', lab: 'google' });
     expect(fs.existsSync(firstCliCache)).toBe(true);
     expect(readCacheState(firstCliCache).ok).toBe(true);
+  } finally {
+    for (const t of timers) clearTimeout(t);
+    server.stop(true);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}, 20_000);
+
+test('malformed initial telemetry preserves valid manual holds and cooldowns without overwriting disk', async () => {
+  const dir = fs.mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/quota-malformed-init-`);
+  const holdUntil = iso(NOW + 3600_000);
+  const rebalanceAt = iso(NOW - 60_000);
+  const allHolds = { claude: holdUntil, openai: holdUntil, google: holdUntil };
+  const keepRebalance = { 'thread-keep': rebalanceAt };
+  const usageSnapshots = [
+    hub([
+      account('c1', 'claudeAgent', [weekly(10, 84)], { email: 'c1@example.test' }),
+      account('x1', 'codex', [weekly(10, 84, 'primary')], { workspaceId: 'ws-1' }),
+    ], NOW),
+    agy({ neonWeekly: 0.9 }),
+  ];
+  const usagePath = `${dir}/usage.json`;
+  const settingsPath = `${dir}/settings.json`;
+  fs.writeFileSync(usagePath, JSON.stringify(usageSnapshots));
+  fs.writeFileSync(settingsPath, JSON.stringify(settings()));
+  const axstackBin = `${import.meta.dir}/../../bin/axstack.js`;
+
+  try {
+    for (const [label, badAccounts] of [['accounts-null', null], ['accounts-array', []]]) {
+      const cachePath = `${dir}/malformed-${label}.json`;
+      const payload = JSON.stringify({
+        version: 1,
+        fetchedAt: iso(NOW - 120_000),
+        accounts: badAccounts,
+        inventory: {},
+        holds: allHolds,
+        rebalance: keepRebalance,
+      });
+      fs.writeFileSync(cachePath, payload, { mode: 0o600 });
+
+      // 1. readCacheState reports invalid while recovering valid holds and rebalance cooldowns.
+      const state = readCacheState(cachePath);
+      expect(state, `${label} readCacheState`).toMatchObject({
+        ok: false,
+        missing: false,
+        ioError: false,
+        error: 'quota cache invalid',
+      });
+      expect(state.cache.holds, `${label} recovered holds`).toEqual(allHolds);
+      expect(state.cache.rebalance, `${label} recovered rebalance`).toEqual(keepRebalance);
+      expect(state.cache.accounts, `${label} empty accounts`).toEqual({});
+
+      // 2. updateCache rejects existing malformed cache even when requireValid defaults to false.
+      let invoked = false;
+      expect(() => updateCache(cachePath, (c) => { invoked = true; return c; }), `${label} updateCache throws`)
+        .toThrow(/quota cache invalid/);
+      expect(invoked, `${label} callback not invoked`).toBe(false);
+      expect(fs.existsSync(`${cachePath}.lock`), `${label} lock cleaned`).toBe(false);
+      expect(fs.readFileSync(cachePath, 'utf8'), `${label} disk untouched after updateCache`).toBe(payload);
+
+      // 3. gather() in both write mode and --no-cache preserves holds, deduplicates warnings, and leaves disk intact.
+      for (const [modeLabel, extra] of [['write', {}], ['no-cache', { noCache: true }]]) {
+        const res = await gather({
+          settings: settings(),
+          usage: usageSnapshots,
+          cachePath,
+          now: NOW,
+          ...extra,
+        });
+        expect(res.holds, `${label}/${modeLabel} gather holds`).toEqual(allHolds);
+        expect(res.warnings, `${label}/${modeLabel} warning deduplicated`).toEqual(['quota cache invalid']);
+        for (const lab of ['claude', 'openai', 'google']) {
+          expect(res.pools[lab], `${label}/${modeLabel} ${lab} held`).toMatchObject({
+            state: 'exhausted',
+            hold: holdUntil,
+          });
+        }
+        expect(fs.readFileSync(cachePath, 'utf8'), `${label}/${modeLabel} disk untouched after gather`).toBe(payload);
+
+        // 4. Real CLI `axstack quota pick` exits 2 held and never overwrites holds or cooldowns.
+        const args = [
+          process.execPath, axstackBin, 'quota', 'pick', '--role', 'axstack-driver',
+          '--settings', settingsPath, '--usage-file', usagePath, '--cache-file', cachePath,
+          '--now', iso(NOW), '--json', ...(extra.noCache ? ['--no-cache'] : []),
+        ];
+        const proc = Bun.spawnSync(args, {
+          cwd: dir,
+          stdout: 'pipe',
+          stderr: 'pipe',
+          env: { PATH: process.env.PATH, HOME: dir, TMPDIR: process.env.TMPDIR },
+        });
+        const stdout = new TextDecoder().decode(proc.stdout);
+        const stderr = new TextDecoder().decode(proc.stderr);
+        expect(proc.exitCode, `${label}/${modeLabel} pick exit stderr: ${stderr}`).toBe(2);
+        expect(JSON.parse(stdout).action, `${label}/${modeLabel} pick action`).toBe('held');
+        expect(fs.readFileSync(cachePath, 'utf8'), `${label}/${modeLabel} disk untouched after pick`).toBe(payload);
+      }
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('rebalance dry-run and --record guard cache rereads across corruption, contention, concurrent updates, and first-time creation', async () => {
+  const dir = fs.mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/quota-rebalance-guard-`);
+  const cliHome = `${dir}/cli-home`;
+  fs.mkdirSync(`${cliHome}/.t3/userdata`, { recursive: true });
+  fs.mkdirSync(`${cliHome}/.t3/caches`, { recursive: true });
+  const wallNow = Date.now();
+  const holdUntil = iso(wallNow + 3600_000);
+  const recentSwitchAt = iso(wallNow - 60_000);
+  const resetsIso = iso(wallNow + 84 * 3600_000);
+  const resetsUnix = Math.floor((wallNow + 84 * 3600_000) / 1000);
+
+  // Google at 50% (1.00x), OpenAI at 30% (1.40x) => 0.40x lead triggers switch from google to openai unless guarded.
+  fs.writeFileSync(`${cliHome}/.t3/caches/antigravity.json`, JSON.stringify({
+    instanceId: 'antigravity',
+    driver: 'antigravity',
+    checkedAt: iso(wallNow - 2_000),
+    usageLimits: {
+      checkedAt: iso(wallNow - 2_000),
+      windows: [{ id: 'gemini-weekly', kind: 'weekly', usedPercent: 50, resetsAt: resetsIso, windowDurationMins: 10080 }],
+    },
+  }));
+
+  const idleThread = {
+    threadId: 'owner',
+    environmentId: 'local',
+    title: 'Planning',
+    status: 'idle',
+    role: 'axstack-owner',
+    providerInstanceId: 'antigravity',
+    model: 'gemini-4-neon',
+    settled: false,
+    archived: false,
+    snoozed: false,
+    pinned: false,
+    activeRunId: null,
+    parentThreadId: null,
+    relationshipToParent: null,
+    blockedOnThreadWait: false,
+    pendingBackgroundTasks: [],
+    pendingRequestCount: 0,
+  };
+  const threadsPath = `${dir}/threads.json`;
+  fs.writeFileSync(threadsPath, JSON.stringify([idleThread]));
+
+  let activeHook = null;
+  const timers = [];
+  const server = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    async fetch(req) {
+      const url = new URL(req.url);
+      if (url.pathname === '/v0/management/auth-files') {
+        if (activeHook) {
+          const hook = activeHook;
+          activeHook = null;
+          hook();
+        }
+        return Response.json({
+          files: [{ id: 'x1', provider: 'codex', auth_index: 'idx-x1', id_token: { chatgpt_account_id: 'ws-1' } }],
+        });
+      }
+      if (url.pathname === '/v0/management/api-call') {
+        return Response.json({
+          status_code: 200,
+          body: JSON.stringify({
+            rate_limit: {
+              primary_window: { used_percent: 30, limit_window_seconds: 604800, reset_at: resetsUnix },
+            },
+          }),
+        });
+      }
+      return new Response('', { status: 404 });
+    },
+  });
+
+  const cliSettings = settings();
+  cliSettings.usageLimitSources = {
+    hub: { enabled: true, kind: 'cliproxy', managementKey: 'hub-key-sentinel', url: `http://127.0.0.1:${server.port}` },
+  };
+  const settingsPath = `${cliHome}/.t3/userdata/settings.json`;
+  fs.writeFileSync(settingsPath, JSON.stringify(cliSettings));
+  const axstackBin = `${import.meta.dir}/../../bin/axstack.js`;
+
+  const seedRebalanceCache = (cachePath, { holds = { claude: holdUntil }, rebalance = { owner: recentSwitchAt } } = {}) => {
+    const staleAt = wallNow - 120_000;
+    const codexSeat = {
+      ...account('x1', 'codex', [weekly(30, 84, 'primary')], { workspaceId: 'ws-1' }),
+      usageLimits: {
+        checkedAt: iso(staleAt),
+        windows: [weekly(30, 84, 'primary')],
+        notApplicable: { session: 'verified Codex weekly-only response' },
+      },
+    };
+    let seeded = remember(readCache('/nonexistent/quota.json'), [codexSeat], staleAt, ['codex']);
+    for (const [lab, until] of Object.entries(holds)) seeded = setHold(seeded, lab, until, wallNow);
+    seeded.rebalance = rebalance;
+    writeCache(cachePath, seeded);
+    return seeded;
+  };
+
+  const runCliRebalance = async (cachePath, { record = false, onHub = null } = {}) => {
+    activeHook = onHub;
+    const args = [
+      process.execPath, axstackBin, 'quota', 'rebalance',
+      '--threads', threadsPath, '--settings', settingsPath, '--cache-file', cachePath, '--json',
+      ...(record ? ['--record'] : []),
+    ];
+    const p = Bun.spawn(args, {
+      cwd: cliHome,
+      stdout: 'pipe',
+      stderr: 'pipe',
+      env: { PATH: process.env.PATH, HOME: cliHome, TMPDIR: process.env.TMPDIR },
+    });
+    const [out, err, code] = await Promise.all([
+      new Response(p.stdout).text(),
+      new Response(p.stderr).text(),
+      p.exited,
+    ]);
+    return { code, out, err, json: () => JSON.parse(out) };
+  };
+
+  const invalidJsonPayload = '{not-valid-rebalance-json';
+  const invalidSchemaPayload = JSON.stringify({ version: 2, accounts: {}, holds: {} });
+  const malformedAccountsPayload = JSON.stringify({
+    version: 1,
+    fetchedAt: iso(wallNow - 120_000),
+    accounts: null,
+    inventory: {},
+    holds: { claude: holdUntil },
+    rebalance: { owner: recentSwitchAt },
+  });
+
+  const mutations = [
+    ['corrupt', (p) => fs.writeFileSync(p, invalidJsonPayload), (p) => expect(fs.readFileSync(p, 'utf8')).toBe(invalidJsonPayload)],
+    ['invalid-schema', (p) => fs.writeFileSync(p, invalidSchemaPayload), (p) => expect(fs.readFileSync(p, 'utf8')).toBe(invalidSchemaPayload)],
+    ['malformed-accounts', (p) => fs.writeFileSync(p, malformedAccountsPayload), (p) => expect(fs.readFileSync(p, 'utf8')).toBe(malformedAccountsPayload)],
+    ['deleted', (p) => fs.rmSync(p, { force: true }), (p) => expect(fs.existsSync(p)).toBe(false)],
+    ['eisdir', (p) => { fs.rmSync(p, { force: true }); fs.mkdirSync(p, { mode: 0o700 }); }, (p) => expect(fs.lstatSync(p).isDirectory()).toBe(true)],
+  ];
+  if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+    mutations.push([
+      'eacces',
+      (p) => fs.chmodSync(p, 0o000),
+      (p) => {
+        fs.chmodSync(p, 0o600);
+        expect(readCache(p)).toMatchObject({ holds: { claude: holdUntil }, rebalance: { owner: recentSwitchAt } });
+      },
+    ]);
+  }
+
+  try {
+    // 1. Direct corruption/deletion/unreadable between initial read and final read: both dry-run and --record fail closed.
+    for (const record of [false, true]) {
+      const mode = record ? 'record' : 'dry-run';
+      for (const [label, mutate, verifyDisk] of mutations) {
+        const cachePath = `${dir}/direct-${mode}-${label}.json`;
+        seedRebalanceCache(cachePath);
+        const res = await runCliRebalance(cachePath, { record, onHub: () => mutate(cachePath) });
+        expect(res.code, `direct ${mode}/${label} exit (out=${res.out}, err=${res.err})`).toBe(1);
+        expect(res.out.trim(), `direct ${mode}/${label} zero output`).toBe('');
+        verifyDisk(cachePath);
+      }
+    }
+
+    // 2. Pre-timeout lock release contention: both dry-run and --record fail closed with zero switches and untouched disk.
+    for (const record of [false, true]) {
+      const mode = record ? 'record' : 'dry-run';
+      for (const [label, mutate, verifyDisk] of mutations.slice(0, 4)) {
+        const cachePath = `${dir}/pretimeout-${mode}-${label}.json`;
+        seedRebalanceCache(cachePath);
+        const res = await runCliRebalance(cachePath, {
+          record,
+          onHub: () => {
+            fs.mkdirSync(`${cachePath}.lock`, { mode: 0o700 });
+            if (!record) {
+              mutate(cachePath);
+              timers.push(setTimeout(() => { try { fs.rmdirSync(`${cachePath}.lock`); } catch { /* removed */ } }, 80));
+            } else {
+              timers.push(setTimeout(() => {
+                try { mutate(cachePath); }
+                finally { try { fs.rmdirSync(`${cachePath}.lock`); } catch { /* removed */ } }
+              }, 100));
+            }
+          },
+        });
+        expect(res.code, `pretimeout ${mode}/${label} exit (out=${res.out}, err=${res.err})`).toBe(1);
+        expect(res.out.trim(), `pretimeout ${mode}/${label} zero output`).toBe('');
+        verifyDisk(cachePath);
+        try { fs.rmdirSync(`${cachePath}.lock`); } catch { /* removed */ }
+      }
+    }
+
+    // 3. Lock timeout on --record fails closed with quota cache locked and keeps original holds/cooldowns intact.
+    const lockTimeoutCache = `${dir}/lock-timeout-record.json`;
+    seedRebalanceCache(lockTimeoutCache);
+    const beforeLockTimeout = fs.readFileSync(lockTimeoutCache, 'utf8');
+    const lockRes = await runCliRebalance(lockTimeoutCache, {
+      record: true,
+      onHub: () => { fs.mkdirSync(`${lockTimeoutCache}.lock`, { mode: 0o700 }); },
+    });
+    fs.rmdirSync(`${lockTimeoutCache}.lock`);
+    expect(lockRes.code, `lock timeout exit (out=${lockRes.out})`).toBe(1);
+    expect(lockRes.out.trim()).toBe('');
+    expect(lockRes.err).toContain('quota cache locked');
+    expect(fs.readFileSync(lockTimeoutCache, 'utf8')).toBe(beforeLockTimeout);
+
+    // 4. Valid concurrent recordRebalance (cooldown added mid-flight) is honored by both dry-run and --record.
+    for (const record of [false, true]) {
+      const mode = record ? 'record' : 'dry-run';
+      const concurrentCoolCache = `${dir}/concurrent-cool-${mode}.json`;
+      const seeded = seedRebalanceCache(concurrentCoolCache, { rebalance: {} });
+      const res = await runCliRebalance(concurrentCoolCache, {
+        record,
+        onHub: () => {
+          writeCache(concurrentCoolCache, { ...seeded, rebalance: { owner: recentSwitchAt } });
+        },
+      });
+      expect(res.code, `concurrent cooldown ${mode} stderr: ${res.err}`).toBe(0);
+      expect(res.json().switches, `concurrent cooldown ${mode} switches`).toEqual([]);
+      expect(res.json().skipped, `concurrent cooldown ${mode} skipped`).toEqual([
+        { threadId: 'owner', environmentId: 'local', title: 'Planning', reason: 'cooldown' },
+      ]);
+      expect(readCache(concurrentCoolCache).rebalance).toEqual({ owner: recentSwitchAt });
+    }
+
+    // 5. Valid concurrent clear-hold is honored by both dry-run and --record.
+    for (const record of [false, true]) {
+      const mode = record ? 'record' : 'dry-run';
+      const clearCache = `${dir}/concurrent-clear-${mode}.json`;
+      const seeded = seedRebalanceCache(clearCache, { holds: { openai: holdUntil }, rebalance: {} });
+      const res = await runCliRebalance(clearCache, {
+        record,
+        onHub: () => { writeCache(clearCache, clearHold(seeded, 'openai')); },
+      });
+      expect(res.code, `concurrent clear-hold ${mode} stderr: ${res.err}`).toBe(0);
+      expect(res.json().switches.map((s) => [s.threadId, s.to.lab]), `concurrent clear-hold ${mode}`).toEqual([['owner', 'openai']]);
+      expect(readCache(clearCache).holds).toEqual({});
+    }
+
+    // 6. Concurrent new hold committed strictly between gather() and recordRebalance() blocks switching to openai.
+    const lateHoldCache = `${dir}/late-hold-record.json`;
+    const seededLate = seedRebalanceCache(lateHoldCache, { holds: { claude: holdUntil }, rebalance: {} });
+    const lateRes = await runCliRebalance(lateHoldCache, {
+      record: true,
+      onHub: () => {
+        fs.mkdirSync(`${lateHoldCache}.lock`, { mode: 0o700 });
+        // gather() times out after ~2.25s with holds={claude}, then recordRebalance() waits on the same lock.
+        // Commit the openai hold at 2.8s and release the lock so recordRebalance() sees it inside the lock.
+        timers.push(setTimeout(() => {
+          try {
+            writeCache(lateHoldCache, setHold(seededLate, 'openai', holdUntil, wallNow));
+          } finally {
+            try { fs.rmdirSync(`${lateHoldCache}.lock`); } catch { /* removed */ }
+          }
+        }, 2_800));
+      },
+    });
+    expect(lateRes.code, `late hold stderr: ${lateRes.err}`).toBe(0);
+    expect(lateRes.json().switches, 'late hold blocks switch to openai').toEqual([]);
+    expect(lateRes.json().holds, 'late hold reflected in output holds').toMatchObject({ claude: holdUntil, openai: holdUntil });
+    expect(lateRes.json().pools.openai, 'late hold reflected in output pool').toMatchObject({ state: 'exhausted', hold: holdUntil });
+    expect(readCache(lateHoldCache).rebalance ?? {}).toEqual({});
+    expect(readCache(lateHoldCache).holds).toEqual({ claude: holdUntil, openai: holdUntil });
+
+    // Direct recordRebalance guard unit check: requireValid=true rejects ENOENT and passes activeHolds to plan.
+    const missingRecordPath = `${dir}/record-missing.json`;
+    expect(() => recordRebalance(missingRecordPath, wallNow, () => ({ switches: [] }), { requireValid: true }))
+      .toThrow(/ENOENT|no such file|unreadable/i);
+    expect(fs.existsSync(missingRecordPath)).toBe(false);
+
+    // 7. First-time rebalance (missing quota.json) succeeds cleanly for both dry-run and --record.
+    const firstDryCache = `${dir}/first-dry.json`;
+    const firstDry = await runCliRebalance(firstDryCache, { record: false });
+    expect(firstDry.code, `first dry stderr: ${firstDry.err}`).toBe(0);
+    expect(firstDry.json().switches.map((s) => [s.threadId, s.to.lab])).toEqual([['owner', 'openai']]);
+    expect(fs.existsSync(firstDryCache)).toBe(false);
+
+    const firstRecCache = `${dir}/first-rec.json`;
+    const firstRec = await runCliRebalance(firstRecCache, { record: true });
+    expect(firstRec.code, `first record stderr: ${firstRec.err}`).toBe(0);
+    expect(firstRec.json().switches.map((s) => [s.threadId, s.to.lab])).toEqual([['owner', 'openai']]);
+    expect(fs.existsSync(firstRecCache)).toBe(true);
+    expect(readCacheState(firstRecCache).ok).toBe(true);
+    expect(typeof readCache(firstRecCache).rebalance?.owner).toBe('string');
   } finally {
     for (const t of timers) clearTimeout(t);
     server.stop(true);
