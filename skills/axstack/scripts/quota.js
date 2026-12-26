@@ -3,11 +3,11 @@
 import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 import { commit } from './default-settings.js';
-import { activeHolds, clearHold, defaultCachePath, readCacheState, recordRebalance, setHold, updateCache } from './quota-cache.js';
+import { activeHolds, clearHold, defaultCachePath, readCacheState, setHold, updateCache } from './quota-cache.js';
 import { LABS } from './quota-pace.js';
 import { checkRequest, labOf, PHASES, pick, provenanceGap, ROLES } from './quota-pick.js';
 import { planRebalance } from './quota-rebalance.js';
-import { gather, loadCatalogs, loadSettings } from './quota-sources.js';
+import { finalizeQuota, gather, loadCatalogs, loadSettings, mergeProbeIntoDisk, probeQuota } from './quota-sources.js';
 
 export const help = `Usage: axstack quota <command> [flags]
 Commands:
@@ -203,7 +203,14 @@ function value(f, flag) {
   return f[flag];
 }
 
-async function inputs(f, required) {
+function formatCacheError(error, path, command) {
+  if (error?.message === 'quota cache invalid') {
+    return Error(`quota cache invalid (${path}); fix or remove the corrupt cache file before running ${command}`);
+  }
+  return error;
+}
+
+async function resolveBaseInputs(f, required) {
   let loaded = null;
   const settingsPath = value(f, '--settings');
   const usagePath = value(f, '--usage-file');
@@ -229,17 +236,23 @@ async function inputs(f, required) {
   });
   const now = f['--now'] ? Date.parse(f['--now']) : Date.now();
   if (!Number.isFinite(now)) throw Error('invalid --now');
-  let initialCache = null;
-  if (cachePath) {
-    try { initialCache = readCacheState(cachePath); }
-    catch (error) { initialCache = { ok: false, missing: false, ioError: true, error: error.message, cache: null }; }
-  }
-  let classify = null;
-  const g = await gather({ settings: loaded?.settings, settingsPath: loaded?.path, usage, cachePath,
+  return { now, loaded, usage, cachePath, agySettingsPath };
+}
+
+async function inputs(f, required) {
+  const { now, loaded, usage, cachePath, agySettingsPath } = await resolveBaseInputs(f, required);
+  const g = await gather({
+    settings: loaded?.settings,
+    settingsPath: loaded?.path,
+    usage,
+    cachePath,
     agySettingsPath,
-    noCache: f['--no-cache'] === true, readOnly: f['--no-cache'] === true || (f.command === 'rebalance' && !f['--record']),
-    readingClock: f.command === 'status', onClassify: (fn) => { classify = fn; }, now });
-  return { now, loaded, g, cachePath, initialCache, classify };
+    noCache: f['--no-cache'] === true,
+    readOnly: f['--no-cache'] === true,
+    readingClock: f.command === 'status',
+    now,
+  });
+  return { now, loaded, g };
 }
 
 async function runRebalance(f) {
@@ -247,36 +260,71 @@ async function runRebalance(f) {
   if (!Array.isArray(threads) || threads.some((t) => typeof t?.threadId !== 'string' || !t.threadId.trim() || t.threadId !== t.threadId.trim())) {
     throw Error('--threads must hold an array of thread summaries with threadId');
   }
-  const { now, loaded, g, cachePath, initialCache, classify } = await inputs(f, false);
+  const { now, loaded, usage, cachePath, agySettingsPath } = await resolveBaseInputs(f, false);
   const settings = loaded?.settings;
   const catalogs = f['--catalog-dir'] ? loadCatalogs(settings, f['--catalog-dir']) : null;
-  let finalPools = g.pools;
-  let finalHolds = g.holds;
-  const plan = (lastSwitched, lockedHolds) => {
-    if (lockedHolds !== undefined) {
-      finalHolds = lockedHolds;
-      finalPools = classify(lockedHolds);
-    } else {
-      finalHolds = g.holds;
-      finalPools = g.pools;
-    }
-    return planRebalance({ threads, pools: finalPools, settings, catalogs, now, lastSwitched,
-      cooldownMs: f['--cooldown-mins'] === undefined ? undefined : Number(f['--cooldown-mins']) * 60000,
-      threshold: f['--threshold'] === undefined ? undefined : Number(f['--threshold']) });
-  };
   const record = Boolean(f['--record']);
-  const requireValid = Boolean(initialCache && !initialCache.missing);
+  const cooldownMs = f['--cooldown-mins'] === undefined ? undefined : Number(f['--cooldown-mins']) * 60000;
+  const threshold = f['--threshold'] === undefined ? undefined : Number(f['--threshold']);
+
+  const probe = await probeQuota({
+    settings,
+    settingsPath: loaded?.path,
+    usage,
+    cachePath,
+    agySettingsPath,
+    noCache: f['--no-cache'] === true,
+    readOnly: !record || f['--no-cache'] === true,
+    readingClock: false,
+    now,
+  });
+  if (probe.initialError) throw formatCacheError(probe.initialError, cachePath, 'rebalance');
+
+  let g;
   let result;
-  if (record) {
-    result = recordRebalance(cachePath, now, plan, { requireValid });
+  if (record && cachePath) {
+    try {
+      updateCache(cachePath, (disk) => {
+        const merged = mergeProbeIntoDisk(probe, disk, true);
+        const holds = activeHolds(merged, now);
+        g = finalizeQuota(probe, merged, holds);
+        const history = merged.rebalance ?? {};
+        result = planRebalance({ threads, pools: g.pools, settings, catalogs, now, lastSwitched: history, cooldownMs, threshold });
+        const keep = Object.entries(history).filter(([, at]) => Date.parse(at) >= now - 7 * 86400000);
+        const changes = result.switches.map(({ threadId }) => [threadId, new Date(now).toISOString()]);
+        return { ...merged, rebalance: Object.fromEntries([...keep, ...changes]) };
+      }, { requireValid: probe.initialCachePresent });
+    } catch (error) {
+      throw formatCacheError(error, cachePath, 'rebalance');
+    }
   } else if (cachePath) {
-    const state = readCacheState(cachePath);
-    if (!state.ok && (!state.missing || requireValid)) throw Error(state.error);
-    result = plan(state.cache.rebalance ?? {}, state.ok ? activeHolds(state.cache, now) : {});
+    let state;
+    try {
+      state = readCacheState(cachePath);
+    } catch (error) {
+      throw formatCacheError(error, cachePath, 'rebalance');
+    }
+    if (!state.ok && (!state.missing || probe.initialCachePresent)) {
+      throw formatCacheError(Error(state.error), cachePath, 'rebalance');
+    }
+    const merged = mergeProbeIntoDisk(probe, state.cache, false);
+    const holds = activeHolds(merged, now);
+    g = finalizeQuota(probe, merged, holds);
+    result = planRebalance({
+      threads,
+      pools: g.pools,
+      settings,
+      catalogs,
+      now,
+      lastSwitched: merged.rebalance ?? {},
+      cooldownMs,
+      threshold,
+    });
   } else {
-    result = plan({});
+    g = finalizeQuota(probe, null, {});
+    result = planRebalance({ threads, pools: g.pools, settings, catalogs, now, lastSwitched: {}, cooldownMs, threshold });
   }
-  return { action: 'rebalance', recorded: record, ...result, ...g, pools: finalPools, holds: finalHolds };
+  return { action: 'rebalance', recorded: record, ...result, ...g };
 }
 
 export function decideDefault(settings, pools, catalogs) {
@@ -384,10 +432,7 @@ async function run(f) {
         next = updateCache(path, (cache) => (f.command === 'hold' ? setHold(cache, f['--lab'], f['--until'], now)
           : clearHold(cache, f['--lab'])));
       } catch (error) {
-        if (error?.message === 'quota cache invalid') {
-          throw Error(`quota cache invalid (${path}); fix or remove the corrupt cache file before running ${f.command}`);
-        }
-        throw error;
+        throw formatCacheError(error, path, f.command);
       }
       print({ action: f.command, lab: f['--lab'], holds: next.holds });
       return 0;
