@@ -244,7 +244,7 @@ test('rejects fixture-only input without live observations', async () => {
   evidence.slots = scopes.map((scope) => ({ ...stamp, scope, limit: 5, occupied: 0, reserved: 0,
     source: 'placement-fixture', authority: 'fixture' }));
   evidence.quotaPools = [{ ...stamp, id: 'openai', lab: 'openai', source: 'axstack-quota', state: 'ok',
-    windowElapsedPct: 60, usedPct: 30 }];
+    quotaPressure: 1.4, remainingPct: 70 }];
   const cover = { observedAt: stamp.observedAt, expiresAt: stamp.expiresAt, limit: 5, occupied: 0,
     disjoint: 0, included: [] };
   input.coverage = { slots: scopes.map((scope) => ({ ...cover, scope })), pools: [{ ...cover, id: 'openai' }] };
