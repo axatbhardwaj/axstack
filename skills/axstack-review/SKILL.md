@@ -80,6 +80,8 @@ fence—include no other `Axstack-Review:` tag anywhere in that message, and if
 anything wakes you afterwards start that later message with the line too, so
 that `axstack pr facts` can verify the verdict without guessing. Use
 `REQUEST_CHANGES` for proven blockers and `INCOMPLETE` for missing evidence.
+Ask no questions as a reviewer and return `INCOMPLETE` instead, because an
+answer to a reviewer's question may not show as a second request.
 Reserve `APPROVE` for verified clean passes, because a finding or evidence gap
 prevents approval. Approve only when every requirement is Met, or Not proven
 when the outside reviewers agree to move proof that cannot exist yet to a named
