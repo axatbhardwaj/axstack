@@ -4,7 +4,7 @@ import { catalogs, settings } from './quota-fixtures.js';
 
 const { assertAllowed, checkRequest, labOf, pick } = picker;
 
-const pool = (lab, state = 'ok', headroom = 0, fable = null) => ({ lab, state, headroom, remaining: 50,
+const pool = (lab, state = 'ok', quotaPressure = 1.0, fable = null) => ({ lab, state, quotaPressure, remaining: 50,
   fable: lab === 'claude' ? (fable ?? { used: 10, autoOk: true, councilOk: true }) : null });
 const pools = (over = {}) => ({ claude: pool('claude'), openai: pool('openai'), google: pool('google'), ...over });
 const council = (extra = {}, p = pools()) => pick({ role: 'axstack-council', pools: p, settings: settings(), ...extra });
