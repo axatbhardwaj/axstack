@@ -107,7 +107,7 @@ function fixture(now = NOW, writer = false) {
     slots: [...HOSTS.map((host) => capacity({ host })), capacity({ lab: 'openai' })],
     quotaPools: [{
       ...stamp, expiresAt: now + 89_900, source: 'axstack-quota', id: 'openai-personal',
-      lab: 'openai', state: 'ok', windowElapsedPct: 60, usedPct: 35,
+      lab: 'openai', state: 'ok', quotaPressure: 1.54, remainingPct: 65,
     }],
   };
 }
@@ -123,9 +123,66 @@ test('fresh reciprocal route passes while the faster peer lacks a parent-read ro
     reasons: [],
     binding: { environmentId: 'environment-iobox', projectId: 'project-iobox' },
     evidenceAgesMs: { fleet: 200, dispatch: 100, quota: 100, hostSlots: 100, labSlots: 100 },
-    quotaHeadroom: { poolId: 'openai-personal', points: 25, remainingPct: 65 },
+    quotaPressure: { poolId: 'openai-personal', multiplier: 1.54, remainingPct: 65 },
   });
+  expect(Object.hasOwn(result.get(PEER), 'quotaHeadroom')).toBe(false);
   expect(result.get(FAST).reasons.join(' ')).toMatch(/reciprocal/);
+});
+
+test('google t3-cache fixture pools pass through 390000ms while hub pools keep 90000ms and reject legacy shapes', () => {
+  const googleEvidence = () => {
+    const ev = fixture();
+    ev.work.target.model = 'gemini-4-neon';
+    ev.work.target.options = { thought_level: 'high' };
+    ev.work.writerLabs = ['claude'];
+    for (const entry of ev.routes) {
+      Object.assign(entry.binding, {
+        model: 'gemini-4-neon', options: { thought_level: 'high' },
+        providerInstanceId: `antigravity-${entry.host}`, lab: 'google', quotaPoolId: 'google-native',
+      });
+      entry.dispatch.binding = structuredClone(entry.binding);
+    }
+    ev.slots.at(-1).scope.lab = 'google';
+    ev.quotaPools = [{
+      clock: 'driver', observedAt: NOW - 390_000, expiresAt: NOW + 1,
+      source: 't3-cache', id: 'google-native', lab: 'google', state: 'ok',
+      quotaPressure: 4.63, remainingPct: 68.2,
+    }];
+    return ev;
+  };
+  const atLimit = evaluate(googleEvidence()).get(PEER);
+  expect(atLimit.reasons).toEqual([]);
+  expect(atLimit.evidenceAgesMs.quota).toBe(390_000);
+  expect(atLimit.quotaPressure).toEqual({ poolId: 'google-native', multiplier: 4.63, remainingPct: 68.2 });
+
+  const overLimit = googleEvidence();
+  overLimit.quotaPools[0].observedAt = NOW - 390_001;
+  expect(problems(overLimit)).toContain('quota pool unavailable');
+
+  const googleLegacySource = googleEvidence();
+  googleLegacySource.quotaPools[0].source = 'axstack-quota';
+  googleLegacySource.quotaPools[0].observedAt = NOW - 90_000;
+  expect(problems(googleLegacySource)).toContain('quota pool unavailable');
+
+  const hubClaimingT3Cache = fixture();
+  hubClaimingT3Cache.quotaPools[0].source = 't3-cache';
+  expect(problems(hubClaimingT3Cache)).toContain('quota pool unavailable');
+
+  for (const badPool of [
+    { windowElapsedPct: 60, usedPct: 35 },
+    { headroom: 25, remainingPct: 65 },
+    { quotaPressure: 1.54, remainingPct: 65, windowElapsedPct: 60 },
+    { quotaPressure: -0.1, remainingPct: 65 },
+    { quotaPressure: 10.1, remainingPct: 65 },
+  ]) {
+    const legacy = fixture();
+    legacy.quotaPools[0] = {
+      clock: 'driver', observedAt: NOW - 100, expiresAt: NOW + 89_900,
+      source: 'axstack-quota', id: 'openai-personal', lab: 'openai', state: 'ok',
+      ...badPool,
+    };
+    expect(() => parsePlacementEvidence(bytes(legacy))).toThrow(/placement evidence/);
+  }
 });
 
 test('remote writer requires versioned transfer and isolated access on this exact route', () => {
@@ -215,7 +272,7 @@ test.each([
   ['expired lab slot', (e) => { e.slots.at(-1).expiresAt = NOW; }, /lab slot/],
   ['host slots reserved with spare quota', (e) => { e.slots[1].reserved = 1; }, /host slot/],
   ['lab slots occupied with spare quota', (e) => { e.slots.at(-1).occupied = 2; }, /lab slot/],
-  ['exhausted quota with free slots', (e) => { e.quotaPools[0].usedPct = 100; }, /quota/],
+  ['exhausted quota with free slots', (e) => { e.quotaPools[0].remainingPct = 0; }, /quota/],
   ['unknown quota', (e) => { e.quotaPools[0].state = 'unknown'; }, /quota/],
   ['stale observation despite later expiry', (e) => { e.quotaPools[0].observedAt = NOW - 90_001; }, /quota/],
 ])('excludes incomplete or contradictory evidence for %s', (_label, change, reason) => {
@@ -423,7 +480,8 @@ test.each([
   );
   const peer = selected.report.placement.routes[0];
   expect(peer.hostHeadroom).toMatchObject({ cpuPressure: 0.2, diskIops: 0, ioStallPct: 0 });
-  expect(peer.quotaHeadroom).toMatchObject({ poolId: 'openai-personal', points: 25 });
+  expect(peer.quotaPressure).toEqual({ poolId: 'openai-personal', multiplier: 1.54, remainingPct: 65 });
+  expect(Object.hasOwn(peer, 'quotaHeadroom')).toBe(false);
 
   route(evidence, FAST).fleet.access.parentRead = true;
   expect(placement(dir, program, evidence).report.placement.routes
