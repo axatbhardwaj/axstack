@@ -2,8 +2,9 @@ import { expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import {
   accountKey, activeHolds, AGY_FRESH_TTL, clearHold, defaultCachePath, fillFailed, FRESH_TTL, freshTtlFor,
-  fromCache, readCache, remember, restorableCache, setHold, updateCache, writeCache,
+  fromCache, readCache, reconcileDriverPool, remember, restorableCache, setHold, supersededClock, updateCache, writeCache,
 } from '../../skills/axstack/scripts/quota-cache.js';
+import { quotaCapture } from '../../skills/axstack/scripts/placement-capacity.js';
 import { classificationTarget } from '../../skills/axstack/scripts/classification.js';
 import { pacePool, pacePools } from '../../skills/axstack/scripts/quota-pace.js';
 import { pick } from '../../skills/axstack/scripts/quota-pick.js';
@@ -2581,5 +2582,410 @@ test('asymmetric [95%, 90%, 95%] cohort removal yields unknown in both chronolog
         state: 'reserve', stale: true, degraded: true, knownAccounts: 0, historicalBlock: true,
       });
     }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('delayed overlapping hub gather reconciles per-seat failure and removal without promoting future timestamps', async () => {
+  const dir = fs.mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/quota-overlap-seat-`);
+  const t0 = NOW;
+  const t1 = NOW + 1_000;
+  const codexSeat = (id, ws, used, atMs) => ({
+    ...account(id, 'codex', [weekly(used, 84, 'primary')], { workspaceId: ws }),
+    usageLimits: {
+      checkedAt: iso(atMs),
+      windows: [weekly(used, 84, 'primary')],
+      notApplicable: { session: 'verified Codex weekly-only response' },
+    },
+  });
+  const localEvidence = { local: { host: 'io' }, routes: [{ binding: { lab: 'openai' } }] };
+  const inventory = new Map([['io', {}]]);
+  const wrapLiveCapture = (gathered, atMs) => ({
+    host: 'io',
+    sentAt: atMs - 5,
+    receivedAt: atMs + 5,
+    status: {
+      action: 'status',
+      now: iso(atMs),
+      ...gathered,
+      source: 'hub',
+      sources: { hub: 'live', agy: 'unavailable' },
+    },
+  });
+
+  try {
+    // 1. Newer per-seat HTTP 429 failure at T+1s reconciles delayed T [A:80%, B:0%] to partial behind (remaining 20%).
+    for (const [modeLabel, opts] of [['write', {}], ['no-cache', { noCache: true, readOnly: true }]]) {
+      const cachePath = `${dir}/overlap-429-${modeLabel}.json`;
+      await gather({
+        usage: [hub([codexSeat('a', 'ws-a', 80, t1), failed('b', 'codex', { workspaceId: 'ws-b' })], t1)],
+        cachePath,
+        now: t1,
+      });
+      const delayed = await gather({
+        usage: [hub([codexSeat('a', 'ws-a', 80, t0), codexSeat('b', 'ws-b', 0, t0)], t0)],
+        cachePath,
+        now: t0,
+        readingClock: true,
+        ...opts,
+      });
+      expect(delayed.pools.openai, `429 delayed (${modeLabel})`).toMatchObject({
+        state: 'behind',
+        knownAccounts: 1,
+        viableAccounts: 1,
+        degradedAccounts: 1,
+        partial: true,
+        degraded: true,
+        oldestCheckedAt: iso(t0),
+      });
+      expect(delayed.pools.openai.remaining, `429 remaining (${modeLabel})`).toBeCloseTo(20);
+      expect(delayed.pools.openai.quotaPressure, `429 pressure (${modeLabel})`).toBeCloseTo(0.4);
+      const captured = quotaCapture(wrapLiveCapture(delayed, t0), localEvidence, inventory, t0 + 10);
+      expect(captured?.eligible.has('openai'), `429 quotaCapture ineligible (${modeLabel})`).toBe(false);
+    }
+
+    // 2. Newer roster removal at T+1s excludes dropped seat B from delayed T local capacity.
+    for (const [modeLabel, opts] of [['write', {}], ['no-cache', { noCache: true, readOnly: true }]]) {
+      const cachePath = `${dir}/overlap-removed-${modeLabel}.json`;
+      await gather({
+        usage: [hub([codexSeat('a', 'ws-a', 80, t1)], t1)],
+        cachePath,
+        now: t1,
+      });
+      const delayed = await gather({
+        usage: [hub([codexSeat('a', 'ws-a', 80, t0), codexSeat('b', 'ws-b', 0, t0)], t0)],
+        cachePath,
+        now: t0,
+        readingClock: true,
+        ...opts,
+      });
+      expect(delayed.pools.openai, `removed delayed (${modeLabel})`).toMatchObject({
+        state: 'behind',
+        knownAccounts: 1,
+        viableAccounts: 1,
+        degradedAccounts: 0,
+        partial: false,
+        oldestCheckedAt: iso(t0),
+      });
+      expect(delayed.pools.openai.remaining, `removed remaining (${modeLabel})`).toBeCloseTo(20);
+      expect(delayed.pools.openai.quotaPressure, `removed pressure (${modeLabel})`).toBeCloseTo(0.4);
+    }
+
+    // 3. When all local seats are dropped or failed by T+1s, delayed T falls back to unknown degraded without future timestamps.
+    for (const [modeLabel, opts] of [['write', {}], ['no-cache', { noCache: true, readOnly: true }]]) {
+      const cachePath = `${dir}/overlap-none-left-${modeLabel}.json`;
+      await gather({
+        usage: [hub([failed('a', 'codex', { workspaceId: 'ws-a' }), codexSeat('c', 'ws-c', 20, t1)], t1)],
+        cachePath,
+        now: t1,
+      });
+      const delayed = await gather({
+        usage: [hub([codexSeat('a', 'ws-a', 80, t0), codexSeat('b', 'ws-b', 0, t0)], t0)],
+        cachePath,
+        now: t0,
+        readingClock: true,
+        ...opts,
+      });
+      expect(delayed.pools.openai, `none-left delayed (${modeLabel})`).toMatchObject({
+        state: 'unknown',
+        knownAccounts: 0,
+        viableAccounts: 0,
+        degraded: true,
+        oldestCheckedAt: null,
+      });
+    }
+
+    // 4. Missing keyOf fails closed when newer disk pool is partial or degraded.
+    const cacheNoKey = `${dir}/overlap-nokey.json`;
+    await gather({
+      usage: [hub([codexSeat('a', 'ws-a', 80, t1), failed('b', 'codex', { workspaceId: 'ws-b' })], t1)],
+      cachePath: cacheNoKey,
+      now: t1,
+    });
+    const localRows = [
+      { ...codexSeat('a', 'ws-a', 80, t0), attempt: { at: iso(t0), ok: true } },
+      { ...codexSeat('b', 'ws-b', 0, t0), attempt: { at: iso(t0), ok: true } },
+    ];
+    const localPool = pacePool('openai', localRows, {
+      now: t0,
+      inventory: { codex: { at: iso(t0), ok: true } },
+      readingClock: true,
+    });
+    const noKeyRes = reconcileDriverPool('codex', localPool, readCache(cacheNoKey), localRows, t0, null, {
+      live: false,
+      readingClock: true,
+    });
+    expect(noKeyRes.pool).toMatchObject({
+      state: 'unknown',
+      knownAccounts: 0,
+      degraded: true,
+      oldestCheckedAt: null,
+    });
+
+    // 5. Control: all-healthy overlap at T+1s returns delayed T local readings unchanged and eligible.
+    for (const [modeLabel, opts] of [['write', {}], ['no-cache', { noCache: true, readOnly: true }]]) {
+      const cachePath = `${dir}/overlap-healthy-${modeLabel}.json`;
+      await gather({
+        usage: [hub([codexSeat('a', 'ws-a', 80, t1), codexSeat('b', 'ws-b', 0, t1)], t1)],
+        cachePath,
+        now: t1,
+      });
+      const delayed = await gather({
+        usage: [hub([codexSeat('a', 'ws-a', 80, t0), codexSeat('b', 'ws-b', 0, t0)], t0)],
+        cachePath,
+        now: t0,
+        readingClock: true,
+        ...opts,
+      });
+      expect(delayed.pools.openai, `healthy control (${modeLabel})`).toMatchObject({
+        state: 'ok',
+        knownAccounts: 2,
+        viableAccounts: 2,
+        degradedAccounts: 0,
+        partial: false,
+        degraded: false,
+        oldestCheckedAt: iso(t0),
+      });
+      expect(delayed.pools.openai.remaining, `healthy remaining (${modeLabel})`).toBeCloseTo(60);
+      const captured = quotaCapture(wrapLiveCapture(delayed, t0), localEvidence, inventory, t0 + 10);
+      expect(captured?.eligible.has('openai'), `healthy quotaCapture eligible (${modeLabel})`).toBe(true);
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('retroactive seat omission retains blocked reserve cohort across all six arrival orders while mixed sibling stays unknown', async () => {
+  const dir = fs.mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/quota-retro-perm-`);
+  const t0 = NOW;
+  const t1 = NOW + 1_000;
+  const t2 = NOW + 2_000;
+  const t3 = NOW + 3_000;
+  const codexSeat = (id, ws, used, atMs) => ({
+    ...account(id, 'codex', [weekly(used, 84, 'primary')], { workspaceId: ws }),
+    usageLimits: {
+      checkedAt: iso(atMs),
+      windows: [weekly(used, 84, 'primary')],
+      notApplicable: { session: 'verified Codex weekly-only response' },
+    },
+  });
+  const keyA = accountKey(codexSeat('a', 'ws-a', 95, t0));
+  const perms = [
+    ['T', 'T+1', 'T+2'],
+    ['T', 'T+2', 'T+1'],
+    ['T+1', 'T', 'T+2'],
+    ['T+1', 'T+2', 'T'],
+    ['T+2', 'T', 'T+1'],
+    ['T+2', 'T+1', 'T'],
+  ];
+
+  try {
+    // Blocked pair [A:95%, B:95%]: all 6 permutations retain [A@T], yield reserve, and hold axstack-verifier.
+    const blockedBatches = {
+      T: { now: t0, rows: [codexSeat('a', 'ws-a', 95, t0), codexSeat('b', 'ws-b', 95, t0)] },
+      'T+1': { now: t1, rows: [failed('a', 'codex', { workspaceId: 'ws-a' })] },
+      'T+2': { now: t2, rows: [failed('a', 'codex', { workspaceId: 'ws-a' }), failed('b', 'codex', { workspaceId: 'ws-b' })] },
+    };
+    for (const order of perms) {
+      const cachePath = `${dir}/blocked-${order.join('_')}.json`;
+      for (const step of order) {
+        const b = blockedBatches[step];
+        await gather({ usage: [hub(b.rows, b.now)], cachePath, now: b.now });
+      }
+      expect(readCache(cachePath).cohorts.codex, `blocked cohort ${order}`).toEqual({
+        at: iso(t0),
+        members: [{ key: keyA, checkedAt: iso(t0) }],
+      });
+      for (const [modeLabel, opts] of [['no-cache', { noCache: true, readOnly: true }], ['write', {}]]) {
+        const atT3 = await gather({
+          usage: [hub([failed('a', 'codex', { workspaceId: 'ws-a' }), failed('b', 'codex', { workspaceId: 'ws-b' })], t3)],
+          cachePath,
+          now: t3,
+          ...opts,
+        });
+        expect(atT3.pools.openai, `blocked T+3s ${order} (${modeLabel})`).toMatchObject({
+          state: 'reserve',
+          stale: true,
+          degraded: true,
+          knownAccounts: 0,
+          historicalBlock: true,
+        });
+        expect(pick({ role: 'axstack-verifier', pools: atT3.pools, settings: settings() }).action,
+          `verifier held ${order} (${modeLabel})`).toBe('held');
+      }
+    }
+
+    // Control: mixed healthy sibling [A:95%, B:10%] yields unknown across all 6 permutations in both modes.
+    const mixedBatches = {
+      T: { now: t0, rows: [codexSeat('a', 'ws-a', 95, t0), codexSeat('b', 'ws-b', 10, t0)] },
+      'T+1': { now: t1, rows: [failed('a', 'codex', { workspaceId: 'ws-a' })] },
+      'T+2': { now: t2, rows: [failed('a', 'codex', { workspaceId: 'ws-a' }), failed('b', 'codex', { workspaceId: 'ws-b' })] },
+    };
+    for (const order of perms) {
+      const cachePath = `${dir}/mixed-${order.join('_')}.json`;
+      for (const step of order) {
+        const b = mixedBatches[step];
+        await gather({ usage: [hub(b.rows, b.now)], cachePath, now: b.now });
+      }
+      expect(readCache(cachePath).cohorts.codex, `mixed cohort ${order}`).toBeUndefined();
+      for (const [modeLabel, opts] of [['no-cache', { noCache: true, readOnly: true }], ['write', {}]]) {
+        const atT3 = await gather({
+          usage: [hub([failed('a', 'codex', { workspaceId: 'ws-a' }), failed('b', 'codex', { workspaceId: 'ws-b' })], t3)],
+          cachePath,
+          now: t3,
+          ...opts,
+        });
+        expect(atT3.pools.openai, `mixed T+3s ${order} (${modeLabel})`).toMatchObject({
+          state: 'unknown',
+          stale: true,
+          degraded: true,
+          knownAccounts: 0,
+        });
+        expect(atT3.pools.openai.historicalBlock, `mixed no block ${order} (${modeLabel})`).toBeUndefined();
+      }
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('older native Google publication never erases a longer verified weekly block across equal-rank or session-throttle overlap', async () => {
+  const dir = fs.mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/quota-google-window-block-`);
+  const cliScript = `${import.meta.dir}/../../skills/axstack/scripts/quota.js`;
+  fs.mkdirSync(`${dir}/t3/userdata`, { recursive: true });
+  fs.mkdirSync(`${dir}/t3/caches`, { recursive: true });
+  const settingsPath = `${dir}/t3/userdata/settings.json`;
+  const agyPath = `${dir}/t3/caches/antigravity.json`;
+  const s = settings();
+  s.usageLimitSources = {};
+  fs.writeFileSync(settingsPath, JSON.stringify(s));
+  const keyG = accountKey({ driver: 'antigravity', id: 'antigravity' });
+
+  const t0 = NOW;
+  const tOld = NOW - 60_000;
+  const t1 = NOW + 1_000;
+  const tSessionReset = NOW + 36_000;
+  const t40 = NOW + 40_000;
+  const tWeeklyReset = NOW + 84 * 3600_000;
+
+  const writeAgy = (atMs, weeklyUsed, sessionUsed = null) => {
+    const windows = [
+      { id: 'gemini-weekly', kind: 'weekly', usedPercent: weeklyUsed, resetsAt: iso(tWeeklyReset), windowDurationMins: 10080 },
+    ];
+    if (sessionUsed !== null) {
+      windows.push({ id: 'gemini-5h', kind: 'session', usedPercent: sessionUsed, resetsAt: iso(tSessionReset), windowDurationMins: 300 });
+    }
+    fs.writeFileSync(agyPath, JSON.stringify({
+      instanceId: 'antigravity',
+      driver: 'antigravity',
+      checkedAt: iso(atMs),
+      usageLimits: { checkedAt: iso(atMs), windows },
+    }));
+  };
+
+  try {
+    const cases = [
+      {
+        label: 'equal-rank-exhausted',
+        seed: { weeklyUsed: 100, sessionUsed: 100 },
+        older: { weeklyUsed: 90, sessionUsed: 100 },
+        expectedState: 'exhausted',
+        expectedWeekly: 100,
+      },
+      {
+        label: 'weekly-reserve-vs-session-throttle',
+        seed: { weeklyUsed: 95, sessionUsed: null },
+        older: { weeklyUsed: 50, sessionUsed: 95 },
+        expectedState: 'reserve',
+        expectedWeekly: 95,
+      },
+    ];
+
+    for (const c of cases) {
+      for (const [modeLabel, opts] of [['write', {}], ['no-cache', { noCache: true, readOnly: true }]]) {
+        const cachePath = `${dir}/${c.label}-${modeLabel}.json`;
+        // 1. Publish newer verified weekly block at T.
+        writeAgy(t0, c.seed.weeklyUsed, c.seed.sessionUsed);
+        const seeded = await gather({ settings: s, settingsPath, agySettingsPath: settingsPath, cachePath, now: t0 });
+        expect(seeded.pools.google.state, `${c.label} seed (${modeLabel})`).toBe(c.expectedState);
+
+        // 2. Restore older publication (T-60s) at T+1s; verify persisted weekly block is never erased and supersededClock flags it.
+        writeAgy(tOld, c.older.weeklyUsed, c.older.sessionUsed);
+        await gather({ settings: s, settingsPath, agySettingsPath: settingsPath, cachePath, now: t1, ...opts });
+        const afterOld = readCache(cachePath);
+        expect(afterOld.accounts[keyG].checkedAt, `${c.label} kept checkedAt (${modeLabel})`).toBe(iso(t0));
+        expect(afterOld.accounts[keyG].usageLimits.windows[0].usedPercent, `${c.label} kept weekly (${modeLabel})`).toBe(c.expectedWeekly);
+
+        const olderAccount = {
+          id: 'antigravity',
+          driver: 'antigravity',
+          attempt: { at: iso(t1), ok: true },
+          usageLimits: {
+            checkedAt: iso(tOld),
+            windows: [
+              { id: 'gemini_weekly', kind: 'weekly', label: 'gemini_weekly', usedPercent: c.older.weeklyUsed, resetsAt: iso(tWeeklyReset), windowDurationMins: 10080 },
+              { id: 'gemini_5h', kind: 'session', label: 'gemini_5h', usedPercent: c.older.sessionUsed, resetsAt: iso(tSessionReset), windowDurationMins: 300 },
+            ],
+          },
+        };
+        expect(supersededClock(afterOld, [olderAccount], 'antigravity', t1, { live: true, keyOf: accountKey }),
+          `${c.label} supersededClock live (${modeLabel})`).toBe(t1);
+
+        // 3. Remove publication at T+40s (past 36s session reset): Google must remain blocked in gather and CLI pick.
+        fs.rmSync(agyPath, { force: true });
+        const atT40 = await gather({ settings: s, settingsPath, agySettingsPath: settingsPath, cachePath, now: t40, ...opts });
+        expect(atT40.pools.google, `${c.label} T+40s (${modeLabel})`).toMatchObject({
+          state: c.expectedState,
+          stale: true,
+          degraded: true,
+          knownAccounts: 0,
+          historicalBlock: true,
+        });
+
+        const googleOnlySettingsPath = `${dir}/${c.label}-${modeLabel}-google-settings.json`;
+        fs.writeFileSync(googleOnlySettingsPath, JSON.stringify({
+          providerInstances: { antigravity: s.providerInstances.antigravity },
+          usageLimitSources: {},
+        }));
+        const emptyUsagePath = `${dir}/${c.label}-${modeLabel}-usage.json`;
+        fs.writeFileSync(emptyUsagePath, JSON.stringify([{ kind: 'antigravity', error: 'antigravity usage unavailable' }]));
+        for (const role of ['axstack-owner', 'axstack-verifier']) {
+          const pickProc = Bun.spawnSync([
+            process.execPath, cliScript, 'pick',
+            '--role', role,
+            '--settings', googleOnlySettingsPath,
+            '--usage-file', emptyUsagePath,
+            '--cache-file', cachePath,
+            '--now', iso(t40),
+            '--no-cache',
+            '--json',
+          ], { stdout: 'pipe', stderr: 'pipe', env: { PATH: process.env.PATH, HOME: dir, TMPDIR: process.env.TMPDIR } });
+          expect(pickProc.exitCode, `${c.label} CLI pick ${role} exit (${modeLabel})`).toBe(2);
+          expect(JSON.parse(new TextDecoder().decode(pickProc.stdout)).action, `${c.label} CLI pick ${role} held (${modeLabel})`).toBe('held');
+        }
+      }
+    }
+
+    // Future-skew branch: delayed T with shorter session throttle never overwrites T+1s weekly reserve,
+    // while delayed T covering the weekly reserve and adding an unexpired session throttle is accepted.
+    const skewCache = `${dir}/future-skew-window.json`;
+    writeAgy(t1, 95, null);
+    await gather({ settings: s, settingsPath, agySettingsPath: settingsPath, cachePath: skewCache, now: t1 });
+    writeAgy(t0, 50, 95);
+    await gather({ settings: s, settingsPath, agySettingsPath: settingsPath, cachePath: skewCache, now: t0 });
+    expect(readCache(skewCache).accounts[keyG].checkedAt).toBe(iso(t1));
+    expect(readCache(skewCache).accounts[keyG].usageLimits.windows[0].usedPercent).toBe(95);
+    writeAgy(t0, 95, 95);
+    await gather({ settings: s, settingsPath, agySettingsPath: settingsPath, cachePath: skewCache, now: t0 });
+    expect(readCache(skewCache).accounts[keyG].checkedAt).toBe(iso(t0));
+    expect(readCache(skewCache).accounts[keyG].usageLimits.windows.map((w) => w.usedPercent)).toEqual([95, 95]);
+
+    // Control: non-blocking rollback (prev at T+60s is 1.60x ok, entry at T+30s is 0.40x behind) still accepts entry.
+    const t30 = NOW + 30_000;
+    const t60 = NOW + 60_000;
+    const t61 = NOW + 61_000;
+    const ctrlCache = `${dir}/non-blocking-rollback.json`;
+    writeAgy(t60, 20, null);
+    const healthy = await gather({ settings: s, settingsPath, agySettingsPath: settingsPath, cachePath: ctrlCache, now: t60 });
+    expect(healthy.pools.google.state).toBe('ok');
+    writeAgy(t30, 80, null);
+    const rolledBack = await gather({ settings: s, settingsPath, agySettingsPath: settingsPath, cachePath: ctrlCache, now: t61 });
+    expect(rolledBack.pools.google.state).toBe('behind');
+    expect(readCache(ctrlCache).accounts[keyG].checkedAt).toBe(iso(t30));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
