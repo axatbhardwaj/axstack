@@ -856,7 +856,8 @@ export function reconcileDriverPool(
   if (clock === null) return { pool: localPool, superseded: false };
   const lab = LAB_OF[driver];
   const cleanDisk = restorableCache(authoritative, clock);
-  const diskPool = pacePool(lab, fromCache(cleanDisk, clock, [driver]), {
+  const diskRows = fromCache(cleanDisk, clock, [driver]);
+  const diskPool = pacePool(lab, diskRows, {
     now: clock,
     decisionNow: now,
     holdUntil,
@@ -870,85 +871,103 @@ export function reconcileDriverPool(
     if (localRank >= diskRank) return { pool: localPool, superseded: false };
     return { pool: diskPool, superseded: true };
   }
-  // Future-stamped disk records protect merge ordering only; never emit oldestCheckedAt > now,
-  // synthesize positive measured capacity, or trigger emergency rebalance from a clock ahead of now.
-  let effectivePool = localPool;
+
+  // Project the authoritative roster onto now without promoting future clocks or inventing capacity.
+  const diskInventoryFailed = cleanDisk.inventory?.[driver]?.ok === false;
+  const projInventory = diskInventoryFailed
+    ? { [driver]: { at: iso(now), ok: false } }
+    : (cleanDisk.inventory?.[driver]?.ok === true ? { [driver]: { at: iso(now), ok: true } } : {});
+
+  const ownHealthyByKey = new Map();
   if (localPool.knownAccounts > 0) {
     const driverLocal = Array.isArray(localAccounts) ? localAccounts.filter((a) => a?.driver === driver) : [];
-    if (typeof keyOf === 'function' && driverLocal.length > 0) {
-      const hist = plainObj(authoritative?.history?.[driver]) ? authoritative.history[driver] : null;
-      const inv = authoritative?.inventory?.[driver];
-      const newerListed = (validPersistedAt(hist?.listedAt, now) && Date.parse(hist.listedAt) > now)
-        || (persistedStamp(inv, now) && inv.ok === true && Date.parse(inv.at) > now);
-      const absentAt = plainObj(hist?.absentAt) ? hist.absentAt : null;
-      const authAccounts = plainObj(authoritative?.accounts) ? authoritative.accounts : {};
-      let changed = false;
-      const reconciledLocal = [];
-      const localKeys = new Set();
-      for (const a of driverLocal) {
-        const k = keyOf(a);
-        const absTs = absentAt?.[k];
-        const removedByAbsent = validPersistedAt(absTs, now) && Date.parse(absTs) > now;
-        const authEntry = Object.hasOwn(authAccounts, k) ? authAccounts[k] : null;
-        const removedByRoster = newerListed && !authEntry;
-        if (removedByAbsent || removedByRoster) {
-          changed = true;
-          continue;
-        }
-        localKeys.add(k);
-        if (persistedStamp(authEntry?.attempt, now) && authEntry.attempt.ok === false && Date.parse(authEntry.attempt.at) > now) {
-          changed = true;
-          reconciledLocal.push({ ...a, usageLimits: undefined, attempt: { at: iso(now), ok: false } });
-        } else {
-          reconciledLocal.push(a);
-        }
+    if (driverLocal.length > 0) {
+      if (typeof keyOf === 'function') {
+        const localBasis = poolBasis(lab, driverLocal, { now, inventory: { [driver]: { at: iso(now), ok: true } } });
+        for (const { account } of localBasis.healthy) ownHealthyByKey.set(keyOf(account), account);
       }
-      for (const [k, authEntry] of Object.entries(authAccounts)) {
-        if (authEntry?.driver !== driver || localKeys.has(k)) continue;
-        if (persistedStamp(authEntry.attempt, now) && authEntry.attempt.ok === false && Date.parse(authEntry.attempt.at) > now) {
-          changed = true;
-          reconciledLocal.push({ id: k, driver, attempt: { at: iso(now), ok: false } });
-        }
-      }
-      if (changed) {
-        const repaced = pacePool(lab, reconciledLocal, {
-          now,
-          holdUntil,
-          inventory: { [driver]: { at: iso(now), ok: true } },
-          readingClock,
-        });
-        effectivePool = repaced.knownAccounts === 0
-          ? { ...pacePool(lab, [], { now, holdUntil, readingClock }), degraded: true }
-          : repaced;
-      }
-    } else if (diskPool.partial || diskPool.degradedAccounts > 0 || diskPool.knownAccounts !== localPool.knownAccounts) {
-      effectivePool = { ...pacePool(lab, [], { now, holdUntil, readingClock }), degraded: true };
+    } else {
+      const cleanNow = restorableCache(authoritative, now);
+      const cacheBasis = poolBasis(lab, fromCache(cleanNow, now, [driver]), { now, inventory: cleanNow.inventory });
+      for (const { account } of cacheBasis.healthy) ownHealthyByKey.set(account.id, account);
     }
   }
-  const effectiveRank = BLOCK_RANK[effectivePool.state] ?? 0;
-  const historicalBlockPool = (state) => {
-    const base = pacePool(lab, [], { now, holdUntil, readingClock });
-    const next = { ...base, state, stale: true, degraded: true, historicalBlock: true };
-    if (lab === 'claude') {
-      const gate = fableGate([], next);
-      next.fable = { ...gate, councilOk: gate.councilOk && diskPool.fable?.councilOk !== false };
+
+  const projectedAccounts = diskRows.map((r) => {
+    const localRow = ownHealthyByKey.get(r.id);
+    if (
+      !diskInventoryFailed
+      && r.attempt?.ok === true
+      && localRow != null
+      && activeSeatBlockRank(r, now) <= activeSeatBlockRank(localRow, now)
+    ) {
+      return { id: r.id, driver, attempt: { at: iso(now), ok: true }, usageLimits: localRow.usageLimits };
     }
-    return { pool: next, superseded: false };
+    const keepUsage = Boolean(r.usageLimits?.windows?.length) && Date.parse(r.usageLimits.checkedAt) <= now;
+    return {
+      id: r.id,
+      driver,
+      attempt: { at: iso(now), ok: false },
+      usageLimits: keepUsage ? r.usageLimits : { windows: [], unavailable: { reason: 'probeFailed' } },
+    };
+  });
+
+  const projected = pacePool(lab, projectedAccounts, {
+    now,
+    decisionNow: now,
+    holdUntil,
+    inventory: projInventory,
+    cohort: cohortFor(cleanDisk, driver, now),
+    readingClock,
+  });
+
+  const duplicates = localPool.duplicates ?? 0;
+  const sanitizeFable = (pool) => {
+    if (lab !== 'claude' || !pool.fable) return pool;
+    if (pool.knownAccounts === 0) {
+      const gate = fableGate([], pool);
+      return { ...pool, fable: { ...gate, councilOk: gate.councilOk && diskPool.fable?.councilOk !== false } };
+    }
+    if (diskPool.fable?.councilOk === false) {
+      return { ...pool, fable: { ...pool.fable, autoOk: false, councilOk: false } };
+    }
+    return pool;
   };
-  if (effectiveRank > diskRank) {
-    return localRank >= effectiveRank
-      ? { pool: effectivePool, superseded: false }
-      : historicalBlockPool(effectivePool.state);
+  const collapseBlock = (state) => {
+    const degradedRoster = diskRows.map((d) => ({
+      id: d.id,
+      driver,
+      attempt: { at: iso(now), ok: false },
+      usageLimits: { windows: [], unavailable: { reason: 'probeFailed' } },
+    }));
+    const base = pacePool(lab, degradedRoster, { now, decisionNow: now, holdUntil, inventory: projInventory, readingClock });
+    return {
+      pool: sanitizeFable({ ...base, state, stale: true, degraded: true, historicalBlock: true, duplicates }),
+      superseded: false,
+    };
+  };
+
+  const projectedRank = BLOCK_RANK[projected.state] ?? 0;
+  const localLiveRank = localPool.historicalBlock === true ? 0 : localRank;
+  const diskLiveRank = diskPool.historicalBlock === true ? 0 : diskRank;
+  if (!projected.hold) {
+    if (diskRank > projectedRank) return collapseBlock(diskPool.state);
+    if (projectedRank > 0 && projected.historicalBlock !== true) {
+      const agreed = !diskInventoryFailed
+        && projectedRank === localLiveRank
+        && projectedRank === diskLiveRank
+        && projected.knownAccounts === localPool.knownAccounts
+        && projected.degradedAccounts === localPool.degradedAccounts;
+      if (!agreed) return collapseBlock(projected.state);
+    }
   }
-  if (diskRank > 0) {
-    if (effectiveRank === diskRank && localRank >= diskRank) return { pool: effectivePool, superseded: false };
-    return historicalBlockPool(diskPool.state);
+
+  const out = { ...projected, duplicates };
+  if (out.knownAccounts === 0) {
+    out.stale = out.stale || diskPool.stale;
+    out.degraded = true;
   }
-  if (diskPool.state === 'unknown') {
-    return { pool: { ...pacePool(lab, [], { now, holdUntil, readingClock }), degraded: true }, superseded: false };
-  }
-  if (effectivePool.knownAccounts > 0) return { pool: effectivePool, superseded: false };
-  return { pool: { ...pacePool(lab, [], { now, holdUntil, readingClock }), degraded: true }, superseded: false };
+  return { pool: sanitizeFable(out), superseded: false };
 }
 
 export function fillFailed(cache, accounts, now) {
