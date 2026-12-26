@@ -618,12 +618,16 @@ test('missing t3, garbage output, thread not found, and wrong threadId give unkn
   expect(badUtf8.code).toBe(2);
   expect(badUtf8.data.terms['outside-review'].status).toBe('unknown');
 
-  // invalid authorLabs and invalid reviews list give unknown
+  // invalid authorLabs and invalid reviews list give unknown; unrecognized lab names fail
   for (const authorLabs of ['openai', [' ']]) {
     const r = runFacts({ pr: basePr({ authorLabs }), evidence: baseEvidence({ reviews: [goodId] }) });
     expect(r.code, JSON.stringify(authorLabs)).toBe(2);
     expect(r.data.terms['outside-review'].status, JSON.stringify(authorLabs)).toBe('unknown');
   }
+  const badLab = runFacts({ pr: basePr({ authorLabs: ['openai', 'mystery'] }), evidence: baseEvidence({ reviews: [goodId] }) });
+  expect(badLab.code).toBe(2);
+  expect(badLab.data.terms['outside-review'].status).toBe('fail');
+  expect(badLab.data.terms['outside-review'].evidence.errors).toContain('invalid lab mystery');
   for (const reviews of ['none', {}]) {
     const r = runFacts({ pr: basePr({ reviews }), evidence: baseEvidence({ reviews: [goodId] }) });
     expect(r.code, JSON.stringify(reviews)).toBe(2);
