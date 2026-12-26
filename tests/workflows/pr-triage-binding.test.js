@@ -866,12 +866,15 @@ console.log(JSON.stringify(await resolveWorkflowSeat(snapshot, providers, 'axsta
       expect(code, `${entryName} zero node:crypto`).not.toContain('node:crypto');
     }
 
-    // Verify pure mergeCache exports cleanly for Node with zero Bun.* or node:crypto references.
+    // Verify pure mergeCache, reconcileDriverPool, and supersededClock export cleanly for Node with zero Bun.* or node:crypto.
     const mergeEntry = `${root}/merge-cache-entry.mjs`;
     const mergeBundle = `${root}/merge-cache.bundle.mjs`;
-    writeFileSync(mergeEntry, `export { mergeCache } from ${JSON.stringify(`${import.meta.dir}/../../skills/axstack/scripts/quota-cache.js`)};\n`);
+    writeFileSync(
+      mergeEntry,
+      `export { mergeCache, reconcileDriverPool, supersededClock } from ${JSON.stringify(`${import.meta.dir}/../../skills/axstack/scripts/quota-cache.js`)};\n`,
+    );
     const mergeBuild = Bun.spawnSync([
-      process.execPath, 'build', mergeEntry, '--target=node', '--outfile', mergeBundle,
+      process.execPath, 'build', mergeEntry, '--target=node', '--format=esm', '--outfile', mergeBundle,
     ], { stdout: 'pipe', stderr: 'pipe' });
     expect(mergeBuild.exitCode, new TextDecoder().decode(mergeBuild.stderr)).toBe(0);
     const mergeCode = await Bun.file(mergeBundle).text();
@@ -879,5 +882,275 @@ console.log(JSON.stringify(await resolveWorkflowSeat(snapshot, providers, 'axsta
     expect(mergeCode).not.toContain('node:crypto');
   } finally {
     await server.stop(true);
+  }
+});
+
+test('resolveWorkflowSeat under Node preserves verified weekly Google blocks after shorter session reset and missing publication', async () => {
+  const { gather } = await import('../../skills/axstack/scripts/quota-sources.js');
+  const root = makeTempRoot('workflow-google-window-block-');
+  const base = `${root}/t3`;
+  mkdirSync(`${base}/userdata`, { recursive: true });
+  mkdirSync(`${base}/caches`, { recursive: true });
+
+  const seatEntry = `${root}/seat-entry.mjs`;
+  const seatBundle = `${root}/seat.bundle.mjs`;
+  writeFileSync(seatEntry, `export { resolveWorkflowSeat } from ${JSON.stringify(CLI)};\n`);
+  const built = Bun.spawnSync([
+    process.execPath, 'build', seatEntry, '--target=node', '--format=esm', '--outfile', seatBundle,
+  ], { stdout: 'pipe', stderr: 'pipe' });
+  expect(built.exitCode, new TextDecoder().decode(built.stderr)).toBe(0);
+  const seatCode = await Bun.file(seatBundle).text();
+  expect(seatCode).not.toMatch(/\bBun\./);
+  expect(seatCode).not.toContain('node:crypto');
+
+  const owner = { id: 'axstack-owner', provider: 'antigravity', model: 'gemini-4-neon', thinkingOptionId: 'high', modeId: 'full-access' };
+  const sweeper = { id: 'axstack-sweeper', provider: 'antigravity', model: 'gemini-4-neon', thinkingOptionId: 'medium', modeId: 'full-access' };
+  const rolesPath = `${root}/roles.json`;
+  writeFileSync(rolesPath, JSON.stringify({ version: 1, roles: [owner, sweeper] }));
+  const settingsPath = `${base}/userdata/settings.json`;
+  const agyPath = `${base}/caches/antigravity.json`;
+  const t3Settings = {
+    providerInstances: { antigravity: { enabled: true, driver: 'antigravity' } },
+    usageLimitSources: {},
+  };
+  writeFileSync(settingsPath, JSON.stringify(t3Settings));
+
+  const runnerPath = `${root}/run-node-google.mjs`;
+  writeFileSync(runnerPath, `
+import { readFileSync } from 'node:fs';
+import { resolveWorkflowSeat } from ${JSON.stringify(seatBundle)};
+if (typeof globalThis.Bun !== 'undefined') throw new Error('expected Node without Bun global');
+const [rolesPath, cachePath, baseDir, role] = process.argv.slice(2);
+const snapshot = JSON.parse(readFileSync(rolesPath, 'utf8'));
+const providers = [{
+  instanceId: 'antigravity', driver: 'antigravity', installed: true, enabled: true, status: 'ready',
+  models: [{ slug: 'gemini-4-neon', capabilities: { optionDescriptors: [{ id: 'thought_level', options: [{ id: 'medium' }, { id: 'high' }] }] } }],
+}];
+console.log(JSON.stringify(await resolveWorkflowSeat(snapshot, providers, role, cachePath, baseDir)));
+`);
+
+  const now = Date.now();
+  const t0 = now - 40_000;
+  const tOld = t0 - 60_000;
+  const t1 = t0 + 1_000;
+  const tSessionReset = new Date(t0 + 36_000).toISOString();
+  const tWeeklyReset = new Date(t0 + 84 * 3600_000).toISOString();
+
+  const writeAgy = (atMs, weeklyUsed, sessionUsed = null) => {
+    const windows = [
+      { id: 'gemini-weekly', kind: 'weekly', usedPercent: weeklyUsed, resetsAt: tWeeklyReset, windowDurationMins: 10080 },
+    ];
+    if (sessionUsed !== null) {
+      windows.push({ id: 'gemini-5h', kind: 'session', usedPercent: sessionUsed, resetsAt: tSessionReset, windowDurationMins: 300 });
+    }
+    writeFileSync(agyPath, JSON.stringify({
+      instanceId: 'antigravity',
+      driver: 'antigravity',
+      checkedAt: new Date(atMs).toISOString(),
+      usageLimits: { checkedAt: new Date(atMs).toISOString(), windows },
+    }));
+  };
+
+  const scenarios = [
+    { label: 'equal-rank-exhausted', seed: [100, 100], older: [90, 100] },
+    { label: 'weekly-reserve-vs-session-throttle', seed: [95, null], older: [50, 95] },
+  ];
+
+  for (const sc of scenarios) {
+    const cachePath = `${root}/${sc.label}.json`;
+    writeAgy(t0, sc.seed[0], sc.seed[1]);
+    await gather({ settings: t3Settings, settingsPath, agySettingsPath: settingsPath, cachePath, now: t0 });
+    writeAgy(tOld, sc.older[0], sc.older[1]);
+    await gather({ settings: t3Settings, settingsPath, agySettingsPath: settingsPath, cachePath, now: t1 });
+    await Bun.file(agyPath).delete();
+
+    for (const role of ['axstack-owner', 'axstack-sweeper']) {
+      const proc = Bun.spawnSync(['node', runnerPath, rolesPath, cachePath, base, role], { stdout: 'pipe', stderr: 'pipe' });
+      expect(proc.exitCode, `${sc.label} ${role}: ${new TextDecoder().decode(proc.stderr)}`).toBe(0);
+      expect(JSON.parse(new TextDecoder().decode(proc.stdout).trim()), `${sc.label} ${role}`).toBeNull();
+    }
+  }
+});
+
+test('resolveWorkflowSeat reconciles future-stamped hub caches across clock rollback and catch-up under Bun and Node', async () => {
+  const { resolveWorkflowSeat, workflowSeat } = await import('../../skills/axstack/scripts/pr-triage-binding.js');
+  const { readCache, reconcileDriverPool } = await import('../../skills/axstack/scripts/quota-cache.js');
+  const { pacePool } = await import('../../skills/axstack/scripts/quota-pace.js');
+  const root = makeTempRoot('workflow-hub-clock-skew-');
+  const owner = { id: 'axstack-owner', provider: 'antigravity', model: 'gemini-4-neon', thinkingOptionId: 'high', modeId: 'full-access' };
+  const sweeper = { id: 'axstack-sweeper', provider: 'antigravity', model: 'gemini-4-neon', thinkingOptionId: 'medium', modeId: 'full-access' };
+  const snapshot = { version: 1, roles: [owner, sweeper] };
+  const neon = {
+    instanceId: 'antigravity-pool',
+    driver: 'antigravity',
+    enabled: true,
+    installed: true,
+    status: 'ready',
+    models: [{ slug: 'gemini-4-neon', capabilities: { optionDescriptors: [{ id: 'thought_level', options: [{ id: 'medium' }, { id: 'high' }] }] } }],
+  };
+  const astra = {
+    instanceId: 'codex-pool',
+    driver: 'codex',
+    enabled: true,
+    installed: true,
+    status: 'ready',
+    models: [{ slug: 'gpt-6.3-astra', capabilities: { optionDescriptors: [{ id: 'reasoningEffort', options: [{ id: 'medium' }, { id: 'high' }] }] } }],
+  };
+  const opus = {
+    instanceId: 'claudeAgent-pool',
+    driver: 'claudeAgent',
+    enabled: true,
+    installed: true,
+    status: 'ready',
+    models: [{ slug: 'claude-opus-5-6', capabilities: { optionDescriptors: [{ id: 'effort', options: [{ id: 'medium' }, { id: 'high' }] }] } }],
+  };
+
+  const writeHubCache = (cachePath, driver, usedPercent, seedMs) => {
+    const atIso = new Date(seedMs).toISOString();
+    const resetsIso = new Date(seedMs + 84 * 3600_000).toISOString();
+    const key = accountKey({ driver, id: `${driver}-seat` });
+    const windows = driver === 'codex'
+      ? [{ id: 'primary', kind: 'weekly', label: 'primary', usedPercent, resetsAt: resetsIso, windowDurationMins: 10080 }]
+      : [
+          { id: 'seven_day', kind: 'weekly', label: 'seven_day', usedPercent, resetsAt: resetsIso, windowDurationMins: 10080 },
+          { id: 'seven_day_fable', kind: 'weekly', label: 'seven_day_fable', usedPercent: 35, resetsAt: resetsIso, windowDurationMins: 10080 },
+        ];
+    const corroboration = driver === 'codex'
+      ? 'verified Codex weekly-only response'
+      : 'verified Claude weekly-only response';
+    writeFileSync(cachePath, JSON.stringify({
+      version: 1,
+      fetchedAt: atIso,
+      holds: {},
+      inventory: { [driver]: { at: atIso, ok: true } },
+      cohorts: { [driver]: { at: atIso, members: [{ key, checkedAt: atIso }] } },
+      accounts: {
+        [key]: {
+          driver,
+          checkedAt: atIso,
+          verified: true,
+          attempt: { at: atIso, ok: true },
+          usageLimits: {
+            checkedAt: atIso,
+            notApplicable: { session: corroboration },
+            windows,
+          },
+        },
+      },
+    }), { mode: 0o600 });
+  };
+
+  // Build pure Node bundle for resolveWorkflowSeat and verify zero Bun.* or node:crypto.
+  const seatEntry = `${root}/hub-seat-entry.mjs`;
+  const seatBundle = `${root}/hub-seat.bundle.mjs`;
+  writeFileSync(seatEntry, `export { resolveWorkflowSeat } from ${JSON.stringify(CLI)};\n`);
+  const built = Bun.spawnSync([
+    process.execPath, 'build', seatEntry, '--target=node', '--format=esm', '--outfile', seatBundle,
+  ], { stdout: 'pipe', stderr: 'pipe' });
+  expect(built.exitCode, new TextDecoder().decode(built.stderr)).toBe(0);
+  const code = await Bun.file(seatBundle).text();
+  expect(code).not.toMatch(/\bBun\./);
+  expect(code).not.toContain('node:crypto');
+
+  const nodeRunner = `${root}/run-hub-node.mjs`;
+  writeFileSync(nodeRunner, `
+import { writeFileSync } from 'node:fs';
+import { resolveWorkflowSeat } from ${JSON.stringify(seatBundle)};
+if (typeof globalThis.Bun !== 'undefined') throw new Error('expected Node without Bun global');
+const cfg = JSON.parse(process.argv[2]);
+const seedMs = Date.now() - cfg.clockOffsetMs;
+const atIso = new Date(seedMs).toISOString();
+const resetsIso = new Date(seedMs + 84 * 3600_000).toISOString();
+const windows = cfg.driver === 'codex'
+  ? [{ id: 'primary', kind: 'weekly', label: 'primary', usedPercent: cfg.usedPercent, resetsAt: resetsIso, windowDurationMins: 10080 }]
+  : [
+      { id: 'seven_day', kind: 'weekly', label: 'seven_day', usedPercent: cfg.usedPercent, resetsAt: resetsIso, windowDurationMins: 10080 },
+      { id: 'seven_day_fable', kind: 'weekly', label: 'seven_day_fable', usedPercent: 35, resetsAt: resetsIso, windowDurationMins: 10080 },
+    ];
+const corroboration = cfg.driver === 'codex'
+  ? 'verified Codex weekly-only response'
+  : 'verified Claude weekly-only response';
+writeFileSync(cfg.cachePath, JSON.stringify({
+  version: 1,
+  fetchedAt: atIso,
+  holds: {},
+  inventory: { [cfg.driver]: { at: atIso, ok: true } },
+  cohorts: { [cfg.driver]: { at: atIso, members: [{ key: cfg.key, checkedAt: atIso }] } },
+  accounts: {
+    [cfg.key]: {
+      driver: cfg.driver,
+      checkedAt: atIso,
+      verified: true,
+      attempt: { at: atIso, ok: true },
+      usageLimits: {
+        checkedAt: atIso,
+        notApplicable: { session: corroboration },
+        windows,
+      },
+    },
+  },
+}), { mode: 0o600 });
+const result = await resolveWorkflowSeat(cfg.snapshot, cfg.providers, cfg.role, cfg.cachePath);
+console.log(JSON.stringify(result));
+`);
+
+  const runNodeCase = (cfg) => {
+    const proc = Bun.spawnSync(['node', nodeRunner, JSON.stringify(cfg)], { stdout: 'pipe', stderr: 'pipe' });
+    expect(proc.exitCode, new TextDecoder().decode(proc.stderr)).toBe(0);
+    return JSON.parse(new TextDecoder().decode(proc.stdout).trim());
+  };
+
+  const offsets = [
+    { label: '-60s', offsetMs: -60_000, future: true },
+    { label: '-1s', offsetMs: -1_000, future: true },
+    { label: '0s', offsetMs: 0, future: false },
+    { label: '+1s', offsetMs: 1_000, future: false },
+  ];
+
+  const drivers = [
+    { label: 'codex-hub', driver: 'codex', provider: astra, model: 'gpt-6.3-astra', key: accountKey({ driver: 'codex', id: 'codex-seat' }) },
+    { label: 'anthropic-hub', driver: 'claudeAgent', provider: opus, model: 'claude-opus-5-6', key: accountKey({ driver: 'claudeAgent', id: 'claudeAgent-seat' }) },
+  ];
+
+  for (const d of drivers) {
+    for (const role of ['axstack-owner', 'axstack-sweeper']) {
+      for (const off of offsets) {
+        // 1. Blocked future/present hub seat (95% weekly reserve): holds across all offsets (-60s, -1s, 0s, +1s).
+        const blockedCache = `${root}/blocked-${d.label}-${role}-${off.label}.json`;
+        writeHubCache(blockedCache, d.driver, 95, Date.now() - off.offsetMs);
+        expect(workflowSeat(snapshot, [d.provider], role, blockedCache), `bun sync blocked ${d.label} ${role} ${off.label}`).toBeNull();
+        expect(await resolveWorkflowSeat(snapshot, [d.provider], role, blockedCache), `bun async blocked ${d.label} ${role} ${off.label}`).toBeNull();
+        expect(runNodeCase({
+          driver: d.driver, usedPercent: 95, clockOffsetMs: off.offsetMs, cachePath: `${root}/node-blocked-${d.label}-${role}-${off.label}.json`,
+          key: d.key, snapshot, providers: [d.provider], role,
+        }), `node blocked ${d.label} ${role} ${off.label}`).toBeNull();
+
+        // 2. Healthy future hub seat (10% weekly, 1.80x) stays unmeasured at -60s/-1s (incumbent Neon kept) and beats unknown Neon at 0s/+1s.
+        const healthyCache = `${root}/healthy-${d.label}-${role}-${off.label}.json`;
+        writeHubCache(healthyCache, d.driver, 10, Date.now() - off.offsetMs);
+        const expectedModel = off.future ? 'gemini-4-neon' : d.model;
+        expect(workflowSeat(snapshot, [d.provider, neon], role, healthyCache)?.model.model,
+          `bun sync healthy ${d.label} ${role} ${off.label}`).toBe(expectedModel);
+        expect((await resolveWorkflowSeat(snapshot, [d.provider, neon], role, healthyCache))?.model.model,
+          `bun async healthy ${d.label} ${role} ${off.label}`).toBe(expectedModel);
+        expect(runNodeCase({
+          driver: d.driver, usedPercent: 10, clockOffsetMs: off.offsetMs, cachePath: `${root}/node-healthy-${d.label}-${role}-${off.label}.json`,
+          key: d.key, snapshot, providers: [d.provider, neon], role,
+        })?.model.model, `node healthy ${d.label} ${role} ${off.label}`).toBe(expectedModel);
+      }
+    }
+  }
+
+  // Verify future Anthropic seat sanitizes fable gate without leaking future used/elapsed on both blocked and healthy caches.
+  for (const [label, usedPercent, expectedState] of [['blocked', 95, 'reserve'], ['healthy', 10, 'unknown']]) {
+    const cachePath = `${root}/fable-sanitize-${label}.json`;
+    const now = Date.now();
+    writeHubCache(cachePath, 'claudeAgent', usedPercent, now + 10_000);
+    const localUnknown = pacePool('claude', [], { now });
+    const reconciled = reconcileDriverPool('claudeAgent', localUnknown, readCache(cachePath), [], now, null, { live: false }).pool;
+    expect(reconciled.state, `fable sanitize state ${label}`).toBe(expectedState);
+    expect(reconciled.fable.used, `fable sanitize used ${label}`).toBeNull();
+    expect(reconciled.fable.elapsed, `fable sanitize elapsed ${label}`).toBe(0);
+    expect(reconciled.fable.autoOk, `fable sanitize autoOk ${label}`).toBe(false);
   }
 });
