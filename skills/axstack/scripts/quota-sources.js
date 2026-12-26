@@ -197,7 +197,7 @@ export async function gather(o) {
             merged.fetchedAt = validPersistedAt(disk.fetchedAt, o.now) ? disk.fetchedAt : null;
           }
           return merged;
-        });
+        }, { requireValid: initialCacheOk });
         authoritative = next;
         holds = activeHolds(next, o.now);
       } catch (error) {
