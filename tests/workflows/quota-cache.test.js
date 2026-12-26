@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import {
   accountKey, activeHolds, AGY_FRESH_TTL, clearHold, cohortFor, defaultCachePath, fillFailed, FRESH_TTL, freshTtlFor,
-  fromCache, readCache, reconcileDriverPool, remember, restorableCache, setHold, supersededClock, updateCache, writeCache,
+  fromCache, readCache, readCacheState, reconcileDriverPool, remember, restorableCache, setHold, supersededClock, updateCache, writeCache,
 } from '../../skills/axstack/scripts/quota-cache.js';
 import { quotaCapture } from '../../skills/axstack/scripts/placement-capacity.js';
 import { classificationTarget } from '../../skills/axstack/scripts/classification.js';
@@ -4564,5 +4564,357 @@ test('updateCache lock timeout re-reads post-lock disk state and fails closed wh
     expect(roRes.pools.claude).toMatchObject({ state: 'unknown', knownAccounts: 0, remaining: null, degraded: true });
     expect(pick({ role: 'axstack-verifier', rebalance: 'normal', pools: roRes.pools, settings: baseSettings }).action).toBe('held');
     expect(pick({ role: 'axstack-driver', pools: roRes.pools, settings: baseSettings }).lab).toBe('google');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}, 20_000);
+
+test('lock timeout preserves verified manual holds when cache becomes unreadable and honors valid clear-hold', async () => {
+  const dir = fs.mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/quota-holds-lock-`);
+  const tInit = NOW - 10_000;
+  const tRead = NOW;
+  const holdUntil = iso(tRead + 3600_000);
+  const codexSeat = (id, ws, used, atMs) => ({
+    ...account(id, 'codex', [weekly(used, 84, 'primary')], { workspaceId: ws }),
+    usageLimits: {
+      checkedAt: iso(atMs),
+      windows: [weekly(used, 84, 'primary')],
+      notApplicable: { session: 'verified Codex weekly-only response' },
+    },
+  });
+
+  fs.mkdirSync(`${dir}/t3/userdata`, { recursive: true });
+  fs.mkdirSync(`${dir}/t3/caches`, { recursive: true });
+  const settingsPath = `${dir}/t3/userdata/settings.json`;
+  const agyPath = `${dir}/t3/caches/antigravity.json`;
+  const baseSettings = settings();
+  baseSettings.usageLimitSources = {};
+  fs.writeFileSync(settingsPath, JSON.stringify(baseSettings));
+  const freshAgyPayload = JSON.stringify({
+    instanceId: 'antigravity',
+    driver: 'antigravity',
+    checkedAt: iso(tRead - 2_000),
+    usageLimits: {
+      checkedAt: iso(tRead - 2_000),
+      windows: [{ id: 'gemini-weekly', kind: 'weekly', usedPercent: 20, resetsAt: iso(tRead + 84 * 3600_000), windowDurationMins: 10080 }],
+    },
+  });
+  fs.writeFileSync(agyPath, freshAgyPayload);
+
+  const seedWithHolds = (cachePath) => {
+    let seeded = remember(
+      readCache('/nonexistent/quota.json'),
+      [codexSeat('x1', 'ws-1', 10, tInit), codexSeat('x2', 'ws-2', 20, tInit)],
+      tInit,
+      ['codex'],
+    );
+    seeded = setHold(seeded, 'openai', holdUntil, tInit);
+    seeded = setHold(seeded, 'google', holdUntil, tInit);
+    writeCache(cachePath, seeded);
+    return seeded;
+  };
+
+  const makeContendingSettings = (onPreLockRead) => {
+    let fired = false;
+    return {
+      ...baseSettings,
+      get providerInstances() {
+        if (!fired) {
+          fired = true;
+          onPreLockRead();
+        }
+        return baseSettings.providerInstances;
+      },
+    };
+  };
+
+  const modes = [
+    ['corrupt', (p) => fs.writeFileSync(p, '{not-valid-json')],
+    ['invalid-schema', (p) => fs.writeFileSync(p, JSON.stringify({ version: 2, accounts: {}, holds: {} }))],
+    ['deleted', (p) => fs.rmSync(p, { force: true })],
+    ['eisdir', (p) => { fs.rmSync(p, { force: true }); fs.mkdirSync(p, { mode: 0o700 }); }],
+  ];
+  if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+    modes.push(['eacces', (p) => fs.chmodSync(p, 0o000)]);
+  }
+
+  try {
+    // 1. Lock timeout + unreadable/corrupt/deleted cache preserves verified holds and discards pre-lock telemetry.
+    for (const [label, breakCache] of modes) {
+      const cachePath = `${dir}/lock-holds-${label}.json`;
+      seedWithHolds(cachePath);
+      const res = await gather({
+        settings: makeContendingSettings(() => {
+          breakCache(cachePath);
+          fs.mkdirSync(`${cachePath}.lock`, { mode: 0o700 });
+        }),
+        settingsPath,
+        agySettingsPath: settingsPath,
+        cachePath,
+        now: tRead,
+        readingClock: true,
+      });
+      expect(res.warnings, `${label} lock warning`).toContain('quota cache locked');
+      expect(res.holds, `${label} holds preserved`).toEqual({ openai: holdUntil, google: holdUntil });
+      expect(res.sources.hub, `${label} hub unavailable`).toBe('unavailable');
+      expect(res.hubError, `${label} hubError`).toBe('quota cache unavailable');
+      expect(res.pools.openai, `${label} openai held`).toMatchObject({
+        state: 'exhausted',
+        hold: holdUntil,
+        knownAccounts: 0,
+        remaining: null,
+        degraded: true,
+      });
+      expect(res.pools.google, `${label} google held`).toMatchObject({
+        state: 'exhausted',
+        hold: holdUntil,
+      });
+      expect(pick({ role: 'axstack-driver', lab: 'openai', pools: res.pools, settings: baseSettings }).action, `${label} refuse astra`).toBe('held');
+      expect(pick({ role: 'axstack-driver', lab: 'google', pools: res.pools, settings: baseSettings }).action, `${label} refuse neon`).toBe('held');
+      const astraAndNeonOnly = {
+        providerInstances: {
+          codex: baseSettings.providerInstances.codex,
+          antigravity: baseSettings.providerInstances.antigravity,
+        },
+        usageLimitSources: {},
+      };
+      expect(pick({ role: 'axstack-driver', pools: res.pools, settings: astraAndNeonOnly }).action, `${label} refuse astra and neon`).toBe('held');
+      expect(pick({ role: 'axstack-verifier', pools: res.pools, settings: baseSettings }).action, `${label} refuse verifier`).toBe('held');
+      fs.rmdirSync(`${cachePath}.lock`);
+      if (label === 'eacces') fs.chmodSync(cachePath, 0o600);
+    }
+
+    // 2. When readAgy also fails, initial google hold stays exhausted while unverified cached google telemetry is discarded.
+    fs.rmSync(agyPath, { force: true });
+    const agyMissingCache = `${dir}/lock-holds-agy-missing.json`;
+    let agySeeded = remember(
+      readCache('/nonexistent/quota.json'),
+      [
+        codexSeat('x1', 'ws-1', 10, tInit),
+        {
+          id: 'antigravity',
+          driver: 'antigravity',
+          usageLimits: { checkedAt: iso(tInit), windows: [weekly(20, 84, 'gemini-weekly')] },
+        },
+      ],
+      tInit,
+      ['codex', 'antigravity'],
+    );
+    agySeeded = setHold(agySeeded, 'google', holdUntil, tInit);
+    writeCache(agyMissingCache, agySeeded);
+    const agyMissRes = await gather({
+      settings: makeContendingSettings(() => {
+        fs.writeFileSync(agyMissingCache, '{corrupt');
+        fs.mkdirSync(`${agyMissingCache}.lock`, { mode: 0o700 });
+      }),
+      settingsPath,
+      agySettingsPath: settingsPath,
+      cachePath: agyMissingCache,
+      now: tRead,
+      readingClock: true,
+    });
+    expect(agyMissRes.holds).toEqual({ google: holdUntil });
+    expect(agyMissRes.sources.hub).toBe('unavailable');
+    expect(agyMissRes.sources.agy).toBe('unavailable');
+    expect(agyMissRes.pools.google).toMatchObject({ state: 'exhausted', hold: holdUntil, knownAccounts: 0, degraded: true });
+    expect(pick({ role: 'axstack-driver', lab: 'google', pools: agyMissRes.pools, settings: baseSettings }).action).toBe('held');
+    fs.rmdirSync(`${agyMissingCache}.lock`);
+    fs.writeFileSync(agyPath, freshAgyPayload);
+
+    // 3. Valid concurrent clear-hold IS honored during lock timeout.
+    const clearCache = `${dir}/valid-clear-hold-lock.json`;
+    const seeded = seedWithHolds(clearCache);
+    const cleared = clearHold(clearHold(seeded, 'openai'), 'google');
+    const clearRes = await gather({
+      settings: makeContendingSettings(() => {
+        writeCache(clearCache, cleared);
+        fs.mkdirSync(`${clearCache}.lock`, { mode: 0o700 });
+      }),
+      settingsPath,
+      agySettingsPath: settingsPath,
+      cachePath: clearCache,
+      now: tRead,
+      readingClock: true,
+    });
+    expect(clearRes.holds).toEqual({});
+    expect(clearRes.pools.openai).toMatchObject({ state: 'ok', hold: null, knownAccounts: 2 });
+    expect(clearRes.pools.google).toMatchObject({ state: 'ok', hold: null, knownAccounts: 1 });
+    expect(pick({ role: 'axstack-driver', lab: 'openai', pools: clearRes.pools, settings: baseSettings }).action).toBe('pick');
+    expect(pick({ role: 'axstack-driver', lab: 'google', pools: clearRes.pools, settings: baseSettings }).action).toBe('pick');
+    fs.rmdirSync(`${clearCache}.lock`);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}, 30_000);
+
+test('readOnly/noCache reloads preserve verified manual holds on unreadable cache, honor valid clear-hold, and updateCache refuses IO errors', async () => {
+  const dir = fs.mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/quota-holds-reload-`);
+  const tInit = NOW - 10_000;
+  const tRead = NOW;
+  const holdUntil = iso(tRead + 3600_000);
+  const codexSeat = (id, ws, used, atMs) => ({
+    ...account(id, 'codex', [weekly(used, 84, 'primary')], { workspaceId: ws }),
+    usageLimits: {
+      checkedAt: iso(atMs),
+      windows: [weekly(used, 84, 'primary')],
+      notApplicable: { session: 'verified Codex weekly-only response' },
+    },
+  });
+
+  fs.mkdirSync(`${dir}/t3/userdata`, { recursive: true });
+  fs.mkdirSync(`${dir}/t3/caches`, { recursive: true });
+  const settingsPath = `${dir}/t3/userdata/settings.json`;
+  const agyPath = `${dir}/t3/caches/antigravity.json`;
+  const baseSettings = settings();
+  baseSettings.usageLimitSources = {};
+  fs.writeFileSync(settingsPath, JSON.stringify(baseSettings));
+  fs.writeFileSync(agyPath, JSON.stringify({
+    instanceId: 'antigravity',
+    driver: 'antigravity',
+    checkedAt: iso(tRead - 2_000),
+    usageLimits: {
+      checkedAt: iso(tRead - 2_000),
+      windows: [{ id: 'gemini-weekly', kind: 'weekly', usedPercent: 20, resetsAt: iso(tRead + 84 * 3600_000), windowDurationMins: 10080 }],
+    },
+  }));
+
+  const seedWithHolds = (cachePath) => {
+    let seeded = remember(
+      readCache('/nonexistent/quota.json'),
+      [codexSeat('x1', 'ws-1', 10, tInit), codexSeat('x2', 'ws-2', 20, tInit)],
+      tInit,
+      ['codex'],
+    );
+    seeded = setHold(seeded, 'openai', holdUntil, tInit);
+    seeded = setHold(seeded, 'google', holdUntil, tInit);
+    writeCache(cachePath, seeded);
+    return seeded;
+  };
+
+  const makeContendingSettings = (onPreLockRead) => {
+    let fired = false;
+    return {
+      ...baseSettings,
+      get providerInstances() {
+        if (!fired) {
+          fired = true;
+          onPreLockRead();
+        }
+        return baseSettings.providerInstances;
+      },
+    };
+  };
+
+  const modes = [
+    ['corrupt', (p) => fs.writeFileSync(p, '{not-valid-json')],
+    ['invalid-schema', (p) => fs.writeFileSync(p, JSON.stringify({ version: 2, accounts: {}, holds: {} }))],
+    ['deleted', (p) => fs.rmSync(p, { force: true })],
+    ['eisdir', (p) => { fs.rmSync(p, { force: true }); fs.mkdirSync(p, { mode: 0o700 }); }],
+  ];
+  if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+    modes.push(['eacces', (p) => fs.chmodSync(p, 0o000)]);
+  }
+
+  try {
+    // 1. readOnly and noCache reloads preserve verified holds and discard unverified telemetry on unreadable/corrupt/deleted cache.
+    for (const [reloadMode, extraOpts] of [['readOnly', { readOnly: true }], ['noCache', { noCache: true }]]) {
+      for (const [label, breakCache] of modes) {
+        const cachePath = `${dir}/${reloadMode}-holds-${label}.json`;
+        seedWithHolds(cachePath);
+        const res = await gather({
+          settings: makeContendingSettings(() => breakCache(cachePath)),
+          settingsPath,
+          agySettingsPath: settingsPath,
+          cachePath,
+          now: tRead,
+          readingClock: true,
+          ...extraOpts,
+        });
+        expect(res.holds, `${reloadMode}/${label} holds preserved`).toEqual({ openai: holdUntil, google: holdUntil });
+        expect(res.pools.openai, `${reloadMode}/${label} openai held`).toMatchObject({
+          state: 'exhausted',
+          hold: holdUntil,
+          knownAccounts: 0,
+          remaining: null,
+          degraded: true,
+        });
+        expect(res.pools.google, `${reloadMode}/${label} google held`).toMatchObject({
+          state: 'exhausted',
+          hold: holdUntil,
+        });
+        expect(res.sources.hub, `${reloadMode}/${label} hub unavailable`).toBe('unavailable');
+        expect(pick({ role: 'axstack-driver', lab: 'openai', pools: res.pools, settings: baseSettings }).action, `${reloadMode}/${label} refuse astra`).toBe('held');
+        expect(pick({ role: 'axstack-driver', lab: 'google', pools: res.pools, settings: baseSettings }).action, `${reloadMode}/${label} refuse neon`).toBe('held');
+        if (label === 'eacces') fs.chmodSync(cachePath, 0o600);
+      }
+    }
+
+    // 2. Valid concurrent clear-hold IS honored during readOnly reload.
+    const clearCache = `${dir}/valid-clear-hold-readonly.json`;
+    const seeded = seedWithHolds(clearCache);
+    const cleared = clearHold(clearHold(seeded, 'openai'), 'google');
+    const clearRes = await gather({
+      settings: makeContendingSettings(() => writeCache(clearCache, cleared)),
+      settingsPath,
+      agySettingsPath: settingsPath,
+      cachePath: clearCache,
+      now: tRead,
+      readOnly: true,
+      readingClock: true,
+    });
+    expect(clearRes.holds).toEqual({});
+    expect(clearRes.pools.openai).toMatchObject({ state: 'ok', hold: null, knownAccounts: 2 });
+    expect(clearRes.pools.google).toMatchObject({ state: 'ok', hold: null, knownAccounts: 1 });
+    expect(pick({ role: 'axstack-driver', lab: 'openai', pools: clearRes.pools, settings: baseSettings }).action).toBe('pick');
+    expect(pick({ role: 'axstack-driver', lab: 'google', pools: clearRes.pools, settings: baseSettings }).action).toBe('pick');
+
+    // 3. readOnly gather against a never-existent cache path produces zero spurious ENOENT warnings.
+    const neverExisted = `${dir}/never-existed.json`;
+    const freshRo = await gather({
+      settings: baseSettings,
+      settingsPath,
+      agySettingsPath: settingsPath,
+      cachePath: neverExisted,
+      now: tRead,
+      readOnly: true,
+    });
+    expect(freshRo.warnings).toBeUndefined();
+    expect(freshRo.pools.google).toMatchObject({ state: 'ok', hold: null, knownAccounts: 1 });
+
+    // 4. readCacheState distinguishes valid, missing, ioError, invalid JSON/schema, and still refuses symlinks.
+    expect(readCacheState(neverExisted)).toMatchObject({ ok: false, missing: true, ioError: false });
+    const badJson = `${dir}/state-bad.json`;
+    fs.writeFileSync(badJson, '{bad');
+    expect(readCacheState(badJson)).toMatchObject({ ok: false, missing: false, ioError: false, error: 'quota cache invalid' });
+    const badSchema = `${dir}/state-schema.json`;
+    fs.writeFileSync(badSchema, JSON.stringify({ version: 1, accounts: null, holds: {} }));
+    expect(readCacheState(badSchema)).toMatchObject({ ok: false, missing: false, ioError: false, error: 'quota cache invalid' });
+    const dirAsCache = `${dir}/update-eisdir.json`;
+    fs.mkdirSync(dirAsCache, { mode: 0o700 });
+    expect(readCacheState(dirAsCache)).toMatchObject({ ok: false, missing: false, ioError: true });
+    const symTarget = `${dir}/state-target.json`;
+    const symPath = `${dir}/state-link.json`;
+    fs.writeFileSync(symTarget, '{}');
+    fs.symlinkSync(symTarget, symPath);
+    expect(() => readCacheState(symPath)).toThrow(/symlink refused/);
+
+    // 5. updateCache throws before invoking change on IO errors (EISDIR, plus EACCES when non-root), while ENOENT still creates cleanly.
+    let changeCalled = false;
+    expect(() => updateCache(dirAsCache, (c) => { changeCalled = true; return c; })).toThrow(/EISDIR|directory|unreadable/i);
+    expect(changeCalled).toBe(false);
+    expect(fs.existsSync(`${dirAsCache}.lock`)).toBe(false);
+
+    if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+      const eaccesCache = `${dir}/update-eacces.json`;
+      seedWithHolds(eaccesCache);
+      fs.chmodSync(eaccesCache, 0o000);
+      let eaccesChangeCalled = false;
+      expect(() => updateCache(eaccesCache, (c) => { eaccesChangeCalled = true; return c; })).toThrow(/EACCES|permission|unreadable/i);
+      expect(eaccesChangeCalled).toBe(false);
+      expect(fs.existsSync(`${eaccesCache}.lock`)).toBe(false);
+      fs.chmodSync(eaccesCache, 0o600);
+      expect(activeHolds(readCache(eaccesCache), tRead)).toEqual({ openai: holdUntil, google: holdUntil });
+    }
+
+    const freshCreateCache = `${dir}/update-enoent-create.json`;
+    const created = updateCache(freshCreateCache, (c) => setHold(c, 'openai', holdUntil, tRead));
+    expect(activeHolds(created, tRead)).toEqual({ openai: holdUntil });
+    expect(activeHolds(readCache(freshCreateCache), tRead)).toEqual({ openai: holdUntil });
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
