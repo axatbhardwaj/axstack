@@ -1393,3 +1393,101 @@ test('workflowSeat and resolveWorkflowSeat hold Neon at T+61s after merged cross
     expect((await resolveWorkflowSeat(snapshot, [neon, opus], role, cachePath, base))?.model.model, `async fallback ${role}`).toBe('claude-opus-5-6');
   }
 });
+
+test('workflowBinding forwards base so an exhausted 301s native antigravity.json holds Google on an empty quota.json', async () => {
+  const { workflowBinding } = await import('../../skills/axstack/workflows/role-binding.mjs');
+  const root = makeTempRoot('workflow-binding-base-forward-');
+  const base = `${root}/t3`;
+  mkdirSync(`${base}/userdata`, { recursive: true });
+  mkdirSync(`${base}/caches`, { recursive: true });
+  const owner = { id: 'axstack-owner', provider: 'antigravity', model: 'gemini-4-neon', thinkingOptionId: 'high', modeId: 'full-access' };
+  const sweeper = { id: 'axstack-sweeper', provider: 'antigravity', model: 'gemini-4-neon', thinkingOptionId: 'medium', modeId: 'full-access' };
+  const rolesPath = `${root}/roles.json`;
+  writeFileSync(rolesPath, JSON.stringify({ version: 1, roles: [owner, sweeper] }));
+  const tokenPath = `${root}/token`;
+  writeFileSync(tokenPath, 'fixture-read-token', { mode: 0o600 });
+  chmodSync(tokenPath, 0o600);
+
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(request, srv) {
+      if (request.headers.get('authorization') === 'Bearer fixture-read-token' && srv.upgrade(request)) return;
+      return new Response(null, { status: 403 });
+    },
+    websocket: {
+      message(socket, raw) {
+        const { id, tag } = JSON.parse(String(raw));
+        const value = tag === 'server.getConfig' ? {
+          providers: [{
+            instanceId: 'antigravity',
+            driver: 'antigravity',
+            installed: true,
+            enabled: true,
+            status: 'ready',
+            models: [{
+              slug: 'gemini-4-neon',
+              capabilities: { optionDescriptors: [{ id: 'thought_level', options: [{ id: 'medium' }, { id: 'high' }] }] },
+            }],
+          }],
+        } : null;
+        socket.send(JSON.stringify({ _tag: 'Exit', requestId: id, exit: { _tag: 'Success', value } }));
+      },
+    },
+  });
+
+  writeFileSync(`${base}/userdata/server-runtime.json`, JSON.stringify({
+    origin: String(server.url),
+    pid: 12345,
+    startedAt: '2026-12-26T00:00:00.000Z',
+  }));
+  const cachePath = `${root}/quota.json`;
+  writeFileSync(cachePath, JSON.stringify({
+    version: 1,
+    fetchedAt: null,
+    accounts: {},
+    inventory: {},
+    holds: {},
+  }), { mode: 0o600 });
+
+  const bindingCfg = { roles: rolesPath, registryTokenFile: tokenPath, bun: process.execPath };
+  const agyPath = `${base}/caches/antigravity.json`;
+  const now = Date.now();
+  const t301 = new Date(now - 301_000).toISOString();
+  const resets = new Date(now + 84 * 3600_000).toISOString();
+
+  try {
+    // Positive sanity check: healthy 301s native antigravity.json resolves gemini-4-neon through workflowBinding.
+    writeFileSync(agyPath, JSON.stringify({
+      instanceId: 'antigravity',
+      driver: 'antigravity',
+      checkedAt: t301,
+      usageLimits: {
+        checkedAt: t301,
+        windows: [{ id: 'gemini-weekly', kind: 'weekly', usedPercent: 20, resetsAt: resets, windowDurationMins: 10080 }],
+      },
+    }));
+    const healthy = await workflowBinding(base, bindingCfg, 'axstack-owner', cachePath);
+    expect(healthy?.model).toEqual({
+      instanceId: 'antigravity',
+      model: 'gemini-4-neon',
+      options: [{ id: 'thought_level', value: 'high' }],
+    });
+
+    // Regression check: exhausted 301s native antigravity.json with empty quota.json MUST return null
+    // (dropping base forwarding in role-binding.mjs would fall back to unknown Google and pick gemini-4-neon).
+    writeFileSync(agyPath, JSON.stringify({
+      instanceId: 'antigravity',
+      driver: 'antigravity',
+      checkedAt: t301,
+      usageLimits: {
+        checkedAt: t301,
+        windows: [{ id: 'gemini-weekly', kind: 'weekly', usedPercent: 100, resetsAt: resets, windowDurationMins: 10080 }],
+      },
+    }));
+    expect(await workflowBinding(base, bindingCfg, 'axstack-owner', cachePath)).toBeNull();
+    expect(await workflowBinding(base, bindingCfg, 'axstack-sweeper', cachePath)).toBeNull();
+  } finally {
+    await server.stop(true);
+  }
+});
