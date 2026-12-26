@@ -1009,8 +1009,9 @@ function mergeAntigravityDriver({
         }
       };
       const prevRequireReset = !isPersistedHealthy(cache, prev, now);
-      if (!prevVerified) {
-        accept({ at: iso(now), ok: true });
+      if (!prevVerified || pubMs > prevCheckedMs) {
+        const attempt = prevAttemptMs > now ? prev.attempt : { at: iso(now), ok: true };
+        accept(attempt);
       } else if (prevCheckedMs > pubMs && hasUncoveredBlock(prev, entry, now, prevRequireReset)) {} else if (prevInvAt > now || prevAttemptMs > now) {
         const evalAt = Math.max(now, prevCheckedMs);
         if (!hasUncoveredBlock(prev, entry, evalAt, prevRequireReset) && hasUncoveredBlock(entry, prev, evalAt, false)) {
