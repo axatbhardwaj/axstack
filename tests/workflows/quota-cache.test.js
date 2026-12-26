@@ -2989,3 +2989,240 @@ test('older native Google publication never erases a longer verified weekly bloc
     expect(readCache(ctrlCache).accounts[keyG].checkedAt).toBe(iso(t30));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('reintroduced failed seat after intervening omission stays partial and ineligible across completion orders', async () => {
+  const dir = fs.mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/quota-reintro-failed-`);
+  const t0 = NOW;
+  const t1 = NOW + 1_000;
+  const t2 = NOW + 2_000;
+  const resetSec = Math.floor((t0 + 84 * 3600_000) / 1000);
+  const seatFiles = {
+    a: { id: 'a', auth_index: 'a', provider: 'codex', id_token: { chatgpt_account_id: 'ws-a' } },
+    b: { id: 'b', auth_index: 'b', provider: 'codex', id_token: { chatgpt_account_id: 'ws-b' } },
+  };
+  const weeklyBody = (usedPercent) => JSON.stringify({
+    rate_limit: { primary_window: { used_percent: usedPercent, reset_at: resetSec, limit_window_seconds: 604800 } },
+  });
+  let gateT2 = null;
+  const server = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    async fetch(req) {
+      const { pathname } = new URL(req.url);
+      const tag = pathname.split('/')[1];
+      if (pathname.endsWith('auth-files')) {
+        const files = tag === 't1' ? [seatFiles.a] : [seatFiles.a, seatFiles.b];
+        return Response.json({ files });
+      }
+      const body = await req.json();
+      if (tag === 't2') {
+        if (gateT2) await gateT2;
+        if (body.auth_index === 'b') return Response.json({ status_code: 429, body: '' });
+        return Response.json({ status_code: 200, body: weeklyBody(20) });
+      }
+      if (tag === 't1') return Response.json({ status_code: 200, body: weeklyBody(20) });
+      return Response.json({ status_code: 200, body: weeklyBody(body.auth_index === 'a' ? 20 : 0) });
+    },
+  });
+
+  const makeSettings = (tag) => {
+    const s = settings();
+    s.usageLimitSources = {
+      hub: { enabled: true, kind: 'cliproxy', managementKey: 'hub-key-sentinel', url: `http://127.0.0.1:${server.port}/${tag}/` },
+    };
+    return s;
+  };
+  const settingsPath = `${dir}/settings.json`;
+  fs.writeFileSync(settingsPath, JSON.stringify(makeSettings('t0')));
+
+  const localEvidence = { local: { host: 'io' }, routes: [{ binding: { lab: 'openai' } }] };
+  const inventory = new Map([['io', {}]]);
+  const wrapLiveCapture = (gathered, atMs) => ({
+    host: 'io',
+    sentAt: atMs - 5,
+    receivedAt: atMs + 5,
+    status: {
+      action: 'status',
+      now: iso(atMs),
+      ...gathered,
+      source: 'hub',
+      sources: { hub: 'live', agy: 'unavailable' },
+    },
+  });
+
+  try {
+    for (const order of [['t2', 't1', 't0'], ['t1', 't2', 't0']]) {
+      for (const [modeLabel, t0Opts] of [['write', {}], ['no-cache', { noCache: true, readOnly: true }]]) {
+        const cachePath = `${dir}/reintro-${order.join('-')}-${modeLabel}.json`;
+        if (order[0] === 't2') {
+          gateT2 = null;
+          await gather({ settings: makeSettings('t2'), settingsPath, cachePath, now: t2, readingClock: true });
+          await gather({ settings: makeSettings('t1'), settingsPath, cachePath, now: t1, readingClock: true });
+        } else {
+          let releaseT2;
+          gateT2 = new Promise((resolve) => { releaseT2 = resolve; });
+          const p1 = gather({ settings: makeSettings('t1'), settingsPath, cachePath, now: t1, readingClock: true });
+          const p2 = gather({ settings: makeSettings('t2'), settingsPath, cachePath, now: t2, readingClock: true });
+          await p1;
+          releaseT2();
+          await p2;
+          gateT2 = null;
+        }
+        const delayed = await gather({
+          settings: makeSettings('t0'),
+          settingsPath,
+          cachePath,
+          now: t0,
+          readingClock: true,
+          ...t0Opts,
+        });
+        expect(delayed.pools.openai, `${order.join('->')} (${modeLabel})`).toMatchObject({
+          knownAccounts: 1,
+          viableAccounts: 1,
+          degradedAccounts: 1,
+          partial: true,
+          degraded: true,
+          oldestCheckedAt: iso(t0),
+        });
+        expect(delayed.pools.openai.remaining, `${order.join('->')} remaining (${modeLabel})`).toBeCloseTo(80);
+        const captured = quotaCapture(wrapLiveCapture(delayed, t0), localEvidence, inventory, t0 + 10);
+        expect(captured?.eligible.has('openai'), `${order.join('->')} ineligible (${modeLabel})`).toBe(false);
+      }
+    }
+  } finally {
+    server.stop(true);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('blocked-to-partial overlap reconciles per-seat failure before block ranking and respects rebalance cooldown', async () => {
+  const dir = fs.mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/quota-blocked-partial-`);
+  const t0 = NOW;
+  const t1 = NOW + 1_000;
+  const t2 = NOW + 2_000;
+  const resetSec = Math.floor((t0 + 84 * 3600_000) / 1000);
+  const seatFiles = [
+    { id: 'a', auth_index: 'a', provider: 'codex', id_token: { chatgpt_account_id: 'ws-a' } },
+    { id: 'b', auth_index: 'b', provider: 'codex', id_token: { chatgpt_account_id: 'ws-b' } },
+  ];
+  const weeklyBody = (usedPercent) => JSON.stringify({
+    rate_limit: { primary_window: { used_percent: usedPercent, reset_at: resetSec, limit_window_seconds: 604800 } },
+  });
+  const server = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    async fetch(req) {
+      const { pathname } = new URL(req.url);
+      const tag = pathname.split('/')[1];
+      if (pathname.endsWith('auth-files')) return Response.json({ files: seatFiles });
+      const body = await req.json();
+      if (tag === 't2') {
+        if (body.auth_index === 'b') return Response.json({ status_code: 429, body: '' });
+        return Response.json({ status_code: 200, body: weeklyBody(86) });
+      }
+      if (tag === 'all-fail') return Response.json({ status_code: 429, body: '' });
+      if (tag === 'all-exhausted') return Response.json({ status_code: 200, body: weeklyBody(100) });
+      return Response.json({ status_code: 200, body: weeklyBody(body.auth_index === 'a' ? 86 : 96) });
+    },
+  });
+
+  const makeSettings = (tag) => {
+    const s = settings();
+    s.usageLimitSources = {
+      hub: { enabled: true, kind: 'cliproxy', managementKey: 'hub-key-sentinel', url: `http://127.0.0.1:${server.port}/${tag}/` },
+    };
+    return s;
+  };
+  const settingsPath = `${dir}/settings.json`;
+  fs.writeFileSync(settingsPath, JSON.stringify(makeSettings('t0')));
+  const healthyGoogle = pacePool('google', [account('g1', 'antigravity', [weekly(10, 84, 'gemini_weekly')])], { now: t0 });
+  const idleCodexOwner = {
+    threadId: 'owner-x', environmentId: 'local', title: 'Owner', status: 'idle', role: 'axstack-owner',
+    providerInstanceId: 'codex', model: 'gpt-6.3-astra', settled: false, archived: false, snoozed: false,
+    pinned: false, activeRunId: null, parentThreadId: null, relationshipToParent: null, blockedOnThreadWait: false,
+    pendingBackgroundTasks: [], pendingRequestCount: 0,
+  };
+
+  try {
+    for (const [modeLabel, t0Opts] of [['write', {}], ['no-cache', { noCache: true, readOnly: true }]]) {
+      const cachePath = `${dir}/blocked-partial-${modeLabel}.json`;
+      const seeded = await gather({ settings: makeSettings('t2'), settingsPath, cachePath, now: t2, readingClock: true });
+      expect(seeded.pools.openai, `seed (${modeLabel})`).toMatchObject({
+        state: 'behind', knownAccounts: 1, degradedAccounts: 1, partial: true,
+      });
+
+      const delayed = await gather({
+        settings: makeSettings('t0'),
+        settingsPath,
+        cachePath,
+        now: t0,
+        readingClock: true,
+        ...t0Opts,
+      });
+      expect(delayed.pools.openai, `delayed (${modeLabel})`).toMatchObject({
+        state: 'behind',
+        knownAccounts: 1,
+        viableAccounts: 1,
+        degradedAccounts: 1,
+        partial: true,
+        degraded: true,
+        oldestCheckedAt: iso(t0),
+      });
+      expect(delayed.pools.openai.remaining, `delayed remaining (${modeLabel})`).toBeCloseTo(14);
+
+      const rebal = planRebalance({
+        threads: [idleCodexOwner],
+        pools: { ...delayed.pools, google: healthyGoogle },
+        settings: makeSettings('t0'),
+        catalogs: catalogs(),
+        now: t0,
+        lastSwitched: { 'owner-x': iso(t0 - 60_000) },
+      });
+      expect(rebal.switches, `no emergency switch (${modeLabel})`).toEqual([]);
+      expect(rebal.skipped, `cooldown skipped (${modeLabel})`).toContainEqual(
+        expect.objectContaining({ threadId: 'owner-x', reason: 'cooldown' }),
+      );
+    }
+
+    // Control: when every local exhausted seat fails at T+1s, verified historical exhaustion still holds pick without emergency rebalance.
+    for (const [modeLabel, t0Opts] of [['write', {}], ['no-cache', { noCache: true, readOnly: true }]]) {
+      const cachePath = `${dir}/all-fail-exhausted-${modeLabel}.json`;
+      await gather({ settings: makeSettings('all-exhausted'), settingsPath, cachePath, now: t0 - 91_000, readingClock: true });
+      const failedAtT1 = await gather({ settings: makeSettings('all-fail'), settingsPath, cachePath, now: t1, readingClock: true });
+      expect(failedAtT1.sources.hub, `all-fail live seed (${modeLabel})`).toBe('live');
+      expect(failedAtT1.pools.openai, `all-fail seed (${modeLabel})`).toMatchObject({
+        state: 'exhausted', stale: true, degraded: true, knownAccounts: 0, historicalBlock: true,
+      });
+      const delayed = await gather({
+        settings: makeSettings('all-exhausted'),
+        settingsPath,
+        cachePath,
+        now: t0,
+        readingClock: true,
+        ...t0Opts,
+      });
+      expect(delayed.pools.openai, `all-fail exhausted (${modeLabel})`).toMatchObject({
+        state: 'exhausted',
+        stale: true,
+        degraded: true,
+        knownAccounts: 0,
+        historicalBlock: true,
+        oldestCheckedAt: null,
+      });
+      expect(pick({ role: 'axstack-verifier', pools: delayed.pools, settings: settings() }).action,
+        `all-fail holds pick (${modeLabel})`).toBe('held');
+      const rebal = planRebalance({
+        threads: [idleCodexOwner],
+        pools: { ...delayed.pools, google: healthyGoogle },
+        settings: makeSettings('t0'),
+        catalogs: catalogs(),
+        now: t0,
+        lastSwitched: { 'owner-x': iso(t0 - 60_000) },
+      });
+      expect(rebal.switches, `all-fail non-emergency (${modeLabel})`).toEqual([]);
+    }
+  } finally {
+    server.stop(true);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
