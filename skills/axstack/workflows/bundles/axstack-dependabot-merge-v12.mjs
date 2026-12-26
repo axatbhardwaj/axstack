@@ -1015,16 +1015,29 @@ function refuseLinks(path) {
     }
   }
 }
-function readCache(path) {
+function readCacheState(path) {
   refuseLinks(path);
+  let raw;
+  try {
+    raw = fs2.readFileSync(path, "utf8");
+  } catch (error) {
+    return {
+      ok: false,
+      missing: error?.code === "ENOENT",
+      ioError: error?.code !== "ENOENT",
+      error: error?.message || "quota cache unreadable",
+      cache: empty()
+    };
+  }
   let data;
   try {
-    data = JSON.parse(fs2.readFileSync(path, "utf8"));
+    data = JSON.parse(raw);
   } catch {
-    return empty();
+    return { ok: false, missing: false, ioError: false, error: "quota cache invalid", cache: empty() };
   }
-  if (data?.version !== 1 || typeof data.accounts !== "object" || Array.isArray(data.accounts) || data.accounts === null || typeof data.holds !== "object" || Array.isArray(data.holds) || data.holds === null)
-    return empty();
+  if (data?.version !== 1 || typeof data.accounts !== "object" || Array.isArray(data.accounts) || data.accounts === null || typeof data.holds !== "object" || Array.isArray(data.holds) || data.holds === null) {
+    return { ok: false, missing: false, ioError: false, error: "quota cache invalid", cache: empty() };
+  }
   if (!data.rebalance || typeof data.rebalance !== "object" || Array.isArray(data.rebalance))
     delete data.rebalance;
   if (data.cohorts !== undefined && (!data.cohorts || typeof data.cohorts !== "object" || Array.isArray(data.cohorts))) {
@@ -1039,7 +1052,10 @@ function readCache(path) {
   }
   if (!data.inventory || typeof data.inventory !== "object" || Array.isArray(data.inventory))
     data.inventory = {};
-  return { ...empty(), ...data };
+  return { ok: true, missing: false, ioError: false, error: null, cache: { ...empty(), ...data } };
+}
+function readCache(path) {
+  return readCacheState(path).cache;
 }
 var age = (entry, now) => now - Date.parse(entry?.checkedAt);
 var within = (entry, now) => age(entry, now) >= 0 && age(entry, now) <= STALE_TTL;
