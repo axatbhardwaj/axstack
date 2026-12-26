@@ -89,7 +89,7 @@ function summarySource({ hub, agy }) {
 
 /** readingClock adds pools[lab].oldestCheckedAt for quota status only, so that other callers keep their output bytes.
  * @param {{ settings?: any, settingsPath?: string, agySettingsPath?: string, usage?: any[] | null, cachePath?: string | null, noCache?: boolean, readOnly?: boolean,
- *   readingClock?: boolean, now: number }} o */
+ *   readingClock?: boolean, onClassify?: (classify: (nextHolds?: Record<string, string>) => any) => void, now: number }} o */
 export async function gather(o) {
   const warnings = [];
   let cache = null;
@@ -247,21 +247,33 @@ export async function gather(o) {
   const cohorts = fallbackCache ? cohortsFor(fallbackCache, o.now) : undefined;
   const effectiveInventory = { ...(fallbackCache?.inventory ?? {}), ...inventoryUpdate };
   const all = [...accounts, ...cached];
-  const pools = pacePools(all, { now: o.now, holds, inventory: effectiveInventory, cohorts, readingClock: o.readingClock });
-  const supersededLabs = new Set();
-  if (authoritative) {
-    for (const d of ALL_DRIVERS) {
-      const lab = LAB_OF[d];
-      const reconciled = reconcileDriverPool(
-        d, pools[lab], authoritative, accounts, o.now, holds[lab] ?? null,
-        { live: o.usage == null, readingClock: o.readingClock, keyOf: accountKey },
-      );
-      pools[lab] = reconciled.pool;
-      if (reconciled.superseded) supersededLabs.add(lab);
+  const classify = (nextHolds) => {
+    const resolvedHolds = nextHolds ?? {};
+    const nextPools = pacePools(all, {
+      now: o.now,
+      holds: resolvedHolds,
+      inventory: effectiveInventory,
+      cohorts,
+      readingClock: o.readingClock,
+    });
+    const supersededLabs = new Set();
+    if (authoritative) {
+      for (const d of ALL_DRIVERS) {
+        const lab = LAB_OF[d];
+        const reconciled = reconcileDriverPool(
+          d, nextPools[lab], authoritative, accounts, o.now, resolvedHolds[lab] ?? null,
+          { live: o.usage == null, readingClock: o.readingClock, keyOf: accountKey },
+        );
+        nextPools[lab] = reconciled.pool;
+        if (reconciled.superseded) supersededLabs.add(lab);
+      }
     }
-  }
-  if (hubError) for (const lab of ['claude', 'openai']) if (!supersededLabs.has(lab)) pools[lab].degraded = true;
-  if (agyError && !supersededLabs.has('google')) pools.google.degraded = true;
+    if (hubError) for (const lab of ['claude', 'openai']) if (!supersededLabs.has(lab)) nextPools[lab].degraded = true;
+    if (agyError && !supersededLabs.has('google')) nextPools.google.degraded = true;
+    return nextPools;
+  };
+  if (typeof o.onClassify === 'function') o.onClassify(classify);
+  const pools = classify(holds);
   return { source: summarySource(sources), sources, pools, holds, ...(hubError ? { hubError } : {}), ...(agyError ? { agyError } : {}),
     ...(warnings.length ? { warnings } : {}) };
 }
