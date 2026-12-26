@@ -1,14 +1,19 @@
-// Quota inputs: settings, catalogs, usage snapshots, live hub and cache. Returns paced pools.
+// Quota inputs: settings, catalogs, usage snapshots, live hub, native Antigravity cache and private cache.
 import * as fs from 'node:fs';
-import { activeHolds, FRESH_TTL, fillFailed, fromCache, readCache, remember, restorableCache, STALE_TTL, updateCache } from './quota-cache.js';
-import { identity, normalizeWindow, pacePools, usable } from './quota-pace.js';
+import {
+  accountKey, activeHolds, cohortFor, cohortsFor, FRESH_TTL, fillFailed, freshTtlFor, fromCache, mergeCache, readCacheState,
+  reconcileDriverPool, remember, restorableCache, STALE_TTL, updateCache, validPersistedAt,
+} from './quota-cache.js';
+import { DRIVERS, LAB_OF, normalizeWindow, pacePool, pacePools, usable } from './quota-pace.js';
 import { normalizeAntigravity, readAgy } from './agy-usage.js';
 import { readHub } from './hub-usage.js';
 
+const ALL_DRIVERS = Object.values(DRIVERS);
 const HUB_DRIVERS = ['claudeAgent', 'codex'];
 // A closed set of sanitized reasons, so that no raw upstream error string reaches stdout or the cache.
 const HUB_REASONS = ['hub unavailable', 'hub management key missing or unsafe', 'hub usage unavailable', 'invalid usage snapshot'];
 const reason = (error) => (HUB_REASONS.includes(error) ? error : 'hub unavailable');
+const iso = (ms) => new Date(ms).toISOString();
 export { normalizeAntigravity };
 
 export function loadSettings(requested) {
@@ -32,11 +37,16 @@ export function loadCatalogs(settings, dir) {
   return catalogs;
 }
 
-// Old readings are stale; very old ones are unknown rather than silently trusted.
+// Enforce driver-specific fresh TTL (90s hub, 390s antigravity) and reject future or expired readings.
 function aged(a, now) {
+  const ttl = freshTtlFor(a.driver);
   const age = now - Date.parse(a.usageLimits?.checkedAt);
-  if (!(age >= -FRESH_TTL && age <= STALE_TTL)) return { ...a, usageLimits: { windows: [], unavailable: { reason: 'stale' } } };
-  return age > FRESH_TTL ? { ...a, stale: true } : a;
+  if (!usable(a, now) || a.attempt?.ok === false) return { ...a, attempt: { at: iso(now), ok: false } };
+  if (!(age >= 0 && age <= STALE_TTL)) {
+    return { ...a, attempt: { at: iso(now), ok: false }, usageLimits: { windows: [], unavailable: { reason: 'stale' } } };
+  }
+  const attempt = { at: iso(now), ok: true };
+  return age > ttl ? { ...a, stale: true, attempt } : { ...a, attempt };
 }
 
 const tokenize = (a) => (Array.isArray(a.usageLimits?.windows)
@@ -46,10 +56,18 @@ function fromSnapshots(snapshots, now) {
   const accounts = [];
   let hubError = null;
   let hubSeen = false;
+  let agyError = null;
+  let agySeen = false;
   for (const s of snapshots) {
     if (s?.kind === 'antigravity') {
-      const a = normalizeAntigravity(s, now);
-      if (a) accounts.push(a);
+      if (s.error) agyError = 'antigravity usage unavailable';
+      else {
+        const a = normalizeAntigravity(s, now);
+        if (a) {
+          agySeen = true;
+          accounts.push(a);
+        }
+      }
     } else if (s?.error) hubError = reason(s.error);
     else if (!Array.isArray(s?.accounts)) hubError = 'invalid usage snapshot';
     else {
@@ -57,99 +75,255 @@ function fromSnapshots(snapshots, now) {
       accounts.push(...s.accounts.filter((a) => HUB_DRIVERS.includes(a?.driver)));
     }
   }
-  return { accounts: accounts.map((a) => aged(tokenize(a), now)), hubError, hubSeen };
-}
-
-// The oldest reading among the pool's known accounts, so that a filled or cached reading never inherits the command clock.
-// Keep the first row per identity before usability as pacePool does, so that an ignored duplicate never ages the pool.
-// A count mismatch, missing or future clock is unproven, so that placement can exclude it.
-function oldestCheckedAt(accounts, pool, now) {
-  const seen = new Set();
-  const known = accounts.filter((a) => a.driver === pool.driver && !seen.has(identity(a)) && seen.add(identity(a)))
-    .filter((a) => usable(a, now));
-  const times = known.map((a) => Date.parse(a.usageLimits?.checkedAt));
-  if (!times.length || times.length !== pool.knownAccounts || times.some((t) => !Number.isFinite(t) || t > now)) return null;
-  return new Date(Math.min(...times)).toISOString();
+  return { accounts: accounts.map((a) => aged(tokenize(a), now)), hubError, hubSeen, agyError, agySeen };
 }
 
 function summarySource({ hub, agy }) {
   if (hub === 'usage-file') return 'usage-file';
-  if (hub === 'cache' || agy === 'cache') return hub === 'live' || agy === 'live' ? 'mixed' : 'cache';
-  if (hub === 'live') return 'hub';
-  return agy === 'live' ? 'agy' : 'unavailable';
+  const hubLive = hub === 'live';
+  const agyLive = agy === 'live' || agy === 't3-cache';
+  if (hub === 'cache' || agy === 'cache') return hubLive || agyLive ? 'mixed' : 'cache';
+  if (hubLive) return 'hub';
+  return agyLive ? 'agy' : 'unavailable';
+}
+
+/** Probe live/fixture quota inputs and read initial cache state outside any lock.
+ * @param {{ settings?: any, settingsPath?: string, agySettingsPath?: string, usage?: any[] | null, cachePath?: string | null, noCache?: boolean, readOnly?: boolean,
+ *   readingClock?: boolean, now: number }} o */
+export async function probeQuota(o) {
+  const warnings = [];
+  let initialCache = null;
+  let initialCachePresent = false;
+  let initialError = null;
+  if (o.cachePath) {
+    try {
+      const initial = readCacheState(o.cachePath);
+      initialCachePresent = !initial.missing;
+      if (!initial.ok && !initial.missing && initial.error && !warnings.includes(initial.error)) {
+        warnings.push(initial.error);
+      }
+      initialCache = restorableCache(initial.cache, o.now);
+    } catch (error) {
+      initialCachePresent = true;
+      initialError = error;
+      if (!warnings.includes(error.message)) warnings.push(error.message);
+    }
+  }
+  const initialHolds = initialCache ? activeHolds(initialCache, o.now) : {};
+  const sources = { hub: 'usage-file', agy: 'usage-file' };
+  let accounts = [];
+  let hubError = null;
+  let agyError = null;
+  let hubSeen = false;
+  const refreshed = [];
+  const inventoryUpdate = {};
+  if (o.usage != null) {
+    if (!Array.isArray(o.usage)) throw Error('usage must be a snapshot array');
+    let agySeen = false;
+    ({ accounts, hubError, hubSeen, agyError, agySeen } = fromSnapshots(o.usage, o.now));
+    if (hubError) {
+      for (const d of HUB_DRIVERS) inventoryUpdate[d] = { at: iso(o.now), ok: false };
+    } else if (hubSeen) {
+      for (const d of HUB_DRIVERS) inventoryUpdate[d] = { at: iso(o.now), ok: true };
+    }
+    if (agyError) {
+      inventoryUpdate.antigravity = { at: iso(o.now), ok: false };
+    } else if (agySeen) {
+      const hasValidAgy = accounts.some((a) => a.driver === 'antigravity' && a.attempt?.ok === true);
+      inventoryUpdate.antigravity = { at: iso(o.now), ok: hasValidAgy };
+    }
+  } else {
+    // Read T3's local Antigravity publication BEFORE awaiting the hub so a mid-probe T3 publish never looks future-clocked.
+    const probe = readAgy(o.settings, o.now, o.agySettingsPath ?? o.settingsPath);
+
+    const hubAge = o.now - Date.parse(initialCache?.fetchedAt);
+    if (!o.noCache && hubAge >= 0 && hubAge <= FRESH_TTL) {
+      sources.hub = 'cache';
+    } else {
+      sources.hub = 'live';
+      try {
+        ({ accounts, hubError, hubSeen } = fromSnapshots(await readHub(o.settings, o.now, o.settingsPath), o.now));
+      } catch { hubError = 'hub unavailable'; }
+      if (hubError) {
+        for (const d of HUB_DRIVERS) inventoryUpdate[d] = { at: iso(o.now), ok: false };
+      } else if (hubSeen) {
+        for (const d of HUB_DRIVERS) inventoryUpdate[d] = { at: iso(o.now), ok: true };
+      }
+    }
+
+    if (probe.error) {
+      agyError = probe.error;
+      inventoryUpdate.antigravity = { at: iso(o.now), ok: false };
+    } else {
+      sources.agy = 't3-cache';
+      refreshed.push('antigravity');
+      inventoryUpdate.antigravity = { at: iso(o.now), ok: true };
+      accounts.push(...probe.accounts.map((a) => aged(a, o.now)));
+    }
+  }
+  if (hubSeen && !hubError) refreshed.push(...HUB_DRIVERS);
+  const shouldMerge = refreshed.length > 0 || Object.keys(inventoryUpdate).length > 0 || Boolean(o.usage && !hubError);
+  return {
+    o,
+    initialCache,
+    initialCachePresent,
+    initialError,
+    initialHolds,
+    warnings,
+    sources,
+    accounts,
+    hubError,
+    agyError,
+    hubSeen,
+    refreshed,
+    inventoryUpdate,
+    shouldMerge,
+  };
+}
+
+export function mergeProbeIntoDisk(probe, disk, useRemember = false) {
+  if (!probe.shouldMerge) return useRemember ? { ...disk } : disk;
+  const merged = useRemember
+    ? remember(disk, probe.accounts, probe.o.now, probe.refreshed, probe.inventoryUpdate)
+    : mergeCache(disk, probe.accounts, probe.o.now, {
+      refreshed: probe.refreshed,
+      inventoryUpdate: probe.inventoryUpdate,
+      keyOf: accountKey,
+    });
+  if (!probe.hubSeen || probe.hubError) {
+    merged.fetchedAt = validPersistedAt(disk.fetchedAt, probe.o.now) ? disk.fetchedAt : null;
+  }
+  return merged;
+}
+
+export function finalizeQuota(probe, authoritative, holds, extraWarnings = []) {
+  const { o, agyError, inventoryUpdate } = probe;
+  const sources = { ...probe.sources };
+  let accounts = [...probe.accounts];
+  let hubError = probe.hubError;
+  const cached = [];
+  const cleanAuth = authoritative ? restorableCache(authoritative, o.now) : null;
+  const fallbackCache = cleanAuth;
+  const hubCacheUnavailable = sources.hub === 'cache'
+    && (!fallbackCache || !validPersistedAt(fallbackCache.fetchedAt, o.now));
+  if (hubCacheUnavailable) {
+    sources.hub = 'unavailable';
+    hubError = hubError ?? 'quota cache unavailable';
+  }
+  if (fallbackCache) accounts = fillFailed(fallbackCache, accounts, o.now);
+  if (sources.hub === 'cache' && fallbackCache) {
+    cached.push(...fromCache(fallbackCache, o.now, HUB_DRIVERS));
+  }
+  if (hubError && !hubCacheUnavailable) {
+    const hubCached = fallbackCache ? fromCache(fallbackCache, o.now, HUB_DRIVERS) : [];
+    cached.push(...hubCached);
+    if (o.usage == null) sources.hub = hubCached.length ? 'cache' : 'unavailable';
+  }
+  if (agyError) {
+    const googleCached = fallbackCache ? fromCache(fallbackCache, o.now, ['antigravity']) : [];
+    cached.push(...googleCached);
+    if (o.usage == null) {
+      const histGoogle = pacePool('google', googleCached, {
+        now: o.now,
+        inventory: { antigravity: inventoryUpdate.antigravity },
+        cohort: fallbackCache ? cohortFor(fallbackCache, 'antigravity', o.now) : undefined,
+      });
+      sources.agy = histGoogle.historicalBlock ? 'cache' : 'unavailable';
+    }
+  }
+  const cohorts = fallbackCache ? cohortsFor(fallbackCache, o.now) : undefined;
+  const effectiveInventory = { ...(fallbackCache?.inventory ?? {}), ...inventoryUpdate };
+  const all = [...accounts, ...cached];
+  const resolvedHolds = holds ?? {};
+  const pools = pacePools(all, {
+    now: o.now,
+    holds: resolvedHolds,
+    inventory: effectiveInventory,
+    cohorts,
+    readingClock: o.readingClock,
+  });
+  const supersededLabs = new Set();
+  if (authoritative) {
+    for (const d of ALL_DRIVERS) {
+      const lab = LAB_OF[d];
+      const reconciled = reconcileDriverPool(
+        d, pools[lab], authoritative, accounts, o.now, resolvedHolds[lab] ?? null,
+        { live: o.usage == null, readingClock: o.readingClock, keyOf: accountKey },
+      );
+      pools[lab] = reconciled.pool;
+      if (reconciled.superseded) supersededLabs.add(lab);
+    }
+  }
+  if (hubError) for (const lab of ['claude', 'openai']) if (!supersededLabs.has(lab)) pools[lab].degraded = true;
+  if (agyError && !supersededLabs.has('google')) pools.google.degraded = true;
+  const warnings = [...new Set([...probe.warnings, ...extraWarnings.filter(Boolean)])];
+  return {
+    source: summarySource(sources),
+    sources,
+    pools,
+    holds: resolvedHolds,
+    ...(hubError ? { hubError } : {}),
+    ...(agyError ? { agyError } : {}),
+    ...(warnings.length ? { warnings } : {}),
+  };
 }
 
 /** readingClock adds pools[lab].oldestCheckedAt for quota status only, so that other callers keep their output bytes.
  * @param {{ settings?: any, settingsPath?: string, agySettingsPath?: string, usage?: any[] | null, cachePath?: string | null, noCache?: boolean, readOnly?: boolean,
  *   readingClock?: boolean, now: number }} o */
 export async function gather(o) {
-  const warnings = [];
-  let cache = null;
-  if (o.cachePath) {
-    try { cache = restorableCache(readCache(o.cachePath), o.now); } catch (error) { warnings.push(error.message); }
-  }
-  let holds = cache ? activeHolds(cache, o.now) : {};
-  const sources = { hub: 'usage-file', agy: 'usage-file' };
-  let accounts = [];
-  let hubError = null;
-  let agyError = null;
-  let hubSeen = false;
-  const cached = [];
-  const refreshed = [];
-  if (o.usage != null) {
-    if (!Array.isArray(o.usage)) throw Error('usage must be a snapshot array');
-    ({ accounts, hubError, hubSeen } = fromSnapshots(o.usage, o.now));
-  } else {
-    const age = o.now - Date.parse(cache?.fetchedAt);
-    if (!o.noCache && age >= 0 && age <= FRESH_TTL) sources.hub = 'cache';
-    else {
-      sources.hub = 'live';
-      try {
-        ({ accounts, hubError, hubSeen } = fromSnapshots(await readHub(o.settings, o.now, o.settingsPath), o.now));
-      } catch { hubError = 'hub unavailable'; }
+  const probe = await probeQuota(o);
+  const extraWarnings = [];
+  const warn = (message) => {
+    if (message && !probe.warnings.includes(message) && !extraWarnings.includes(message)) {
+      extraWarnings.push(message);
     }
-    if (cache && (sources.hub === 'cache' || hubError)) cached.push(...fromCache(cache, o.now, HUB_DRIVERS));
-    if (hubError) sources.hub = cached.length ? 'cache' : 'unavailable';
-
-    // The hub and agy can fail independently. Never re-hash cached identities as new readings.
-    const google = cache ? fromCache(cache, o.now, ['antigravity']) : [];
-    sources.agy = google.length ? 'cache' : 'unavailable';
-    if (!o.noCache && google.some((a) => !a.stale)) cached.push(...google);
-    else {
-      const probe = readAgy(o.settings, o.now, o.agySettingsPath ?? o.settingsPath);
-      if (probe.error) {
-        agyError = probe.error;
-        cached.push(...google);
-      } else {
-        sources.agy = 'live';
-        refreshed.push('antigravity');
-        accounts.push(...probe.accounts);
+  };
+  let holds = { ...probe.initialHolds };
+  let authoritative = null;
+  const reloadInMemory = (merge) => {
+    const state = readCacheState(o.cachePath);
+    if (!state.ok) {
+      if (!(state.missing && !probe.initialCachePresent)) warn(state.error);
+      holds = { ...holds, ...activeHolds(state.cache, o.now) };
+      authoritative = null;
+      return;
+    }
+    const disk = state.cache;
+    holds = activeHolds(disk, o.now);
+    authoritative = merge ? mergeProbeIntoDisk(probe, disk, false) : disk;
+  };
+  if (probe.initialCache) {
+    if (o.readOnly || o.noCache) {
+      // A hold may have changed during either probe. Merge purely in memory with zero disk writes.
+      try {
+        reloadInMemory(probe.shouldMerge);
+      } catch (error) {
+        warn(error.message);
+        authoritative = null;
       }
-    }
-  }
-  if (hubSeen && !hubError) refreshed.push(...HUB_DRIVERS);
-  if (cache) {
-    accounts = fillFailed(cache, accounts, o.now);
-    if (o.readOnly) {
-      // A hold may have changed during either probe. Never refresh cache bytes for a read-only caller.
-      holds = activeHolds(readCache(o.cachePath), o.now);
-    } else if (refreshed.length || (o.usage && !hubError)) {
-      // Merge concurrent holds under the lock. Only a hub inventory renews the hub clock.
+    } else if (probe.shouldMerge) {
+      // Merge concurrent holds under the lock. Only a successful hub inventory renews the hub clock.
       try {
-        const next = updateCache(o.cachePath, (disk) => {
-          const merged = remember(disk, accounts, o.now, refreshed);
-          if (!hubSeen || hubError) merged.fetchedAt = disk.fetchedAt;
-          return merged;
-        });
+        const next = updateCache(
+          o.cachePath,
+          (disk) => mergeProbeIntoDisk(probe, disk, true),
+          { requireValid: probe.initialCachePresent },
+        );
+        authoritative = next;
         holds = activeHolds(next, o.now);
-      } catch (error) { warnings.push(error.message); }
+      } catch (error) {
+        warn(error.message);
+        try {
+          reloadInMemory(true);
+        } catch (readError) {
+          warn(readError.message);
+          authoritative = null;
+        }
+      }
+    } else {
+      authoritative = probe.initialCache;
     }
   }
-  const all = [...accounts, ...cached];
-  const pools = pacePools(all, { now: o.now, holds });
-  if (o.readingClock) for (const pool of Object.values(pools)) pool.oldestCheckedAt = oldestCheckedAt(all, pool, o.now);
-  if (hubError) for (const lab of ['claude', 'openai']) pools[lab].degraded = true;
-  if (agyError) pools.google.degraded = true;
-  return { source: summarySource(sources), sources, pools, holds, ...(hubError ? { hubError } : {}), ...(agyError ? { agyError } : {}),
-    ...(warnings.length ? { warnings } : {}) };
+  return finalizeQuota(probe, authoritative, holds, extraWarnings);
 }

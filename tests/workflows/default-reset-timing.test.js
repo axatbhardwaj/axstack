@@ -4,7 +4,7 @@ import { pacePool } from '../../skills/axstack/scripts/quota-pace.js';
 import { gather } from '../../skills/axstack/scripts/quota-sources.js';
 import { fixture, now } from './default-routing-fixtures.js';
 
-const pool = (f, i, lab) => pacePool(lab, [f.usage[0].accounts[i]], { now });
+const pool = (f, i, lab) => pacePool(lab, [{ attempt: { at: new Date(now).toISOString(), ok: true }, ...f.usage[0].accounts[i] }], { now });
 
 for (const account of [0, 1]) for (const window of [0, 1]) for (const reset of [null, undefined]) {
   test(`known usage with unknown reset is untimed, not unused: account ${account}, window ${window}, ${reset}`, () => {
@@ -15,8 +15,8 @@ for (const account of [0, 1]) for (const window of [0, 1]) for (const reset of [
     const p = pool(f, account, account ? 'openai' : 'claude');
     expect(p.state).not.toBe('unknown');
     expect(p.remaining).toBeCloseTo(60);
-    // Untimed allowance (100 - 40) - 50 equals the mid-window pace of the timed window here.
-    expect(p.headroom).toBeCloseTo(10);
+    // Untimed allowance (100 - 40) / 50 = 1.20x equals the mid-window pace of the timed window here.
+    expect(p.quotaPressure).toBeCloseTo(1.2);
     expect(JSON.stringify(f.usage)).toBe(before);
   });
 }

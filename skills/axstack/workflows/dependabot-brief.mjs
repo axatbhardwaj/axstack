@@ -3,7 +3,7 @@ import { isSha } from './dependabot-pins.mjs';
 import { validId } from './dependabot-runtime.mjs';
 
 export const workflow = 'axstack-dependabot-merge';
-export const version = 11;
+export const version = 12;
 export const identity = workflow + '@' + version;
 
 export function briefs(runId, number, head) {

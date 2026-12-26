@@ -8,7 +8,7 @@ import { makeTempDir } from '../temp-dir.js';
 import { account, agy, catalogs, hub, iso, NOW, settings, weekly } from './quota-fixtures.js';
 
 const ROOT = join(import.meta.dir, '../..');
-const pool = (lab, state = 'ok', headroom = 0, remaining = 50, extra = {}) => ({ lab, state, headroom, remaining,
+const pool = (lab, state = 'ok', quotaPressure = 1.0, remaining = 50, extra = {}) => ({ lab, state, quotaPressure, remaining,
   fable: lab === 'claude' ? { used: 10, autoOk: true, councilOk: true } : null, ...extra });
 const pools = (over = {}) => ({ claude: pool('claude'), openai: pool('openai'), google: pool('google'), ...over });
 const run = (role, p = pools(), extra = {}) => pick({ role, pools: p, settings: settings(), ...extra });
@@ -91,23 +91,23 @@ test('a reviewer without author provenance holds in pick and both CLIs, and peer
   }
 });
 
-test('a stale or unknown driver preference never beats fresh measured headroom', () => {
-  const fresh = pool('claude', 'ok', 2, 50);
-  for (const openai of [pool('openai', 'ok', 0, 50, { stale: true }), pool('openai', 'unknown', 0, null)]) {
+test('a stale or unknown driver preference never beats fresh measured quotaPressure', () => {
+  const fresh = pool('claude', 'ok', 1.04, 50);
+  for (const openai of [pool('openai', 'ok', 1.0, 50, { stale: true }), pool('openai', 'unknown', null, null)]) {
     for (const purpose of [undefined]) {
-      const r = run('axstack-driver', pools({ claude: fresh, openai, google: pool('google', 'exhausted', -50) }), { purpose });
+      const r = run('axstack-driver', pools({ claude: fresh, openai, google: pool('google', 'exhausted', null, null) }), { purpose });
       expect([r.lab, r.target.model], openai.state).toEqual(['claude', 'claude-opus-5-6']);
     }
   }
   // The same yield holds for Neon under performance.
-  const neonStale = run('axstack-driver', pools({ claude: fresh, google: pool('google', 'ok', 0, 50, { stale: true }),
-    openai: pool('openai', 'exhausted', -50) }), { purpose: 'performance' });
+  const neonStale = run('axstack-driver', pools({ claude: fresh, google: pool('google', 'ok', 1.0, 50, { stale: true }),
+    openai: pool('openai', 'exhausted', null, null) }), { purpose: 'performance' });
   expect(neonStale.lab).toBe('claude');
   // With no fresh alternative the preference still applies, and a fresh tie keeps Astra.
-  const allStale = run('axstack-driver', pools({ claude: pool('claude', 'ok', 2, 50, { stale: true }),
-    openai: pool('openai', 'ok', 0, 50, { stale: true }), google: pool('google', 'exhausted', -50) }));
+  const allStale = run('axstack-driver', pools({ claude: pool('claude', 'ok', 1.04, 50, { stale: true }),
+    openai: pool('openai', 'ok', 1.0, 50, { stale: true }), google: pool('google', 'exhausted', null, null) }));
   expect(allStale.lab).toBe('openai');
-  expect(run('axstack-driver', pools({ claude: fresh, google: pool('google', 'exhausted', -50) })).lab).toBe('openai');
+  expect(run('axstack-driver', pools({ claude: fresh, google: pool('google', 'exhausted', null, null) })).lab).toBe('openai');
   // CLI: Codex unknown and stale both yield to fresh Claude when Google is exhausted.
   const unknown = dispatch(['--role', 'axstack-driver'], usage(48, null, 0));
   expect([unknown.code, unknown.json.lab]).toEqual([0, 'claude']);
@@ -116,43 +116,43 @@ test('a stale or unknown driver preference never beats fresh measured headroom',
   expect([stale.code, stale.json.lab]).toEqual([0, 'claude']);
 });
 
-test('inclusive 3 and 10 point thresholds survive floating point drift', () => {
-  // Pure pick: a 3.000000000000004 gap is the inclusive band edge.
-  const edge = pools({ claude: pool('claude', 'ok', 15, 10), google: pool('google', 'ok', 18.000000000000004, 90),
-    openai: pool('openai', 'exhausted', -49) });
+test('inclusive 0.06x band and 0.20x lead thresholds survive floating point drift', () => {
+  // Pure pick: at leader = 1.00x, 0.06 + 1e-15 stays inside the inclusive band edge.
+  const edge = pools({ claude: pool('claude', 'ok', 0.94, 10), google: pool('google', 'ok', 1.0000000000000004, 90),
+    openai: pool('openai', 'exhausted', null, null) });
   expect(run('axstack-owner', edge).lab).toBe('claude');
-  const lead = pools({ claude: pool('claude', 'ok', 10), google: pool('google', 'ok', 19.999999999999996),
-    openai: pool('openai', 'exhausted', -49) });
+  const lead = pools({ claude: pool('claude', 'ok', 1.0), google: pool('google', 'ok', 1.1999999999999997),
+    openai: pool('openai', 'exhausted', null, null) });
   expect(run('axstack-owner', lead, { current: 'claude-opus-5-6' }).lab).toBe('google');
-  // CLI with weekly half-window fractions: 68% vs 65% remaining is the band edge.
-  const band = quota(['--role', 'axstack-owner'], usage(35, 99, 0.68));
+  // CLI with weekly half-window fractions (remaining/50): 50% (1.00x) vs 47% (0.94x) is the inclusive 0.06x band edge.
+  const band = quota(['--role', 'axstack-owner'], usage(53, 99, 0.5));
   expect([band.code, band.json.lab]).toEqual([0, 'claude']);
-  // 69% vs 65% is outside the band, so that pacing wins.
-  expect(quota(['--role', 'axstack-owner'], usage(35, 99, 0.69)).json.lab).toBe('google');
-  // 70% vs 60% is exactly the 10-point lead, so that the challenger replaces the incumbent.
-  const moved = quota(['--role', 'axstack-owner', '--current', 'claude-opus-5-6'], usage(40, 99, 0.7));
+  // 50% (1.00x) vs 46% (0.92x) is outside the band, so that pacing wins.
+  expect(quota(['--role', 'axstack-owner'], usage(54, 99, 0.5)).json.lab).toBe('google');
+  // 60% (1.20x) vs 50% (1.00x) is exactly the 0.20x lead, so that the challenger replaces the incumbent.
+  const moved = quota(['--role', 'axstack-owner', '--current', 'claude-opus-5-6'], usage(50, 99, 0.6));
   expect([moved.code, moved.json.lab]).toEqual([0, 'google']);
-  // 70% vs 61% is a 9-point lead, so that the incumbent stays.
-  expect(quota(['--role', 'axstack-owner', '--current', 'claude-opus-5-6'], usage(39, 99, 0.7)).json.lab).toBe('claude');
-  // Reviewer after an OpenAI writer: Neon 3 behind Opus stays preferred; 4 behind does not.
-  const review = dispatch(['--role', 'axstack-reviewer', '--author-lab', 'openai'], usage(27, 30, 0.7));
+  // 60% (1.20x) vs 51% (1.02x) is below 1.02 * 1.20 = 1.224x, so that the incumbent stays.
+  expect(quota(['--role', 'axstack-owner', '--current', 'claude-opus-5-6'], usage(49, 99, 0.6)).json.lab).toBe('claude');
+  // Reviewer after an OpenAI writer: Neon 0.94x (47%) inside 0.06x of Opus 1.00x (50%) stays preferred; 0.92x (46%) does not.
+  const review = dispatch(['--role', 'axstack-reviewer', '--author-lab', 'openai'], usage(50, 50, 0.47));
   expect([review.code, review.json.lab]).toEqual([0, 'google']);
-  expect(dispatch(['--role', 'axstack-reviewer', '--author-lab', 'openai'], usage(26, 30, 0.7)).json.lab).toBe('claude');
+  expect(dispatch(['--role', 'axstack-reviewer', '--author-lab', 'openai'], usage(50, 50, 0.46)).json.lab).toBe('claude');
 });
 
 // A saved Opus 5.5 default is still the Opus incumbent, so that the 5.6 upgrade never moves New-chat to another lab.
 test('owner hysteresis counts a retired Opus 5.5 default as the Opus 5.6 incumbent', () => {
-  const kept = quota(['--role', 'axstack-owner', '--current', 'claude-opus-5-5'], usage(39, 99, 0.7));
+  const kept = quota(['--role', 'axstack-owner', '--current', 'claude-opus-5-5'], usage(49, 99, 0.6));
   expect([kept.code, kept.json.lab, kept.json.target.model, kept.json.reason])
-    .toEqual([0, 'claude', 'claude-opus-5-6', 'incumbent: no challenger leads by 10 points']);
-  const moved = quota(['--role', 'axstack-owner', '--current', 'claude-opus-5-5'], usage(40, 99, 0.7));
+    .toEqual([0, 'claude', 'claude-opus-5-6', 'incumbent: no challenger leads by 0.20x']);
+  const moved = quota(['--role', 'axstack-owner', '--current', 'claude-opus-5-5'], usage(50, 99, 0.6));
   expect([moved.code, moved.json.lab]).toEqual([0, 'google']);
 });
 
 test('browser, device and video verifiers hold on every shared blocked state', () => {
   for (const state of ['exhausted', 'throttled', 'reserve']) {
     for (const mode of ['browser', 'device', 'video']) {
-      const r = run('axstack-verifier', pools({ openai: pool('openai', state, -42, 8) }), { mode });
+      const r = run('axstack-verifier', pools({ openai: pool('openai', state, 0.16, 8) }), { mode });
       expect(r.action, `${state} ${mode}`).toBe('held');
       expect(r.excluded).toContainEqual({ lab: 'openai', model: 'gpt-6.3-astra', reason: `pool ${state}` });
     }
@@ -166,14 +166,14 @@ test('browser, device and video verifiers hold on every shared blocked state', (
 test('every successful pick and dispatch names a sanitized reason', () => {
   const reasons = {
     preference: run('axstack-driver'),
-    pacing: run('axstack-driver', pools({ claude: pool('claude', 'ok', 20) })),
+    pacing: run('axstack-driver', pools({ claude: pool('claude', 'ok', 1.4) })),
     pin: run('axstack-author', pools(), { lab: 'claude' }),
     incumbent: run('axstack-owner', pools(), { current: 'gemini-4-neon' }),
   };
-  expect(reasons.preference.reason).toBe('preference: openai inside the 3-point band');
+  expect(reasons.preference.reason).toBe('preference: openai inside 0.06x band');
   expect(reasons.pacing.reason).toBe('pacing: best paced pool');
   expect(reasons.pin.reason).toBe('pin: --lab claude');
-  expect(reasons.incumbent.reason).toBe('incumbent: no challenger leads by 10 points');
+  expect(reasons.incumbent.reason).toBe('incumbent: no challenger leads by 0.20x');
   for (const [role, extra] of [['axstack-author', { purpose: 'complex' }], ['axstack-verifier', { mode: 'video' }],
     ['axstack-sweeper', { purpose: 'maintenance', tokens: 10 }]]) {
     expect(run(role, pools(), extra).reason, role).toBe('pin: required binding');

@@ -1,17 +1,18 @@
 #!/usr/bin/env bun
 // axstack-quota: paced subscription status, role picks, saved default and manual holds.
 import * as fs from 'node:fs';
+import * as nodePath from 'node:path';
 import { commit } from './default-settings.js';
-import { clearHold, defaultCachePath, readCache, recordRebalance, setHold, updateCache } from './quota-cache.js';
+import { activeHolds, clearHold, defaultCachePath, readCacheState, setHold, updateCache } from './quota-cache.js';
 import { LABS } from './quota-pace.js';
 import { checkRequest, labOf, PHASES, pick, provenanceGap, ROLES } from './quota-pick.js';
 import { planRebalance } from './quota-rebalance.js';
-import { gather, loadCatalogs, loadSettings } from './quota-sources.js';
+import { finalizeQuota, gather, loadCatalogs, loadSettings, mergeProbeIntoDisk, probeQuota } from './quota-sources.js';
 
 export const help = `Usage: axstack quota <command> [flags]
 Commands:
   status       Paced pool state for claude, openai and google; --json pools carry oldestCheckedAt, the ISO
-               time of the oldest usable reading including cache fills (null when unproven, no identities)
+               time of the oldest fresh healthy reading in the pool (null when none is proven, no identities)
   pick         One role target (--role ID) or a judged Council panel (--role axstack-council | --council);
                each pick has target (delegate_task) and modelSelection (t3_thread_launch)
   rebalance    Plan idle thread changes for t3_thread_configure (never changes threads)
@@ -21,10 +22,10 @@ Commands:
   spend report  Price-weighted turn spend by work, lab and host from export files (spend --help)
 Flags:
   --settings FILE     T3 settings (default ~/.t3/userdata/settings.json)
-  --usage-file FILE   Snapshot array (cliproxy accounts, antigravity buckets) instead of live hub and agy probes
+  --usage-file FILE   Snapshot array (cliproxy accounts, antigravity buckets) instead of live hub and local Antigravity cache reads
   --cache-file FILE   Quota cache (default $XDG_CACHE_HOME or ~/.cache, /axstack/quota.json; with
                       --usage-file only when given)
-  --no-cache          Skip the 90s fresh-cache read; 6h stale fallback and holds still apply
+  --no-cache          Skip the 90s hub fresh-cache read and never write quota.json; local Antigravity cache (390s), 6h stale fallback and holds still apply
   --catalog-dir DIR   T3 provider caches; verifies model, option and ready instance
                       (default for default: caches beside userdata; pick and rebalance verify only when given)
   --now ISO           Fixture clock; requires --usage-file
@@ -42,14 +43,14 @@ Flags:
                       above 80000 holds; axstack-scout is the scouting panel
   --mode M            Verifier: browser | device | video; holds on exhausted, throttled or reserve pools
   --purpose P         Pick only, performance|investigation|peer|complex|maintenance: driver and author take the
-                      first two and prefer Neon inside the 3-point band, reviewer takes peer and prefers Neon,
+                      first two and prefer Neon inside the 0.06x band, reviewer takes peer and prefers Neon,
                       author complex pins Astra medium and holds, sweeper maintenance pins Haiku medium with
                       --tokens up to 80000; planning uses --council
-  --current MODEL     Owner hysteresis: keep any eligible incumbent unless a challenger leads by 10 headroom
+  --current MODEL     Owner hysteresis: keep any eligible incumbent unless a challenger leads by 0.20x quotaPressure
   --security          Owner or driver pick only: use Opus high instead of routine Opus medium
   --threads FILE      T3 thread reads annotated with role axstack-owner or axstack-driver
   --cooldown-mins N   Minimum minutes since last recorded switch (default 180)
-  --threshold N       Minimum headroom lead in points (default 20); blocked pools override both guards
+  --threshold D       Minimum scaled quotaPressure lead (decimal 0.00..9.99, default 0.40); blocked pools override both guards
   --record            Record planned thread IDs and switch times in the active cache, prune after 7 days
                       (rebalance is read-only by default; --usage-file needs --cache-file to record)
   --apply | --dry-run Default only; dry-run is the default
@@ -57,11 +58,12 @@ Flags:
 Labs: ${LABS.join('|')}. Effort ceiling high; low and Ultrafast are banned. Sol, Sonnet, Haiku, Luna, Terra and
 Helium serve only their scoped roles or Council proposal seats. Hydrogen remains valid for existing pins.
 Exit: 0 ok, 1 error, 2 hold (no eligible target, or default kept).
-Reads: settings, provider catalogs, usage and thread files, quota cache, configured agy usage --json
-(T3 usage home, 10s timeout, CLI manages its own login) and the configured cliproxy hub
+Reads: settings, provider catalogs, usage and thread files, quota cache, T3's published local Antigravity cache
+(<t3Base>/caches/<instanceId>.json, 390s fresh, read-only, zero CLI probe) and the configured cliproxy hub
 (read-only usage endpoints; masked keys resolved in memory, never printed).
 Writes: only the quota cache file (0600, new dirs 0700, sibling .lock dir, atomic, hashed account keys, no emails
-or secrets; refused when it names --settings, --threads or --usage-file) and, on default --apply, the global defaultModelSelection in settings (lock + atomic rename).`;
+or secrets; skipped by --no-cache and read-only calls; refused when it names --settings, --threads, --usage-file or T3's Antigravity cache;
+refuses to overwrite a corrupt cache file until fixed or removed) and, on default --apply, the global defaultModelSelection in settings (lock + atomic rename).`;
 
 const VALUE = ['--settings', '--usage-file', '--cache-file', '--now', '--catalog-dir', '--role', '--lab', '--tokens',
   '--mode', '--current', '--until', '--threads', '--threshold', '--cooldown-mins', '--purpose', '--phase'];
@@ -97,9 +99,14 @@ export function parseArgs(argv) {
   }
   if (command === 'rebalance') {
     if (!f['--threads']) throw Error('rebalance needs --threads');
-    for (const flag of ['--cooldown-mins', '--threshold']) {
-      if (f[flag] !== undefined && (!/^\d+$/.test(f[flag]) || !Number.isSafeInteger(Number(f[flag])))) {
-        throw Error(`${flag} must be a non-negative integer`);
+    if (f['--cooldown-mins'] !== undefined
+      && (!/^\d+$/.test(f['--cooldown-mins']) || !Number.isSafeInteger(Number(f['--cooldown-mins'])))) {
+      throw Error('--cooldown-mins must be a non-negative integer');
+    }
+    if (f['--threshold'] !== undefined) {
+      const parsed = Number(f['--threshold']);
+      if (!/^\d+\.\d{1,2}$/.test(f['--threshold']) || !Number.isFinite(parsed) || parsed < 0 || parsed > 9.99) {
+        throw Error('--threshold must be a decimal between 0.00 and 9.99');
       }
     }
     if (f['--apply'] || f['--dry-run']) throw Error('rebalance is read-only unless --record is supplied');
@@ -107,26 +114,86 @@ export function parseArgs(argv) {
     throw Error('rebalance flags require rebalance');
   }
   if (f['--record'] && f['--usage-file'] && !f['--cache-file']) throw Error('--record with --usage-file requires --cache-file');
+  if (f['--no-cache'] && (f['--record'] || f.command === 'hold' || f.command === 'clear-hold')) {
+    throw Error('--no-cache conflicts with cache-writing commands');
+  }
   if (f['--now'] && !Object.hasOwn(f, '--usage-file')) throw Error('--now requires --usage-file');
   if (f['--tokens'] !== undefined && !/^\d+$/.test(f['--tokens'])) throw Error('--tokens must be a non-negative integer');
   if (f['--mode'] && !['browser', 'device', 'video'].includes(f['--mode'])) throw Error('invalid --mode');
   return f;
 }
 
-const settingsDefault = () => `${process.env.HOME}/.t3/userdata/settings.json`;
+const settingsDefault = () => (process.env.HOME ? `${process.env.HOME}/.t3/userdata/settings.json` : null);
 
-function sameFile(a, b) {
-  try {
-    const x = fs.statSync(a);
-    const y = fs.statSync(b);
-    return x.dev === y.dev && x.ino === y.ino;
-  } catch { return false; }
+function resolveExistingPrefix(p) {
+  let cur = nodePath.resolve(p);
+  const tail = [];
+  for (;;) {
+    try {
+      const real = fs.realpathSync(cur);
+      return tail.length ? nodePath.join(real, ...tail.reverse()) : real;
+    } catch {
+      const parent = nodePath.dirname(cur);
+      if (parent === cur) return nodePath.resolve(p);
+      tail.push(nodePath.basename(cur));
+      cur = parent;
+    }
+  }
 }
 
-// Checked before any cache write, so that a dry-run or hold can never overwrite an input file.
-function refuseInputCache(cachePath, inputs) {
-  for (const input of inputs) {
-    if (cachePath && input && sameFile(cachePath, input)) throw Error('--cache-file must differ from --settings, --usage-file and --threads');
+function pathForms(p) {
+  return [...new Set([nodePath.resolve(p), resolveExistingPrefix(p)])];
+}
+
+function sameFile(a, b) {
+  for (const stat of [fs.statSync, fs.lstatSync]) {
+    try {
+      const x = stat(a);
+      const y = stat(b);
+      if (x.dev === y.dev && x.ino === y.ino) return true;
+    } catch { /* fall through to dual-form path comparison */ }
+  }
+  const formsB = new Set(pathForms(b));
+  return pathForms(a).some((form) => formsB.has(form));
+}
+
+function nativeCacheDirs(settingsPaths, catalogDir) {
+  const dirs = [];
+  for (const sPath of settingsPaths) {
+    if (!sPath) continue;
+    for (const form of pathForms(sPath)) {
+      const cacheDir = nodePath.join(nodePath.dirname(nodePath.dirname(form)), 'caches');
+      dirs.push(...pathForms(cacheDir));
+    }
+  }
+  if (catalogDir) dirs.push(...pathForms(catalogDir));
+  return [...new Set(dirs)];
+}
+
+// Checked before any cache write, so that a dry-run, hold or status can never overwrite an input or T3 cache file.
+function guardCacheWrite(cachePath, { settingsPath, loadedPath, agySettingsPath, usagePath, threadsPath, catalogDir }) {
+  if (!cachePath) return;
+  const message = '--cache-file must differ from --settings, --usage-file, --threads and T3 Antigravity cache';
+  const defaultSettings = settingsDefault();
+  for (const input of [settingsPath, loadedPath, agySettingsPath, defaultSettings, usagePath, threadsPath]) {
+    if (input && sameFile(cachePath, input)) throw Error(message);
+  }
+  const targetForms = pathForms(cachePath);
+  const protectedDirs = nativeCacheDirs([settingsPath, loadedPath, agySettingsPath, defaultSettings], catalogDir);
+  for (const dirForm of protectedDirs) {
+    for (const targetForm of targetForms) {
+      const rel = nodePath.relative(dirForm, targetForm);
+      if (rel === '' || (rel !== '..' && !rel.startsWith(`..${nodePath.sep}`) && !nodePath.isAbsolute(rel))) {
+        throw Error(message);
+      }
+    }
+    let entries = [];
+    try { entries = fs.readdirSync(dirForm); } catch { /* cache dir may not exist */ }
+    for (const entry of entries) {
+      if (entry.endsWith('.json') && sameFile(cachePath, nodePath.join(dirForm, entry))) {
+        throw Error(message);
+      }
+    }
   }
 }
 
@@ -136,25 +203,56 @@ function value(f, flag) {
   return f[flag];
 }
 
-async function inputs(f, required) {
-  const now = f['--now'] ? Date.parse(f['--now']) : Date.now();
-  if (!Number.isFinite(now)) throw Error('invalid --now');
+function formatCacheError(error, path, command) {
+  if (error?.message === 'quota cache invalid') {
+    return Error(`quota cache invalid (${path}); fix or remove the corrupt cache file before running ${command}`);
+  }
+  return error;
+}
+
+async function resolveBaseInputs(f, required) {
   let loaded = null;
   const settingsPath = value(f, '--settings');
   const usagePath = value(f, '--usage-file');
   const hasUsage = Object.hasOwn(f, '--usage-file');
-  try { loaded = loadSettings(settingsPath ?? settingsDefault()); }
-  catch (error) { if (settingsPath || required) throw error; }
+  const agySettingsPath = settingsPath ?? settingsDefault();
+  if (agySettingsPath) {
+    try { loaded = loadSettings(agySettingsPath); }
+    catch (error) { if (settingsPath || required) throw error; }
+  } else if (required) {
+    throw Error('settings path unavailable');
+  }
   const usage = hasUsage ? JSON.parse(await Bun.file(usagePath).text()) : null;
   // A supplied usage file is the only source, so that a null or object never falls through to the live hub.
   if (hasUsage && !Array.isArray(usage)) throw Error('--usage-file must hold a snapshot array');
   const cachePath = value(f, '--cache-file') ?? (hasUsage ? null : defaultCachePath());
-  refuseInputCache(cachePath, [loaded?.path, usagePath, f['--threads']]);
-  const g = await gather({ settings: loaded?.settings, settingsPath: loaded?.path, usage, cachePath,
-    agySettingsPath: settingsPath ?? settingsDefault(),
-    noCache: f['--no-cache'] === true, readOnly: f.command === 'rebalance' && !f['--record'],
-    readingClock: f.command === 'status', now });
-  return { now, loaded, g, cachePath };
+  guardCacheWrite(cachePath, {
+    settingsPath,
+    loadedPath: loaded?.path,
+    agySettingsPath,
+    usagePath,
+    threadsPath: f['--threads'],
+    catalogDir: f['--catalog-dir'],
+  });
+  const now = f['--now'] ? Date.parse(f['--now']) : Date.now();
+  if (!Number.isFinite(now)) throw Error('invalid --now');
+  return { now, loaded, usage, cachePath, agySettingsPath };
+}
+
+async function inputs(f, required) {
+  const { now, loaded, usage, cachePath, agySettingsPath } = await resolveBaseInputs(f, required);
+  const g = await gather({
+    settings: loaded?.settings,
+    settingsPath: loaded?.path,
+    usage,
+    cachePath,
+    agySettingsPath,
+    noCache: f['--no-cache'] === true,
+    readOnly: f['--no-cache'] === true,
+    readingClock: f.command === 'status',
+    now,
+  });
+  return { now, loaded, g };
 }
 
 async function runRebalance(f) {
@@ -162,14 +260,70 @@ async function runRebalance(f) {
   if (!Array.isArray(threads) || threads.some((t) => typeof t?.threadId !== 'string' || !t.threadId.trim() || t.threadId !== t.threadId.trim())) {
     throw Error('--threads must hold an array of thread summaries with threadId');
   }
-  const { now, loaded, g, cachePath } = await inputs(f, false);
+  const { now, loaded, usage, cachePath, agySettingsPath } = await resolveBaseInputs(f, false);
   const settings = loaded?.settings;
   const catalogs = f['--catalog-dir'] ? loadCatalogs(settings, f['--catalog-dir']) : null;
-  const plan = (lastSwitched) => planRebalance({ threads, pools: g.pools, settings, catalogs, now, lastSwitched,
-    cooldownMs: f['--cooldown-mins'] === undefined ? undefined : Number(f['--cooldown-mins']) * 60000,
-    threshold: f['--threshold'] === undefined ? undefined : Number(f['--threshold']) });
   const record = Boolean(f['--record']);
-  const result = record ? recordRebalance(cachePath, now, plan) : plan(cachePath ? readCache(cachePath).rebalance : {});
+  const cooldownMs = f['--cooldown-mins'] === undefined ? undefined : Number(f['--cooldown-mins']) * 60000;
+  const threshold = f['--threshold'] === undefined ? undefined : Number(f['--threshold']);
+
+  const probe = await probeQuota({
+    settings,
+    settingsPath: loaded?.path,
+    usage,
+    cachePath,
+    agySettingsPath,
+    noCache: f['--no-cache'] === true,
+    readOnly: !record || f['--no-cache'] === true,
+    readingClock: false,
+    now,
+  });
+  if (probe.initialError) throw formatCacheError(probe.initialError, cachePath, 'rebalance');
+
+  let g;
+  let result;
+  if (record && cachePath) {
+    try {
+      updateCache(cachePath, (disk) => {
+        const merged = mergeProbeIntoDisk(probe, disk, true);
+        const holds = activeHolds(merged, now);
+        g = finalizeQuota(probe, merged, holds);
+        const history = merged.rebalance ?? {};
+        result = planRebalance({ threads, pools: g.pools, settings, catalogs, now, lastSwitched: history, cooldownMs, threshold });
+        const keep = Object.entries(history).filter(([, at]) => Date.parse(at) >= now - 7 * 86400000);
+        const changes = result.switches.map(({ threadId }) => [threadId, new Date(now).toISOString()]);
+        return { ...merged, rebalance: Object.fromEntries([...keep, ...changes]) };
+      }, { requireValid: probe.initialCachePresent });
+    } catch (error) {
+      throw formatCacheError(error, cachePath, 'rebalance');
+    }
+  } else if (cachePath) {
+    let state;
+    try {
+      state = readCacheState(cachePath);
+    } catch (error) {
+      throw formatCacheError(error, cachePath, 'rebalance');
+    }
+    if (!state.ok && (!state.missing || probe.initialCachePresent)) {
+      throw formatCacheError(Error(state.error), cachePath, 'rebalance');
+    }
+    const merged = mergeProbeIntoDisk(probe, state.cache, false);
+    const holds = activeHolds(merged, now);
+    g = finalizeQuota(probe, merged, holds);
+    result = planRebalance({
+      threads,
+      pools: g.pools,
+      settings,
+      catalogs,
+      now,
+      lastSwitched: merged.rebalance ?? {},
+      cooldownMs,
+      threshold,
+    });
+  } else {
+    g = finalizeQuota(probe, null, {});
+    result = planRebalance({ threads, pools: g.pools, settings, catalogs, now, lastSwitched: {}, cooldownMs, threshold });
+  }
   return { action: 'rebalance', recorded: record, ...result, ...g };
 }
 
@@ -205,9 +359,11 @@ export async function runDefault(f) {
   return result;
 }
 
-const fmt = (v) => (v === null ? '   n/a' : `${v >= 0 ? '+' : ''}${v.toFixed(1)}`.padStart(6));
+const fmtPressure = (v) => (v === null ? 'n/a' : `${v.toFixed(2)}x`);
+const fmtPct = (v) => (v === null ? 'n/a' : `${v.toFixed(1)}%`);
 function table(pools) {
-  return Object.values(pools).map((p) => `${p.lab.padEnd(7)} ${p.state.padEnd(10)} H ${fmt(p.headroom)}  R ${fmt(p.remaining)}`
+  return Object.values(pools).map((p) => `${p.lab.padEnd(7)} ${p.state.padEnd(10)} P ${fmtPressure(p.quotaPressure)}`
+    + `  R ${fmtPct(p.remaining)}  5h ${fmtPct(p.sessionRemaining)}`
     + `  seats ${p.viableAccounts}/${p.knownAccounts} viable${p.hold ? ` hold until ${p.hold}` : ''}`
     + `${p.degraded ? ' degraded' : ''}${p.stale ? ' stale' : ''}${p.fable?.used != null ? ` fable ${p.fable.used.toFixed(0)}%` : ''}`)
     .join('\n');
@@ -256,10 +412,28 @@ async function run(f) {
     case 'clear-hold': {
       if (!f['--lab']) throw Error(`${f.command} needs --lab`);
       const path = value(f, '--cache-file') ?? defaultCachePath();
-      refuseInputCache(path, [value(f, '--settings') ?? settingsDefault(), value(f, '--usage-file')]);
+      const settingsPath = value(f, '--settings');
+      const agySettingsPath = settingsPath ?? settingsDefault();
+      let loaded = null;
+      if (agySettingsPath) {
+        try { loaded = loadSettings(agySettingsPath); } catch { /* settings may not exist */ }
+      }
+      guardCacheWrite(path, {
+        settingsPath,
+        loadedPath: loaded?.path,
+        agySettingsPath,
+        usagePath: value(f, '--usage-file'),
+        threadsPath: undefined,
+        catalogDir: f['--catalog-dir'],
+      });
       const now = Date.now();
-      const next = updateCache(path, (cache) => (f.command === 'hold' ? setHold(cache, f['--lab'], f['--until'], now)
-        : clearHold(cache, f['--lab'])));
+      let next;
+      try {
+        next = updateCache(path, (cache) => (f.command === 'hold' ? setHold(cache, f['--lab'], f['--until'], now)
+          : clearHold(cache, f['--lab'])));
+      } catch (error) {
+        throw formatCacheError(error, path, f.command);
+      }
       print({ action: f.command, lab: f['--lab'], holds: next.holds });
       return 0;
     }

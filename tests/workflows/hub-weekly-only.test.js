@@ -31,7 +31,10 @@ async function integrated(payloads, status = 200) {
     return f;
   } finally { server.stop(true); }
 }
-const paced = (f) => pacePools(f.usage[0].accounts, { now: f.now });
+const paced = (f) => pacePools(
+  f.usage[0].accounts.map((a) => ({ attempt: { at: new Date(f.now).toISOString(), ok: !a.usageLimits?.unavailable }, ...a })),
+  { now: f.now },
+);
 
 for (const allWeekly of [false, true]) test(`corroborated Claude weekly-only integrates with ${allWeekly ? 'weekly-only' : 'ordinary'} accounts`, async () => {
   const f = await integrated([weeklyOnly(), allWeekly ? weeklyOnly(60) : ordinary()]);
@@ -45,7 +48,7 @@ for (const allWeekly of [false, true]) test(`corroborated Claude weekly-only int
   expect(p.claude).toMatchObject({ state: 'ok', knownAccounts: 2, viableAccounts: 2,
     sessionRemaining: allWeekly ? null : 60 });
   expect(p.claude.remaining).toBeCloseTo(60);
-  expect(p.claude.headroom).toBeCloseTo(10);
+  expect(p.claude.quotaPressure).toBeCloseTo(1.2);
   expect(p.claude.fable.used).toBe(25);
   expect(f.usage[0].accounts.map((a) => a.id)).toEqual(['claude-0', 'claude-1', 'b']);
   expect(JSON.stringify(f)).toBe(before);
@@ -131,14 +134,14 @@ test('provider HTTP failure retains a failed account and leaves the pool unknown
   expect(paced(f).claude).toMatchObject({ state: 'unknown', degradedAccounts: 1 });
 });
 
-test('weekly exhaustion stays in the mean without creating session capacity', async () => {
+test('weekly exhaustion excludes non-viable seats from viable mean without creating session capacity', async () => {
   const f = await integrated([weeklyOnly(100), weeklyOnly(20)]);
   let p = paced(f);
   expect(p.claude).toMatchObject({ sessionRemaining: null, viableAccounts: 1, state: 'ok' });
-  expect(p.claude.remaining).toBeCloseTo(40);
+  expect(p.claude.remaining).toBeCloseTo(80);
   f.usage[0].accounts[1].usageLimits.windows[0].usedPercent = 100;
   p = paced(f);
-  expect(p.claude).toMatchObject({ remaining: 0, viableAccounts: 0, state: 'exhausted' });
+  expect(p.claude).toMatchObject({ remaining: null, quotaPressure: null, viableAccounts: 0, state: 'exhausted' });
 });
 
 test('inactive scoped Opus weekly capacity still constrains weekly-only eligibility', async () => {

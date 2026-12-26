@@ -3,7 +3,7 @@ export const NOW = Date.parse('2026-12-12T12:00:00Z');
 export const iso = (ms) => new Date(ms).toISOString();
 const hours = (h) => iso(NOW + h * 3600000);
 
-// Default 84h left of a 168h week: elapsed 0.5, so timed headroom = 50 - used.
+// Default 84h left of a 168h week: steady weekly pace 100%/168h, so quotaPressure = (100 - used) / 50.
 export const weekly = (used, left = 84, id = 'seven_day') => ({ id, kind: 'weekly', label: id, usedPercent: used,
   ...(left === null ? {} : { resetsAt: hours(left) }), windowDurationMins: 10080 });
 export const session = (used, left = 2.5) => ({ id: 'five_hour', kind: 'session', label: 'five_hour', usedPercent: used,
@@ -15,7 +15,7 @@ export const scoped = (name, used, left = 84) => ({ id: `seven_day_${name.toLowe
 export const WEEKLY_ONLY = { claudeAgent: 'verified Claude weekly-only response', codex: 'verified Codex weekly-only response' };
 const corroborate = (driver, windows) => (WEEKLY_ONLY[driver] && !windows.some((w) => w?.kind === 'session')
   ? { notApplicable: { session: WEEKLY_ONLY[driver] } } : {});
-export const account = (id, driver, windows, extra = {}) => ({ id, driver, ...extra,
+export const account = (id, driver, windows, extra = {}) => ({ id, driver, attempt: { at: iso(NOW), ok: true }, ...extra,
   usageLimits: { checkedAt: iso(NOW), windows, ...corroborate(driver, windows) } });
 // The same seat without corroboration: a missing 5h window is then corrupt telemetry.
 export const uncorroborated = (id, driver, windows, extra = {}) => ({ id, driver, ...extra,

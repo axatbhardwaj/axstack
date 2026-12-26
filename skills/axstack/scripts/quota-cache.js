@@ -1,14 +1,45 @@
-// Private read-through quota cache and manual holds. Account identities are hashed. Cooldowns use thread IDs.
+// Private read-through quota cache, probe provenance and manual holds. Account identities are hashed.
 import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
-import { identity, LABS, normalizeWindow, usable, WEEKLY_ONLY } from './quota-pace.js';
+import {
+  activeSeatBlockRank, AGY_FRESH_TTL, atLeast, BLOCK_RANK, DRIVERS, fableGate, FRESH_TTL, freshTtlFor,
+  historicalSeatBlockRank, identity, LAB_OF, LABS, normalizeWindow, paceAccount, pacePool, poolBasis, STALE_TTL,
+  usable, WEEKLY_ONLY,
+} from './quota-pace.js';
 
-export const FRESH_TTL = 90_000;
-export const STALE_TTL = 6 * 3600_000;
+export { AGY_FRESH_TTL, FRESH_TTL, freshTtlFor, STALE_TTL };
+export const MAX_FUTURE_SKEW_MS = 5 * 60_000;
+
+const ALL_DRIVERS = Object.values(DRIVERS);
+const HUB_DRIVERS = ['claudeAgent', 'codex'];
 const iso = (ms) => new Date(ms).toISOString();
-const empty = () => ({ version: 1, fetchedAt: null, accounts: {}, holds: {} });
+const empty = () => ({ version: 1, fetchedAt: null, accounts: {}, inventory: {}, holds: {} });
+const plainObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const canonical = (v) => typeof v === 'string' && Number.isFinite(Date.parse(v)) && iso(Date.parse(v)) === v;
 const LOCK_TRIES = 40;
 const LOCK_STALE_MS = 30_000;
+
+function sanitizeHistoryOnRead(raw) {
+  if (!plainObj(raw)) return undefined;
+  const out = {};
+  for (const d of HUB_DRIVERS) {
+    const h = raw[d];
+    if (!plainObj(h)) continue;
+    const next = {};
+    if (canonical(h.listedAt)) next.listedAt = h.listedAt;
+    if (canonical(h.measuredAt)) next.measuredAt = h.measuredAt;
+    for (const field of ['goodAt', 'absentAt']) {
+      if (!plainObj(h[field])) continue;
+      const map = {};
+      for (const [k, v] of Object.entries(h[field])) {
+        if (typeof k === 'string' && k && canonical(v)) map[k] = v;
+      }
+      if (Object.keys(map).length) next[field] = map;
+    }
+    if (Object.keys(next).length) out[d] = next;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
 
 export function defaultCachePath(env = process.env) {
   return `${env.XDG_CACHE_HOME ?? `${env.HOME}/.cache`}/axstack/quota.json`;
@@ -34,14 +65,51 @@ function refuseLinks(path) {
   }
 }
 
-export function readCache(path) {
+export function readCacheState(path) {
   refuseLinks(path);
+  let raw;
+  try { raw = fs.readFileSync(path, 'utf8'); }
+  catch (error) {
+    return {
+      ok: false,
+      missing: error?.code === 'ENOENT',
+      ioError: error?.code !== 'ENOENT',
+      error: error?.message || 'quota cache unreadable',
+      cache: empty(),
+    };
+  }
   let data;
-  try { data = JSON.parse(fs.readFileSync(path, 'utf8')); }
-  catch { return empty(); } // Missing or corrupt cache is only lost history.
-  if (data?.version !== 1 || typeof data.accounts !== 'object' || typeof data.holds !== 'object') return empty();
-  if (!data.rebalance || typeof data.rebalance !== 'object' || Array.isArray(data.rebalance)) delete data.rebalance;
-  return { ...empty(), ...data };
+  try { data = JSON.parse(raw); }
+  catch {
+    return { ok: false, missing: false, ioError: false, error: 'quota cache invalid', cache: empty() };
+  }
+  if (!plainObj(data) || data.version !== 1) {
+    return { ok: false, missing: false, ioError: false, error: 'quota cache invalid', cache: empty() };
+  }
+  const hasValidHolds = plainObj(data.holds);
+  const hasValidAccounts = plainObj(data.accounts);
+  const hasValidRebalance = plainObj(data.rebalance);
+  if (!hasValidHolds || !hasValidAccounts) {
+    const recovered = empty();
+    if (hasValidHolds) recovered.holds = data.holds;
+    if (hasValidRebalance) recovered.rebalance = data.rebalance;
+    return { ok: false, missing: false, ioError: false, error: 'quota cache invalid', cache: recovered };
+  }
+  if (!hasValidRebalance) delete data.rebalance;
+  if (data.cohorts !== undefined && !plainObj(data.cohorts)) {
+    delete data.cohorts;
+  }
+  if (data.history !== undefined) {
+    const cleanHistory = sanitizeHistoryOnRead(data.history);
+    if (cleanHistory) data.history = cleanHistory;
+    else delete data.history;
+  }
+  if (!plainObj(data.inventory)) data.inventory = {};
+  return { ok: true, missing: false, ioError: false, error: null, cache: { ...empty(), ...data } };
+}
+
+export function readCache(path) {
+  return readCacheState(path).cache;
 }
 
 export function writeCache(path, cache) {
@@ -75,7 +143,7 @@ function lock(path) {
       let since;
       try { since = Date.now() - fs.lstatSync(path).mtimeMs; } catch (gone) { if (gone.code === 'ENOENT') continue; throw gone; }
       if (since > LOCK_STALE_MS) {
-        try { fs.rmdirSync(path); } catch (gone) { if (gone.code !== 'ENOENT') throw gone; }
+        try { fs.rmdirSync(path); } catch (gone) { if (gone.code === 'ENOENT') continue; throw gone; }
         continue;
       }
       if (i >= LOCK_TRIES) throw Error('quota cache locked');
@@ -85,14 +153,16 @@ function lock(path) {
 }
 
 // Read-modify-write under a sibling lock, so that a concurrent hold is merged rather than overwritten.
-export function updateCache(path, change) {
+export function updateCache(path, change, { requireValid = false } = {}) {
   const dir = nodePath.dirname(nodePath.resolve(path));
   refuseLinks(path);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   refuseLinks(`${path}.lock`);
   lock(`${path}.lock`);
   try {
-    const next = change(readCache(path));
+    const state = readCacheState(path);
+    if (!state.ok && (!state.missing || requireValid)) throw Error(state.error);
+    const next = change(state.cache);
     writeCache(path, next);
     return next;
   } finally { fs.rmdirSync(`${path}.lock`); }
@@ -100,9 +170,137 @@ export function updateCache(path, change) {
 
 const age = (entry, now) => now - Date.parse(entry?.checkedAt);
 const within = (entry, now) => age(entry, now) >= 0 && age(entry, now) <= STALE_TTL;
-const canonical = (v) => typeof v === 'string' && Number.isFinite(Date.parse(v)) && iso(Date.parse(v)) === v;
+const validAt = (ts, now) => canonical(ts) && now - Date.parse(ts) >= 0 && now - Date.parse(ts) <= STALE_TTL;
+const validStamp = (record, now) => record !== null && typeof record === 'object' && !Array.isArray(record)
+  && typeof record.ok === 'boolean' && validAt(record.at, now);
+// Persisted stamps and entries may carry a bounded newer timestamp from a concurrent probe finishing ahead of an older one.
+export const validPersistedAt = (ts, now) => canonical(ts)
+  && now - Date.parse(ts) <= STALE_TTL && Date.parse(ts) - now <= MAX_FUTURE_SKEW_MS;
+const persistedStamp = (record, now) => record !== null && typeof record === 'object' && !Array.isArray(record)
+  && typeof record.ok === 'boolean' && validPersistedAt(record.at, now);
 // Live restore needs one consistent original clock, so that an undated or mixed entry is never restored or relabeled.
-const restorable = (e, now) => canonical(e?.checkedAt) && e.checkedAt === e.usageLimits?.checkedAt && within(e, now);
+const restorableWithWindows = (e, now) => canonical(e?.checkedAt) && e.checkedAt === e.usageLimits?.checkedAt && within(e, now);
+const persistedWithWindows = (e, now) => canonical(e?.checkedAt) && e.checkedAt === e.usageLimits?.checkedAt
+  && validPersistedAt(e.checkedAt, now);
+const isVerifiedPersisted = (cache, entry, now) => Boolean(
+  entry && persistedWithWindows(entry, now) && (
+    entry.verified === true
+    || (persistedStamp(entry.attempt, now) && entry.attempt.ok === true
+      && persistedStamp(cache?.inventory?.[entry.driver], now) && cache.inventory[entry.driver].ok === true)
+  ),
+);
+const isPersistedHealthy = (cache, entry, now) => {
+  if (!entry || !persistedWithWindows(entry, now)) return false;
+  const healthyNow = within(entry, now) && age(entry, now) <= freshTtlFor(entry.driver)
+    && validStamp(entry.attempt, now) && entry.attempt.ok === true
+    && validStamp(cache?.inventory?.[entry.driver], now) && cache.inventory[entry.driver].ok === true;
+  if (healthyNow) return true;
+  const checkedMs = Date.parse(entry.checkedAt);
+  return checkedMs > now
+    && persistedStamp(entry.attempt, now) && entry.attempt.ok === true
+    && persistedStamp(cache?.inventory?.[entry.driver], now) && cache.inventory[entry.driver].ok === true;
+};
+
+function persistedBlockRank(cache, entry, now) {
+  if (!entry || !persistedWithWindows(entry, now)) return 0;
+  if (isPersistedHealthy(cache, entry, now)) return activeSeatBlockRank(entry, now);
+  return historicalSeatBlockRank(entry, Math.max(now, Date.parse(entry.checkedAt)), now);
+}
+
+function windowBlock(w, at, nonExhaustedRank, requireReset) {
+  if (!w || typeof w.usedPercent !== 'number') return { rank: 0, resetsAt: Number.NEGATIVE_INFINITY };
+  const resetMs = typeof w.resetsAt === 'string' ? Date.parse(w.resetsAt) : Number.NaN;
+  const hasReset = Number.isFinite(resetMs);
+  if (hasReset ? resetMs <= at : requireReset) return { rank: 0, resetsAt: Number.NEGATIVE_INFINITY };
+  const rank = w.usedPercent >= 99
+    ? BLOCK_RANK.exhausted
+    : (!atLeast(100 - w.usedPercent, 10) ? nonExhaustedRank : 0);
+  if (!rank) return { rank: 0, resetsAt: Number.NEGATIVE_INFINITY };
+  return { rank, resetsAt: hasReset ? resetMs : Number.NEGATIVE_INFINITY };
+}
+
+function windowBlocks(account, at, requireReset = false) {
+  const none = {
+    weekly: { rank: 0, resetsAt: Number.NEGATIVE_INFINITY },
+    session: { rank: 0, resetsAt: Number.NEGATIVE_INFINITY },
+  };
+  if (!account || paceAccount(account, at).unavailable) return none;
+  const windows = account.usageLimits.windows;
+  const weekly = windows.find((w) => w?.kind === 'weekly' && !String(w.id ?? '').startsWith('seven_day_'));
+  const session = windows.find((w) => w?.kind === 'session') ?? null;
+  return {
+    weekly: windowBlock(weekly, at, BLOCK_RANK.reserve, requireReset),
+    session: windowBlock(session, at, BLOCK_RANK.throttled, requireReset),
+  };
+}
+
+function hasUncoveredBlock(prev, entry, at, prevRequireReset = false) {
+  const p = windowBlocks(prev, at, prevRequireReset);
+  const e = windowBlocks(entry, at, false);
+  const uncovered = (pb, eb) => pb.rank > 0 && !(eb.rank >= pb.rank && eb.resetsAt >= pb.resetsAt);
+  return uncovered(p.weekly, e.weekly) || uncovered(p.session, e.session);
+}
+const withVerified = (cache, entry, now) => (
+  entry.verified !== true && isVerifiedPersisted(cache, entry, now) ? { ...entry, verified: true } : entry
+);
+function shrinkBlockedCohort(prevCohort, prevAccounts, nextAccounts, driver, now) {
+  if (!cohortMembersIntact(prevCohort, prevAccounts, driver, now, persistedWithWindows)) return null;
+  if (!prevCohort.members.every(({ key }) => {
+    const prevEntry = prevAccounts[key];
+    return historicalSeatBlockRank(prevEntry, Math.max(now, Date.parse(prevEntry.checkedAt)), now) > 0;
+  })) return null;
+  const remaining = prevCohort.members.filter(({ key, checkedAt }) => {
+    if (!Object.hasOwn(nextAccounts, key)) return false;
+    const entry = nextAccounts[key];
+    return Boolean(entry && entry.driver === driver && persistedWithWindows(entry, now) && entry.checkedAt === checkedAt);
+  });
+  return remaining.length ? { at: prevCohort.at, members: remaining } : null;
+}
+const hasFailedAttempt = (e, now) => ALL_DRIVERS.includes(e?.driver) && validStamp(e?.attempt, now) && e.attempt.ok === false;
+const hasPersistedFailedAttempt = (e, now) => ALL_DRIVERS.includes(e?.driver)
+  && persistedStamp(e?.attempt, now) && e.attempt.ok === false;
+const demoteFailed = (e) => ({ driver: e.driver, attempt: { at: e.attempt.at, ok: false } });
+
+function validCohortEntry(c, now, checkTime) {
+  if (!c || typeof c !== 'object' || Array.isArray(c)) return false;
+  if (!checkTime(c.at, now) || !Array.isArray(c.members) || !c.members.length) return false;
+  const seen = new Set();
+  for (const m of c.members) {
+    if (!m || typeof m !== 'object' || Array.isArray(m)) return false;
+    if (typeof m.key !== 'string' || !m.key || seen.has(m.key)) return false;
+    if (!checkTime(m.checkedAt, now)) return false;
+    seen.add(m.key);
+  }
+  return true;
+}
+
+function cohortMembersIntact(cohort, accounts, driver, now, checkEntry) {
+  if (!cohort || !accounts) return false;
+  return cohort.members.every(({ key, checkedAt }) => {
+    if (!Object.hasOwn(accounts, key)) return false;
+    const entry = accounts[key];
+    return Boolean(entry && entry.driver === driver && checkEntry(entry, now) && entry.checkedAt === checkedAt);
+  });
+}
+
+function legacyCohort(cache, driver, now, isValid = restorableWithWindows) {
+  if (!cache || cache.cohorts !== undefined) return null;
+  const entries = Object.entries(cache.accounts ?? {})
+    .filter(([, e]) => e?.driver === driver && isValid(e, now));
+  if (!entries.length) return null;
+  if (new Set(entries.map(([, e]) => e.checkedAt)).size !== 1) return null;
+  return {
+    at: entries[0][1].checkedAt,
+    members: entries.map(([key, e]) => ({ key, checkedAt: e.checkedAt })),
+  };
+}
+
+function mergeInventory(target, driver, candidate, now) {
+  if (!ALL_DRIVERS.includes(driver) || !validStamp(candidate, now)) return;
+  const prev = target[driver];
+  if (prev && Date.parse(prev.at) > Date.parse(candidate.at)) return;
+  target[driver] = { at: candidate.at, ok: candidate.ok };
+}
 
 // Copy only tokenized window metrics, so that no provider payload field can carry a secret into the cache.
 // An undated or future reading is never cached, so that no fill gains an invented clock.
@@ -115,44 +313,712 @@ function sanitize(a, now) {
   return { driver: a.driver, checkedAt, usageLimits: { checkedAt, windows: u.windows.map(normalizeWindow), ...verified } };
 }
 
-/** Drivers in `refreshed` had a successful inventory: their seats absent from `accounts` are pruned.
- * @param {any} cache @param {any[]} accounts @param {number} now @param {string[]} [refreshed] */
-export function remember(cache, accounts, now, refreshed = []) {
-  const present = new Set(accounts.map(accountKey));
-  const kept = Object.entries(cache.accounts ?? {})
-    .filter(([key, e]) => restorable(e, now) && (!refreshed.includes(e.driver) || present.has(key)));
-  const next = { version: 1, fetchedAt: iso(now), accounts: Object.fromEntries(kept), holds: activeHolds(cache, now),
-    ...(cache.rebalance ? { rebalance: cache.rebalance } : {}) };
+function sanitizeHistoryMap(map, now) {
+  if (!plainObj(map)) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(map)) {
+    if (typeof k === 'string' && k && validPersistedAt(v, now)) out[k] = v;
+  }
+  return out;
+}
+
+function sanitizeDriverHistory(raw, now) {
+  if (!plainObj(raw)) return { listedAt: undefined, measuredAt: undefined, goodAt: {}, absentAt: {} };
+  return {
+    listedAt: validPersistedAt(raw.listedAt, now) ? raw.listedAt : undefined,
+    measuredAt: validPersistedAt(raw.measuredAt, now) ? raw.measuredAt : undefined,
+    goodAt: sanitizeHistoryMap(raw.goodAt, now),
+    absentAt: sanitizeHistoryMap(raw.absentAt, now),
+  };
+}
+
+function mergeHubDriver({
+  cache, driver, now, isRefreshed, incoming, invUpdate, prevAccounts, prevCohort, prevHist, inventory,
+}) {
+  const nextAccounts = { ...prevAccounts };
+  let nextListedAt = prevHist.listedAt;
+  let nextMeasuredAt = prevHist.measuredAt;
+  const nextGoodAt = { ...prevHist.goodAt };
+  const nextAbsentAt = { ...prevHist.absentAt };
+  let nextCohort = prevCohort;
+  let wroteVerified = false;
+
+  const prevListedMs = nextListedAt ? Date.parse(nextListedAt) : Number.NEGATIVE_INFINITY;
+  const prevMeasuredMs = nextMeasuredAt
+    ? Date.parse(nextMeasuredAt)
+    : (cache?.cohorts !== undefined && prevCohort ? Date.parse(prevCohort.at) : Number.NEGATIVE_INFINITY);
+
+  // Derive incoming batch's own healthy basis before consulting cached windows.
+  const incomingValid = incoming.filter((item) => item.entry);
+  const successfulKeys = new Set(
+    incomingValid.length
+      ? poolBasis(
+        LAB_OF[driver],
+        incomingValid.map(({ key, entry }) => ({
+          id: key,
+          driver,
+          attempt: { at: iso(now), ok: true },
+          usageLimits: entry.usageLimits,
+        })),
+        { now, inventory: { [driver]: { at: iso(now), ok: true } } },
+      ).healthy.map((h) => h.account.id)
+      : [],
+  );
+  const successful = incomingValid.filter((item) => successfulKeys.has(item.key));
+  const listedKeys = new Set(incoming.map((item) => item.key));
+  const retroInvalidatedKeys = new Set();
+
+  // Fact 1: Membership & absentAt (governed solely by history[driver].listedAt).
+  if (isRefreshed) {
+    if (now >= prevListedMs) {
+      nextListedAt = iso(now);
+      for (const [key, entry] of Object.entries(nextAccounts)) {
+        if (listedKeys.has(key)) continue;
+        const seatStampMs = Math.max(
+          persistedStamp(entry.attempt, now) ? Date.parse(entry.attempt.at) : Number.NEGATIVE_INFINITY,
+          isVerifiedPersisted(cache, entry, now) ? Date.parse(entry.checkedAt) : Number.NEGATIVE_INFINITY,
+          validPersistedAt(nextGoodAt[key], now) ? Date.parse(nextGoodAt[key]) : Number.NEGATIVE_INFINITY,
+        );
+        if (!(seatStampMs > now)) delete nextAccounts[key];
+      }
+      if (Number.isFinite(prevListedMs) && prevListedMs < now) {
+        for (const key of listedKeys) {
+          if (Object.hasOwn(prevAccounts, key)) continue;
+          const prevAbsMs = validPersistedAt(nextAbsentAt[key], now) ? Date.parse(nextAbsentAt[key]) : Number.NEGATIVE_INFINITY;
+          if (prevListedMs > prevAbsMs) nextAbsentAt[key] = iso(prevListedMs);
+        }
+      }
+    } else {
+      for (const [key, entry] of Object.entries(nextAccounts)) {
+        if (listedKeys.has(key)) continue;
+        const prevAbsMs = validPersistedAt(nextAbsentAt[key], now) ? Date.parse(nextAbsentAt[key]) : Number.NEGATIVE_INFINITY;
+        if (now > prevAbsMs) nextAbsentAt[key] = iso(now);
+        const absMs = Date.parse(nextAbsentAt[key]);
+        if (persistedWithWindows(entry, now)) {
+          const winMs = validPersistedAt(nextGoodAt[key], now) ? Date.parse(nextGoodAt[key]) : Date.parse(entry.checkedAt);
+          if (winMs <= absMs) {
+            retroInvalidatedKeys.add(key);
+            delete nextGoodAt[key];
+            if (hasPersistedFailedAttempt(entry, now)) nextAccounts[key] = demoteFailed(entry);
+            else delete nextAccounts[key];
+          }
+        }
+      }
+    }
+  }
+
+  // Fact 2: Inventory LWW by at (503 updates inventory only, never membership or listedAt).
+  if (isRefreshed) mergeInventory(inventory, driver, { at: iso(now), ok: true }, now);
+  if (invUpdate) mergeInventory(inventory, driver, invUpdate, now);
+
+  // Facts 2 & 3: Seat failure provenance (LWW by attempt.at) and Windows (by probe time goodAt[key]).
+  for (const { key, ok, entry } of incoming) {
+    if (prevListedMs > now && !Object.hasOwn(nextAccounts, key)) continue;
+    const absMs = validPersistedAt(nextAbsentAt[key], now) ? Date.parse(nextAbsentAt[key]) : Number.NEGATIVE_INFINITY;
+    if (now <= absMs) continue;
+
+    const prev = nextAccounts[key];
+    const prevAttemptMs = persistedStamp(prev?.attempt, now) ? Date.parse(prev.attempt.at) : Number.NEGATIVE_INFINITY;
+    const prevHasWindows = Boolean(prev && persistedWithWindows(prev, now));
+
+    if (entry && successfulKeys.has(key)) {
+      let prevGoodMs = validPersistedAt(nextGoodAt[key], now) ? Date.parse(nextGoodAt[key]) : Number.NEGATIVE_INFINITY;
+      if (prevGoodMs === Number.NEGATIVE_INFINITY && prev && isVerifiedPersisted(cache, prev, now)) {
+        prevGoodMs = Math.max(
+          Date.parse(prev.checkedAt),
+          persistedStamp(prev.attempt, now) && prev.attempt.ok === true
+            ? Date.parse(prev.attempt.at)
+            : Number.NEGATIVE_INFINITY,
+        );
+      }
+      if (now >= prevGoodMs) {
+        const attempt = prevAttemptMs > now && prev?.attempt?.ok === false ? prev.attempt : { at: iso(now), ok: true };
+        nextAccounts[key] = { ...entry, verified: true, attempt };
+        nextGoodAt[key] = iso(now);
+        wroteVerified = true;
+        if (!isRefreshed && !invUpdate && !inventory[driver]) {
+          mergeInventory(inventory, driver, { at: iso(now), ok: true }, now);
+        }
+      }
+    } else if (!ok) {
+      if (prevAttemptMs > now) continue;
+      if (prevHasWindows) {
+        const keepVerified = prev.verified === true || isVerifiedPersisted(cache, prev, now);
+        nextAccounts[key] = {
+          driver: prev.driver,
+          checkedAt: prev.checkedAt,
+          usageLimits: prev.usageLimits,
+          ...(keepVerified ? { verified: true } : {}),
+          attempt: { at: iso(now), ok: false },
+        };
+      } else {
+        nextAccounts[key] = { driver, attempt: { at: iso(now), ok: false } };
+      }
+    }
+  }
+
+  // Fact 4: Indivisible Cohort (governed by measuredAt, never synthesized from merged keys).
+  let cohortReplaced = false;
+  if (successful.length > 0 && (prevListedMs > now ? now > prevMeasuredMs : now >= prevMeasuredMs)) {
+    cohortReplaced = true;
+    nextMeasuredAt = iso(now);
+    const surviving = successful.filter(({ key, entry }) => {
+      const saved = nextAccounts[key];
+      return Boolean(
+        saved && persistedWithWindows(saved, now)
+        && saved.checkedAt === entry.checkedAt
+        && nextGoodAt[key] === iso(now),
+      );
+    });
+    if (surviving.length === successful.length) {
+      nextCohort = {
+        at: iso(now),
+        members: successful.map(({ key, entry }) => ({ key, checkedAt: entry.checkedAt })),
+      };
+    } else {
+      const evalAt = Math.max(now, prevListedMs);
+      const allBlocked = successful.every(({ entry }) => historicalSeatBlockRank(entry, evalAt, evalAt) > 0);
+      nextCohort = allBlocked && surviving.length > 0
+        ? { at: iso(now), members: surviving.map(({ key, entry }) => ({ key, checkedAt: entry.checkedAt })) }
+        : undefined;
+    }
+  }
+
+  if (!cohortReplaced && nextCohort) {
+    if (nextCohort.members.some((m) => retroInvalidatedKeys.has(m.key))
+      || !cohortMembersIntact(nextCohort, nextAccounts, driver, now, persistedWithWindows)) {
+      const evalAt = Math.max(now, prevListedMs);
+      nextCohort = isRefreshed
+        ? (shrinkBlockedCohort(nextCohort, cache.accounts ?? {}, nextAccounts, driver, evalAt) ?? undefined)
+        : undefined;
+    }
+  }
+
+  // Retain goodAt and absentAt only for surviving keys (bounded by validPersistedAt).
+  const finalGoodAt = {};
+  const finalAbsentAt = {};
+  for (const [key, entry] of Object.entries(nextAccounts)) {
+    if (persistedWithWindows(entry, now) && validPersistedAt(nextGoodAt[key], now)) {
+      finalGoodAt[key] = nextGoodAt[key];
+    }
+    if (validPersistedAt(nextAbsentAt[key], now)) {
+      finalAbsentAt[key] = nextAbsentAt[key];
+    }
+  }
+  const nextHistory = {};
+  if (validPersistedAt(nextListedAt, now)) nextHistory.listedAt = nextListedAt;
+  if (validPersistedAt(nextMeasuredAt, now)) nextHistory.measuredAt = nextMeasuredAt;
+  if (Object.keys(finalGoodAt).length) nextHistory.goodAt = finalGoodAt;
+  if (Object.keys(finalAbsentAt).length) nextHistory.absentAt = finalAbsentAt;
+
+  return {
+    accounts: nextAccounts,
+    cohort: nextCohort,
+    history: Object.keys(nextHistory).length ? nextHistory : undefined,
+    wroteVerified,
+  };
+}
+
+function mergeAntigravityDriver({
+  cache, now, isRefreshed, incoming, invUpdate, prevAccounts, prevCohort, inventory,
+}) {
+  const driver = 'antigravity';
+  const nextAccounts = { ...prevAccounts };
+  let nextCohort = prevCohort;
+  let wroteVerified = false;
+  const prevInv = cache?.inventory?.[driver];
+  const prevInvAt = persistedStamp(prevInv, now) ? Date.parse(prevInv.at) : Number.NEGATIVE_INFINITY;
+  const listedKeys = new Set(incoming.map((item) => item.key));
+
+  if (isRefreshed) {
+    for (const [key, entry] of Object.entries(nextAccounts)) {
+      if (listedKeys.has(key)) continue;
+      const entryAt = Math.max(
+        persistedStamp(entry.attempt, now) ? Date.parse(entry.attempt.at) : Number.NEGATIVE_INFINITY,
+        isVerifiedPersisted(cache, entry, now) ? Date.parse(entry.checkedAt) : Number.NEGATIVE_INFINITY,
+      );
+      if (!(entryAt > now || prevInvAt > now)) delete nextAccounts[key];
+    }
+  }
+
+  if (isRefreshed) mergeInventory(inventory, driver, { at: iso(now), ok: true }, now);
+  if (invUpdate) mergeInventory(inventory, driver, invUpdate, now);
+
+  const acceptedMembers = [];
+  for (const { key, ok, entry } of incoming) {
+    const prev = nextAccounts[key];
+    const prevHasWindows = Boolean(prev && persistedWithWindows(prev, now));
+    const prevVerified = Boolean(prev && isVerifiedPersisted(cache, prev, now));
+    const prevCheckedMs = prevVerified ? Date.parse(prev.checkedAt) : Number.NEGATIVE_INFINITY;
+    const prevAttemptMs = persistedStamp(prev?.attempt, now) ? Date.parse(prev.attempt.at) : Number.NEGATIVE_INFINITY;
+
+    if (entry) {
+      const pubMs = Date.parse(entry.checkedAt);
+      const fresh = now - pubMs >= 0 && now - pubMs <= AGY_FRESH_TTL;
+      const accept = (attempt) => {
+        nextAccounts[key] = { ...entry, verified: true, attempt };
+        wroteVerified = true;
+        if (fresh) acceptedMembers.push({ key, checkedAt: entry.checkedAt });
+        if (!isRefreshed && !invUpdate && !inventory[driver]) {
+          mergeInventory(inventory, driver, { at: iso(now), ok: true }, now);
+        }
+      };
+
+      const prevRequireReset = !isPersistedHealthy(cache, prev, now);
+      if (!prevVerified || pubMs > prevCheckedMs) {
+        const attempt = prevAttemptMs > now ? prev.attempt : { at: iso(now), ok: true };
+        accept(attempt);
+      } else if (prevCheckedMs > pubMs && hasUncoveredBlock(prev, entry, now, prevRequireReset)) {
+        // Older publication fails to cover a verified unexpired block: keep prev untouched.
+      } else if (prevInvAt > now || prevAttemptMs > now) {
+        const evalAt = Math.max(now, prevCheckedMs);
+        if (!hasUncoveredBlock(prev, entry, evalAt, prevRequireReset)
+          && hasUncoveredBlock(entry, prev, evalAt, false)) {
+          const attempt = prevAttemptMs > now && prev?.attempt?.ok === false ? prev.attempt : { at: iso(now), ok: true };
+          accept(attempt);
+        }
+      } else {
+        accept({ at: iso(now), ok: true });
+      }
+    } else if (!ok) {
+      if (prevAttemptMs > now) continue;
+      if (prevHasWindows) {
+        const keepVerified = prev.verified === true || prevVerified;
+        nextAccounts[key] = {
+          driver,
+          checkedAt: prev.checkedAt,
+          usageLimits: prev.usageLimits,
+          ...(keepVerified ? { verified: true } : {}),
+          attempt: { at: iso(now), ok: false },
+        };
+      } else {
+        nextAccounts[key] = { driver, attempt: { at: iso(now), ok: false } };
+      }
+    }
+  }
+
+  if (acceptedMembers.length > 0) {
+    nextCohort = { at: iso(now), members: acceptedMembers };
+  } else if (nextCohort && !cohortMembersIntact(nextCohort, nextAccounts, driver, now, persistedWithWindows)) {
+    nextCohort = isRefreshed
+      ? (shrinkBlockedCohort(nextCohort, cache.accounts ?? {}, nextAccounts, driver, now) ?? undefined)
+      : undefined;
+  }
+
+  return { accounts: nextAccounts, cohort: nextCohort, wroteVerified };
+}
+
+/**
+ * Pure, Bun-free cache reducer shared by write mode, `--no-cache`, `readOnly`, and Node workflows.
+ * Requires an explicit `keyOf` function so Bun-only hashing stays tree-shaken out of Node workflow bundles.
+ * @param {any} cache @param {any[]} accounts @param {number} now
+ * @param {{ refreshed?: string[], inventoryUpdate?: Record<string, { at: string, ok: boolean }>, keyOf?: (a: any) => string }} [opts]
+ */
+export function mergeCache(cache, accounts, now, { refreshed = [], inventoryUpdate = {}, keyOf } = {}) {
+  if (typeof keyOf !== 'function') throw Error('mergeCache requires keyOf');
+  const prevByDriver = Object.fromEntries(ALL_DRIVERS.map((d) => [d, {}]));
+  for (const [key, e] of Object.entries(cache?.accounts ?? {})) {
+    if (!ALL_DRIVERS.includes(e?.driver)) continue;
+    const hasWin = persistedWithWindows(e, now);
+    const hasFail = hasPersistedFailedAttempt(e, now);
+    if (!hasWin && !hasFail) continue;
+    prevByDriver[e.driver][key] = hasWin ? withVerified(cache, e, now) : demoteFailed(e);
+  }
+
+  const inventory = Object.fromEntries(
+    Object.entries(cache?.inventory ?? {}).filter(([d, v]) => ALL_DRIVERS.includes(d) && persistedStamp(v, now)),
+  );
+
+  const prevCohorts = {};
+  if (cache?.cohorts === undefined) {
+    for (const d of ALL_DRIVERS) {
+      const legacy = legacyCohort(cache, d, now, restorableWithWindows);
+      if (legacy) prevCohorts[d] = legacy;
+    }
+  } else if (plainObj(cache.cohorts)) {
+    for (const [d, c] of Object.entries(cache.cohorts)) {
+      if (ALL_DRIVERS.includes(d) && validCohortEntry(c, now, validPersistedAt)) {
+        prevCohorts[d] = { at: c.at, members: c.members.map(({ key, checkedAt }) => ({ key, checkedAt })) };
+      }
+    }
+  }
+
+  const incomingByDriver = Object.fromEntries(ALL_DRIVERS.map((d) => [d, []]));
   const seen = new Set();
-  for (const a of accounts) {
-    const key = accountKey(a);
+  for (const a of accounts ?? []) {
+    if (!ALL_DRIVERS.includes(a?.driver)) continue;
+    const key = keyOf(a);
     // First reading wins, as in pacePool; stale or unusable readings never replace last-good telemetry.
     if (seen.has(key)) continue;
     seen.add(key);
-    const entry = !a.stale && usable(a, now) ? sanitize(a, now) : null;
-    if (entry) next.accounts[key] = entry;
+    const ok = !a.stale && usable(a, now) && a.attempt?.ok !== false;
+    const entry = ok ? sanitize(a, now) : null;
+    incomingByDriver[a.driver].push({ key, ok, entry });
   }
-  return next;
+
+  const nextAccounts = {};
+  const nextCohorts = {};
+  const nextHistory = {};
+  let wroteVerified = false;
+
+  for (const driver of HUB_DRIVERS) {
+    const res = mergeHubDriver({
+      cache,
+      driver,
+      now,
+      isRefreshed: refreshed.includes(driver),
+      incoming: incomingByDriver[driver],
+      invUpdate: inventoryUpdate[driver],
+      prevAccounts: prevByDriver[driver],
+      prevCohort: prevCohorts[driver],
+      prevHist: sanitizeDriverHistory(cache?.history?.[driver], now),
+      inventory,
+    });
+    Object.assign(nextAccounts, res.accounts);
+    if (res.cohort) nextCohorts[driver] = res.cohort;
+    if (res.history) nextHistory[driver] = res.history;
+    if (res.wroteVerified) wroteVerified = true;
+  }
+
+  const agyRes = mergeAntigravityDriver({
+    cache,
+    now,
+    isRefreshed: refreshed.includes('antigravity'),
+    incoming: incomingByDriver.antigravity,
+    invUpdate: inventoryUpdate.antigravity,
+    prevAccounts: prevByDriver.antigravity,
+    prevCohort: prevCohorts.antigravity,
+    inventory,
+  });
+  Object.assign(nextAccounts, agyRes.accounts);
+  if (agyRes.cohort) nextCohorts.antigravity = agyRes.cohort;
+  if (agyRes.wroteVerified) wroteVerified = true;
+
+  const prevFetchedValid = validPersistedAt(cache?.fetchedAt, now);
+  const prevFetchedMs = prevFetchedValid ? Date.parse(cache.fetchedAt) : Number.NEGATIVE_INFINITY;
+  const fetchedAt = (refreshed.length > 0 || wroteVerified)
+    ? (prevFetchedMs > now ? cache.fetchedAt : iso(now))
+    : (prevFetchedValid ? cache.fetchedAt : null);
+
+  return {
+    version: 1,
+    fetchedAt,
+    accounts: nextAccounts,
+    inventory,
+    cohorts: nextCohorts,
+    ...(Object.keys(nextHistory).length ? { history: nextHistory } : {}),
+    holds: activeHolds(cache ?? {}, now),
+    ...(cache?.rebalance ? { rebalance: cache.rebalance } : {}),
+  };
 }
 
-const restore = (base, entry, now) => ({ ...base, usageLimits: entry.usageLimits,
-  ...(age(entry, now) > FRESH_TTL ? { stale: true } : {}) });
+/**
+ * Drivers in `refreshed` had a successful inventory: their seats absent from `accounts` are pruned.
+ * Failed seats preserve last-good windows untouched and record `attempt: { at, ok: false }`;
+ * failed seats with no prior reading persist a windowless entry retained up to 6h.
+ * Never lets an older delayed probe overwrite strictly newer persisted attempt or inventory provenance.
+ * @param {any} cache @param {any[]} accounts @param {number} now @param {string[]} [refreshed] @param {Record<string, { at: string, ok: boolean }>} [inventoryUpdate]
+ */
+export function remember(cache, accounts, now, refreshed = [], inventoryUpdate = {}) {
+  return mergeCache(cache, accounts, now, { refreshed, inventoryUpdate, keyOf: accountKey });
+}
+
+function restoredAttempt(cache, entry, now) {
+  const hasAtt = validStamp(entry?.attempt, now);
+  const inv = cache?.inventory?.[entry.driver];
+  const hasInv = validStamp(inv, now);
+  // Pre-upgrade entries lacking attempt or driver inventory stay unverified until refreshed.
+  const ok = hasAtt && hasInv && entry.attempt.ok === true && inv.ok === true;
+  return { at: hasAtt ? entry.attempt.at : null, ok };
+}
+
+const restore = (base, entry, now, attempt) => ({
+  ...base,
+  attempt,
+  usageLimits: entry.usageLimits,
+  ...(age(entry, now) > freshTtlFor(entry.driver) ? { stale: true } : {}),
+});
 
 export function fromCache(cache, now, drivers = null) {
-  return Object.entries(cache.accounts ?? {})
-    .filter(([, e]) => within(e, now) && (!drivers || drivers.includes(e.driver)))
-    .map(([key, e]) => restore({ id: key, driver: e.driver }, e, now));
+  const out = [];
+  for (const [key, e] of Object.entries(cache.accounts ?? {})) {
+    if (drivers && !drivers.includes(e?.driver)) continue;
+    if (restorableWithWindows(e, now)) {
+      out.push(restore({ id: key, driver: e.driver }, e, now, restoredAttempt(cache, e, now)));
+    } else if (hasFailedAttempt(e, now)) {
+      out.push({
+        id: key,
+        driver: e.driver,
+        attempt: { at: e.attempt.at, ok: false },
+        usageLimits: { windows: [], unavailable: { reason: 'probeFailed' } },
+      });
+    }
+  }
+  return out;
 }
 
-/** Live callers read only restorable entries; offline fromCache readers keep their pinned behavior. */
+/** Live callers read only restorable entries (including windowless failures), valid inventory stamps and intact cohorts. */
 export function restorableCache(cache, now) {
-  return { ...cache, accounts: Object.fromEntries(Object.entries(cache.accounts ?? {}).filter(([, e]) => restorable(e, now))) };
+  const accounts = {};
+  for (const [key, e] of Object.entries(cache.accounts ?? {})) {
+    if (restorableWithWindows(e, now)) accounts[key] = e;
+    else if (hasFailedAttempt(e, now)) accounts[key] = demoteFailed(e);
+  }
+  const inventory = Object.fromEntries(
+    Object.entries(cache.inventory ?? {}).filter(([d, v]) => ALL_DRIVERS.includes(d) && validStamp(v, now)),
+  );
+  const out = { ...cache, accounts, inventory };
+  if (cache.cohorts !== undefined) {
+    const cohorts = {};
+    if (cache.cohorts && typeof cache.cohorts === 'object' && !Array.isArray(cache.cohorts)) {
+      for (const [d, c] of Object.entries(cache.cohorts)) {
+        if (ALL_DRIVERS.includes(d) && validCohortEntry(c, now, validAt)
+          && cohortMembersIntact(c, accounts, d, now, restorableWithWindows)) {
+          cohorts[d] = c;
+        }
+      }
+    }
+    out.cohorts = cohorts;
+  }
+  return out;
+}
+
+/**
+ * Resolve verified historical cohort accounts for a driver:
+ * - `undefined`: no cache object supplied
+ * - `null`: cache where this driver has no intact cohort (including mixed-epoch or empty legacy caches)
+ * - `account[]`: exact intact cohort accounts from `cache.accounts` (derived from single-epoch legacy caches)
+ */
+export function cohortFor(cache, driver, now) {
+  if (!cache || typeof cache !== 'object') return undefined;
+  let cohort;
+  if (cache.cohorts === undefined) {
+    cohort = legacyCohort(cache, driver, now, restorableWithWindows);
+  } else {
+    if (!cache.cohorts || typeof cache.cohorts !== 'object' || Array.isArray(cache.cohorts)) return null;
+    cohort = cache.cohorts[driver];
+    if (!validCohortEntry(cohort, now, validAt)) return null;
+  }
+  if (!cohort || !cohortMembersIntact(cohort, cache.accounts, driver, now, restorableWithWindows)) return null;
+  return cohort.members.map(({ key }) => {
+    const entry = cache.accounts[key];
+    return {
+      id: key,
+      driver: entry.driver,
+      checkedAt: entry.checkedAt,
+      usageLimits: entry.usageLimits,
+    };
+  });
+}
+
+export function cohortsFor(cache, now) {
+  if (!cache || typeof cache !== 'object') return undefined;
+  return Object.fromEntries(ALL_DRIVERS.map((d) => [d, cohortFor(cache, d, now)]));
+}
+
+/**
+ * Return the authoritative reconciliation clock for a driver when `merged` holds a strictly newer
+ * persisted stamp (within 5m skew) or, for live probes only, a strictly newer seat reading than `localAccounts`.
+ * Returns `null` when the local probe was not superseded.
+ * @param {any} merged @param {any[]} localAccounts @param {string} driver @param {number} now
+ * @param {{ live?: boolean, keyOf?: (a: any) => string }} [opts]
+ */
+export function supersededClock(merged, localAccounts, driver, now, { live = false, keyOf } = {}) {
+  if (!merged || typeof merged !== 'object' || !ALL_DRIVERS.includes(driver)) return null;
+  let maxMs = Number.NEGATIVE_INFINITY;
+  const bump = (ts) => {
+    if (validPersistedAt(ts, now)) maxMs = Math.max(maxMs, Date.parse(ts));
+  };
+  if (persistedStamp(merged.inventory?.[driver], now)) bump(merged.inventory[driver].at);
+  if (validCohortEntry(merged.cohorts?.[driver], now, validPersistedAt)) bump(merged.cohorts[driver].at);
+  const hist = merged.history?.[driver];
+  if (plainObj(hist)) {
+    bump(hist.listedAt);
+    bump(hist.measuredAt);
+    if (plainObj(hist.goodAt)) for (const ts of Object.values(hist.goodAt)) bump(ts);
+    if (plainObj(hist.absentAt)) for (const ts of Object.values(hist.absentAt)) bump(ts);
+  }
+  for (const e of Object.values(merged.accounts ?? {})) {
+    if (e?.driver !== driver) continue;
+    if (persistedStamp(e.attempt, now)) bump(e.attempt.at);
+    if (isVerifiedPersisted(merged, e, now)) bump(e.checkedAt);
+  }
+  const newerStamp = maxMs > now;
+  let newerLiveReading = false;
+  if (live && Array.isArray(localAccounts)) {
+    if (typeof keyOf !== 'function') throw Error('supersededClock requires keyOf for live reconciliation');
+    for (const a of localAccounts) {
+      if (a?.driver !== driver || a.attempt?.ok === false || !usable(a, now)) continue;
+      const localMs = Date.parse(a.usageLimits?.checkedAt);
+      if (!Number.isFinite(localMs)) continue;
+      const k = keyOf(a);
+      if (!Object.hasOwn(merged.accounts ?? {}, k)) continue;
+      const e = merged.accounts[k];
+      if (e?.driver === driver && isVerifiedPersisted(merged, e, now) && Date.parse(e.checkedAt) > localMs
+        && (activeSeatBlockRank(a, now) < persistedBlockRank(merged, e, now)
+          || hasUncoveredBlock(e, a, now, !isPersistedHealthy(merged, e, now)))) {
+        newerLiveReading = true;
+        break;
+      }
+    }
+  }
+  return (newerStamp || newerLiveReading) ? Math.max(now, maxMs) : null;
+}
+
+/**
+ * Reconcile a driver's locally paced pool against a read-only authoritative cache snapshot when
+ * the cache holds a strictly newer persisted stamp (within 5m skew) or, for live probes, a strictly
+ * newer verified blocking seat reading than `localAccounts`.
+ * @param {string} driver @param {any} localPool @param {any} authoritative @param {any[]} localAccounts
+ * @param {number} now @param {string | null} [holdUntil]
+ * @param {{ live?: boolean, readingClock?: boolean, keyOf?: (a: any) => string }} [opts]
+ */
+export function reconcileDriverPool(
+  driver,
+  localPool,
+  authoritative,
+  localAccounts,
+  now,
+  holdUntil = null,
+  { live = false, readingClock = false, keyOf } = {},
+) {
+  const clock = supersededClock(authoritative, localAccounts, driver, now, { live, keyOf });
+  if (clock === null) return { pool: localPool, superseded: false };
+  const lab = LAB_OF[driver];
+  const cleanDisk = restorableCache(authoritative, clock);
+  const diskRows = fromCache(cleanDisk, clock, [driver]);
+  const diskPool = pacePool(lab, diskRows, {
+    now: clock,
+    decisionNow: now,
+    holdUntil,
+    inventory: cleanDisk.inventory,
+    cohort: cohortFor(cleanDisk, driver, clock),
+    readingClock,
+  });
+  const diskRank = BLOCK_RANK[diskPool.state] ?? 0;
+  const localRank = BLOCK_RANK[localPool.state] ?? 0;
+  if (clock <= now) {
+    if (localRank >= diskRank) return { pool: localPool, superseded: false };
+    return { pool: diskPool, superseded: true };
+  }
+
+  // Project the authoritative roster onto now without promoting future clocks or inventing capacity.
+  const diskInventoryFailed = cleanDisk.inventory?.[driver]?.ok === false;
+  const projInventory = diskInventoryFailed
+    ? { [driver]: { at: iso(now), ok: false } }
+    : (cleanDisk.inventory?.[driver]?.ok === true ? { [driver]: { at: iso(now), ok: true } } : {});
+
+  const ownHealthyByKey = new Map();
+  if (localPool.knownAccounts > 0) {
+    const driverLocal = Array.isArray(localAccounts) ? localAccounts.filter((a) => a?.driver === driver) : [];
+    if (driverLocal.length > 0) {
+      if (typeof keyOf === 'function') {
+        const localBasis = poolBasis(lab, driverLocal, { now, inventory: { [driver]: { at: iso(now), ok: true } } });
+        for (const { account } of localBasis.healthy) ownHealthyByKey.set(keyOf(account), account);
+      }
+    } else {
+      const cleanNow = restorableCache(authoritative, now);
+      const cacheBasis = poolBasis(lab, fromCache(cleanNow, now, [driver]), { now, inventory: cleanNow.inventory });
+      for (const { account } of cacheBasis.healthy) ownHealthyByKey.set(account.id, account);
+    }
+  }
+
+  const projectedAccounts = diskRows.map((r) => {
+    const localRow = ownHealthyByKey.get(r.id);
+    if (
+      !diskInventoryFailed
+      && r.attempt?.ok === true
+      && localRow != null
+      && activeSeatBlockRank(r, now) <= activeSeatBlockRank(localRow, now)
+    ) {
+      return { id: r.id, driver, attempt: { at: iso(now), ok: true }, usageLimits: localRow.usageLimits };
+    }
+    const keepUsage = Boolean(r.usageLimits?.windows?.length) && Date.parse(r.usageLimits.checkedAt) <= now;
+    return {
+      id: r.id,
+      driver,
+      attempt: { at: iso(now), ok: false },
+      usageLimits: keepUsage ? r.usageLimits : { windows: [], unavailable: { reason: 'probeFailed' } },
+    };
+  });
+
+  const projected = pacePool(lab, projectedAccounts, {
+    now,
+    decisionNow: now,
+    holdUntil,
+    inventory: projInventory,
+    cohort: cohortFor(cleanDisk, driver, now),
+    readingClock,
+  });
+
+  const duplicates = localPool.duplicates ?? 0;
+  const sanitizeFable = (pool) => {
+    if (lab !== 'claude' || !pool.fable) return pool;
+    if (pool.knownAccounts === 0) {
+      const gate = fableGate([], pool);
+      return { ...pool, fable: { ...gate, councilOk: gate.councilOk && diskPool.fable?.councilOk !== false } };
+    }
+    if (diskPool.fable?.councilOk === false) {
+      return { ...pool, fable: { ...pool.fable, autoOk: false, councilOk: false } };
+    }
+    return pool;
+  };
+  const collapseBlock = (state) => {
+    const degradedRoster = diskRows.map((d) => ({
+      id: d.id,
+      driver,
+      attempt: { at: iso(now), ok: false },
+      usageLimits: { windows: [], unavailable: { reason: 'probeFailed' } },
+    }));
+    const base = pacePool(lab, degradedRoster, { now, decisionNow: now, holdUntil, inventory: projInventory, readingClock });
+    return {
+      pool: sanitizeFable({ ...base, state, stale: true, degraded: true, historicalBlock: true, duplicates }),
+      superseded: false,
+    };
+  };
+
+  const projectedRank = BLOCK_RANK[projected.state] ?? 0;
+  const localLiveRank = localPool.historicalBlock === true ? 0 : localRank;
+  const diskLiveRank = diskPool.historicalBlock === true ? 0 : diskRank;
+  if (!projected.hold) {
+    if (diskRank > projectedRank) return collapseBlock(diskPool.state);
+    if (diskInventoryFailed && localLiveRank > Math.max(diskRank, projectedRank) && ownHealthyByKey.size > 0) {
+      const diskById = new Map(diskRows.map((r) => [r.id, r]));
+      const corroborated = [...ownHealthyByKey.entries()].every(([k, localRow]) => {
+        const r = diskById.get(k);
+        if (!r) return false;
+        const diskMs = Date.parse(r.usageLimits?.checkedAt);
+        const localMs = Date.parse(localRow.usageLimits?.checkedAt);
+        return !(diskMs > localMs && activeSeatBlockRank(r, now) === 0);
+      });
+      if (corroborated) return collapseBlock(localPool.state);
+    }
+    if (projectedRank > 0 && projected.historicalBlock !== true) {
+      const agreed = !diskInventoryFailed
+        && projectedRank === localLiveRank
+        && projectedRank === diskLiveRank
+        && projected.knownAccounts === localPool.knownAccounts
+        && projected.degradedAccounts === localPool.degradedAccounts;
+      if (!agreed) return collapseBlock(projected.state);
+    }
+  }
+
+  const out = { ...projected, duplicates };
+  if (out.knownAccounts === 0) {
+    out.stale = out.stale || diskPool.stale;
+    out.degraded = true;
+  }
+  return { pool: sanitizeFable(out), superseded: false };
 }
 
 export function fillFailed(cache, accounts, now) {
   return accounts.map((a) => {
-    const entry = usable(a, now) ? null : cache.accounts?.[accountKey(a)];
-    return entry && restorable(entry, now) ? restore(a, entry, now) : a;
+    if (usable(a, now) && a.attempt?.ok !== false) return a;
+    const failedAttempt = { at: a.attempt?.at ?? iso(now), ok: false };
+    const entry = cache.accounts?.[accountKey(a)];
+    return entry && restorableWithWindows(entry, now)
+      ? restore(a, entry, now, failedAttempt)
+      : { ...a, attempt: failedAttempt };
   });
 }
 
@@ -178,14 +1044,14 @@ export function clearHold(cache, name) {
 }
 
 // Plan against the latest cooldowns inside the writer lock, so that concurrent batches cannot lose updates.
-export function recordRebalance(path, now, plan) {
+export function recordRebalance(path, now, plan, { requireValid = false } = {}) {
   let result;
   updateCache(path, (cache) => {
     const history = cache.rebalance ?? {};
-    result = plan(history);
+    result = plan(history, activeHolds(cache, now));
     const keep = Object.entries(history).filter(([, at]) => Date.parse(at) >= now - 7 * 86400000);
     const changes = result.switches.map(({ threadId }) => [threadId, iso(now)]);
     return { ...cache, rebalance: Object.fromEntries([...keep, ...changes]) };
-  });
+  }, { requireValid });
   return result;
 }

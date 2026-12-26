@@ -357,16 +357,17 @@ describe('generic: single-mutation matrix with a raw-JSON oracle', () => {
 // Captured at 216fe799 before the planner extraction, so that pick() and bare CLI output stay byte-identical.
 // The reread action digest was re-pinned once when its next string stopped naming the removed linked flag.
 // The Fable and Opus fallback digests were re-pinned for Opus 5.6 after proving only the model version changed.
+// The bare CLI digests were re-pinned for Spec #1159 after proving only pools.* moved from headroom to quotaPressure + degraded.
 describe('characterisation: pick() and bare Council output', () => {
   const sha = (text) => new Bun.CryptoHasher('sha256').update(text).digest('hex');
-  const exhausted = { openai: { lab: 'openai', state: 'exhausted', headroom: 0 } };
+  const exhausted = { openai: { lab: 'openai', state: 'exhausted', quotaPressure: null } };
   const PICKS = {
     'catalog gap': [{ phase: 'recovery', catalogs: catalogs([ASTRA]) }, '42ad0e85d65833f771b3457a9b0d071770c04ab925334bbebfa793c6888369aa'],
     'fable catalog fallback': [{ phase: 'recovery', catalogs: catalogs(['claude-fable-5-2']) }, 'b48100b750f0c1d8ee0d36f626eb8fd6e4a2d39c9479c17cc385e1ff258a34ac'],
-    'fable gate fallback': [{ phase: 'spec', catalogs: catalogs(), pools: { claude: { lab: 'claude', state: 'ok', headroom: 5,
-      fable: { councilOk: false } } } }, 'f030b6147edd99bd1085814e8fa1047a525641dbd5dc062d9c93cabd4df24e73'],
-    'exhausted pool': [{ phase: 'recovery', catalogs: catalogs(), pools: exhausted }, '4bc5757f5fae92e765de78ba883b61a2ae10433d90b1b228965db0d25f80765b'],
-    'exhausted pool and gap': [{ phase: 'recovery', catalogs: catalogs([ASTRA]), pools: exhausted }, 'a937d9f549a832a207ee67cd3d0e97253a9e16aad79db83b7a03a59793be3c75'],
+    'fable gate fallback': [{ phase: 'spec', catalogs: catalogs(), pools: { claude: { lab: 'claude', state: 'ok', quotaPressure: 1.1,
+      fable: { councilOk: false } } } }, '03e1906539a3ef4ac56338a4c9ad4383427d2a97dd75bbb953f0a1dc66e2550f'],
+    'exhausted pool': [{ phase: 'recovery', catalogs: catalogs(), pools: exhausted }, '6a44db0a82d24b84fdf0cb74a727c28ef97ac20c0997e24036051f31bd6098b9'],
+    'exhausted pool and gap': [{ phase: 'recovery', catalogs: catalogs([ASTRA]), pools: exhausted }, '98af3e19ce9a118d57b1c10b37f5a419da1fc7441dee33187eeafba6b1c5fc5e'],
     'haiku ceiling': [{ phase: 'research', budget: true, tokens: 90000, catalogs: catalogs() }, '6ceaac044c6813afe8a5571bc8fee3bdad5d57f8b87818ea0c20497ea52aacbb'],
     'scout fallback free': [{ phase: 'scout', tokens: 1000, catalogs: catalogs(['gpt-6-luna']) }, '33206747b90110ed79921a389ce0e66e8d71abcef5b32a32ff49840fe30aa7bc'],
   };
@@ -378,12 +379,12 @@ describe('characterisation: pick() and bare Council output', () => {
 
   const cache = (fx) => fx.write('cache.json', { version: 1, fetchedAt: iso(NOW), accounts: {}, holds: { openai: iso(NOW + 3600_000) } });
   const CLI = {
-    'served panel': [() => fixture(caps()).bare(), 'ac67a7168bba6ba8e1939029014a0062fa3788479103a7458600e4f253c13bb1'],
-    'opus fallback': [() => fixture(caps({ claudeModels: ['claude-opus-5-6'] })).bare(), '8d5410cf94755fb23114283b9da36eb24789e685ac2713448f46f6ff220ef0e6'],
-    'reread action': [() => fixture().bare(), '0a4302d2c37152609235ad0c439740b752b49bdee9e915c208c3fae2c13735b1'],
-    'quota hold': [() => { const fx = fixture(caps()); return fx.bare('--cache-file', cache(fx)); }, '40164b99d5417f8dcc65374ae289ffab149a2fd6240fc8da092840861e43a733'],
+    'served panel': [() => fixture(caps()).bare(), 'd64adad950af3627041b3d1fe72c67278dcaa79057d6aef306052901da75cd1d'],
+    'opus fallback': [() => fixture(caps({ claudeModels: ['claude-opus-5-6'] })).bare(), '4afcd1f3fbd71b2e13b6b9ce646624f8980c84eb52a8838ef113a68475a4a2b5'],
+    'reread action': [() => fixture().bare(), '8549f11f73cc90a76d779adad94d31d9310fecf5dd27e533d8dde1b0c4584247'],
+    'quota hold': [() => { const fx = fixture(caps()); return fx.bare('--cache-file', cache(fx)); }, '4eaea310982e37004bbb0bf599edc4540db4d6aebc2e426e2acc1bccaa7c07f7'],
     'author role': [() => { const fx = fixture(caps()); return run(['--role', 'axstack-author', ...fx.base.slice(3)]); },
-      '3f684a3bd58a542e2c7a5b088b187bcb8a1b03c4e9f42890aff60986737b25e1'],
+      '8e6fa9444fed1796e1e393ef82b44e6a4ce783c9179c164607aaf399254e5132'],
   };
   test.each(Object.keys(CLI))('bare CLI output is unchanged: %s', (name) => {
     const [go, digest] = CLI[name];

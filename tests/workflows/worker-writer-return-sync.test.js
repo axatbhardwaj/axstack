@@ -639,7 +639,7 @@ function reserveWriter(history, { request: { attempt, proof } }) {
   const slots = [slot({ host: proof.host }), slot({ lab: 'openai' })];
   const pool = {
     ...stamp, id: binding.quotaPoolId, lab: binding.lab,
-    source: 'axstack-quota', state: 'ok', windowElapsedPct: 60, usedPct: 30,
+    source: 'axstack-quota', state: 'ok', quotaPressure: 1.4, remainingPct: 70,
   };
   const evidence = parsePlacementEvidence(Buffer.from(JSON.stringify({
     schemaVersion: 1, local, routes: [route], slots, quotaPools: [pool],

@@ -120,8 +120,8 @@ export function fixture(now = NOW, destination = PEER, originHost = LOCAL) {
       pools: {
         openai: { lab: 'openai', driver: 'codex', knownAccounts: 2, viableAccounts: 2,
           degradedAccounts: 0, partial: false, duplicates: 0, hold: null, stale: false,
-          headroom: 0.9578763227513214, remaining: 94, sessionRemaining: null,
-          forecast: 19.74, fable: null, state: 'ok', oldestCheckedAt: iso(now - 54) },
+          historicalBlock: false, quotaPressure: 1.58, remaining: 94, sessionRemaining: null,
+          forecast: 19.74, fable: null, state: 'ok', degraded: false, oldestCheckedAt: iso(now - 54) },
       },
       holds: {},
     },
@@ -191,9 +191,44 @@ test('admits raw local T3 subagent lineage with real quota and five-host occupan
   expect(report.grantsAuthority).toBe(false);
   const check = evaluatePlacement(report.evidence, { localHost: LOCAL, now: NOW }).get(PEER);
   expect(check.reasons).toEqual([]);
-  expect(check.quotaHeadroom).toEqual({ poolId: 'openai', points: 0.9578763227513214, remainingPct: 94 });
+  expect(check.quotaPressure).toEqual({ poolId: 'openai', multiplier: 1.58, remainingPct: 94 });
+  expect(Object.hasOwn(check, 'quotaHeadroom')).toBe(false);
   expect(check.slots).toMatchObject({ hostFree: 1, labFree: 3 });
   expect(accountLiveCapacity(advisory(input), NOW).hold).toBeNull();
+});
+
+test('live google t3-cache route passes through 390000ms and rejects 390001ms', () => {
+  const googleInput = (ageMs) => {
+    const input = fixture();
+    const [route] = input.evidence.routes;
+    input.evidence.work.target.model = 'gemini-4-neon';
+    input.evidence.work.target.options = { thought_level: 'medium' };
+    Object.assign(route.binding, {
+      model: 'gemini-4-neon', options: { thought_level: 'medium' },
+      providerInstanceId: 'antigravity-personal', lab: 'google', quotaPoolId: 'google',
+    });
+    route.dispatch.binding = structuredClone(route.binding);
+    for (const hostEntry of input.live.hosts) {
+      hostEntry.providers.push({
+        providerInstanceId: 'antigravity-personal', lab: 'google', quotaPoolId: 'google',
+      });
+    }
+    input.live.quota.status.sources.agy = 't3-cache';
+    input.live.quota.status.pools.google = {
+      lab: 'google', driver: 'antigravity', knownAccounts: 1, viableAccounts: 1,
+      degradedAccounts: 0, partial: false, duplicates: 0, hold: null, stale: false,
+      historicalBlock: false, quotaPressure: 4.63, remaining: 68.2, sessionRemaining: 84.5,
+      forecast: 14.32, fable: null, state: 'ok', degraded: false,
+      oldestCheckedAt: iso(NOW - ageMs),
+    };
+    return input;
+  };
+  const ok = reservations.derivePlacement(googleInput(390_000));
+  expect(ok.hold).toBeNull();
+  const check = evaluatePlacement(ok.evidence, { localHost: LOCAL, now: NOW }).get(PEER);
+  expect(check.reasons).toEqual([]);
+  expect(check.quotaPressure).toEqual({ poolId: 'google', multiplier: 4.63, remainingPct: 68.2 });
+  expect(reservations.derivePlacement(googleInput(390_001)).hold).toBeTruthy();
 });
 
 function classRead(route, localHost, at, facts) {
@@ -600,7 +635,7 @@ function fixtureRank({ evidence }, now) {
     ...stamp, scope, limit: 5, occupied: 0, reserved: 0, source: 'placement-fixture', authority: 'fixture',
   }));
   facts.quotaPools = [{ ...stamp, id: route.binding.quotaPoolId, lab: route.binding.lab,
-    source: 'axstack-quota', state: 'ok', windowElapsedPct: 60, usedPct: 30 }];
+    source: 'axstack-quota', state: 'ok', quotaPressure: 1.4, remainingPct: 70 }];
   return rankReport({ evidence: { ...facts, schemaVersion: 1 } }, now);
 }
 

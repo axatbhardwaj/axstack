@@ -8,7 +8,7 @@
       "model": "gemini-4-neon",
       "modeId": "full-access",
       "thinkingOptionId": "high",
-      "notes": "Human-facing interactive orchestrator and Dependabot owner role. Paced via axstack quota pick --role axstack-owner across Neon high, GPT-6.3 Astra high and Opus 5.6 medium, each excluded below -20 headroom, with Opus first within 3 pts and 10-pt incumbent hysteresis. In quota pick and dispatch, --security keeps Opus high. The scheduled Dependabot owner uses Opus high when it selects Opus. Takes no --purpose. Never binds Neon below high."
+      "notes": "Human-facing interactive orchestrator and Dependabot owner role. Paced via axstack quota pick --role axstack-owner across Neon high, GPT-6.3 Astra high and Opus 5.6 medium, each excluded below 0.60x quotaPressure, with Opus first inside the 0.06 scaled band and a 0.20 scaled incumbent lead. In quota pick and dispatch, --security keeps Opus high. The scheduled Dependabot owner uses Opus high when it selects Opus. Takes no --purpose. Never binds Neon below high."
     },
     {
       "id": "axstack-driver",
@@ -18,7 +18,7 @@
       "model": "gpt-6.3-astra",
       "modeId": "full-access",
       "thinkingOptionId": "high",
-      "notes": "Use delegate_task for a child driver after checking host headroom with axstack load --json. Paced via axstack quota pick --role axstack-driver across GPT-6.3 Astra high, Opus 5.6 medium, and Neon high. Astra wins within 3 pts. --purpose performance or investigation prefers Neon within that margin. In quota pick and dispatch, --security keeps Opus high. Runs axstack-implement and owns its PR stack. Verify actual merge effects and explicit repository limits, because branch names cannot prove safety."
+      "notes": "Use delegate_task for a child driver after checking host headroom with axstack load --json. Paced via axstack quota pick --role axstack-driver across GPT-6.3 Astra high, Opus 5.6 medium, and Neon high. Astra wins inside the 0.06 scaled band. --purpose performance or investigation prefers Neon within that margin. In quota pick and dispatch, --security keeps Opus high. Runs axstack-implement and owns its PR stack. Verify actual merge effects and explicit repository limits, because branch names cannot prove safety."
     },
     {
       "id": "axstack-author",
@@ -28,7 +28,7 @@
       "model": "gpt-6.2-sol",
       "modeId": "full-access",
       "thinkingOptionId": "high",
-      "notes": "Writable implementation, integration, and repair role. Dispatched via axstack dispatch --role axstack-author with forced isolation: \"worktree\". Routine authors pace across GPT-6.2 Sol high, Opus 5.6 high, and Neon high (Sol tie-breaker within 3 pts). --purpose complex pins one GPT-6.3 Astra medium author and holds. --purpose performance or investigation paces Astra high, Opus and Neon high with Neon preferred there. Optional --lab pin never substitutes. Planning goes to axstack-council."
+      "notes": "Writable implementation, integration, and repair role. Dispatched via axstack dispatch --role axstack-author with forced isolation: \"worktree\". Routine authors pace across GPT-6.2 Sol high, Opus 5.6 high, and Neon high (Sol tie-breaker inside the 0.06 scaled band). --purpose complex pins one GPT-6.3 Astra medium author and holds. --purpose performance or investigation paces Astra high, Opus and Neon high with Neon preferred there. Optional --lab pin never substitutes. Planning goes to axstack-council."
     },
     {
       "id": "axstack-reviewer",
@@ -38,7 +38,7 @@
       "model": "claude-opus-5-6",
       "modeId": "bypassPermissions",
       "thinkingOptionId": "high",
-      "notes": "Cross-family independent reviewer at exact SHA. Dispatched via axstack dispatch --role axstack-reviewer --author-lab <lab>, picking the best-paced of {Neon, GPT-6.3 Astra, Opus 5.6} at high excluding every authoring and repair lab by lab or writer model ID, with Astra first within 3 pts, Neon first after an OpenAI writer and Neon with --purpose peer. Never selects Sol. Holds exit 2 when no independent lab remains. Complete safe review after a High, because all findings matter. Cap 2 rounds (3 with --security) until verified --after-council recovery, then no round limit."
+      "notes": "Cross-family independent reviewer at exact SHA. Dispatched via axstack dispatch --role axstack-reviewer --author-lab <lab>, picking the best-paced of {Neon, GPT-6.3 Astra, Opus 5.6} at high excluding every authoring and repair lab by lab or writer model ID, with Astra first inside the 0.06 scaled band, Neon first after an OpenAI writer and Neon with --purpose peer. Never selects Sol. Holds exit 2 when no independent lab remains. Complete safe review after a High, because all findings matter. Cap 2 rounds (3 with --security) until verified --after-council recovery, then no round limit."
     },
     {
       "id": "axstack-scout",

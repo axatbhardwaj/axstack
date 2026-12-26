@@ -88,7 +88,7 @@ function evidenceFor(paths, now = NOW, base = BASE, head = HEAD) {
   const quotaPools = [{
     ...stamp, expiresAt: now + 89_900, id: POOL, lab: 'openai',
     source: 'axstack-quota', state: 'ok',
-    windowElapsedPct: 60, usedPct: 30,
+    quotaPressure: 1.4, remainingPct: 70,
   }];
   return {
     schemaVersion: 1, local, routes, slots, quotaPools,
@@ -1406,3 +1406,47 @@ test('a linked receipt in observed growth conflicts with nonlaunch',
     });
   },
 );
+
+test('derivePlacement allows 390000ms for google t3-cache fixture pools and keeps 90000ms for hub pools', () => {
+  const now = NOW + 100;
+  const googleEvidence = (ageMs, source = 't3-cache') => {
+    const ev = evidenceFor(['src/google'], now);
+    ev.work.target.model = 'gemini-4-neon';
+    ev.work.target.options = { thought_level: 'high' };
+    for (const r of ev.routes) {
+      Object.assign(r.binding, {
+        model: 'gemini-4-neon', options: { thought_level: 'high' },
+        providerInstanceId: 'antigravity', lab: 'google', quotaPoolId: 'google-native',
+      });
+      r.dispatch.binding = structuredClone(r.binding);
+    }
+    ev.slots[2].scope.lab = 'google';
+    ev.quotaPools = [{
+      clock: 'driver', observedAt: now - ageMs, expiresAt: now + 1,
+      id: 'google-native', lab: 'google', source, state: 'ok',
+      quotaPressure: 4.63, remainingPct: 68.2,
+    }];
+    return ev;
+  };
+
+  const at390s = derive(emptyStore(), googleEvidence(390_000), { now });
+  expect(at390s.hold).toBeNull();
+  expect(at390s.pools).toMatchObject([{ quotaPoolId: 'google-native', free: 3 }]);
+  expect(rank(at390s.evidence, now)?.quotaPressure).toEqual({
+    poolId: 'google-native', multiplier: 4.63, remainingPct: 68.2,
+  });
+
+  const over390s = derive(emptyStore(), googleEvidence(390_001), { now });
+  expect(over390s.hold).toBe('placement capacity unavailable');
+  expect(over390s.pools).toEqual([]);
+
+  const googleNonCache = derive(emptyStore(), googleEvidence(90_000, 'axstack-quota'), { now });
+  expect(googleNonCache.hold).toBe('placement capacity unavailable');
+
+  const hubAt90s = evidenceFor(['src/hub'], now);
+  hubAt90s.quotaPools[0].observedAt = now - 90_000;
+  hubAt90s.quotaPools[0].expiresAt = now + 1;
+  expect(derive(emptyStore(), hubAt90s, { now }).hold).toBe('placement capacity unavailable');
+  hubAt90s.quotaPools[0].source = 't3-cache';
+  expect(derive(emptyStore(), hubAt90s, { now }).hold).toBe('placement capacity unavailable');
+});

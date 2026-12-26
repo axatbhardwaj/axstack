@@ -13,7 +13,7 @@ const pickFor = ({ key, effort }, over = {}) => {
   const lab = LAB[key];
   const model = MODEL[key];
   const options = { [OPTION[lab]]: effort };
-  return { action: 'pick', lab, model, pool: { lab, state: 'ok', headroom: 5, email: 'seat@example.test' },
+  return { action: 'pick', lab, model, pool: { lab, state: 'ok', quotaPressure: 1.5, headroom: 5, email: 'seat@example.test' },
     target: { providerInstanceId: DRIVER[lab], model, options, trace: 'private-extra' },
     modelSelection: { provider: DRIVER[lab], instanceId: DRIVER[lab], model, options: { ...options }, note: 'private-extra' },
     ...over };
@@ -84,7 +84,7 @@ test('the resolver receives model key, effort, purpose and role for every slot',
 test('a plan copies only trusted binding fields, never pools, extras or account data', () => {
   const p = plan('standard');
   const text = JSON.stringify(p);
-  for (const word of ['example.test', 'headroom', 'private-extra']) expect(text).not.toContain(word);
+  for (const word of ['example.test', 'quotaPressure', 'headroom', 'private-extra']) expect(text).not.toContain(word);
   expect(bySlot(p).verifier.target).toEqual({ providerInstanceId: 'codex', model: 'gpt-6.3-astra',
     options: { reasoningEffort: 'medium' } });
   expect(bySlot(p).verifier.modelSelection).toEqual({ provider: 'codex', instanceId: 'codex', model: 'gpt-6.3-astra',

@@ -45,4 +45,4 @@ export function fixture({ caps = capabilities(), use = usage(), customSettings =
     '--catalog-dir', catalogDir, '--capabilities', file('caps.json', caps), '--now', iso(NOW), '--json'] };
 }
 
-export const SECRETS = ['example.test', 'ws-1', 'fixture-secret', 'headroom', 'seat', 'private'];
+export const SECRETS = ['example.test', 'ws-1', 'fixture-secret', 'quotaPressure', 'headroom', 'seat', 'private'];

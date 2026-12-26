@@ -1,5 +1,5 @@
 // Pure role policy: paced pools + optional catalogs -> one T3 target, a council, or a hold.
-import { atLeast, LABS, rank } from './quota-pace.js';
+import { atLeast, LABS, leads, rank } from './quota-pace.js';
 
 const MODELS = {
   neon: ['google', 'antigravity', 'gemini-4-neon', 'thought_level'],
@@ -49,11 +49,10 @@ export const JUDGES = { claude: 'fable', openai: 'astra', google: 'neon' };
 export const MODEL_IDS = Object.fromEntries(Object.entries(MODELS).map(([key, [, , slug]]) => [key, slug]));
 const KEY_BY_MODEL = Object.fromEntries(Object.entries(MODELS).map(([key, [, , slug]]) => [slug, key]));
 export const BLOCKED = new Set(['exhausted', 'throttled', 'reserve']);
-const HEALTHY = new Set(['ok', 'unknown']);
 const KEY_OF = { claude: 'opus', google: 'neon', openai: 'astra' };
 
 export function measuredPool(pool) {
-  return ['ok', 'behind'].includes(pool?.state) && Number.isFinite(pool.headroom);
+  return ['ok', 'behind'].includes(pool?.state) && Number.isFinite(pool.quotaPressure);
 }
 
 // Match both fields: Antigravity can also serve third-party models.
@@ -72,7 +71,7 @@ export const REVIEWER_MODELS = Object.freeze(
 export const ROLES = ['axstack-owner', 'axstack-driver', 'axstack-author', 'axstack-reviewer', 'axstack-scout',
   'axstack-verifier', 'axstack-sweeper', 'axstack-council'];
 
-// Labs each role prefers inside the 3-point band, by optional purpose. Nothing parses tasks for a purpose.
+// Labs each role prefers inside the 0.06x scaled band, by optional purpose. Nothing parses tasks for a purpose.
 // The first lab outside every writer lab wins, so that an OpenAI writer moves the review preference to Neon.
 const PREFER = {
   'axstack-owner': { '': ['claude'] },
@@ -221,7 +220,7 @@ function candidate(ctx, key, value, scope = ctx.role) {
   const instance = instanceFor(ctx.settings, driver);
   const reason = instance.reason ?? catalogReason(ctx.catalogs, instance.id, driver, model, option, value);
   if (reason) { ctx.excluded.push({ lab, model, reason }); return null; }
-  const pool = { state: 'unknown', headroom: 0, remaining: null, ...ctx.pools?.[lab], lab };
+  const pool = { state: 'unknown', quotaPressure: null, remaining: null, ...ctx.pools?.[lab], lab };
   // An unknown pool is no evidence for a move. Exclude it like a catalog gap.
   if (ctx.rebalance && !BLOCKED.has(pool.state) && !measuredPool(ctx.pools?.[lab])) {
     ctx.excluded.push({ lab, model, reason: 'pool unknown' });
@@ -244,19 +243,21 @@ const trusted = (c) => measuredPool(c.pool) && !c.pool.stale;
 function best(ctx, cands, prefer = null) {
   // Emergency moves require a healthy destination before the normal tie-break applies.
   const eligible = ctx.rebalance === 'emergency' ? cands.filter((c) => c.pool.state === 'ok') : cands;
-  const own = eligible.find((c) => c.lab === prefer);
-  // A preference yields when its pool is unknown or stale, so that it never beats measured headroom.
-  const yields = own && !trusted(own) && eligible.some((c) => c !== own && trusted(c));
-  const pools = eligible.map((c) => c.pool);
+  const measured = eligible.filter((c) => measuredPool(c.pool));
+  const poolSet = measured.length ? measured : eligible;
+  const own = poolSet.find((c) => c.lab === prefer);
+  // A preference yields when its pool is unknown or stale, so that it never beats measured quotaPressure.
+  const yields = own && !trusted(own) && poolSet.some((c) => c !== own && trusted(c));
+  const pools = poolSet.map((c) => c.pool);
   const leadingPool = rank(pools, yields ? null : prefer)[0];
-  ctx.why = leadingPool && leadingPool !== rank(pools)[0] ? `preference: ${leadingPool.lab} inside the 3-point band`
+  ctx.why = leadingPool && leadingPool !== rank(pools)[0] ? `preference: ${leadingPool.lab} inside 0.06x band`
     : 'pacing: best paced pool';
-  return eligible.find((c) => c.pool === leadingPool) ?? null;
+  return poolSet.find((c) => c.pool === leadingPool) ?? null;
 }
-// First healthy in priority order; otherwise the best-paced behind candidate.
+// First healthy in priority order: ok first, then unknown, otherwise the best-paced behind candidate.
 function firstHealthy(ctx, cands) {
   const open = usable(ctx, cands);
-  const healthy = open.find((c) => HEALTHY.has(c.pool.state));
+  const healthy = open.find((c) => c.pool.state === 'ok') ?? open.find((c) => c.pool.state === 'unknown');
   if (!healthy) return best(ctx, open);
   ctx.why = 'preference: first healthy in the fixed chain';
   return healthy;
@@ -273,19 +274,23 @@ const RETIRED_PINS = { 'claude-opus-5-5': MODELS.opus[2] };
 
 function ownerPick(ctx, current, prefer, opusEffort) {
   const cands = usable(ctx, [candidate(ctx, 'neon', 'high'), candidate(ctx, 'astra', 'high'), candidate(ctx, 'opus', opusEffort)]);
-  // One -20 floor for every lab, so that Opus is a normal owner rather than an overflow.
+  // One 0.60x floor for every measured lab, so that Opus is a normal owner rather than an overflow.
   const live = cands.filter((c) => {
-    if (atLeast(c.pool.headroom, -20)) return true;
-    ctx.excluded.push({ lab: c.lab, model: c.model, reason: 'headroom below -20' });
+    if (!measuredPool(c.pool)) return true;
+    if (atLeast(c.pool.quotaPressure, 0.6)) return true;
+    ctx.excluded.push({ lab: c.lab, model: c.model, reason: 'quotaPressure below 0.60x' });
     return false;
   });
-  // Every eligible incumbent (ok, unknown or behind) stays until a 10-point lead, so that the default never flaps.
+  // Measured incumbents stay until a scaled 0.20x lead; unknown incumbents stay until a measured challenger reaches 1.20x.
   // Only challengers that lead alone compete, so that a band preference never switches to a near lab.
   const incumbent = RETIRED_PINS[current] ?? current;
   const kept = live.find((c) => c.model === incumbent);
-  const ahead = kept ? live.filter((c) => atLeast(c.pool.headroom - kept.pool.headroom, 10)) : live;
+  const ahead = kept ? live.filter((c) => measuredPool(c.pool) && (
+    measuredPool(kept.pool) ? leads(c.pool.quotaPressure, kept.pool.quotaPressure, 0.2)
+      : atLeast(c.pool.quotaPressure, 1.2)
+  )) : live;
   if (kept && !ahead.length) {
-    ctx.why = 'incumbent: no challenger leads by 10 points';
+    ctx.why = 'incumbent: no challenger leads by 0.20x';
     return kept;
   }
   return best(ctx, ahead, prefer);
@@ -301,7 +306,7 @@ function choose(role, ctx, o) {
   switch (role) {
     case 'axstack-owner': return ownerPick(ctx, o.current, prefer, opusEffort);
     case 'axstack-driver':
-      // A --lab pin never substitutes; otherwise headroom paces and the role preference wins only inside the band.
+      // A --lab pin never substitutes; otherwise quotaPressure paces and the role preference wins only inside the band.
       return paced((o.lab ? [KEY_OF[o.lab]] : ['astra', 'opus', 'neon'])
         .map((key) => candidate(ctx, key, key === 'opus' ? opusEffort : 'high')));
     case 'axstack-author': {
@@ -395,7 +400,7 @@ function eligibility(ctx, key, value, scope) {
   const facts = (key === 'fable' ? ['fable', 'opus'] : [key]).map((k) => {
     const [lab, driver, model, option] = MODELS[k];
     const instance = instanceFor(ctx.settings, driver);
-    const pool = { state: 'unknown', headroom: 0, remaining: null, ...ctx.pools?.[lab], lab };
+    const pool = { state: 'unknown', quotaPressure: null, remaining: null, ...ctx.pools?.[lab], lab };
     const unknownMove = ctx.rebalance && !BLOCKED.has(pool.state) && !measuredPool(ctx.pools?.[lab]);
     const hold = k === 'fable' && !gate ? 'Fable council gate closed' : instance.reason
       ?? (BLOCKED.has(pool.state) ? `pool ${pool.state}` : unknownMove ? 'pool unknown' : null);

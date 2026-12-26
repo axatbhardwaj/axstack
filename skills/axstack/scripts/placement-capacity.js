@@ -4,6 +4,7 @@ import { modelFamily } from './model-binding.js';
 export const FLEET_MAX_AGE_MS = 120_000;
 export const TRANSFER_MAX_AGE_MS = 60_000;
 export const QUOTA_MAX_AGE_MS = 90_000;
+export const AGY_QUOTA_MAX_AGE_MS = 390_000;
 export const ACTIVE_PLACEMENT_STATUSES = Object.freeze([
   'preparing', 'queued', 'starting', 'running', 'waiting',
 ]);
@@ -34,6 +35,7 @@ const exact = (v, keys) => record(v) && Object.keys(v).length === keys.length
   && keys.every((key) => Object.hasOwn(v, key));
 const bounded = (v, max) => Array.isArray(v) && v.length <= max;
 const pct = (v) => Number.isFinite(v) && v >= 0 && v <= 100;
+const pressure = (v) => Number.isFinite(v) && v >= 0 && v <= 10;
 const canonical = (value) => JSON.stringify(value, (_, item) => record(item)
   ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]])) : item);
 export function liveEvidenceDigest(evidence) {
@@ -300,6 +302,15 @@ function fleetInventory(hosts, now) {
   return byHost;
 }
 
+function googleReading(checkedAt, observedAt, bounds, now) {
+  if (!time(checkedAt) || checkedAt > observedAt
+    || observedAt - checkedAt > AGY_QUOTA_MAX_AGE_MS) return null;
+  const oldest = checkedAt + bounds.min;
+  const expiry = oldest + AGY_QUOTA_MAX_AGE_MS + 1;
+  if (oldest < 0 || checkedAt + bounds.max > now || now >= expiry) return null;
+  return { oldest, expiry };
+}
+
 export function quotaCapture(quota, evidence, inventory, now) {
   const status = quota?.status;
   if (!inventory.has(quota?.host) || !captured(quota, now, QUOTA_MAX_AGE_MS)
@@ -314,27 +325,35 @@ export function quotaCapture(quota, evidence, inventory, now) {
   // The capture time stays the status clock. Only route labs clamp expiry, so that another lab never vetoes it.
   const routeLabs = new Set((Array.isArray(evidence.routes) ? evidence.routes : []).map((r) => r?.binding?.lab));
   const eligible = new Map();
+  const bounds = peer ? clock : { min: 0, max: 0 };
   let { expiry } = window;
   for (const [lab, driver] of Object.entries(QUOTA_DRIVERS)) {
     const pool = status.pools[lab];
-    const source = lab === 'google' ? 'agy' : 'hub';
+    const isGoogle = lab === 'google';
+    const source = isGoogle ? 'agy' : 'hub';
     // Expire at the oldest constituent reading, so that a filled reading never inherits the status clock.
     // Older installations omit the reading clock and stay excluded.
     const checkedAt = timestamp(pool?.oldestCheckedAt);
-    const reading = checkedAt <= observedAt ? factWindow({ clock: peer ? 'peer' : 'driver', observedAt: checkedAt,
-      expiresAt: checkedAt + QUOTA_MAX_AGE_MS }, clock, now, QUOTA_MAX_AGE_MS) : null;
-    if (!reading || status.sources?.[source] !== 'live'
-      || ![source, 'hub', 'mixed'].includes(status.source)
+    const reading = isGoogle
+      ? googleReading(checkedAt, observedAt, bounds, now)
+      : checkedAt <= observedAt ? factWindow({ clock: peer ? 'peer' : 'driver', observedAt: checkedAt,
+        expiresAt: checkedAt + QUOTA_MAX_AGE_MS }, clock, now, QUOTA_MAX_AGE_MS) : null;
+    const expectedSource = isGoogle ? 't3-cache' : 'live';
+    const allowedSummary = isGoogle ? ['agy', 't3-cache', 'hub', 'mixed'] : ['hub', 'mixed'];
+    if (!reading || status.sources?.[source] !== expectedSource
+      || !allowedSummary.includes(status.source)
       || status[source === 'hub' ? 'hubError' : 'agyError'] != null
       || pool?.lab !== lab || pool.driver !== driver
       || pool.stale !== false || pool.partial !== false || pool.degraded === true
-      || pool.degradedAccounts !== 0 || pool.hold !== null || Object.hasOwn(status.holds, lab)
+      || pool.degradedAccounts !== 0 || pool.historicalBlock === true
+      || Object.hasOwn(pool, 'headroom')
+      || pool.hold !== null || Object.hasOwn(status.holds, lab)
       || !Number.isSafeInteger(pool.viableAccounts) || pool.viableAccounts < 1
       || !Number.isSafeInteger(pool.knownAccounts) || pool.knownAccounts < pool.viableAccounts
-      || !Number.isFinite(pool.headroom) || !pct(pool.remaining) || pool.remaining === 0
+      || !pressure(pool.quotaPressure) || !pct(pool.remaining) || pool.remaining === 0
       || !['ok', 'behind'].includes(pool.state)) continue;
-    eligible.set(lab, { age: now - reading.oldest, headroom: { poolId: lab, points: pool.headroom,
-      remainingPct: pool.remaining } });
+    eligible.set(lab, { age: now - reading.oldest, quotaPressure: { poolId: lab,
+      multiplier: pool.quotaPressure, remainingPct: pool.remaining } });
     if (routeLabs.has(lab)) expiry = Math.min(expiry, reading.expiry);
   }
   return { eligible, oldest: window.oldest, expiry };
