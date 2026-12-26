@@ -65,13 +65,28 @@ function refuseLinks(path) {
   }
 }
 
-export function readCache(path) {
+export function readCacheState(path) {
   refuseLinks(path);
+  let raw;
+  try { raw = fs.readFileSync(path, 'utf8'); }
+  catch (error) {
+    return {
+      ok: false,
+      missing: error?.code === 'ENOENT',
+      ioError: error?.code !== 'ENOENT',
+      error: error?.message || 'quota cache unreadable',
+      cache: empty(),
+    };
+  }
   let data;
-  try { data = JSON.parse(fs.readFileSync(path, 'utf8')); }
-  catch { return empty(); } // Missing or corrupt cache is only lost history.
+  try { data = JSON.parse(raw); }
+  catch {
+    return { ok: false, missing: false, ioError: false, error: 'quota cache invalid', cache: empty() };
+  }
   if (data?.version !== 1 || typeof data.accounts !== 'object' || Array.isArray(data.accounts) || data.accounts === null
-    || typeof data.holds !== 'object' || Array.isArray(data.holds) || data.holds === null) return empty();
+    || typeof data.holds !== 'object' || Array.isArray(data.holds) || data.holds === null) {
+    return { ok: false, missing: false, ioError: false, error: 'quota cache invalid', cache: empty() };
+  }
   if (!data.rebalance || typeof data.rebalance !== 'object' || Array.isArray(data.rebalance)) delete data.rebalance;
   if (data.cohorts !== undefined && (!data.cohorts || typeof data.cohorts !== 'object' || Array.isArray(data.cohorts))) {
     delete data.cohorts;
@@ -82,7 +97,11 @@ export function readCache(path) {
     else delete data.history;
   }
   if (!data.inventory || typeof data.inventory !== 'object' || Array.isArray(data.inventory)) data.inventory = {};
-  return { ...empty(), ...data };
+  return { ok: true, missing: false, ioError: false, error: null, cache: { ...empty(), ...data } };
+}
+
+export function readCache(path) {
+  return readCacheState(path).cache;
 }
 
 export function writeCache(path, cache) {
@@ -133,7 +152,9 @@ export function updateCache(path, change) {
   refuseLinks(`${path}.lock`);
   lock(`${path}.lock`);
   try {
-    const next = change(readCache(path));
+    const state = readCacheState(path);
+    if (!state.ok && state.ioError) throw Error(state.error);
+    const next = change(state.cache);
     writeCache(path, next);
     return next;
   } finally { fs.rmdirSync(`${path}.lock`); }
