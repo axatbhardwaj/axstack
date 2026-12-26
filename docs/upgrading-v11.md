@@ -46,6 +46,9 @@ paperwork for simpler direct checks. In 11.0.0:
   that really answered.
 - T3 labels some messages as `system`, and those would not count as a second
   request, because nobody has seen one on a review thread.
+- An answer to a question that the reviewer itself asked may not show as a
+  second request, because nobody has tested that. Ask no questions as a reviewer
+  and return `INCOMPLETE` instead.
 - A driver who wants to cheat can still do so, because the check trusts the
   driver for `authorLabs` and the thread IDs in `evidence.reviews`.
 
