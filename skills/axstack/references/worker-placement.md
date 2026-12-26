@@ -21,8 +21,10 @@ Preserve original fleet, slot, history and probe stamps for at most
 120 seconds, because two verification passes outlast 60 seconds.
 Keep writer transfer proof within 60 seconds. Pass `--max-age 120`
 when `axstack fleet view` feeds placement, so that its 60-second
-default keeps no valid observation out. Bind actual quota pools within
-90 seconds per batch. Bracket peer observations
+default keeps no valid observation out. Bind hub quota pools within
+90 seconds and native Google `t3-cache` readings within 390 seconds
+per batch, because T3 refreshes `antigravity.json` on a five-minute
+cadence. Bracket peer observations
 with driver send and receive times. Allow an applicable offset
 interval at most one second wide and use the oldest plausible expiry.
 
@@ -68,7 +70,8 @@ below. It returns reservations, slot and pool counts, ranker
   List matched occupied reservation IDs in `included` and prove the
   remaining `disjoint` count for the same snapshot. Input ranker
   slots have zero `reserved`. Charge overlap once per host, lab and
-  actual pool. Preserve quota time and percentage checks. Exclude
+  actual pool. Preserve quota time, `quotaPressure` and percentage
+  checks. Exclude
   stale or unmatched capacity. `forReservation` rechecks only the
   exact route, binding and checkout and credits its own held slot
   in ranking. Reported counts retain that charge. Drivers can race.
@@ -243,8 +246,10 @@ immutable inputs before work, because a remote checkout can drift.
    record for the chosen route.
 6. Capture new scans, origin, quota and history through the reserve and send
    `rank` with `forReservation`. Post `recheck` with `pass` and `expiresAt` at
-   the earlier of oldest fleet fact plus 120 seconds and oldest quota reading
-   plus 90 seconds. On failure post `fail` and close the reservation.
+   the earliest of oldest fleet fact plus 120 seconds, quota capture plus 90
+   seconds and oldest constituent quota reading plus 90 seconds (390 seconds
+   for a Google `t3-cache` pool). On failure post `fail` and close the
+   reservation.
 7. Capture new scans, origin, quota and history through the recheck.
    Send `prepare` with the exact request: `clientRequestId`, destination IDs,
    dispatch binding and a task holding standalone `Placement-Original:` and
@@ -328,8 +333,9 @@ source value as returned.
 - `evidence` is the version 1 shell without `slots` or `quotaPools`. Peer
   facts use `clock: "peer"` and two `clockBrackets` from driver send and
   receive times around a peer clock read. Local facts use `clock: "driver"`.
-- `live.hosts` lists all five hosts with two complete scans each. Add
-  `clockBrackets` to `live.quota` when it was captured on a peer.
+- `live.hosts` lists all five hosts with two complete scans each. Prefer
+  driver-local quota capture, so that peer clock skew never narrows expiry.
+  Add `clockBrackets` to `live.quota` when it was captured on a peer.
 - `forReservation` names the reservation from step 6 onward.
 - `dispatch.source` is a fixed protocol tag, JSON-escaped here. The command
   remains `axstack dispatch`.

@@ -88,7 +88,7 @@ Race: supply --capabilities FILE or --catalog-dir DIR and use enabled settings i
   exit 0 valid, 2 held, 1 malformed. Run IDs are visible ASCII. Workspaces are canonical absolute
   paths. Links and limits stay private. The owner verifies T3 history and real paths.
 Purpose: performance|investigation|peer|complex|maintenance. Driver and author take the first
-  two and prefer Neon inside the 3-point band. Reviewer takes peer and prefers Neon. Author
+  two and prefer Neon inside the 0.06x band. Reviewer takes peer and prefers Neon. Author
   takes complex for one Astra medium binding that holds instead of substituting. Sweeper takes
   maintenance for Haiku medium with --tokens up to 80000. Purpose planning uses --council.
 Reviewer: supply every --author-lab as a lab or complete writer model ID; providers, lists and
@@ -99,9 +99,9 @@ Output: every pick names a sanitized reason (preference, pacing, pin or incumben
   Reviewer --round counts all attempts. Cap 2, or 3 for --security (including sensitive paths).
   --after-council requires --round and owner verification of three proposals and three judgments against T3 history.
   Later rounds then have no limit. Recovery never grants approval.
-Read-only: reads settings, quota cache (90s fresh / 6h stale fallback and holds),
-  catalogs, capabilities and re-read capabilities JSON. Without --usage-file, may query the cliproxy hub
-  and run agy usage --json in the T3 usage home (10s timeout). No cache writes.
+Read-only: reads settings, quota cache (90s hub / 390s Antigravity fresh / 6h stale fallback and holds),
+  T3's local published Antigravity cache (zero CLI probe), catalogs, capabilities and re-read capabilities JSON.
+  Without --usage-file, may query the cliproxy hub. No cache writes.
 Exit codes: 0 ok, 1 error, 2 hold/blocked.`;
 
 const VALUE = ['--classify', '--race', '--role', '--lab', '--purpose', '--tokens', '--mode', '--round', '--capabilities',

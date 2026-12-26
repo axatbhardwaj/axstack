@@ -680,7 +680,8 @@ describe('dispatch.js CLI', () => {
           checkedAt: threeMinutesAgo,
           usageLimits: {
             checkedAt: threeMinutesAgo,
-            windows: [{ kind: 'weekly', id: 'primary', usedPercent: 100, windowDurationMins: 10080 }],
+            windows: [{ kind: 'weekly', id: 'primary', usedPercent: 100,
+              resetsAt: new Date(Date.now() + 24 * 3600_000).toISOString(), windowDurationMins: 10080 }],
             notApplicable: { session: 'verified Codex weekly-only response' },
           },
         },
@@ -766,7 +767,7 @@ test('classification fallback requires live Neon medium and the same measured Go
     target: { model: 'gemini-4-neon', options: { thought_level: 'medium' } } });
   for (const fixture of [{ caps, usage: [] }, { caps, usage: [agy({ neonWeekly: 0 })] },
     { caps, cache: { version: 1, accounts: {}, holds: { google: iso(NOW + 60_000) } } },
-    { usage: [{ ...agy({ neonWeekly: 0.9 }), checkedAt: iso(NOW - 120_000) }] },
+    { usage: [{ ...agy({ neonWeekly: 0.9 }), checkedAt: iso(NOW - 391_000) }] },
     { caps: liveCapabilities({ google: false }) }, { caps: liveCapabilities({ googleEfforts: ['high'] }) }]) {
     expect(classify(collected, fixture).json).toMatchObject({ action: 'held', grantsAuthority: false });
   }

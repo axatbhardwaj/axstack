@@ -1,5 +1,5 @@
 // Plan only. The caller owns t3_thread_configure and decides when to record a batch.
-import { atLeast, LABS } from './quota-pace.js';
+import { LABS, leads } from './quota-pace.js';
 import { BLOCKED, measuredPool, pick, rebalanceLab } from './quota-pick.js';
 
 function skipReason(t) {
@@ -18,7 +18,7 @@ function skipReason(t) {
 }
 
 export function planRebalance({ threads, pools, settings, catalogs, now, lastSwitched = {},
-  cooldownMs = 180 * 60_000, threshold = 20 }) {
+  cooldownMs = 180 * 60_000, threshold = 0.4 }) {
   const switches = [];
   const skipped = [];
   // Check the whole batch before planning: a later row may contradict the first.
@@ -34,27 +34,27 @@ export function planRebalance({ threads, pools, settings, catalogs, now, lastSwi
     if (!current) { skip('unknown-current-lab'); continue; }
     if (LABS.every((lab) => pools[lab]?.state === 'unknown')) { skip('all-pools-unknown'); continue; }
     const pool = pools[current];
-    const emergency = BLOCKED.has(pool?.state);
+    const emergency = BLOCKED.has(pool?.state) && pool?.historicalBlock !== true;
     if (!emergency && !measuredPool(pool)) {
       skip('unknown-current-pool');
       continue;
     }
     if (!emergency && now - Date.parse(lastSwitched[threadId]) < cooldownMs) { skip('cooldown'); continue; }
-    // Apply the lead first, so that a preferred pool below threshold cannot hide a valid move.
+    // Apply the scaled lead first, so that a preferred pool below threshold cannot hide a valid move.
     const challengers = emergency ? pools : Object.fromEntries(Object.entries(pools).filter(([, other]) =>
-      measuredPool(other) && atLeast(other.headroom - pool.headroom, threshold)));
+      measuredPool(other) && leads(other.quotaPressure, pool.quotaPressure, threshold)));
     const select = (available) => pick({ role, pools: available, settings, catalogs, rebalance: emergency ? 'emergency' : 'normal' });
     const choice = select(challengers);
     if (!('lab' in choice)) {
       // Consult the full ranking only to explain a skipped move.
       const ranked = emergency ? choice : select(pools);
       if (!('lab' in ranked)) skip('no-eligible-target');
-      else skip(ranked.lab === current ? 'same-lab' : 'insufficient-headroom');
+      else skip(ranked.lab === current ? 'same-lab' : 'insufficient-pressure');
       continue;
     }
     const { lab, target, modelSelection } = choice;
     if (lab === current) { skip('same-lab'); continue; }
-    switches.push({ threadId, environmentId, title, role, reason: emergency ? 'emergency-pool-blocked' : 'headroom-gap',
+    switches.push({ threadId, environmentId, title, role, reason: emergency ? 'emergency-pool-blocked' : 'pressure-gap',
       from: { lab: current, model }, to: { lab, target, modelSelection } });
   }
   return { switches, skipped };

@@ -43,10 +43,10 @@ See [Seven roles plus Council](workflows.md#seven-roles-plus-council) for exact 
 
 ## Quota pacing and dispatch
 
-`axstack quota` computes normalized headroom across live Claude, OpenAI, and Google pools:
+`axstack quota` computes symmetric, remnant-guarded weekly `quotaPressure` across live Claude, OpenAI, and Google pools:
 
-- Claude and OpenAI usage comes from the configured CLIProxyAPI hub; Google Neon usage comes from the official `agy usage --json` CLI in T3's hashed usage home (`gemini-weekly` and `gemini-5h` only; `3p-*` buckets are ignored).
-- A private `0600` cache (`~/.cache/axstack/quota.json`) serves fresh reads for 90 seconds, falls back to stale telemetry for up to 6 hours, and drops individual failing seats without poisoning the pool.
+- Claude and OpenAI usage comes from the configured CLIProxyAPI hub; native Google usage is read cache-only from T3 Code's published `<t3Base>/caches/<instanceId>.json` file with zero CLI probes (`gemini-weekly` and `gemini-5h` only; `3p-*` buckets are ignored).
+- A private `0600` cache (`~/.cache/axstack/quota.json`) serves fresh hub reads for 90 seconds and native Google `t3-cache` readings for 390 seconds, persists sanitized probe-failure provenance so failed seats never pollute the healthy-seat mean, and preserves unexpired historical blocking states for up to 6 hours.
 - `axstack dispatch` wraps `axstack quota pick`, validates the target against saved T3 `orchestrator_capabilities`, forces `isolation:"worktree"` for writers, blocks same-lab review, and enforces [review recovery](workflows.md#review-recovery) caps.
 
 ## Holds and stop paths

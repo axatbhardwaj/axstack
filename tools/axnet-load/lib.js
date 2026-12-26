@@ -554,10 +554,10 @@ export function formatTable(result) {
   if (result.placement) {
     lines.push('Worker placement is advisory and inactive for launch.');
     for (const route of result.placement.routes) {
-      const { host, binding, quotaHeadroom, evidenceAgesMs } = route;
+      const { host, binding, quotaPressure, evidenceAgesMs } = route;
       const ages = Object.entries(evidenceAgesMs).map(([fact, age]) => `${fact}=${age}`).join(', ');
       lines.push(`${host} ${binding.environmentId}/${binding.projectId}: ${binding.role}, ${binding.providerInstanceId}/${binding.model}`);
-      lines.push(`  Quota ${quotaHeadroom.poolId}: ${quotaHeadroom.points} points; evidence ages (ms): ${ages}`);
+      lines.push(`  Quota ${quotaPressure.poolId}: ${quotaPressure.multiplier}x pace, ${quotaPressure.remainingPct}% left; evidence ages (ms): ${ages}`);
     }
     for (const { host, reasons, hostHeadroom } of result.placement.excluded) {
       if (hostHeadroom === null) lines.push(`${host} excluded: ${reasons.join('; ')}`);

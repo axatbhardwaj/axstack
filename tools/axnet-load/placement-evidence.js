@@ -4,9 +4,9 @@ import { modelFamily } from '../../skills/axstack/scripts/model-binding.js';
 
 export const MAX_PLACEMENT_EVIDENCE_BYTES = 1024 * 1024;
 import {
-  accountLiveCapacity, ageOf, checkLiveTaskClasses, exactProject, FLEET_MAX_AGE_MS,
-  liveEvidenceDigest, liveRouteCapacity, peerClock, QUOTA_MAX_AGE_MS, requiredClasses,
-  TRANSFER_MAX_AGE_MS,
+  accountLiveCapacity, ageOf, AGY_QUOTA_MAX_AGE_MS, checkLiveTaskClasses, exactProject,
+  FLEET_MAX_AGE_MS, liveEvidenceDigest, liveRouteCapacity, peerClock, QUOTA_MAX_AGE_MS,
+  requiredClasses, TRANSFER_MAX_AGE_MS,
 } from '../../skills/axstack/scripts/placement-capacity.js';
 
 export { FLEET_MAX_AGE_MS };
@@ -29,6 +29,7 @@ const bool = (value) => typeof value === 'boolean';
 const count = (value) => Number.isSafeInteger(value) && value >= 0;
 const time = (value) => count(value) && value <= 253_402_300_799_999;
 const pct = (value) => Number.isFinite(value) && value >= 0 && value <= 100;
+const pressure = (value) => Number.isFinite(value) && value >= 0 && value <= 10;
 const oneOf = (...values) => (value) => values.includes(value);
 const nullable = (valid) => (value) => value === null || valid(value);
 const list = (valid, limit) => (value) => Array.isArray(value)
@@ -130,7 +131,7 @@ const slot = shape({
   reserved: count });
 const quota = shape({
   ...stamp, id, lab: oneOf(...LABS), source: id, state: id,
-}, { windowElapsedPct: pct, usedPct: pct });
+}, { quotaPressure: pressure, remainingPct: pct });
 const evidenceShape = shape({
   schemaVersion: oneOf(1), local, work, routes: list(route, 64),
 }, { slots: list(slot, 68), quotaPools: list(quota, 64) });
@@ -275,14 +276,15 @@ function readSlots(values, scope, now) {
 function readQuota(evidence, binding, now) {
   if (!binding) return null;
   const pool = oneMatching(evidence.quotaPools, ({ id }) => id === binding.quotaPoolId);
-  const age = ageOf(pool, null, now, QUOTA_MAX_AGE_MS);
-  if (age === null || pool.lab !== binding.lab || pool.source !== 'axstack-quota'
-    || !pct(pool.windowElapsedPct) || !pct(pool.usedPct)) return null;
-  const remainingPct = 100 - pool.usedPct;
+  if (!pool || pool.lab !== binding.lab) return null;
+  const agy = pool.lab === 'google' && pool.source === 't3-cache';
+  if (!agy && pool.source !== 'axstack-quota') return null;
+  const age = ageOf(pool, null, now, agy ? AGY_QUOTA_MAX_AGE_MS + 1 : QUOTA_MAX_AGE_MS);
+  if (age === null || !pressure(pool.quotaPressure) || !pct(pool.remainingPct)) return null;
   return {
-    age, available: ['ok', 'behind'].includes(pool.state) && remainingPct > 0,
-    headroom: { poolId: pool.id, points: pool.windowElapsedPct - pool.usedPct,
-      remainingPct },
+    age, available: ['ok', 'behind'].includes(pool.state) && pool.remainingPct > 0,
+    quotaPressure: { poolId: pool.id, multiplier: pool.quotaPressure,
+      remainingPct: pool.remainingPct },
   };
 }
 
@@ -369,7 +371,7 @@ function evaluateRoute(route, evidence, localHost, now, liveCapacity) {
     evidenceAgesMs: { fleet: fleetAge, dispatch: dispatchAge, quota: quota?.age ?? null,
       hostSlots: hostSlots?.age ?? null, labSlots: labSlots?.age ?? null },
     slots: { hostFree: hostSlots?.free ?? null, labFree: labSlots?.free ?? null },
-    quotaHeadroom: quota?.headroom ?? null,
+    quotaPressure: quota?.quotaPressure ?? null,
   };
 }
 
