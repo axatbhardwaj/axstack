@@ -4918,3 +4918,358 @@ test('readOnly/noCache reloads preserve verified manual holds on unreadable cach
     expect(activeHolds(readCache(freshCreateCache), tRead)).toEqual({ openai: holdUntil });
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('updateCache with requireValid rejects invalid JSON, invalid schema, and missing files without invoking change', () => withDir((dir) => {
+  const holdUntil = iso(NOW + 3600_000);
+
+  // Invalid JSON: throws before invoking change and leaves bytes untouched.
+  const corruptPath = `${dir}/corrupt.json`;
+  const corruptBytes = '{not-valid-json';
+  fs.writeFileSync(corruptPath, corruptBytes);
+  let corruptCalled = false;
+  expect(() => updateCache(corruptPath, (c) => { corruptCalled = true; return c; }, { requireValid: true }))
+    .toThrow(/quota cache invalid/);
+  expect(corruptCalled).toBe(false);
+  expect(fs.readFileSync(corruptPath, 'utf8')).toBe(corruptBytes);
+  expect(fs.existsSync(`${corruptPath}.lock`)).toBe(false);
+
+  // Invalid schema: throws before invoking change and leaves bytes untouched.
+  const schemaPath = `${dir}/invalid-schema.json`;
+  const schemaBytes = JSON.stringify({ version: 2, accounts: {}, holds: {} });
+  fs.writeFileSync(schemaPath, schemaBytes);
+  let schemaCalled = false;
+  expect(() => updateCache(schemaPath, (c) => { schemaCalled = true; return c; }, { requireValid: true }))
+    .toThrow(/quota cache invalid/);
+  expect(schemaCalled).toBe(false);
+  expect(fs.readFileSync(schemaPath, 'utf8')).toBe(schemaBytes);
+  expect(fs.existsSync(`${schemaPath}.lock`)).toBe(false);
+
+  // Missing file (ENOENT): throws before invoking change and keeps file absent.
+  const missingPath = `${dir}/missing.json`;
+  let missingCalled = false;
+  expect(() => updateCache(missingPath, (c) => { missingCalled = true; return c; }, { requireValid: true }))
+    .toThrow(/ENOENT|no such file|unreadable/i);
+  expect(missingCalled).toBe(false);
+  expect(fs.existsSync(missingPath)).toBe(false);
+  expect(fs.existsSync(`${missingPath}.lock`)).toBe(false);
+
+  // Default requireValid=false still creates a brand-new cache cleanly on ENOENT.
+  const created = updateCache(missingPath, (c) => setHold(c, 'google', holdUntil, NOW));
+  expect(activeHolds(created, NOW)).toEqual({ google: holdUntil });
+  expect(activeHolds(readCache(missingPath), NOW)).toEqual({ google: holdUntil });
+  expect(fs.existsSync(`${missingPath}.lock`)).toBe(false);
+}));
+
+test('pre-timeout lock release rejects corrupt, invalid-schema, and deleted caches while honoring clear-hold and first-time creation', async () => {
+  const dir = fs.mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/quota-pretimeout-`);
+  const tInit = NOW - 10_000;
+  const tRead = NOW;
+  const holdUntil = iso(tRead + 3600_000);
+  const codexSeat = (id, ws, used, atMs) => ({
+    ...account(id, 'codex', [weekly(used, 84, 'primary')], { workspaceId: ws }),
+    usageLimits: {
+      checkedAt: iso(atMs),
+      windows: [weekly(used, 84, 'primary')],
+      notApplicable: { session: 'verified Codex weekly-only response' },
+    },
+  });
+
+  fs.mkdirSync(`${dir}/t3/userdata`, { recursive: true });
+  fs.mkdirSync(`${dir}/t3/caches`, { recursive: true });
+  const settingsPath = `${dir}/t3/userdata/settings.json`;
+  const agyPath = `${dir}/t3/caches/antigravity.json`;
+  const baseSettings = settings();
+  baseSettings.usageLimitSources = {};
+  fs.writeFileSync(settingsPath, JSON.stringify(baseSettings));
+  fs.writeFileSync(agyPath, JSON.stringify({
+    instanceId: 'antigravity',
+    driver: 'antigravity',
+    checkedAt: iso(tRead - 2_000),
+    usageLimits: {
+      checkedAt: iso(tRead - 2_000),
+      windows: [{ id: 'gemini-weekly', kind: 'weekly', usedPercent: 20, resetsAt: iso(tRead + 84 * 3600_000), windowDurationMins: 10080 }],
+    },
+  }));
+
+  const childScript = `${dir}/gather-pretimeout-child.mjs`;
+  fs.writeFileSync(childScript, `
+import * as fs from 'node:fs';
+import { gather } from ${JSON.stringify(`${import.meta.dir}/../../skills/axstack/scripts/quota-sources.js`)};
+const [settingsPath, cachePath, readyFile, nowStr] = process.argv.slice(2);
+const raw = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+let signaled = false;
+const hooked = {
+  ...raw,
+  get providerInstances() {
+    if (!signaled) {
+      signaled = true;
+      fs.writeFileSync(readyFile, '1');
+    }
+    return raw.providerInstances;
+  },
+};
+const res = await gather({
+  settings: hooked,
+  settingsPath,
+  agySettingsPath: settingsPath,
+  cachePath,
+  now: Number(nowStr),
+  readingClock: true,
+});
+console.log(JSON.stringify(res));
+`);
+
+  const seedGatherCache = (cachePath) => {
+    let seeded = remember(
+      readCache('/nonexistent/quota.json'),
+      [codexSeat('x1', 'ws-1', 10, tInit), codexSeat('x2', 'ws-2', 20, tInit)],
+      tInit,
+      ['codex'],
+    );
+    seeded = setHold(seeded, 'openai', holdUntil, tInit);
+    seeded = setHold(seeded, 'google', holdUntil, tInit);
+    seeded.rebalance = { 'thread-gather': iso(tInit) };
+    writeCache(cachePath, seeded);
+    return seeded;
+  };
+
+  const runContendedGather = async (label, cachePath, mutateUnderLock) => {
+    const readyFile = `${dir}/ready-${label}`;
+    fs.mkdirSync(`${cachePath}.lock`, { mode: 0o700 });
+    const child = Bun.spawn([process.execPath, childScript, settingsPath, cachePath, readyFile, String(tRead)], {
+      stdout: 'pipe',
+      stderr: 'pipe',
+      env: { PATH: process.env.PATH, HOME: dir, TMPDIR: process.env.TMPDIR },
+    });
+    try {
+      const deadline = Date.now() + 3_000;
+      while (!fs.existsSync(readyFile) && Date.now() < deadline) Bun.sleepSync(5);
+      expect(fs.existsSync(readyFile), `${label}: child reached post-initial-read stage`).toBe(true);
+      // Let child wait on quota.json.lock, mutate before timeout (~100ms), then release.
+      Bun.sleepSync(100);
+      mutateUnderLock(cachePath);
+    } finally {
+      try { fs.rmdirSync(`${cachePath}.lock`); } catch { /* already removed */ }
+    }
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    expect(exitCode, `${label} stderr: ${stderr}`).toBe(0);
+    return JSON.parse(stdout.trim());
+  };
+
+  // Part B: real CLI `axstack quota pick --role axstack-driver` with pre-timeout lock release.
+  const cliHome = `${dir}/cli-home`;
+  fs.mkdirSync(`${cliHome}/.t3/userdata`, { recursive: true });
+  fs.mkdirSync(`${cliHome}/.t3/caches`, { recursive: true });
+  const wallNow = Date.now();
+  const cliHoldUntil = iso(wallNow + 3600_000);
+  const cliRebalanceAt = iso(wallNow - 60_000);
+  fs.writeFileSync(`${cliHome}/.t3/caches/antigravity.json`, JSON.stringify({
+    instanceId: 'antigravity',
+    driver: 'antigravity',
+    checkedAt: iso(wallNow - 2_000),
+    usageLimits: {
+      checkedAt: iso(wallNow - 2_000),
+      windows: [{ id: 'gemini-weekly', kind: 'weekly', usedPercent: 20, resetsAt: iso(wallNow + 84 * 3600_000), windowDurationMins: 10080 }],
+    },
+  }));
+
+  let activeHook = null;
+  const timers = [];
+  const server = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    fetch() {
+      if (activeHook) {
+        const hook = activeHook;
+        activeHook = null;
+        fs.mkdirSync(`${hook.cachePath}.lock`, { mode: 0o700 });
+        const timer = setTimeout(() => {
+          try { hook.mutate(hook.cachePath); }
+          finally {
+            try { fs.rmdirSync(`${hook.cachePath}.lock`); } catch { /* already removed */ }
+          }
+        }, 100);
+        timers.push(timer);
+      }
+      return new Response('', { status: 503 });
+    },
+  });
+
+  const cliSettings = settings();
+  cliSettings.usageLimitSources = {
+    hub: { enabled: true, kind: 'cliproxy', managementKey: 'hub-key-sentinel', url: `http://127.0.0.1:${server.port}` },
+  };
+  const cliSettingsPath = `${cliHome}/.t3/userdata/settings.json`;
+  fs.writeFileSync(cliSettingsPath, JSON.stringify(cliSettings));
+  const axstackBin = `${import.meta.dir}/../../bin/axstack.js`;
+
+  const seedCliCache = (cachePath) => {
+    const staleAt = wallNow - 120_000;
+    let seeded = remember(
+      readCache('/nonexistent/quota.json'),
+      [codexSeat('x1', 'ws-1', 10, staleAt)],
+      staleAt,
+      ['codex'],
+    );
+    seeded = setHold(seeded, 'google', cliHoldUntil, wallNow);
+    seeded = setHold(seeded, 'openai', cliHoldUntil, wallNow);
+    seeded = setHold(seeded, 'claude', cliHoldUntil, wallNow);
+    seeded.rebalance = { 'thread-cli': cliRebalanceAt };
+    writeCache(cachePath, seeded);
+    return seeded;
+  };
+
+  const runContendedCliPick = async (cachePath, mutate) => {
+    activeHook = { cachePath, mutate };
+    const p = Bun.spawn(
+      [
+        process.execPath, axstackBin, 'quota', 'pick', '--role', 'axstack-driver',
+        '--settings', cliSettingsPath, '--cache-file', cachePath, '--json',
+      ],
+      {
+        cwd: cliHome,
+        stdout: 'pipe',
+        stderr: 'pipe',
+        env: { PATH: process.env.PATH, HOME: cliHome, TMPDIR: process.env.TMPDIR },
+      },
+    );
+    const [out, err, code] = await Promise.all([
+      new Response(p.stdout).text(),
+      new Response(p.stderr).text(),
+      p.exited,
+    ]);
+    return { code, out, err, json: () => JSON.parse(out) };
+  };
+
+  const invalidJsonPayload = '{not-valid-json-pre-release';
+  const invalidSchemaPayload = JSON.stringify({ version: 2, accounts: {}, holds: {} });
+
+  try {
+    // (a) Invalid JSON written before lock release.
+    const corruptGatherCache = `${dir}/gather-corrupt.json`;
+    seedGatherCache(corruptGatherCache);
+    const corruptGather = await runContendedGather('corrupt', corruptGatherCache, (p) => {
+      fs.writeFileSync(p, invalidJsonPayload);
+    });
+    expect(corruptGather.warnings).not.toContain('quota cache locked');
+    expect(corruptGather.warnings).toContain('quota cache invalid');
+    expect(fs.readFileSync(corruptGatherCache, 'utf8')).toBe(invalidJsonPayload);
+    expect(corruptGather.holds).toEqual({ openai: holdUntil, google: holdUntil });
+    expect(corruptGather.sources.hub).toBe('unavailable');
+    expect(corruptGather.hubError).toBe('quota cache unavailable');
+    expect(corruptGather.pools.openai).toMatchObject({
+      state: 'exhausted', hold: holdUntil, knownAccounts: 0, remaining: null, degraded: true,
+    });
+    expect(corruptGather.pools.google).toMatchObject({ state: 'exhausted', hold: holdUntil });
+
+    const corruptCliCache = `${dir}/cli-corrupt.json`;
+    seedCliCache(corruptCliCache);
+    const corruptCli = await runContendedCliPick(corruptCliCache, (p) => {
+      fs.writeFileSync(p, invalidJsonPayload);
+    });
+    expect(corruptCli.code, `corrupt cli stderr: ${corruptCli.err}`).toBe(2);
+    expect(corruptCli.json().action).toBe('held');
+    expect(fs.readFileSync(corruptCliCache, 'utf8')).toBe(invalidJsonPayload);
+
+    // (b) Invalid schema written before lock release.
+    const schemaGatherCache = `${dir}/gather-schema.json`;
+    seedGatherCache(schemaGatherCache);
+    const schemaGather = await runContendedGather('schema', schemaGatherCache, (p) => {
+      fs.writeFileSync(p, invalidSchemaPayload);
+    });
+    expect(schemaGather.warnings).not.toContain('quota cache locked');
+    expect(schemaGather.warnings).toContain('quota cache invalid');
+    expect(fs.readFileSync(schemaGatherCache, 'utf8')).toBe(invalidSchemaPayload);
+    expect(schemaGather.holds).toEqual({ openai: holdUntil, google: holdUntil });
+    expect(schemaGather.sources.hub).toBe('unavailable');
+    expect(schemaGather.hubError).toBe('quota cache unavailable');
+    expect(schemaGather.pools.openai).toMatchObject({
+      state: 'exhausted', hold: holdUntil, knownAccounts: 0, remaining: null, degraded: true,
+    });
+    expect(schemaGather.pools.google).toMatchObject({ state: 'exhausted', hold: holdUntil });
+
+    const schemaCliCache = `${dir}/cli-schema.json`;
+    seedCliCache(schemaCliCache);
+    const schemaCli = await runContendedCliPick(schemaCliCache, (p) => {
+      fs.writeFileSync(p, invalidSchemaPayload);
+    });
+    expect(schemaCli.code, `schema cli stderr: ${schemaCli.err}`).toBe(2);
+    expect(schemaCli.json().action).toBe('held');
+    expect(fs.readFileSync(schemaCliCache, 'utf8')).toBe(invalidSchemaPayload);
+
+    // (c) Deleted cache file (ENOENT) before lock release.
+    const deletedGatherCache = `${dir}/gather-deleted.json`;
+    seedGatherCache(deletedGatherCache);
+    const deletedGather = await runContendedGather('deleted', deletedGatherCache, (p) => {
+      fs.rmSync(p, { force: true });
+    });
+    expect(deletedGather.warnings).not.toContain('quota cache locked');
+    expect(deletedGather.warnings?.some((w) => /ENOENT|no such file|unreadable/i.test(w))).toBe(true);
+    expect(fs.existsSync(deletedGatherCache)).toBe(false);
+    expect(deletedGather.holds).toEqual({ openai: holdUntil, google: holdUntil });
+    expect(deletedGather.sources.hub).toBe('unavailable');
+    expect(deletedGather.hubError).toBe('quota cache unavailable');
+    expect(deletedGather.pools.openai).toMatchObject({
+      state: 'exhausted', hold: holdUntil, knownAccounts: 0, remaining: null, degraded: true,
+    });
+    expect(deletedGather.pools.google).toMatchObject({ state: 'exhausted', hold: holdUntil });
+
+    const deletedCliCache = `${dir}/cli-deleted.json`;
+    seedCliCache(deletedCliCache);
+    const deletedCli = await runContendedCliPick(deletedCliCache, (p) => {
+      fs.rmSync(p, { force: true });
+    });
+    expect(deletedCli.code, `deleted cli stderr: ${deletedCli.err}`).toBe(2);
+    expect(deletedCli.json().action).toBe('held');
+    expect(fs.existsSync(deletedCliCache)).toBe(false);
+
+    // (d) Valid concurrent clear-hold committed before lock release succeeds and picks Google.
+    const clearedGatherCache = `${dir}/gather-clear-hold.json`;
+    const seededGather = seedGatherCache(clearedGatherCache);
+    const clearedGather = await runContendedGather('clear-hold', clearedGatherCache, (p) => {
+      writeCache(p, clearHold(clearHold(seededGather, 'openai'), 'google'));
+    });
+    expect(clearedGather.warnings).toBeUndefined();
+    expect(clearedGather.holds).toEqual({});
+    expect(clearedGather.sources.hub).toBe('cache');
+    expect(clearedGather.pools.openai).toMatchObject({ state: 'ok', hold: null, knownAccounts: 2 });
+    expect(clearedGather.pools.google).toMatchObject({ state: 'ok', hold: null, knownAccounts: 1 });
+    const mergedGatherDisk = readCache(clearedGatherCache);
+    expect(mergedGatherDisk.holds).toEqual({});
+    expect(mergedGatherDisk.rebalance).toEqual({ 'thread-gather': iso(tInit) });
+
+    const clearedCliCache = `${dir}/cli-clear-hold.json`;
+    const seededCli = seedCliCache(clearedCliCache);
+    const clearedCli = await runContendedCliPick(clearedCliCache, (p) => {
+      writeCache(p, clearHold(seededCli, 'google'));
+    });
+    expect(clearedCli.code, `clear-hold cli stderr: ${clearedCli.err}`).toBe(0);
+    expect(clearedCli.json()).toMatchObject({ action: 'pick', lab: 'google' });
+    const mergedCliDisk = readCache(clearedCliCache);
+    expect(mergedCliDisk.holds).toEqual({ openai: cliHoldUntil, claude: cliHoldUntil });
+    expect(mergedCliDisk.rebalance).toEqual({ 'thread-cli': cliRebalanceAt });
+
+    // (e) First-time cache creation when quota.json is absent before gather/CLI starts.
+    const firstGatherCache = `${dir}/gather-first-create.json`;
+    const firstGather = await runContendedGather('first-create', firstGatherCache, () => {});
+    expect(firstGather.warnings).toBeUndefined();
+    expect(fs.existsSync(firstGatherCache)).toBe(true);
+    expect(readCacheState(firstGatherCache).ok).toBe(true);
+    expect(firstGather.pools.google).toMatchObject({ state: 'ok', hold: null, knownAccounts: 1 });
+
+    const firstCliCache = `${dir}/cli-first-create.json`;
+    const firstCli = await runContendedCliPick(firstCliCache, () => {});
+    expect(firstCli.code, `first-create cli stderr: ${firstCli.err}`).toBe(0);
+    expect(firstCli.json()).toMatchObject({ action: 'pick', lab: 'google' });
+    expect(fs.existsSync(firstCliCache)).toBe(true);
+    expect(readCacheState(firstCliCache).ok).toBe(true);
+  } finally {
+    for (const t of timers) clearTimeout(t);
+    server.stop(true);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}, 20_000);
