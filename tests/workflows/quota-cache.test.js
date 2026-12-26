@@ -5659,3 +5659,234 @@ test('rebalance dry-run and --record guard cache rereads across corruption, cont
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }, 20_000);
+
+test('rebalance honors late cleared holds under cooldown and hold/clear-hold report actionable corrupt-cache errors', async () => {
+  const dir = fs.mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/quota-late-clear-`);
+  const cliHome = `${dir}/cli-home`;
+  fs.mkdirSync(`${cliHome}/.t3/userdata`, { recursive: true });
+  fs.mkdirSync(`${cliHome}/.t3/caches`, { recursive: true });
+  const wallNow = Date.now();
+  const holdUntil = iso(wallNow + 3600_000);
+  const recentSwitchAt = iso(wallNow - 60_000);
+  const resetsIso = iso(wallNow + 84 * 3600_000);
+  const resetsUnix = Math.floor((wallNow + 84 * 3600_000) / 1000);
+
+  // Healthy Google at 50% (1.00x), OpenAI at 30% (1.40x) => 0.40x lead switches only if cooldown is bypassed.
+  fs.writeFileSync(`${cliHome}/.t3/caches/antigravity.json`, JSON.stringify({
+    instanceId: 'antigravity',
+    driver: 'antigravity',
+    checkedAt: iso(wallNow - 2_000),
+    usageLimits: {
+      checkedAt: iso(wallNow - 2_000),
+      windows: [{ id: 'gemini-weekly', kind: 'weekly', usedPercent: 50, resetsAt: resetsIso, windowDurationMins: 10080 }],
+    },
+  }));
+
+  const idleThread = {
+    threadId: 'owner',
+    environmentId: 'local',
+    title: 'Planning',
+    status: 'idle',
+    role: 'axstack-owner',
+    providerInstanceId: 'antigravity',
+    model: 'gemini-4-neon',
+    settled: false,
+    archived: false,
+    snoozed: false,
+    pinned: false,
+    activeRunId: null,
+    parentThreadId: null,
+    relationshipToParent: null,
+    blockedOnThreadWait: false,
+    pendingBackgroundTasks: [],
+    pendingRequestCount: 0,
+  };
+  const threadsPath = `${dir}/threads.json`;
+  fs.writeFileSync(threadsPath, JSON.stringify([idleThread]));
+
+  let activeHook = null;
+  const timers = [];
+  const server = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    async fetch(req) {
+      const url = new URL(req.url);
+      if (url.pathname === '/v0/management/auth-files') {
+        if (activeHook) {
+          const hook = activeHook;
+          activeHook = null;
+          hook();
+        }
+        return Response.json({
+          files: [{ id: 'x1', provider: 'codex', auth_index: 'idx-x1', id_token: { chatgpt_account_id: 'ws-1' } }],
+        });
+      }
+      if (url.pathname === '/v0/management/api-call') {
+        return Response.json({
+          status_code: 200,
+          body: JSON.stringify({
+            rate_limit: {
+              primary_window: { used_percent: 30, limit_window_seconds: 604800, reset_at: resetsUnix },
+            },
+          }),
+        });
+      }
+      return new Response('', { status: 404 });
+    },
+  });
+
+  const cliSettings = settings();
+  cliSettings.usageLimitSources = {
+    hub: { enabled: true, kind: 'cliproxy', managementKey: 'hub-key-sentinel', url: `http://127.0.0.1:${server.port}` },
+  };
+  const settingsPath = `${cliHome}/.t3/userdata/settings.json`;
+  fs.writeFileSync(settingsPath, JSON.stringify(cliSettings));
+  const axstackBin = `${import.meta.dir}/../../bin/axstack.js`;
+
+  const seedRebalanceCache = (cachePath, { holds = {}, rebalance = { owner: recentSwitchAt } } = {}) => {
+    const staleAt = wallNow - 120_000;
+    const codexSeat = {
+      ...account('x1', 'codex', [weekly(30, 84, 'primary')], { workspaceId: 'ws-1' }),
+      usageLimits: {
+        checkedAt: iso(staleAt),
+        windows: [weekly(30, 84, 'primary')],
+        notApplicable: { session: 'verified Codex weekly-only response' },
+      },
+    };
+    let seeded = remember(readCache('/nonexistent/quota.json'), [codexSeat], staleAt, ['codex']);
+    for (const [lab, until] of Object.entries(holds)) seeded = setHold(seeded, lab, until, wallNow);
+    seeded.rebalance = rebalance;
+    writeCache(cachePath, seeded);
+    return seeded;
+  };
+
+  const runCli = async (args) => {
+    const p = Bun.spawn([process.execPath, axstackBin, ...args], {
+      cwd: cliHome,
+      stdout: 'pipe',
+      stderr: 'pipe',
+      env: { PATH: process.env.PATH, HOME: cliHome, TMPDIR: process.env.TMPDIR },
+    });
+    const [out, err, code] = await Promise.all([
+      new Response(p.stdout).text(),
+      new Response(p.stderr).text(),
+      p.exited,
+    ]);
+    return { code, out, err, json: () => JSON.parse(out) };
+  };
+
+  const runCliRebalance = async (cachePath, { record = false, onHub = null } = {}) => {
+    activeHook = onHub;
+    return runCli([
+      'quota', 'rebalance',
+      '--threads', threadsPath, '--settings', settingsPath, '--cache-file', cachePath, '--json',
+      ...(record ? ['--record'] : []),
+    ]);
+  };
+
+  try {
+    // 1. Late hold clear to {} (--record): incumbent hold observed by gather() is cleared before recordRebalance() locks.
+    const clearAllCache = `${dir}/late-clear-all.json`;
+    const seededAll = seedRebalanceCache(clearAllCache, { holds: {}, rebalance: { owner: recentSwitchAt } });
+    const clearAllRes = await runCliRebalance(clearAllCache, {
+      record: true,
+      onHub: () => {
+        const withGoogleHold = setHold(seededAll, 'google', holdUntil, wallNow);
+        writeCache(clearAllCache, withGoogleHold);
+        fs.mkdirSync(`${clearAllCache}.lock`, { mode: 0o700 });
+        timers.push(setTimeout(() => {
+          try {
+            writeCache(clearAllCache, clearHold(withGoogleHold, 'google'));
+          } finally {
+            try { fs.rmdirSync(`${clearAllCache}.lock`); } catch { /* removed */ }
+          }
+        }, 2_800));
+      },
+    });
+    expect(clearAllRes.code, `late clear-all stderr: ${clearAllRes.err}`).toBe(0);
+    expect(clearAllRes.json().switches, 'late clear-all preserves cooldown').toEqual([]);
+    expect(clearAllRes.json().skipped, 'late clear-all reports cooldown skip').toEqual([
+      { threadId: 'owner', environmentId: 'local', title: 'Planning', reason: 'cooldown' },
+    ]);
+    expect(clearAllRes.json().holds, 'late clear-all output holds empty').toEqual({});
+    expect(clearAllRes.json().pools.google.hold, 'late clear-all google hold cleared').toBeNull();
+    expect(clearAllRes.json().pools.google.state, 'late clear-all google pool healthy').toBe('ok');
+    expect(readCache(clearAllCache).rebalance?.owner, 'late clear-all cooldown timestamp preserved').toBe(recentSwitchAt);
+    expect(readCache(clearAllCache).holds, 'late clear-all disk holds empty').toEqual({});
+
+    // 2. Late hold clear with unrelated remaining hold (claude remains held, google cleared, --record).
+    const clearPartialCache = `${dir}/late-clear-partial.json`;
+    const seededPartial = seedRebalanceCache(clearPartialCache, { holds: {}, rebalance: { owner: recentSwitchAt } });
+    const clearPartialRes = await runCliRebalance(clearPartialCache, {
+      record: true,
+      onHub: () => {
+        const withBothHolds = setHold(setHold(seededPartial, 'google', holdUntil, wallNow), 'claude', holdUntil, wallNow);
+        writeCache(clearPartialCache, withBothHolds);
+        fs.mkdirSync(`${clearPartialCache}.lock`, { mode: 0o700 });
+        timers.push(setTimeout(() => {
+          try {
+            writeCache(clearPartialCache, clearHold(withBothHolds, 'google'));
+          } finally {
+            try { fs.rmdirSync(`${clearPartialCache}.lock`); } catch { /* removed */ }
+          }
+        }, 2_800));
+      },
+    });
+    expect(clearPartialRes.code, `late partial clear stderr: ${clearPartialRes.err}`).toBe(0);
+    expect(clearPartialRes.json().switches, 'late partial clear preserves cooldown').toEqual([]);
+    expect(clearPartialRes.json().skipped, 'late partial clear reports cooldown skip').toEqual([
+      { threadId: 'owner', environmentId: 'local', title: 'Planning', reason: 'cooldown' },
+    ]);
+    expect(clearPartialRes.json().holds, 'late partial clear retains only claude hold').toEqual({ claude: holdUntil });
+    expect(clearPartialRes.json().pools.google.hold, 'late partial clear google hold cleared').toBeNull();
+    expect(clearPartialRes.json().pools.google.state, 'late partial clear google pool healthy').toBe('ok');
+    expect(clearPartialRes.json().pools.claude, 'late partial clear claude remains held').toMatchObject({
+      state: 'exhausted',
+      hold: holdUntil,
+    });
+    expect(readCache(clearPartialCache).rebalance?.owner, 'late partial clear cooldown timestamp preserved').toBe(recentSwitchAt);
+    expect(readCache(clearPartialCache).holds, 'late partial clear disk holds retain only claude').toEqual({ claude: holdUntil });
+
+    // 3. Dry-run concurrent clear of incumbent hold preserves cooldown and classifies google healthy.
+    const dryClearCache = `${dir}/dry-clear-google.json`;
+    const seededDry = seedRebalanceCache(dryClearCache, { holds: { google: holdUntil }, rebalance: { owner: recentSwitchAt } });
+    const dryClearRes = await runCliRebalance(dryClearCache, {
+      record: false,
+      onHub: () => { writeCache(dryClearCache, clearHold(seededDry, 'google')); },
+    });
+    expect(dryClearRes.code, `dry-run clear stderr: ${dryClearRes.err}`).toBe(0);
+    expect(dryClearRes.json().switches, 'dry-run clear preserves cooldown').toEqual([]);
+    expect(dryClearRes.json().skipped, 'dry-run clear reports cooldown skip').toEqual([
+      { threadId: 'owner', environmentId: 'local', title: 'Planning', reason: 'cooldown' },
+    ]);
+    expect(dryClearRes.json().holds, 'dry-run clear holds empty').toEqual({});
+    expect(dryClearRes.json().pools.google.hold, 'dry-run clear google hold cleared').toBeNull();
+    expect(dryClearRes.json().pools.google.state, 'dry-run clear google pool healthy').toBe('ok');
+    expect(readCache(dryClearCache).rebalance?.owner, 'dry-run clear cooldown timestamp preserved').toBe(recentSwitchAt);
+
+    // 4. Corrupt cache hold and clear-hold fail closed with actionable path and fix/remove guidance.
+    const corruptCache = `${dir}/corrupt-hold.json`;
+    const corruptPayload = '{not-valid-quota-cache-json';
+    fs.writeFileSync(corruptCache, corruptPayload);
+
+    const holdRes = await runCli(['quota', 'hold', '--lab', 'google', '--until', holdUntil, '--cache-file', corruptCache]);
+    expect(holdRes.code, `corrupt hold exit (out=${holdRes.out})`).toBe(1);
+    expect(holdRes.out.trim()).toBe('');
+    expect(holdRes.err).toContain('quota cache invalid');
+    expect(holdRes.err).toContain(corruptCache);
+    expect(holdRes.err).toMatch(/fix or remove/i);
+    expect(fs.readFileSync(corruptCache, 'utf8')).toBe(corruptPayload);
+
+    const clearRes = await runCli(['quota', 'clear-hold', '--lab', 'google', '--cache-file', corruptCache]);
+    expect(clearRes.code, `corrupt clear-hold exit (out=${clearRes.out})`).toBe(1);
+    expect(clearRes.out.trim()).toBe('');
+    expect(clearRes.err).toContain('quota cache invalid');
+    expect(clearRes.err).toContain(corruptCache);
+    expect(clearRes.err).toMatch(/fix or remove/i);
+    expect(fs.readFileSync(corruptCache, 'utf8')).toBe(corruptPayload);
+  } finally {
+    for (const t of timers) clearTimeout(t);
+    server.stop(true);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}, 20_000);
