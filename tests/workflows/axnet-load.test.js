@@ -1004,3 +1004,63 @@ test('help states the real default order, load caps and ceilings', () => {
   expect(out).toMatch(/--max-load <n>[\s\S]*turns every load cap off[\s\S]*--min-mem-gib <n>/);
   expect(out).toMatch(/--ceiling <host=pct>[\s\S]*turns that host's load cap off[\s\S]*--priority <hosts>/);
 });
+
+test('placement table renders quotaPressure multiplier and remaining percentage', () => {
+  const now = 2_000_000;
+  const base = 'a'.repeat(40);
+  const head = 'b'.repeat(40);
+  const scope = {
+    parentThreadId: 'driver', grantId: 'grant', briefDigest: 'c'.repeat(64),
+    repo: 'github.com/owner/axstack', base, requiredHead: head, ref: 'refs/heads/main',
+    dependencies: [], paths: ['src/a.js'],
+  };
+  const target = {
+    role: 'axstack-reviewer', model: 'gemini-4-neon',
+    options: { thought_level: 'high' }, runtimeMode: 'full-access',
+  };
+  const binding = {
+    ...target, environmentId: 'env-io', projectId: 'project-io',
+    providerInstanceId: 'antigravity-io', lab: 'google', quotaPoolId: 'google', isolation: 'shared',
+  };
+  const stamp = { clock: 'driver', observedAt: now - 100, expiresAt: now + 59_900 };
+  const evidence = {
+    schemaVersion: 1,
+    local: { host: 'io', environmentId: 'env-io', projectId: 'project-io', checkoutPath: '/scratch/axstack' },
+    work: {
+      actor: 'driver', grantVerified: true, remoteAllowed: true, scope, target,
+      runtime: 'standard', heavyCpu: false, unattended: false, additionalClasses: [], writerLabs: ['claude'],
+    },
+    routes: [{
+      host: 'io', environmentId: 'env-io', projectId: 'project-io', binding,
+      fleet: {
+        ...stamp, policy: { state: 'observed', accepts: [], denies: [] },
+        projects: [{ cursor: null, nextCursor: null, entries: [{ id: 'project-io', repo: scope.repo, checkoutPath: '/scratch/axstack' }] }],
+        inputs: { scope, checkoutPath: '/scratch/axstack', immutable: true, clean: true },
+      },
+      dispatch: { ...stamp, source: 'axstack-dispatch', binding },
+    }],
+    slots: [{ host: 'io' }, { lab: 'google' }].map((scoped) => ({
+      ...stamp, scope: scoped, authority: 'fixture', source: 'placement-fixture', limit: 2, occupied: 0, reserved: 0,
+    })),
+    quotaPools: [{
+      clock: 'driver', observedAt: now - 240_000, expiresAt: now + 150_000,
+      id: 'google', lab: 'google', source: 't3-cache', state: 'ok',
+      quotaPressure: 4.63, remainingPct: 68.2,
+    }],
+  };
+  const ranked = lib.rankPlacement({
+    evidence, localHost: 'io', now, manifest: [{ hostname: 'io', role: 'control' }], pool: ['io'],
+    samples: {
+      io: {
+        ok: true, probe: 'local', cpus: 10, load: [0, 0, 0],
+        memTotalBytes: 32 * GIB, memAvailableBytes: 30 * GIB, diskIops: 0, ioPsi: [0, 0, 0], sampledAt: now,
+      },
+    },
+    ...limits,
+  });
+  const table = formatTable(ranked);
+  expect(table).toContain(
+    '  Quota google: 4.63x pace, 68.2% left; evidence ages (ms): fleet=100, dispatch=100, quota=240000, hostSlots=100, labSlots=100, probe=0',
+  );
+  expect(table).not.toContain('points;');
+});
