@@ -1,7 +1,7 @@
 import * as nodePath from 'node:path';
 import { readPublishedAntigravity } from './agy-usage.js';
 import {
-  accountKey, activeHolds, cohortsFor, defaultCachePath, fromCache, mergeCache, readCache, reconcileDriverPool,
+  accountKey, activeHolds, cohortsFor, defaultCachePath, fromCache, mergeCache, readCacheState, reconcileDriverPool,
   restorableCache,
 } from './quota-cache.js';
 import { identity, LAB_OF, pacePools } from './quota-pace.js';
@@ -66,7 +66,9 @@ function workflowInputs(snapshot, providers, role, cachePath, t3BaseDir = undefi
   // Keep all providers in providerInstances so enabled-instance ambiguity matches agy-usage.js and quota-pick.js.
   const providerInstances = Object.fromEntries(providers.map((p) => [p.instanceId, p]));
   const now = Date.now();
-  const rawCache = readCache(cachePath);
+  const cacheState = readCacheState(cachePath);
+  if (!cacheState.ok && !cacheState.missing) return null;
+  const rawCache = cacheState.cache;
   const cache = restorableCache(rawCache, now);
   const holds = activeHolds(cache, now);
   const inventory = { ...(cache.inventory ?? {}) };
