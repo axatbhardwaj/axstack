@@ -1,8 +1,9 @@
 import { modelFamily } from './model-binding.js';
 import { isSavedAttempt, reconcileLaunch } from './remote-reconcile.js';
 import {
-  accountLiveCapacity, checkLiveTaskClasses, exactProject, liveEvidenceDigest,
-  liveRouteCapacity, peerClock, routeEvidenceExpiry, FLEET_MAX_AGE_MS as MAX_AGE,
+  accountLiveCapacity, AGY_QUOTA_MAX_AGE_MS, checkLiveTaskClasses, exactProject,
+  liveEvidenceDigest, liveRouteCapacity, peerClock, QUOTA_MAX_AGE_MS,
+  routeEvidenceExpiry, FLEET_MAX_AGE_MS as MAX_AGE,
 } from './placement-capacity.js';
 
 const SCHEMA = 'axstack-placement/1';
@@ -544,9 +545,14 @@ function accountCapacity(evidence, coverage, rows, credit, now) {
     return valid ? capacityCount(slot, cover, rows, slot.scope,
       credit, now, MAX_AGE) : null;
   });
-  const pools = (evidence.quotaPools ?? []).map((pool) => capacityCount(
-    pool, only(coverage?.pools, (row) => row?.id === pool.id), rows,
-    { quotaPoolId: pool.id }, credit, now, 90_000));
+  const pools = (evidence.quotaPools ?? []).map((pool) => {
+    const agy = pool?.lab === 'google' && pool?.source === 't3-cache';
+    return capacityCount(
+      pool, only(coverage?.pools, (row) => row?.id === pool.id), rows,
+      { quotaPoolId: pool.id }, credit, now,
+      agy ? AGY_QUOTA_MAX_AGE_MS + 1 : QUOTA_MAX_AGE_MS,
+    );
+  });
   return {
     slots: slots.filter(Boolean), pools: pools.filter(Boolean),
     evidence: {
