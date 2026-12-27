@@ -60,7 +60,7 @@ $axstack-implement Fix the empty-state message in the existing list view within 
 
 See [Getting started](docs/getting-started.md) and [Guides](docs/guides.md) for full journeys.
 
-## Skills (13 v2 skills)
+## Skills (13 v2 phase skills, 16 principles)
 
 | Layer | Skill | What it does |
 | --- | --- | --- |
@@ -77,6 +77,7 @@ See [Getting started](docs/getting-started.md) and [Guides](docs/guides.md) for 
 | Understand | [axstack-explain](skills/axstack-explain/SKILL.md) | Explain a system with Mermaid diagrams or checked inline T3 pages, separating facts from gaps. |
 | Understand | [axstack-anatomy](skills/axstack-anatomy/SKILL.md) | Build an explicit isometric or physical-object figure with the vendored Bun anatomy kit. |
 | Learn | [axstack-teach](skills/axstack-teach/SKILL.md) | Run a Socratic tutoring loop with adversarial review and inline visuals. |
+| Principles | [16 `principle-*` skills](skills/axstack/references/routing.md#principles-index) | On-demand operating, architecture, and verification principles (`user-invocable: false`), loaded by trigger from phase skills and routing. |
 
 ## How work stays controlled
 
