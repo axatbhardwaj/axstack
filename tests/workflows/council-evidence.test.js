@@ -314,3 +314,109 @@ test('judge delivery must match every frozen slice despite a correct packet dige
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// Synthetic, non-live T3 records. Each packet fits one slice.
+function arena() {
+  const e = valid();
+  e.arena = true;
+  const record = (seat, stage, index, input, output) => ({
+    ...seat, stage, run: `run:thread:${stage}-${index}:ordinal:1`,
+    startedAt: index * 10, completedAt: index * 10 + 5,
+    reads: [{ index: 1, total: 1, text: input }], output, outputDigest: sha(output),
+  });
+  const proposals = { A: 'Use the inode.', B: 'Use the realpath.', C: 'Use both.' };
+  const challenges = { A: 'Inodes recycle.', B: 'Paths move.', C: 'Check hard links.' };
+  e.proposals = e.proposals.map((s, i) => record(s, 'proposal', i, BRIEF, proposals[s.label]));
+  e.challengePacket = JSON.stringify({ brief: BRIEF, proposals });
+  e.challengePacketDigest = sha(e.challengePacket);
+  e.challenges = e.proposals.map(({ label, lab, model, effort }, i) =>
+    record({ label, lab, model, effort, challengePacketDigest: e.challengePacketDigest },
+      'challenge', i + 3, e.challengePacket, challenges[label]));
+  e.packet = JSON.stringify({ brief: BRIEF, proposals, challenges });
+  e.packetDigest = sha(e.packet);
+  e.judges = e.judges.map((s, i) => record({ ...s, packetDigest: e.packetDigest }, 'judge', i + 6, e.packet,
+    JSON.stringify({ rank: s.rank, objections: s.objections, strongestIdea: s.strongestIdea })));
+  return e;
+}
+
+function dispatchEvidence(e, flags = []) {
+  const dir = mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/arena-`);
+  try {
+    const file = dir + '/records.json';
+    writeFileSync(file, JSON.stringify(e));
+    const script = new URL('../../skills/axstack/scripts/dispatch.js', import.meta.url).pathname;
+    const r = Bun.spawnSync([process.execPath, script, '--council', '--phase', 'spec', ...flags, '--evidence', file, '--json']);
+    return { exit: r.exitCode, ...JSON.parse(r.stdout.toString()) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('Arena holds a missing challenge with six valid outer records', () => {
+  const e = arena();
+  e.challenges.pop();
+  expect(dispatchEvidence(e)).toMatchObject({ exit: 2, action: 'held', errors: expect.arrayContaining([expect.stringMatching(/3 challenges/)]) });
+});
+
+test('Arena accepts nine completed runs and requires them when explicitly requested', () => {
+  expect(dispatchEvidence(arena(), ['--arena'])).toMatchObject({ exit: 0, action: 'valid', arena: true,
+    outsideLabPoints: { A: 2, B: 4, C: 3 } });
+  expect(dispatchEvidence(valid(), ['--arena'])).toMatchObject({ exit: 2, action: 'held' });
+  expect(dispatchEvidence(valid())).toMatchObject({ exit: 0, action: 'valid' });
+});
+
+test.each([
+  ['missing phase', e => { delete e.challenges; }],
+  ['downgrade', e => { delete e.arena; }],
+  ['wrong stage', e => { e.challenges[1].stage = 'judge'; }],
+  ['wrong binding', e => { e.challenges[1].model = 'claude-sonnet-5-6'; }],
+  ['low effort', e => { e.challenges[1].effort = 'medium'; }],
+  ['duplicate lab', e => { e.challenges[1] = { ...e.challenges[1], lab: 'openai', model: 'gpt-6.3-astra' }; }],
+  ['reused run', e => { e.challenges[1].run = e.proposals[0].run; }],
+  ['reused session', e => { e.judges[0].run = e.challenges[0].run.replace('ordinal:1', 'ordinal:2'); }],
+  ['same session encoded differently', e => { e.judges[0].run = e.challenges[0].run.replace('challenge', '%63hallenge'); }],
+  ['overlapping phases', e => { e.judges[0].startedAt = e.challenges[2].completedAt - 1; }],
+  ['unfinished', e => { delete e.proposals[0].completedAt; }],
+  ['wrong digest', e => { e.challenges[1].challengePacketDigest = sha(BRIEF); }],
+  ['changed output', e => { e.challenges[0].output += '!'; }],
+  ['stale challenge packet', e => { e.proposals[0].output = 'Changed'; e.proposals[0].outputDigest = sha('Changed'); }],
+  ['stale judgment packet', e => { e.challenges[2].output = 'Changed'; e.challenges[2].outputDigest = sha('Changed'); }],
+  ['duplicate label', e => { e.challenges[0].label = 'B'; }],
+  ['reassigned proposal', e => { e.proposals[0].label = 'B'; e.proposals[1].label = 'A'; }],
+  ['changed rank', e => { e.judges[0].rank.reverse(); }],
+  ['missing reads', e => { delete e.proposals[0].reads; }],
+  ['truncated challenge read', e => { e.challenges[0].reads[0].text = BRIEF; }],
+  ['truncated judge read', e => { e.judges[0].reads[0].text = e.challengePacket; }],
+])('Arena holds %s', (_, mutate) => {
+  const e = arena();
+  mutate(e);
+  expect(dispatchEvidence(e)).toMatchObject({ exit: 2, action: 'held' });
+});
+
+test('Arena holds a disclosed fallback substituted after the proposal binding was frozen', () => {
+  const e = arena();
+  Object.assign(e.challenges[1], { model: 'claude-opus-5-6', fallback: {
+    from: 'claude-fable-5-2', reason: 'Gate closed after dispatch' } });
+  expect(dispatchEvidence(e)).toMatchObject({ exit: 2, action: 'held' });
+});
+
+test('Arena preflights every delivery and stops before judges when an earlier read is incomplete', () => {
+  const dir = mkdtempSync(`${process.env.TMPDIR ?? '/tmp'}/arena-stage-`);
+  try {
+    const e = arena();
+    const file = dir + '/records.json';
+    const script = new URL('../../skills/axstack/scripts/council-evidence.js', import.meta.url).pathname;
+    const slice = stage => {
+      writeFileSync(file, JSON.stringify({ ...e, stage }));
+      return Bun.spawnSync([process.execPath, script, 'slice', file, '1']);
+    };
+    for (const seat of [e.proposals[0], e.challenges[0], e.judges[0]]) {
+      expect(JSON.parse(slice(seat.stage).stdout.toString())).toEqual(seat.reads[0]);
+    }
+    e.challenges[1].reads.pop();
+    expect(slice('judge').exitCode).toBe(1);
+    expect(slice('challenge').exitCode).toBe(0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
