@@ -34,7 +34,7 @@ t3 workflow start axstack-load-probe --base-dir "$T3_BASE" --key "$PROBE_SLOT_KE
 ## Trigger bindings
 
 - **On-demand (`"kind": "on-demand"`):** Supply a positive `progressTimeoutMs` when active runs exist (native `ask`, `sleep`, or `wait` counts as progress).
-  - `axstack-release-reinstall@14`: on-demand on `axat-vps` (see [Release reinstall](host-operations.md#release-reinstall)).
+  - `axstack-release-reinstall@15`: on-demand on `axat-vps` (see [Release reinstall](host-operations.md#release-reinstall)).
   - `axstack-watch-backstops@2`: on-demand on opted-in hosts (`progressTimeoutMs: 14400000`); do not bind a due-slot trigger.
 - **Scheduled (`"kind": "scheduled"`):** Supply `intervalMs`, stable `firstDueAt`, and exact native `triggerId` (without version).
   - `axstack-fleet-cleanup@12`: `intervalMs: 1800000`, `triggerId: "axstack-fleet-cleanup/every:1800000"`.
