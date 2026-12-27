@@ -8,9 +8,24 @@ merged PR can leave a consumer path unsupported. Start in
 
 **Inputs.** Pin the desired outcome, intended target, repositories and source
 revisions, current owner, relevant specs and builds, and investigation scope.
-Read [observe and adjust](../tenets/observe-and-adjust.md),
-[independent requirements](../tenets/independent-requirements.md) and
-[smallest adequate change](../tenets/smallest-adequate-change.md).
+Load each principle below whose trigger is met by facts in the request or
+investigation, and skip the rest. Routine boundary tracing in step 1 does not
+trigger `principle-observe-and-adjust`, and sizing a settled update in step 3
+does not trigger `principle-smallest-adequate-change`; the latter applies only
+when the investigation leaves an open choice over keeping the current design,
+removing complexity or introducing new scope:
+
+- [principle-observe-and-adjust](../../../principle-observe-and-adjust/SKILL.md)
+  when user intent has shifted enough to redirect a material decision, or
+  evidence surfaces an unexplained metric, anomaly or unsettled live behavior
+  that a material decision rests on (skip when intent is steady and current
+  behavior is established).
+- [principle-independent-requirements](../../../principle-independent-requirements/SKILL.md)
+  when work crosses a responsibility boundary, interface or shared contract.
+- [principle-smallest-adequate-change](../../../principle-smallest-adequate-change/SKILL.md)
+  when weighing whether to leave the existing design unchanged, strip out
+  existing complexity or introduce new scope or abstractions (skip when the
+  requested change is settled and only its execution or rollout remains).
 
 1. Follow the producer contract through packaging or version pins, generated
    bindings, the consuming call site and the actual target behavior. Record the
@@ -25,7 +40,7 @@ Read [observe and adjust](../tenets/observe-and-adjust.md),
    independent investigation or design judgment, because multiple reads from
    one lab can share the same assumption. Any later candidate uses its own
    exact-revision outside review under
-   [independent verification](../tenets/independent-verification.md).
+   [principle-independent-verification](../../../principle-independent-verification/SKILL.md).
 
 **Exit and next owner.** Return the pinned boundary evidence, gap, smallest
 next check and accountable integration owner in the request, so that each
