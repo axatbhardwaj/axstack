@@ -172,10 +172,10 @@ public contracts, consistency and cross-service success and failure paths.
 Moving retry ownership to a worker or weakening strong consistency requires
 a new Arena even with unchanged containers. Resolve unclear impact first.
 Routine tickets, reviews, formatting and unchanged designs need no Arena.
-Name each design-changing assumption and what would disprove it, even
-with supporting evidence, so that weak premises surface early. Only
-unchanged designs and routine work skip naming assumptions, and backed
-ones need no prototype, because nothing is open.
+Name each design-changing assumption and what would disprove it, even with
+evidence, so that weak premises surface early. Only unchanged designs and
+routine work skip naming them. Assumptions evidence already supports need
+no prototype, because nothing is open.
 
 Reuse evidence until a new observation contradicts it or a relevant
 dependency, input, constraint or fidelity requirement changes, then
@@ -187,39 +187,50 @@ views, because individually sound choices can conflict.
 
 ## Prototype
 
-Prototype only if a question could change design or acceptance checks and
-evidence, direct checks, Research or discussion cannot settle it, because
-spikes cost time. Run it before the first decision or deliverable it could
-invalidate, before Arena or during synthesis before drafting. Repeat Arena
-only on material redesigns.
+Prototype only when the owner asks, or when a question could change design
+or acceptance checks while evidence, direct checks, Research or discussion
+cannot settle it, because spikes cost time. Caps, criteria and safeguards
+always apply. Run it before the first decision or deliverable it could
+invalidate, before Arena or during synthesis before drafting, so that work
+stays grounded. Repeat Arena only on material redesigns.
 
-- **Before.** Test one question. Write decision, time and revision caps
-  and observable pass or fail criteria first. Run the cheapest faithful
-  check without moving criteria, because shifting goals hides failure.
-- **Form.** Prefer runnable fixtures showing inputs, outputs and
-  transitions where relevant. Sandbox a real dependency, model logic or
-  state, or compare UI switcher variants. Ask owners about taste, because
-  agent taste never replaces human preference.
-- **Result.** Failure changes the decision. At the cap, stop without
-  extending, leave unclear results open with resolver and check, holding
+- **Before.** Test one question. Name the decision at stake, then time
+  and revision caps, then observable pass/fail criteria. Run the cheapest
+  faithful check without moving criteria, because shifting goals hides
+  failure.
+- **Form.** Prefer runnable fixtures. Show inputs and outputs, with
+  transitions where relevant, so that readers can reproduce results.
+  Sandbox a real dependency, model logic or state, or compare UI switcher
+  variants. Ask owners about taste, because agent taste never replaces
+  human preference.
+- **Result.** Pass only when tested and met. A prototype that misses its
+  pass criterion has failed, even when close, changing the decision,
+  because disproved assumptions cannot stand. Runs that never properly
+  tested it, including failed mock page checks, are unclear. Stop at the
+  cap without extending, leave them open with resolver and check, holding
   only dependent design, acceptance or implementation, so that independent
   work continues.
-- **Safeguards.** Use isolated scratch, disposable data and stub writes,
-  label prototypes and fidelity limits, and follow
+- **Safeguards.** Keep data and writes disposable in isolated scratch or
+  authorized sandboxes, stubbing other writes without widening access to
+  accounts, credentials, spend or live systems. Label prototypes and
+  fidelity limits, following
   [inline checks](../axstack-explain/references/inline-pages.md#prototype-pages)
   for mocks and
   [verification](../axstack-implement/references/verification.md) for real
-  runs. Never claim mocks, stubs or sandboxes as live guarantees, because
+  runs. Never call mocks, stubs or sandboxes live guarantees, because
   lower fidelity proves nothing live. Prototypes lower uncertainty without
-  removing all risk. Never treat them as shipped proof, publish or promote
-  scratch code, or authorize push or release, because scratch skips review.
+  removing all risk. Never count them as shipped proof, publish or promote
+  scratch code, or authorize push or release, because scratch skips
+  review.
 
-**Example · Vendor search.** Our search vendor's docs omit pagination
-during edits, and one query cannot test changes. Test if tag and date
-filters hold across edited pages to choose direct queries or a local
-index. Cap at 30 minutes, one revision. Pass without drops or repeats,
-and fail otherwise. Passing keeps direct queries with limits noted.
-Failing adds an index. Unclear results hold only search.
+**Example · Vendor search.** In a hypothetical design, vendor search docs
+omit pagination during edits, which one query cannot test. Test if tag and
+date filters hold across edits, choosing direct queries or a local index.
+Cap at 30 minutes, one revision. After controlled edits, pass if all pages
+together return exactly the still-matching records once each, and fail on
+wrong, missing or repeated records. Passing keeps direct queries with
+limits noted. Failing adds an index. A mid-run sandbox outage is unclear,
+holding only search.
 
 ## Spec and tickets
 
@@ -232,13 +243,13 @@ Lead with the outcome and a worked example. Before the diagrams give each
 decision a plain name, status, choice, reason, alternative, cost, owner,
 date and source, so that readers can distinguish settled commitments from
 proposals. When a prototype informed a decision, add its conclusion,
-observation, limits and reproducible evidence link beside it with all
-three diagrams consistent. List proposals and open items separately with
-resolver and check. Use glossary terms and distinguish facts from
-estimates. Cover constraints, exclusions, risks, rollback, data ownership,
-compatibility, security and rollout as applicable. Detail capability
-inputs, outputs, dependencies, failures and observable acceptance. Edit
-drafts in place.
+observation, limits and reproducible evidence link beside it with
+consistent diagrams, so that claims stay verifiable. List proposals and
+open items separately with resolver and check. Use glossary terms and
+distinguish facts from estimates. Cover constraints, exclusions, risks,
+rollback, data ownership, compatibility, security and rollout as
+applicable. Detail capability inputs, outputs, dependencies, failures and
+observable acceptance. Edit drafts in place.
 
 **Example · Queue owns retries (proposed).** In a hypothetical design the
 queue persists the attempt number before dispatch. A worker's local ledger
