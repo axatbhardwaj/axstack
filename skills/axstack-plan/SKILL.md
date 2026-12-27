@@ -187,50 +187,51 @@ views, because individually sound choices can conflict.
 
 ## Prototype
 
-Prototype only when the owner asks, or when a question could change design
-or acceptance checks while evidence, direct checks, Research or discussion
-cannot settle it, because spikes cost time. Caps, criteria and safeguards
-always apply. Run it before the first decision or deliverable it could
-invalidate, before Arena or during synthesis before drafting, so that work
-stays grounded. Repeat Arena only on material redesigns.
+Cap time and revisions first. Test one question in isolated scratch only
+with disposable data and stub writes. Label prototypes and fidelity limits.
+Prefer runnable fixtures. Show inputs, transitions and outputs. Compare UI
+variants with a switcher. Follow
+[inline checks](../axstack-explain/references/inline-pages.md#prototype-pages)
+for mocks and
+[verification](../axstack-implement/references/verification.md) for real
+interaction. Leave unknowns open. Prototypes authorize no push or release.
 
-- **Before.** Test one question. Name the decision at stake, then time
-  and revision caps, then observable pass/fail criteria. Run the cheapest
-  faithful check without moving criteria, because shifting goals hides
-  failure.
-- **Form.** Prefer runnable fixtures. Show inputs and outputs, with
-  transitions where relevant, so that readers can reproduce results.
-  Sandbox a real dependency, model logic or state, or compare UI switcher
-  variants. Ask owners about taste, because agent taste never replaces
-  human preference.
-- **Result.** Pass only when tested and met. A prototype that misses its
-  pass criterion has failed, even when close, changing the decision,
-  because disproved assumptions cannot stand. Runs that never properly
-  tested it, including failed mock page checks, are unclear. Stop at the
-  cap without extending, leave them open with resolver and check, holding
-  only dependent design, acceptance or implementation, so that independent
-  work continues.
-- **Safeguards.** Keep data and writes disposable in isolated scratch or
-  authorized sandboxes, stubbing other writes without widening access to
-  accounts, credentials, spend or live systems. Label prototypes and
-  fidelity limits, following
-  [inline checks](../axstack-explain/references/inline-pages.md#prototype-pages)
-  for mocks and
-  [verification](../axstack-implement/references/verification.md) for real
-  runs. Never call mocks, stubs or sandboxes live guarantees, because
-  lower fidelity proves nothing live. Prototypes lower uncertainty without
-  removing all risk. Never count them as shipped proof, publish or promote
-  scratch code, or authorize push or release, because scratch skips
-  review.
+- **When.** Prototype only when owners ask, or when a question could
+  change design or acceptance checks while evidence, direct checks,
+  Research or discussion cannot settle it, because spikes cost time. Run
+  before the first decision or deliverable it could invalidate, before
+  Arena or during synthesis before drafting dependent parts, so that work
+  stays grounded. Repeat Arena only on material redesigns.
+- **Before.** Name the decision at stake and observable pass/fail
+  criteria, use the cheapest faithful check, and never move criteria,
+  because shifting goals hides failure.
+- **Form.** Pick a technical check, logic or state simulation, or UI
+  variants. Owners judge taste, because agent taste never replaces human
+  preference.
+- **Real dependencies.** Disposable files in isolated scratch need no
+  approval. Prototype code may read real dependencies under verification
+  rules, stubbing outside writes. Only a separate verification run with
+  that exact write approved may change outside systems or data, sandboxes
+  included, because access or credentials grant no approval. Without
+  approval, the question stays open.
+- **Result.** Tested and met passes. Tested and missed fails, even when
+  close, changing the decision, because disproved assumptions cannot
+  stand. Not properly tested is unclear, including failed mock page
+  checks. Stop at the cap and leave the question open with a resolver and
+  next check, holding only dependent design, acceptance or implementation,
+  so that other work continues.
+- **Claims.** Mock, stub or sandbox results never prove live guarantees or
+  shipped work, because lower fidelity proves nothing live. Never publish
+  or promote scratch code, because scratch skips review.
 
-**Example · Vendor search.** In a hypothetical design, vendor search docs
-omit pagination during edits, which one query cannot test. Test if tag and
-date filters hold across edits, choosing direct queries or a local index.
-Cap at 30 minutes, one revision. After controlled edits, pass if all pages
-together return exactly the still-matching records once each, and fail on
-wrong, missing or repeated records. Passing keeps direct queries with
-limits noted. Failing adds an index. A mid-run sandbox outage is unclear,
-holding only search.
+**Example · Vendor search.** Hypothetically, vendor docs omit search
+pagination during edits, deciding direct queries or a local index. Cap at
+30 minutes, one revision. An approved verification run edits disposable
+sandbox records between fetches while the prototype only reads. Pass if
+all pages together return exactly the still-matching records once each,
+failing on wrong, missing or repeated ones. Passing keeps direct queries,
+failing adds an index, and a mid-run outage is unclear, holding only
+search.
 
 ## Spec and tickets
 
