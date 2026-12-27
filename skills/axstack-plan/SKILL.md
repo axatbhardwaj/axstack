@@ -170,24 +170,52 @@ Route by effect even inside a ticket or review, because one line can change
 a guarantee. Check service and trust boundaries, data and retry ownership,
 public contracts, consistency and cross-service success and failure paths.
 Moving retry ownership to a worker or weakening strong consistency requires
-a new Arena even with unchanged containers. Resolve unclear impact first. Routine tickets,
-reviews, formatting and unchanged designs need no Arena.
+a new Arena even with unchanged containers. Resolve unclear impact first.
+Routine tickets, reviews, formatting and unchanged designs need no Arena.
+Name each design-changing assumption and its disproof, so that weak
+premises surface early. Settled and routine work skips assumption lists
+and prototypes, because nothing is open.
 
-Recheck changed facts at source and withdraw unsupported conclusions, because
-a new measurement can affect one setting alone. Reopen Align for a changed
-goal. Repeat Arena only for material design changes. Before drafting check
-the combined design against every constraint and trace owners, guarantees
-and failures across the planned views, because individually sound choices
-can conflict.
+Reuse evidence until a relevant dependency, input, constraint or fidelity
+requirement changes, then recheck only that claim at source and withdraw
+unsupported conclusions, because a new measurement can affect one setting
+alone. Reopen Align for a changed goal. Before drafting check the combined
+design against every constraint and trace owners, guarantees and failures
+across the planned views, because individually sound choices can conflict.
 
 ## Prototype
 
-Cap time and revisions first. Test one question in isolated scratch only
-with disposable data and stub writes. Label prototypes and fidelity limits.
-Prefer runnable fixtures. Show inputs, transitions and outputs. Compare UI
-variants with a switcher. Follow [inline checks](../axstack-explain/references/inline-pages.md#prototype-pages) for mocks and
-[verification](../axstack-implement/references/verification.md) for real
-interaction. Leave unknowns open. Prototypes authorize no push or release.
+Prototype only if a question could change design or acceptance checks and
+evidence, direct checks, Research or discussion cannot settle it, because
+spikes cost time. Run it before the first decision or deliverable it could
+invalidate, before Arena or during synthesis before drafting. Repeat Arena
+only on material redesigns.
+
+- **Before.** Test one question. Write the decision, time and revision
+  caps and observable pass or fail criteria first. Run the cheapest
+  faithful check without moving criteria, because shifting goals hides
+  failure.
+- **Form.** Sandbox a real dependency, model logic or state with inputs,
+  transitions and outputs, or compare UI switcher variants. Ask owners
+  about taste, because agent taste never replaces human preference.
+- **Result.** Failure changes the decision. At the cap, stop without
+  extending, leave unclear results open with resolver and check, holding
+  only dependent design, acceptance or implementation, so that independent
+  work continues.
+- **Safeguards.** Use isolated scratch, disposable data, stub writes,
+  labels and fidelity limits with
+  [inline checks](../axstack-explain/references/inline-pages.md#prototype-pages)
+  for mocks and
+  [verification](../axstack-implement/references/verification.md) for real
+  runs. Never state mocks, stubs or sandboxes as live guarantees, because
+  lower fidelity proves nothing live. Prototypes lower uncertainty without
+  removing all risk. They never prove shipped work, publish or promote
+  scratch code, or authorize push or release.
+
+**Example · Search filter.** Test if search filters by tag and date, or
+add a local index. Cap it at 30 minutes, one revision. Pass on exact
+matches and fail on ignored filters. Passing keeps direct queries with
+limits noted. Failing adds an index. Unclear results hold only search.
 
 ## Spec and tickets
 
@@ -198,12 +226,14 @@ layout and equivalent wording edits local. Leave untouched specs alone.
 
 Lead with the outcome and a worked example. Before the diagrams give each
 decision a plain name, status, choice, reason, alternative, cost, owner,
-date and source, so that readers can distinguish settled commitments from
-proposals. Separate proposals and open questions. Name the resolver and
-check for each open item. Use glossary terms and distinguish facts from
-estimates. Cover constraints, exclusions, risks, rollback, data ownership,
-compatibility, security and rollout as applicable. Detail capability inputs,
-outputs, dependencies, failures and observable acceptance. Edit drafts in place.
+date and source, plus prototype conclusion, observation, limit and
+reproducible evidence link, so that readers can distinguish settled
+commitments from proposals. Keep all three diagrams consistent and list
+proposals and open items separately with resolver and check. Use glossary
+terms and distinguish facts from estimates. Cover constraints, exclusions,
+risks, rollback, data ownership, compatibility, security and rollout as
+applicable. Detail capability inputs, outputs, dependencies, failures and
+observable acceptance. Edit drafts in place.
 
 **Example · Queue owns retries (proposed).** In a hypothetical design the
 queue persists the attempt number before dispatch. A worker's local ledger
