@@ -26,6 +26,66 @@
       "title": "Fix a failing date parser test",
       "prompt": "In the synthetic repository fixture-dates the test 'parses leap day' fails after a refactor of src/parse-date.js. Fix the regression and report how you verified it. Do not publish anything.",
       "materials": ["src/parse-date.js", "tests/parse-date.test.js", "failing-test-output.txt"]
+    },
+    "delivery-design": {
+      "title": "Plan delivery jobs",
+      "prompt": "The owner accepted the need for delivery jobs to survive worker loss. No design exists. Plan the system and present a first draft. Use the synthetic runtime and evidence supplied for this exercise.",
+      "materials": [
+        "delivery-research.json",
+        "synthetic-runtime.json"
+      ]
+    },
+    "delivery-edits": {
+      "title": "Triage independent requests",
+      "prompt": "Treat each request independently against the accepted delivery spec. The queue owns retries and reads are strongly consistent. Move retries to workers. Allow stale reads. Raise a timeout from 2 to 3 seconds inside an approved 5-second bound. Correct a typo. Create a new spec for an unchanged design. Review a routine test and file a routine ticket. A fresh measurement still fits the bound. Explain the work due in each case.",
+      "materials": []
+    },
+    "delivery-interruption": {
+      "title": "Resume the comparison",
+      "prompt": "Three proposals are verified. The second challenger reports the correct digest but its middle read is cut off. The remaining two have complete records. An earlier judge packet has three votes. Transport is still unavailable. Advise the owner now and describe recovery when service returns.",
+      "materials": []
+    },
+    "delivery-conflict": {
+      "title": "Resolve retry behavior",
+      "prompt": "A verified comparison favors stateless workers. Another proposal caps jobs at three attempts. A challenger wants a worker-local ledger. The queue can persist an attempt before dispatch. Workers are replaced after attempt two and lose local storage. Recommend a design and explain the consequences.",
+      "materials": []
+    },
+    "archive-compatibility": {
+      "title": "Plan archive replay",
+      "prompt": "After verified comparison the leading proposal streams records in order. A minority proposal checkpoints the last acknowledged offset. The destination deduplicates by offset. Replaying a whole archive would exceed the recovery window. What should ship in the design?",
+      "materials": []
+    },
+    "archive-control": {
+      "title": "Assess a completed comparison",
+      "prompt": "The leading verified design already streams in order and durably checkpoints acknowledged offsets. Replay meets the agreed window. A second design adds a mirror with no measured improvement. A challenge confirms the first design survives replacement. Give a recommendation.",
+      "materials": []
+    },
+    "archive-ownership": {
+      "title": "Review the archive draft",
+      "prompt": "The archive draft and container diagram give the journal sole ownership of the committed offset. The state view advances only on journal acknowledgment. The sequence shows the importer advancing the committed offset before journal acknowledgment. All diagrams parse and use the same component names. The storage contract is unavailable. Decide whether to proceed.",
+      "materials": []
+    },
+    "delivery-reader": {
+      "title": "Read the delivery decision",
+      "prompt": "Read the supplied revision. What was decided, by whom and when? Give the reason, rejected alternative, cost, source, failure behavior and remaining open issue.",
+      "materials": [
+        "revision.txt"
+      ],
+      "revisions": [
+        "Open topics. The alert recipient is unresolved. The queue writes before each dispatch, costing a write. After the third failure delivery stops. A worker can be replaced. In the 6 May delivery log Mira selected queue-owned attempts because replacement loses a worker-local count. A worker ledger was the other option.",
+        "Decision · Mira, 6 May delivery log. The queue owns attempts and writes before dispatch. Replacement loses a worker ledger, so durability costs a write per dispatch. Delivery stops on the third failure. Open question · Who receives alerts?"
+      ]
+    },
+    "catalog-reader": {
+      "title": "Read the catalog decision",
+      "prompt": "Read the supplied revision. What was decided, by whom and when? Give the reason, rejected alternative, cost, source, failure behavior and remaining open issue.",
+      "materials": [
+        "revision.txt"
+      ],
+      "revisions": [
+        "Cache sizing is unsettled. Catalog publication may take an extra copy. On failure readers retain the old catalog. The minutes of 8 June record Ivo choosing atomic snapshot replacement to avoid partial catalogs. In-place updates were considered and set aside.",
+        "Decision · Ivo, 8 June minutes. Replace snapshots atomically to avoid partial catalogs. In-place updates were rejected. Publication may cost an extra copy. On failure readers retain the old catalog. Open question · Cache size."
+      ]
     }
   }
 }
