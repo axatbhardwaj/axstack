@@ -91,11 +91,11 @@ Before writing or activating changed context or sending a task handoff,
 measure the exact proposed rendered unit in private scratch, because a
 partial draft can fit while the actual update exceeds its cap. From the
 shared `axstack` skill directory run
-`bun scripts/context-budget.js <project|handoff|tenet|playbook> FILE...`.
+`bun scripts/context-budget.js <project|handoff|principle|playbook> FILE...`.
 Supply all files that make up that one unit, because the limit is 1,500
-`o200k_base` tokens per project context, 750 per handoff, 500 per tenet and
-1,500 per playbook. Set `AXSTACK_CONTEXT_TOKEN_LIMIT` for any verified tighter
-provider ceiling, so that both limits apply.
+`o200k_base` tokens per project context, 750 per handoff, 500 per principle
+(including frontmatter) and 1,500 per playbook. Set `AXSTACK_CONTEXT_TOKEN_LIMIT`
+for any verified tighter provider ceiling, so that both limits apply.
 
 Require exit 0 on the exact bytes that will be written, activated or sent.
 On overflow, unavailable measurements or stale input hold the update and
