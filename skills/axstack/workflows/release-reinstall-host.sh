@@ -49,6 +49,11 @@ skills() {
   for skill in "$package_dir"/skills/axstack-* "$package_dir"/skills/voa; do
     markers+=("${skill##*/}/SKILL.md")
   done
+  for skill in "$package_dir"/skills/principle-*; do
+    [[ -e $skill || -L $skill ]] || continue
+    [[ -d $skill && ! -L $skill ]] || return 1
+    markers+=("${skill##*/}/SKILL.md")
+  done
   local -a roots=("$HOME/.agents/skills" "$HOME/.claude/skills")
   if [[ $host == io || $host == axat-vps ]]; then roots+=("$HOME/.config/opencode/skills"); fi
   for marker in "${markers[@]}"; do
