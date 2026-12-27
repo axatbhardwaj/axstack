@@ -23,9 +23,18 @@ faulty mental model just reproduces the failure. Follow
   reminder; improve reusable guidance with the prevented failure for
   procedural causes and leave broader repairs with their owner. Never call an
   unrun check a pass.
+- Review-surfaced failed fixes on one hypothesis count toward the two-failure
+  stop; unrelated findings stay excluded and review round totals stay
+  unchanged, because separate defects differ from one broken assumption.
 - Boundary evidence belongs together: failing case, repair and passing proof
   (or unrun check). After two failed fixes or a stall, stop patching variations
-  and hand the attempts, shared premise, separated explanations, discriminating
-  checks and unverified gaps to the owner for
+  (a worker halts without starting Council) and hand the attempts, shared
+  premise, a direct premise test, a keep-vs-remove comparison of the repaired
+  mechanism, separated explanations, discriminating checks and unverified gaps
+  to the owner for Council and
   [implementation recovery](../axstack-implement/SKILL.md#3-publish-and-review)
-  with a changed approach and fresh proof.
+  with a changed approach and fresh proof. Using existing evidence without
+  further edits, that comparison contrasts keeping versus removing the
+  mechanism—how each path handles the observed failures and what still relies
+  on it or breaks without it, not merely listing removal—so that the owner has
+  concrete grounds for either path.
