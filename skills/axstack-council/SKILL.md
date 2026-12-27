@@ -108,10 +108,10 @@ at source and test the combination against the original constraints, because
 votes cannot establish correctness or grant approval. Hold drafting on
 architectural uncertainty and acceptance on consequential objections.
 Settle Arena's design questions via evidence, direct checks, discussion or
-[Prototype](../axstack-plan/SKILL.md#prototype) before drafting, because
-open items cannot settle designs. Take unsettled preferences to the owner
-and assign smaller questions a resolver and a check. Return the result for
-the calling phase's own verification.
+[Prototype](../axstack-plan/SKILL.md#prototype) before drafting dependent
+parts, holding only them if unclear, so that unrelated work proceeds. Take
+unsettled preferences to the owner and assign smaller questions a resolver
+and a check. Return the result for the calling phase's own verification.
 
 ## Pacing
 
