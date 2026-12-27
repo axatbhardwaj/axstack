@@ -8,14 +8,33 @@ description: Scope a change, sketch a prototype, draft a spec or map tickets.
 Apply [contracts](../axstack/references/contracts.md). Lead with the decision
 and stop at the requested outcome.
 
-For material choices use [observe and adjust](../axstack/references/tenets/observe-and-adjust.md)
-and [smallest adequate change](../axstack/references/tenets/smallest-adequate-change.md),
-because current evidence and the option to keep the existing design can change
-the plan. When a proposed change crosses a responsibility, check
-[independent requirements](../axstack/references/tenets/independent-requirements.md),
-because one design choice can couple distinct outcomes. For an interaction,
-plan proof of [visible effects](../axstack/references/tenets/visible-effects.md),
-so that acceptance covers what the person sees and what actually happens.
+Open each principle whose condition is actually present in the task and skip
+every other link, because every met condition brings its own required check
+while speculative loads crowd the context window:
+
+- User intent has shifted enough to redirect a material decision, or evidence
+  surfaces an unexplained metric, anomaly or unsettled live behavior that a
+  material decision rests on (skip when intent is steady and current behavior
+  is established):
+  [principle-observe-and-adjust](../principle-observe-and-adjust/SKILL.md).
+- The plan weighs whether to leave the existing design unchanged, strip out
+  existing complexity or introduce new scope or abstractions (skip when the
+  requested change is settled and only its execution or rollout remains):
+  [principle-smallest-adequate-change](../principle-smallest-adequate-change/SKILL.md).
+- Proposed work crosses a responsibility boundary, interface or shared
+  contract:
+  [principle-independent-requirements](../principle-independent-requirements/SKILL.md).
+- A major architecture choice requires comparing two or three genuinely
+  distinct designs or prototypes:
+  [principle-exhaust-the-design-space](../principle-exhaust-the-design-space/SKILL.md).
+- Designing an entity's state transitions or removing duplicate flags and
+  parallel state tables inside a data model:
+  [principle-model-the-domain](../principle-model-the-domain/SKILL.md).
+
+For any interaction, plan proof pairing any user-facing result with direct
+verification of the underlying state or effect across whichever pending,
+failure, success and recovery states apply, so that acceptance cannot close on
+appearance or unverified silent effects alone.
 For an unresolved adoption boundary use
 [cross-repository gap analysis](../axstack/references/playbooks/cross-repository-gap.md),
 so that the first unsupported outcome guides what to build.
