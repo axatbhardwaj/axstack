@@ -29,6 +29,8 @@ const LEAKS = [
   new RegExp(String.raw`\bGenerated${separator}+(by|with|using)\b${separator}*${filler}${attributionName}`, 'i'),
 ];
 
+const ARENA_LEAKS = [...LEAKS, /^\s*#*\s*challenge [ABC] by\s+/im];
+
 const sha256 = (text) => new Bun.CryptoHasher('sha256').update(text).digest('hex');
 const text = (value) => typeof value === 'string' && value.trim() !== '';
 // A run reference is one whitespace-free token, so that spacing never makes a reused run look fresh.
@@ -86,10 +88,10 @@ function checkDigests(e, proposals, judges, errors) {
   for (const j of judges) if (j?.packetDigest !== e.packetDigest) errors.push(`judge ${j?.lab} packet digest differs`);
 }
 
-function checkAttribution(e, seats, errors) {
+function checkAttribution(e, seats, errors, patterns = LEAKS) {
   if (typeof e.packet !== 'string') return;
   const runs = seats.map((s) => s?.run).filter(token);
-  if (runs.some((run) => e.packet.includes(run)) || LEAKS.some((re) => re.test(e.packet))) {
+  if (runs.some((run) => e.packet.includes(run)) || patterns.some((re) => re.test(e.packet))) {
     errors.push('attribution leak in the anonymous packet');
   }
 }
@@ -128,7 +130,7 @@ function matchesSlices(outputs, parts) {
 
 // Require fresh T3 sessions even across stages, because another turn retains prior answers.
 function freshSession(run, sessions) {
-  if (!token(run) || !T3_RUN.test(run)) return false;
+  if (!token(run) || !T3_RUN.test(run) || !run.endsWith(':ordinal:1')) return false;
   try {
     const id = decodeURIComponent(run.split(':')[2]);
     if (!token(id) || sessions.has(id)) return false;
@@ -159,8 +161,9 @@ function checkArena(e, until, errors) {
     const input = e[field];
     checkDigest(e, field, errors);
     if (!text(input) || !input.isWellFormed()) errors.push(`invalid ${field}`);
-    if (stage !== 'proposal' && input !== JSON.stringify(packet)) errors.push(`${field} differs from prior outputs`);
-    checkAttribution({ packet: input }, [], errors);
+    // Scan the raw contributions only, because JSON escapes can join unrelated lines.
+    if (stage === 'proposal') checkAttribution({ packet: input }, [], errors, ARENA_LEAKS);
+    else if (input !== JSON.stringify(packet)) errors.push(`${field} differs from prior outputs`);
     if (errors.length || stage === until) return;
     const seats = checkSeats(stage, e[group], expected, errors);
     if (errors.length) return;
@@ -180,7 +183,7 @@ function checkArena(e, until, errors) {
         checkJudgment(seat, errors);
         if (output !== JSON.stringify({ rank, objections, strongestIdea })) errors.push('judgment differs from output');
       } else {
-        checkAttribution({ packet: output }, [], errors);
+        checkAttribution({ packet: output }, [], errors, ARENA_LEAKS);
       }
     }
     if (errors.length) return;
