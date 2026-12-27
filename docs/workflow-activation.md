@@ -148,7 +148,7 @@ On `axat-vps`, prepare a mode-`0600` binding outside the repository and T3 base:
 axstack workflow opt-in --name axstack-release-reinstall --binding /absolute/private/release-reinstall.json --yes
 ```
 
-Verify `axstack-release-reinstall@15` in the native registry, then run authorized releases per [Release reinstall](host-operations.md#release-reinstall).
+Verify `axstack-release-reinstall@16` in the native registry, then run authorized releases per [Release reinstall](host-operations.md#release-reinstall).
 
 ## Roll forward or back
 
