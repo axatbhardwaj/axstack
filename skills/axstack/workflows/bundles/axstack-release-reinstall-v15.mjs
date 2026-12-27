@@ -2025,6 +2025,11 @@ skills() {
   for skill in "$package_dir"/skills/axstack-* "$package_dir"/skills/voa; do
     markers+=("\${skill##*/}/SKILL.md")
   done
+  for skill in "$package_dir"/skills/principle-*; do
+    [[ -e $skill || -L $skill ]] || continue
+    [[ -d $skill && ! -L $skill ]] || return 1
+    markers+=("\${skill##*/}/SKILL.md")
+  done
   local -a roots=("$HOME/.agents/skills" "$HOME/.claude/skills")
   if [[ $host == io || $host == axat-vps ]]; then roots+=("$HOME/.config/opencode/skills"); fi
   for marker in "\${markers[@]}"; do
@@ -2139,7 +2144,7 @@ if ready; then receipt 'done'; else receipt mismatch; fi
 
 // release-reinstall-runtime.mjs
 var NAME = "axstack-release-reinstall";
-var VERSION = 14;
+var VERSION = 15;
 var IDENTITY = NAME + "@" + VERSION;
 var routes = { io: "xzat@io", iobook: "iobook", iobox: "xzat@iobox", iosatellite: "xzat@iosatellite", "axat-vps": "local" };
 var hosts = Object.keys(routes);
