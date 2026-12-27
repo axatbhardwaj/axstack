@@ -71,7 +71,11 @@ and hold rules in [contracts](contracts.md) stay above
 
 ## Brainstorm
 
-Ground ideas in Research first. Run Council's `alignment` panel for blind
-proposals and fresh judging. Synthesize options, trade-offs and unknowns,
+Ground ideas in Research first. For a new or materially changed system
+design follow [Plan's design route](../../axstack-plan/SKILL.md#system-design)
+and use one [Arena](../../axstack-council/SKILL.md#arena) in place of
+Brainstorm's usual comparison, because separate panels would compare the
+same design twice. For other ideas use Council's `alignment` panel for blind
+proposals and fresh judging. Return options, trade-offs and unknowns,
 because ideation ends at options. Use Plan only for a planning request.
 Building, publishing and sending require separate authority.
