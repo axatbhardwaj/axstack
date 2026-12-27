@@ -4,7 +4,7 @@
   "axstack-fleet-cleanup": { "version": 12, "registration": "registry" },
   "axstack-load-probe": { "version": 1, "registration": "probe" },
   "axstack-pr-triage": { "version": 2, "registration": "registry" },
-  "axstack-release-reinstall": { "version": 15, "registration": "registry" },
+  "axstack-release-reinstall": { "version": 16, "registration": "registry" },
   "axstack-review-manager": { "version": 2, "registration": "registry" },
   "axstack-watch-backstops": { "version": 2, "registration": "registry" }
 }
