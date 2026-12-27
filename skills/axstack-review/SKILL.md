@@ -9,17 +9,33 @@ Apply [contracts](../axstack/references/contracts.md). Pin mode, owner, scope
 and exact inputs. Report-only work makes no external changes. Reviewers read
 and verify. Authors repair.
 
-For a consequential claim use
-[independent verification](../axstack/references/tenets/independent-verification.md)
-and the tenets triggered by its effects, because a correct label can conceal
-missing or contradictory proof. Load
-[independent requirements](../axstack/references/tenets/independent-requirements.md)
-for changed contracts, [visible effects](../axstack/references/tenets/visible-effects.md)
-for interaction claims and [recurring failures](../axstack/references/tenets/recurring-failures.md)
-when the same defect returns, so that each verdict tests its specific failure.
-For a material design choice check the pinned observation and the
-[smallest adequate change](../axstack/references/tenets/smallest-adequate-change.md),
-because the current design may already meet the requirement.
+Open every principle whose condition matches what you are reviewing and skip
+the rest, because each triggered risk needs its own check while unrelated
+principles add noise:
+
+- Checking whether a high-stakes claim, approval or recovery step has genuine
+  outside-lab independence and primary proof:
+  [principle-independent-verification](../principle-independent-verification/SKILL.md).
+- Checking scope creep, unrequested features or whether keeping the existing
+  design would suffice:
+  [principle-smallest-adequate-change](../principle-smallest-adequate-change/SKILL.md).
+- Checking shallow indirection, boilerplate or verbose code slop:
+  [principle-minimize-reader-load](../principle-minimize-reader-load/SKILL.md).
+- Auditing brittle, mock-bound or vacuous slop tests:
+  [principle-test-behavior-not-implementation](../principle-test-behavior-not-implementation/SKILL.md).
+- Checking interaction or UI claims against real-target readback:
+  [principle-visible-effects](../principle-visible-effects/SKILL.md).
+
+When an interface or contract changes, evaluate what the producer emits apart
+from how callers process it, check the joined path as well when the
+contract alone leaves an integration risk, and expect a counterexample
+separating affected requirements on material boundary changes, because a
+shared mock can conceal which contract broke. When a prior defect returns
+check that the fix repairs the responsible boundary with an executable
+regression check, a structural repair or an updated procedure showing the
+failure it prevents rather than a symptom patch or bare reminder, and for
+material design choices check the pinned observation behind the decision, so
+that verdicts test real risk.
 
 ## Candidate review
 
