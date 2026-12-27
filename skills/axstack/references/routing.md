@@ -36,9 +36,9 @@ End reports and designs at delivery unless implementation was requested.
 
 ## Select a playbook
 
-After picking the phase load only the procedures and tenets the facts trigger,
-because settled decisions need no new intake.
-Before writing or activating a changed tenet, playbook or project context,
+After picking the phase load only the procedures and principles the facts
+trigger, because settled decisions need no new intake.
+Before writing or activating a changed principle, playbook or project context,
 [check the exact rendered unit](lifecycle.md#check-context-fit), because its
 cap applies to the complete update.
 
@@ -51,6 +51,23 @@ cap applies to the complete update.
 When triggers overlap, gather the state needed for the affected action and
 clear its hold before resuming effects, because reconstructing state alone
 cannot authorize a retry or handoff.
+
+## Principles index
+
+When working inside `Plan`, `Implement`, `Review` or `Debug`, follow that
+phase skill's own principle list instead of re-checking this full index; from
+below, open only the three index-only Operating principles
+(`principle-never-block-on-the-human`, `principle-guard-the-context-window`,
+`principle-candor-over-sycophancy`) if one of their conditions actively fires.
+Outside those four phases, use the full three-group index below and open only
+entries whose condition is actively present in the task, because re-scanning
+or loading unrelated principles crowds the context window. All consent, risk
+and hold rules in [contracts](contracts.md) stay above
+`principle-never-block-on-the-human`, so that unblocking never weakens holds.
+
+- **Operating:** shifted user intent that could redirect a material decision, or an unexplained metric, anomaly or unsettled live behavior that a material decision rests on → [principle-observe-and-adjust](../../principle-observe-and-adjust/SKILL.md); stalled on an answerable lookup or reversible snag below `contracts.md` holds (index-only) → [principle-never-block-on-the-human](../../principle-never-block-on-the-human/SKILL.md); bulky logs, broad scans or raw dumps threatening thread size (index-only) → [principle-guard-the-context-window](../../principle-guard-the-context-window/SKILL.md); pushing back on a flawed premise, unacknowledged blocker or contradictory claim (index-only) → [principle-candor-over-sycophancy](../../principle-candor-over-sycophancy/SKILL.md).
+- **Architecture:** change crosses a responsibility boundary, interface or shared contract → [principle-independent-requirements](../../principle-independent-requirements/SKILL.md); weighing leaving the existing design unchanged, stripping complexity or adding new scope rather than a settled update → [principle-smallest-adequate-change](../../principle-smallest-adequate-change/SKILL.md); major architecture choice comparing two or three distinct designs → [principle-exhaust-the-design-space](../../principle-exhaust-the-design-space/SKILL.md); retiring legacy internal APIs or dead compatibility shims → [principle-outcome-oriented-execution](../../principle-outcome-oriented-execution/SKILL.md); validating untrusted input, narrowing types or failing closed → [principle-boundary-and-type-discipline](../../principle-boundary-and-type-discipline/SKILL.md); designing state machines or removing duplicate model flags → [principle-model-the-domain](../../principle-model-the-domain/SKILL.md); simplifying shallow wrappers or stripping verbose code slop → [principle-minimize-reader-load](../../principle-minimize-reader-load/SKILL.md).
+- **Verification:** writing behavioral tests during implementation or auditing brittle or vacuous slop tests → [principle-test-behavior-not-implementation](../../principle-test-behavior-not-implementation/SKILL.md); implementing or verifying a user interaction or UI behavior → [principle-visible-effects](../../principle-visible-effects/SKILL.md); checking whether a high-stakes claim or approval has genuine outside-lab or Council independence → [principle-independent-verification](../../principle-independent-verification/SKILL.md); recurring defect or two failed fixes on the same issue → [principle-attack-the-premise](../../principle-attack-the-premise/SKILL.md); changing writes, retries, locks or temp state facing partial failure → [principle-crash-safe-and-isolated](../../principle-crash-safe-and-isolated/SKILL.md).
 
 ## Brainstorm
 
