@@ -5,7 +5,8 @@ import { RETIRED_SKILL_NAMES, V2_SKILL_NAMES } from '../../src/installer.js';
 import { hashContent, writeManifest } from '../../src/manifest.js';
 import { makeTempRoot, runCli as runBunCli, writeFixtureBundle } from './helpers.js';
 
-const CLI = join(import.meta.dir, '../../bin/axstack.js');
+const ROOT = join(import.meta.dir, '../..');
+const CLI = join(ROOT, 'bin/axstack.js');
 const FIRST_LINE = 'Use Axstack for engineering work: invoke the matching `axstack-*` skill directly.';
 const V2_NAMED_SKILLS = V2_SKILL_NAMES.filter((name) => name !== 'axstack');
 const roots = [];
@@ -41,7 +42,17 @@ function writeSharedRootBundle(root, { allPhases = false, includeRetired = false
   return bundle;
 }
 
-test('v2 skill inventory exports the exact 11 retired skills and active v2 skills including plan and council', () => {
+function discoverPrincipleSkills(skillsRoot = join(ROOT, 'skills')) {
+  const names = readdirSync(skillsRoot, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && entry.name.startsWith('principle-'))
+    .map((entry) => entry.name)
+    .sort();
+  expect(names.length).toBeGreaterThan(0);
+  return names;
+}
+
+test('v2 skill inventory exports the exact 11 retired skills and active v2 skills including plan, council, and 16 principles', () => {
+  const principles = discoverPrincipleSkills();
   expect(RETIRED_SKILL_NAMES).toEqual([
     'axstack-align',
     'axstack-audit',
@@ -57,6 +68,7 @@ test('v2 skill inventory exports the exact 11 retired skills and active v2 skill
   ]);
   expect(V2_SKILL_NAMES).toContain('axstack-plan');
   expect(V2_SKILL_NAMES).toContain('axstack-council');
+  expect(V2_SKILL_NAMES.filter((name) => name.startsWith('principle-')).sort()).toEqual(principles);
   for (const retired of RETIRED_SKILL_NAMES) {
     expect(V2_SKILL_NAMES).not.toContain(retired);
   }
@@ -75,17 +87,19 @@ test('shared axstack root without SKILL.md installs', () => {
   expect(existsSync(join(skillsDir, 'axstack', 'references', 'contracts.md'))).toBe(true);
 });
 
-test('axstack-* directory without SKILL.md keeps the existing validation error', () => {
-  const root = fixtureRoot('axstack-missing-skill-');
-  const bundle = writeSharedRootBundle(root);
-  mkdirSync(join(bundle, 'skills', 'axstack-x'));
+test('axstack-* or principle-* directory without SKILL.md keeps the existing validation error', () => {
+  for (const missingDir of ['axstack-x', 'principle-observe-and-adjust']) {
+    const root = fixtureRoot('axstack-missing-skill-');
+    const bundle = writeSharedRootBundle(root);
+    mkdirSync(join(bundle, 'skills', missingDir));
 
-  const result = runBunCli(CLI, [
-    'install', '--preset', 'mixed', '--bundle', bundle,
-    '--skills-dir', join(root, 'installed'),
-  ], { expectFail: true });
+    const result = runBunCli(CLI, [
+      'install', '--preset', 'mixed', '--bundle', bundle,
+      '--skills-dir', join(root, 'installed'),
+    ], { expectFail: true });
 
-  expect(result.out).toContain('skill axstack-x is missing SKILL.md');
+    expect(result.out).toContain(`skill ${missingDir} is missing SKILL.md`);
+  }
 });
 
 test('v2 bundle installs axstack-plan and axstack-council and never installs the 11 retired skills', () => {
