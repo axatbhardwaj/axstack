@@ -170,24 +170,70 @@ Route by effect even inside a ticket or review, because one line can change
 a guarantee. Check service and trust boundaries, data and retry ownership,
 public contracts, consistency and cross-service success and failure paths.
 Moving retry ownership to a worker or weakening strong consistency requires
-a new Arena even with unchanged containers. Resolve unclear impact first. Routine tickets,
-reviews, formatting and unchanged designs need no Arena.
+a new Arena even with unchanged containers. Resolve unclear impact first.
+Routine tickets, reviews, formatting and unchanged designs need no Arena.
+Name each design-changing assumption and what would disprove it, even with
+evidence, so that weak premises surface early. Only unchanged designs and
+routine work skip naming them. Assumptions evidence already supports need
+no prototype, because nothing is open.
 
-Recheck changed facts at source and withdraw unsupported conclusions, because
-a new measurement can affect one setting alone. Reopen Align for a changed
-goal. Repeat Arena only for material design changes. Before drafting check
-the combined design against every constraint and trace owners, guarantees
-and failures across the planned views, because individually sound choices
-can conflict.
+Reuse evidence until a new observation contradicts it or a relevant
+dependency, input, constraint or fidelity requirement changes, then
+recheck only that claim at source and withdraw unsupported conclusions,
+because a new measurement can affect one setting alone. Reopen Align for
+a changed goal. Before drafting check the combined design against every
+constraint and trace owners, guarantees and failures across the planned
+views, because individually sound choices can conflict.
 
 ## Prototype
 
 Cap time and revisions first. Test one question in isolated scratch only
 with disposable data and stub writes. Label prototypes and fidelity limits.
 Prefer runnable fixtures. Show inputs, transitions and outputs. Compare UI
-variants with a switcher. Follow [inline checks](../axstack-explain/references/inline-pages.md#prototype-pages) for mocks and
+variants with a switcher. Follow
+[inline checks](../axstack-explain/references/inline-pages.md#prototype-pages)
+for mocks and
 [verification](../axstack-implement/references/verification.md) for real
 interaction. Leave unknowns open. Prototypes authorize no push or release.
+
+- **When.** Prototype only when owners ask, or when a question could
+  change design or acceptance checks while evidence, direct checks,
+  Research or discussion cannot settle it, because spikes cost time. Run
+  before the first decision or deliverable it could invalidate, before
+  Arena or during synthesis before drafting dependent parts, so that work
+  stays grounded. Repeat Arena only on material redesigns.
+- **Before.** Name the decision at stake and observable pass/fail
+  criteria, use the cheapest faithful check, and never move criteria,
+  because shifting goals hides failure.
+- **Form.** Pick a technical check, logic or state simulation, or UI
+  variants. Owners judge taste, because agent taste never replaces human
+  preference.
+- **Real dependencies.** Disposable files in isolated scratch need no
+  approval. Prototype code may read real dependencies under verification
+  rules, stubbing outside writes. Only a separate verification run with
+  that exact write approved may change outside systems or data, sandboxes
+  included, because access or credentials grant no approval. Without
+  approval, the question stays open.
+- **Result.** Tested and met passes. Tested and missed fails, even when
+  close, changing the decision, because disproved assumptions cannot
+  stand. Not properly tested is unclear, including page checks that failed
+  before testing the criterion. Stop at the cap and leave the question
+  open with a resolver and next check, holding only dependent design,
+  acceptance or implementation, so that other work continues.
+- **Claims.** No prototype result, even from reading a real system, proves
+  a delivered requirement, because shipped code did not run. Mock, stub or
+  sandbox results are never live guarantees, because lower fidelity proves
+  nothing live. Never publish or promote scratch code, because scratch
+  skips review.
+
+**Example · Vendor search.** Hypothetically, vendor docs omit search
+pagination during edits, deciding direct queries or a local index. Cap at
+30 minutes, one revision. An approved verification run edits disposable
+sandbox records between fetches while the prototype only reads. Pass if
+every record matching throughout appears once and no never-matching record
+appears, failing on missing, repeated or never-matching ones. Passing
+keeps direct queries, failing adds an index, and a mid-run outage is
+unclear, holding only search.
 
 ## Spec and tickets
 
@@ -199,11 +245,14 @@ layout and equivalent wording edits local. Leave untouched specs alone.
 Lead with the outcome and a worked example. Before the diagrams give each
 decision a plain name, status, choice, reason, alternative, cost, owner,
 date and source, so that readers can distinguish settled commitments from
-proposals. Separate proposals and open questions. Name the resolver and
-check for each open item. Use glossary terms and distinguish facts from
-estimates. Cover constraints, exclusions, risks, rollback, data ownership,
-compatibility, security and rollout as applicable. Detail capability inputs,
-outputs, dependencies, failures and observable acceptance. Edit drafts in place.
+proposals. When a prototype informed a decision, add its conclusion,
+observation, limits, evidence link and steps to repeat it beside the
+decision with consistent diagrams, so that claims stay verifiable. List proposals and
+open items separately with resolver and check. Use glossary terms and
+distinguish facts from estimates. Cover constraints, exclusions, risks,
+rollback, data ownership, compatibility, security and rollout as
+applicable. Detail capability inputs, outputs, dependencies, failures and
+observable acceptance. Edit drafts in place.
 
 **Example · Queue owns retries (proposed).** In a hypothetical design the
 queue persists the attempt number before dispatch. A worker's local ledger

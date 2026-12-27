@@ -106,7 +106,10 @@ For each disputed choice record privately what was kept, combined or rejected,
 why, supporting evidence, dissent and what would reverse it. Resolve objections
 at source and test the combination against the original constraints, because
 votes cannot establish correctness or grant approval. Hold drafting on
-architectural uncertainty and acceptance on consequential objections. Take
+architectural uncertainty and acceptance on consequential objections.
+Settle Arena's design questions via evidence, direct checks, discussion or
+[Prototype](../axstack-plan/SKILL.md#prototype) before drafting dependent
+parts, holding only them if unclear, so that unrelated work proceeds. Take
 unsettled preferences to the owner and assign smaller questions a resolver
 and a check. Return the result for the calling phase's own verification.
 
