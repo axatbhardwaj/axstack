@@ -22,7 +22,7 @@ for (const [unit, limit] of Object.entries({
   project: 1500,
   owner: 1000,
   handoff: 750,
-  tenet: 500,
+  principle: 500,
   playbook: 1500,
 })) {
   test(`${unit} fits exactly and holds one over across files`, () => {
@@ -31,6 +31,29 @@ for (const [unit, limit] of Object.entries({
     expect(check(unit, [prefix, ' a a'], '99999')).toEqual([2, { unit, count: limit + 1, limit }]);
   });
 }
+
+test('principle counts YAML frontmatter and rejects the removed tenet unit', () => {
+  const frontmatter = '---\nname: principle-demo\ndescription: Apply when testing.\nuser-invocable: false\n---\n';
+  const [fmCode, fmResult] = check('principle', [frontmatter]);
+  expect(fmCode).toBe(0);
+  expect(fmResult.count).toBeGreaterThan(0);
+
+  const filler = ' a'.repeat(500 - fmResult.count);
+  expect(check('principle', [frontmatter + filler])).toEqual([0, { unit: 'principle', count: 500, limit: 500 }]);
+  expect(check('principle', [`${frontmatter + filler} a`])).toEqual([2, { unit: 'principle', count: 501, limit: 500 }]);
+
+  const file = `${root}/tenet-check.md`;
+  writeFileSync(file, 'hello\n');
+  const legacy = Bun.spawnSync([process.execPath, cli, 'tenet', file], { env: {} });
+  expect(legacy.exitCode).toBe(1);
+  expect(legacy.stdout.toString()).toContain('principle');
+  expect(legacy.stdout.toString()).not.toContain('tenet');
+
+  const help = Bun.spawnSync([process.execPath, cli, '--help'], { env: {} });
+  expect(help.exitCode).toBe(0);
+  expect(help.stdout.toString()).toContain('principle');
+  expect(help.stdout.toString()).not.toContain('tenet');
+});
 
 test('o200k_base ordinary Markdown and multilingual text with CRLF and literal special tokens', () => {
   const texts = ['## नमस्ते 🌍\n\n**東京** café\r\nمرحبا!', 'foo<|endoftext|>bar', '😀😀😀😀'];
