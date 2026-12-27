@@ -28,7 +28,7 @@ export const help = `Usage:
 Classification: read a JSON file of already collected status, monitoring, triage or sweep facts:
   {"kind":"status","coverage":"complete","ambiguous":false,"facts":[{"id":"ci","state":"pass"}]}
   Use unique IDs and pass, fail or pending. A target grants no authority. Hold uncertain results for verification.
-Flags: --role (${ROLES.join('|')}), --council, --phase (${PHASES.join('|')}), --budget, --judge,
+Flags: --role (${ROLES.join('|')}), --council, --arena, --phase (${PHASES.join('|')}), --budget, --judge,
   --race (${RACE_MODES.join('|')}), --evidence, --author-lab, --lab, --exclude, --purpose, --tokens, --mode (browser|device|video),
   --round, --security, --capabilities, --capabilities-reread, --settings, --usage-file,
   --catalog-dir, --cache-file, --now, --json, --help.
@@ -53,7 +53,8 @@ Arena: --arena requires Council phase spec. It inserts three fresh challenges us
   with challengePacketDigest instead of briefDigest. Use separate A/B/C labels per group.
   Every seat adds stage (proposal|challenge|judge), startedAt and completedAt (Unix ms),
   reads (ordered slice objects from council-evidence.js), output and outputDigest.
-  Use distinct T3 run IDs in fresh threads. Each stage starts after the prior one completes.
+  Use the first turn (ordinal:1) of nine distinct fresh T3 threads.
+  Each stage starts after the prior one completes.
   Use anonymous output strings. Judge output is JSON.stringify({rank,objections,strongestIdea}).
   challengePacket is JSON.stringify({brief,proposals}) and packet adds challenges last.
   Both groups in packets are objects {A,B,C} mapping labels in order to exact output strings.
