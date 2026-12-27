@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from '../../src/posixpath.js';
+import { installedRoleBytes } from '../../src/roles.js';
 import { makeTempDir } from '../temp-dir.js';
 import { IDENTITY, VERSION } from '../../skills/axstack/workflows/release-reinstall-runtime.mjs';
 
@@ -19,11 +20,8 @@ function discoverPrincipleSkills(skillsRoot = join(ROOT, 'skills')) {
 
 const CORE_SKILLS = ['axstack-implement', 'axstack-plan', 'voa'];
 
-const HOST_CASES = [
-  { host: 'iobox', roots: ['.agents/skills', '.claude/skills'] },
-  { host: 'io', roots: ['.agents/skills', '.claude/skills', '.config/opencode/skills'] },
-  { host: 'axat-vps', roots: ['.agents/skills', '.claude/skills', '.config/opencode/skills'] },
-];
+const HOSTS = ['io', 'iobook', 'iobox', 'iosatellite', 'axat-vps'];
+const ROOTS = ['.agents/skills', '.claude/skills', '.config/opencode/skills', '.gemini/config/skills'];
 
 function writeFile(path, content, mode) {
   mkdirSync(path.slice(0, path.lastIndexOf('/')), { recursive: true });
@@ -47,6 +45,9 @@ function buildHostFixture({ host, version = '11.0.0', includePrinciples = true, 
   writeFile(join(packageDir, 'package.json'), `${JSON.stringify({ name: 'axstack', version })}\n`);
   writeFile(join(packageDir, 'bin/axstack.js'), '#!/usr/bin/env bun\nconsole.log("ok");\n', 0o755);
 
+  const roles = [{ id: 'fixture', version }];
+  writeFile(join(packageDir, 'profiles/presets/mixed.json'), JSON.stringify({ version: 1, roles }));
+
   const skillFiles = new Map([['axstack/references/t3-runtime.md', '# T3 runtime\n']]);
   for (const name of CORE_SKILLS) skillFiles.set(`${name}/SKILL.md`, `# ${name} ${version}\n`);
   if (includePrinciples) {
@@ -60,9 +61,9 @@ function buildHostFixture({ host, version = '11.0.0', includePrinciples = true, 
   mkdirSync(localBin, { recursive: true });
   if (host === 'axat-vps') {
     const globalPkg = join(home, '.bun/install/global/node_modules/axstack');
-    const globalEntry = join(globalPkg, 'bin/axstack.js');
+    const globalEntry = join(globalPkg, 'bin/axstack-entry.js');
     const globalCli = join(home, '.bun/bin/axstack');
-    writeFile(join(globalPkg, 'package.json'), `${JSON.stringify({ name: 'axstack', version })}\n`);
+    writeFile(join(globalPkg, 'package.json'), `${JSON.stringify({ name: 'axstack', version, bin: { axstack: 'bin/axstack-entry.js' } })}\n`);
     writeFile(globalEntry, `#!/usr/bin/env bash\necho "axstack ${version}"\n`, 0o755);
     mkdirSync(join(home, '.bun/bin'), { recursive: true });
     symlinkSync(globalEntry, globalCli);
@@ -71,16 +72,14 @@ function buildHostFixture({ host, version = '11.0.0', includePrinciples = true, 
     writeFile(join(localBin, 'axstack'), `#!/usr/bin/env bash\necho "axstack ${version}"\n`, 0o755);
   }
 
-  const roots = host === 'io' || host === 'axat-vps'
-    ? ['.agents/skills', '.claude/skills', '.config/opencode/skills']
-    : ['.agents/skills', '.claude/skills'];
-  for (const rootRel of roots) {
+  for (const rootRel of ROOTS) {
+    writeFile(join(home, rootRel, 'axstack/roles.json'), installedRoleBytes('mixed', roles));
     for (const [rel, body] of skillFiles) {
       if (!installPrinciples && rel.startsWith('principle-')) continue;
       writeFile(join(home, rootRel, rel), body);
     }
   }
-  return { home, fakeBin, roots };
+  return { home, fakeBin };
 }
 
 function runProbe({ home, fakeBin }, host, version = '11.0.0') {
@@ -106,7 +105,7 @@ function extractEmbeddedHostScript(bundleText) {
 }
 
 describe('release-reinstall-host.sh principle verification', () => {
-  for (const { host, roots } of HOST_CASES) {
+  for (const host of HOSTS) {
     test(`${host}: complete match reports done and pre-principles package stays verifiable`, () => {
       const complete = buildHostFixture({ host, version: '11.0.0', includePrinciples: true, installPrinciples: true });
       const completeOut = runProbe(complete, host, '11.0.0');
@@ -130,13 +129,20 @@ describe('release-reinstall-host.sh principle verification', () => {
       expect(out.stdout).toBe('AXSTACK pending');
     });
 
-    test(`${host}: missing or edited principle in any single root prevents done and preserves edits`, () => {
-      for (const rootRel of roots) {
+    test(`${host}: missing, symlinked or edited principle in any single root prevents done and preserves edits`, () => {
+      for (const rootRel of ROOTS) {
         const missingFixture = buildHostFixture({ host, version: '11.0.0', includePrinciples: true, installPrinciples: true });
-        rmSync(join(missingFixture.home, rootRel, 'principle-attack-the-premise/SKILL.md'));
+        const rel = 'principle-attack-the-premise/SKILL.md';
+        const target = join(missingFixture.home, rootRel, rel);
+        rmSync(target);
         const missingOut = runProbe(missingFixture, host, '11.0.0');
         expect(missingOut.exitCode, `${host} ${rootRel} missing`).toBe(0);
         expect(missingOut.stdout, `${host} ${rootRel} missing`).toBe('AXSTACK pending');
+
+        symlinkSync(join(missingFixture.home, '.local/share/axstack/releases/11.0.0/package/skills', rel), target);
+        const linkedOut = runProbe(missingFixture, host);
+        expect(linkedOut.exitCode, linkedOut.stderr).toBe(0);
+        expect(linkedOut.stdout, `${host} ${rootRel} symlink`).toBe('AXSTACK pending');
 
         const editedFixture = buildHostFixture({ host, version: '11.0.0', includePrinciples: true, installPrinciples: true });
         const editedPath = join(editedFixture.home, rootRel, 'principle-observe-and-adjust/SKILL.md');
@@ -149,22 +155,50 @@ describe('release-reinstall-host.sh principle verification', () => {
     });
   }
 
-  test('release reinstall workflow is bumped to v15 with pinned digest and embedded host script', () => {
+  test('manual probe rejects malformed versions before looking up a release', () => {
+    const fixture = buildHostFixture({ host: 'io' });
+    expect(runProbe(fixture, 'io', 'invalid').stdout).toBe('AXSTACK hold unknown');
+  });
+
+  test('axat-vps accepts a different command declared by the global package', () => {
+    const fixture = buildHostFixture({ host: 'axat-vps' });
+    const pkg = join(fixture.home, '.bun/install/global/node_modules/axstack');
+    const cli = join(fixture.home, '.bun/bin/axstack');
+    const entry = 'bin/axstack.js';
+    writeFile(join(pkg, 'package.json'), JSON.stringify({ name: 'axstack', version: '11.0.0', bin: { axstack: entry } }));
+    writeFile(join(pkg, entry), '#!/bin/bash\necho axstack 11.0.0\n', 0o755);
+    rmSync(cli);
+    symlinkSync(join(pkg, entry), cli);
+    expect(runProbe(fixture, 'axat-vps').stdout).toStartWith('AXSTACK done ');
+  });
+
+  test('axat-vps rejects absent or unsafe global command paths', () => {
+    const fixture = buildHostFixture({ host: 'axat-vps' });
+    const pkg = join(fixture.home, '.bun/install/global/node_modules/axstack');
+    const entry = 'bin/axstack-entry.js';
+    for (const axstack of [undefined, join(pkg, entry), 'bin/../' + entry, entry + '\n', 'missing']) {
+      writeFile(join(pkg, 'package.json'), JSON.stringify({ name: 'axstack', version: '11.0.0', bin: { axstack } }));
+      expect(runProbe(fixture, 'axat-vps').stdout).toBe('AXSTACK hold unknown');
+    }
+  });
+
+  test('release reinstall workflow is bumped to v16 with pinned digest and embedded host script', () => {
     discoverPrincipleSkills();
-    expect(VERSION).toBe(15);
-    expect(IDENTITY).toBe('axstack-release-reinstall@15');
+    expect(VERSION).toBe(16);
+    expect(IDENTITY).toBe('axstack-release-reinstall@16');
 
     const catalog = JSON.parse(readFileSync(join(WORKFLOWS_DIR, 'catalog.json'), 'utf8'));
     const digests = JSON.parse(readFileSync(join(WORKFLOWS_DIR, 'bundle-digests.json'), 'utf8'));
-    expect(catalog['axstack-release-reinstall']).toEqual({ version: 15, registration: 'registry' });
+    expect(catalog['axstack-release-reinstall']).toEqual({ version: 16, registration: 'registry' });
 
-    const bundlePath = join(WORKFLOWS_DIR, 'bundles/axstack-release-reinstall-v15.mjs');
+    const bundlePath = join(WORKFLOWS_DIR, 'bundles/axstack-release-reinstall-v16.mjs');
     expect(existsSync(bundlePath)).toBe(true);
-    expect(existsSync(join(WORKFLOWS_DIR, 'bundles/axstack-release-reinstall-v14.mjs'))).toBe(false);
+    expect(readdirSync(join(WORKFLOWS_DIR, 'bundles')).filter((name) => name.startsWith('axstack-release-reinstall-')))
+      .toEqual(['axstack-release-reinstall-v16.mjs']);
 
     const bundleBytes = readFileSync(bundlePath);
     const actualDigest = new Bun.CryptoHasher('sha256').update(bundleBytes).digest('hex');
-    expect(actualDigest).toBe(digests['axstack-release-reinstall@15']);
+    expect(actualDigest).toBe(digests['axstack-release-reinstall@16']);
     const bundleText = bundleBytes.toString('utf8');
     expect(extractEmbeddedHostScript(bundleText)).toBe(HOST_SCRIPT);
   });
