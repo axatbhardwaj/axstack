@@ -1,4 +1,4 @@
-// Offline checks for a frozen Council packet and completed six-run evidence.
+// Offline checks for a frozen Council packet and completed Council or Arena evidence.
 import { readFileSync } from 'node:fs';
 import { decodeUtf8 } from './lib/strict-input.js';
 import { LABS } from './quota-pace.js';
@@ -44,7 +44,7 @@ function expectedSeats(key) {
 }
 
 function checkSeats(kind, seats, expected, errors) {
-  const noun = kind === 'proposal' ? 'proposals' : 'judgments';
+  const noun = kind === 'judge' ? 'judgments' : `${kind}s`;
   if (!Array.isArray(seats) || seats.length !== 3) {
     errors.push(`expected 3 ${noun}, got ${Array.isArray(seats) ? seats.length : 'none'}`);
     return [];
@@ -120,6 +120,83 @@ function outsideLabPoints(proposals, judges) {
   return points;
 }
 
+function matchesSlices(outputs, parts) {
+  return Array.isArray(outputs) && outputs.length === parts.length
+    && parts.every(({ index, total, text }, i) => outputs[i]?.index === index
+      && outputs[i].total === total && outputs[i].text === text);
+}
+
+// Require fresh T3 sessions even across stages, because another turn retains prior answers.
+function freshSession(run, sessions) {
+  if (!token(run) || !T3_RUN.test(run)) return false;
+  try {
+    const id = decodeURIComponent(run.split(':')[2]);
+    if (!token(id) || sessions.has(id)) return false;
+    sessions.add(id);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const arenaStages = [
+  { stage: 'proposal', field: 'brief', group: 'proposals' },
+  { stage: 'challenge', field: 'challengePacket', group: 'challenges' },
+  { stage: 'judge', field: 'packet', group: 'judges' },
+];
+
+// Preflight stops at the requested input. Final verification consumes all three stages.
+function checkArena(e, until, errors) {
+  if (e.arena !== true || e.phase !== 'spec' || (e.budget !== undefined && e.budget !== false)) {
+    errors.push('Arena requires arena: true and phase spec without budget');
+  }
+  const spec = expectedSeats('spec');
+  const sessions = new Set();
+  const packet = { brief: e.brief };
+  let previousEnd = -1;
+  for (const { stage, field, group } of arenaStages) {
+    const expected = stage === 'judge' ? spec.judge : spec.proposal;
+    const input = e[field];
+    checkDigest(e, field, errors);
+    if (!text(input) || !input.isWellFormed()) errors.push(`invalid ${field}`);
+    if (stage !== 'proposal' && input !== JSON.stringify(packet)) errors.push(`${field} differs from prior outputs`);
+    checkAttribution({ packet: input }, [], errors);
+    if (errors.length || stage === until) return;
+    const seats = checkSeats(stage, e[group], expected, errors);
+    if (errors.length) return;
+    const parts = slices(input);
+    for (const seat of seats) {
+      if (stage === 'challenge' && seat.model !== e.proposals.find(p => p.lab === seat.lab).model) {
+        errors.push('challenge binding differs from the frozen proposal assignment');
+      }
+      if (seat.stage !== stage || !freshSession(seat.run, sessions)) errors.push(`invalid or reused ${stage} session`);
+      if (!Number.isSafeInteger(seat.startedAt) || !Number.isSafeInteger(seat.completedAt)
+        || seat.startedAt <= previousEnd || seat.completedAt < seat.startedAt) errors.push(`invalid ${stage} order`);
+      const digest = `${field}Digest`;
+      if (seat[digest] !== e[digest] || !matchesSlices(seat.reads, parts)) errors.push(`${stage} input mismatch`);
+      const { output, outputDigest, rank, objections, strongestIdea } = seat;
+      if (!text(output) || !output.isWellFormed() || sha256(output) !== outputDigest) errors.push(`invalid ${stage} output`);
+      if (stage === 'judge') {
+        checkJudgment(seat, errors);
+        if (output !== JSON.stringify({ rank, objections, strongestIdea })) errors.push('judgment differs from output');
+      } else {
+        checkAttribution({ packet: output }, [], errors);
+      }
+    }
+    if (errors.length) return;
+    previousEnd = Math.max(...seats.map(s => s.completedAt));
+    if (stage !== 'judge') {
+      if (!permutation(seats.map(s => s.label))) {
+        errors.push(`${stage} labels must be A, B and C once each`);
+        return;
+      }
+      packet[group] = Object.fromEntries(LABELS.map(label => [label, seats.find(s => s.label === label).output]));
+    }
+  }
+}
+
+const arenaRecord = e => ['arena', 'challengePacket', 'challengePacketDigest', 'challenges'].some(k => Object.hasOwn(e, k));
+
 /** Validate supplied evidence for one phase. Returns valid or held with every error found. */
 export function checkEvidence(evidence, expected = {}) {
   if (evidence === null || typeof evidence !== 'object' || Array.isArray(evidence)) {
@@ -131,6 +208,12 @@ export function checkEvidence(evidence, expected = {}) {
   if (evidence.format !== EVIDENCE_FORMAT) errors.push(`format must be ${EVIDENCE_FORMAT}`);
   if (evidence.phase !== phase || (evidence.budget === undefined ? false : evidence.budget) !== budget) {
     errors.push(`evidence phase or budget does not match ${phase}${budget ? ' budget' : ''}`);
+  }
+  if (expected.arena || arenaRecord(evidence)) {
+    checkArena(evidence, 'complete', errors);
+    if (errors.length) return { action: 'held', phase, budget, arena: true, errors };
+    return { action: 'valid', phase, budget, arena: true, errors,
+      outsideLabPoints: outsideLabPoints(evidence.proposals, evidence.judges) };
   }
   const seats = expectedSeats(key);
   const proposals = checkSeats('proposal', evidence.proposals, seats.proposal, errors);
@@ -178,12 +261,15 @@ function readJson(path) {
 const HELP = `Usage: bun council-evidence.js preflight INPUT.json
        bun council-evidence.js slice INPUT.json INDEX
        bun council-evidence.js verify INPUT.json OUTPUTS.json
-All commands preflight the same private local UTF-8 JSON object with {packet, packetDigest, proposals: [{run}, {run}, {run}]}.
+For Arena use the private --arena evidence from axstack dispatch --help with stage set to
+proposal, challenge or judge. Supply the corresponding brief, challengePacket or packet,
+its digest and all prior stages. All commands validate the chain up to this input.
+Otherwise all commands preflight the same private local UTF-8 JSON object with {packet, packetDigest, proposals: [{run}, {run}, {run}]}.
 Supply the exact frozen packet text with verbatim seatRules and its lowercase SHA-256.
 Copy the three distinct, completed proposal run IDs from T3 history.
 slice prints one anonymous JSON object {index,total,text} with at most 1024 UTF-8 payload bytes.
-Start at decimal INDEX 1 and export through total. Share only these objects with judges.
-verify compares a local UTF-8 JSON array of one judge's actual ordered T3 tool outputs
+Start at decimal INDEX 1 and export through total. Share only these objects with seats.
+verify compares a local UTF-8 JSON array of one seat's actual ordered T3 tool outputs
 (parsed slice objects, never reconstructed from source or reported digests) to the frozen packet.
 On success preflight and verify print only the verified packet digest. Exit 1 holds and prints a diagnostic to stderr.
 Offline and read-only. This checks supplied data and grants no approval or proof of T3 execution.
@@ -205,16 +291,30 @@ function main(args) {
     console.error('preflight input must be a readable UTF-8 JSON object');
     return 1;
   }
-  const { packet, proposals } = evidence;
-  const runs = Array.isArray(proposals) ? proposals.map(seat => seat?.run) : [];
-  if (runs.length !== 3 || new Set(runs).size !== 3 || !runs.every(run => token(run) && T3_RUN.test(run))) {
-    console.error('preflight requires three distinct T3 proposal run IDs');
-    return 1;
-  }
   const errors = [];
-  if (typeof packet === 'string' && !packet.isWellFormed()) errors.push('packet must be well-formed Unicode');
-  checkDigest(evidence, 'packet', errors);
-  checkAttribution(evidence, proposals, errors);
+  let { packet, packetDigest } = evidence;
+  if (arenaRecord(evidence)) {
+    const { stage } = evidence;
+    const delivery = arenaStages.find(s => s.stage === stage);
+    if (!delivery) {
+      console.error('expected Arena stage proposal, challenge or judge');
+      return 1;
+    }
+    checkArena(evidence, stage, errors);
+    const { field } = delivery;
+    packet = evidence[field];
+    packetDigest = evidence[`${field}Digest`];
+  } else {
+    const { proposals } = evidence;
+    const runs = Array.isArray(proposals) ? proposals.map(seat => seat?.run) : [];
+    if (runs.length !== 3 || new Set(runs).size !== 3 || !runs.every(run => token(run) && T3_RUN.test(run))) {
+      errors.push('preflight requires three distinct T3 proposal run IDs');
+    } else {
+      if (typeof packet === 'string' && !packet.isWellFormed()) errors.push('packet must be well-formed Unicode');
+      checkDigest(evidence, 'packet', errors);
+      checkAttribution(evidence, proposals, errors);
+    }
+  }
   if (errors.length) {
     console.error(errors.join('\n'));
     return 1;
@@ -230,15 +330,12 @@ function main(args) {
   }
   if (command === 'verify') {
     const outputs = readJson(arg);
-    const parts = slices(packet);
-    if (!Array.isArray(outputs) || outputs.length !== parts.length
-      || parts.some(({ index, total, text }, i) => outputs[i]?.index !== index
-        || outputs[i].total !== total || outputs[i].text !== text)) {
-      console.error('judge outputs do not match the ordered frozen slices');
+    if (!matchesSlices(outputs, slices(packet))) {
+      console.error('seat outputs do not match the ordered frozen slices');
       return 1;
     }
   }
-  console.log(evidence.packetDigest);
+  console.log(packetDigest);
   return 0;
 }
 
