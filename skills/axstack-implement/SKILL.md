@@ -66,12 +66,26 @@ because T3's cleanup skips checkouts that belong to no thread.
   checks, lint and build. Follow [verification](references/verification.md)
   for real targets. Check paired Android and iOS PRs against the same behavior,
   shared schema, error states and rollout sequence.
-- Apply [independent requirements](../axstack/references/tenets/independent-requirements.md)
-  when changing a contract and [visible effects](../axstack/references/tenets/visible-effects.md)
-  when changing an interaction, because joint coverage or appearance alone can
-  conceal a broken effect. For recurring defects use
-  [recurring failures](../axstack/references/tenets/recurring-failures.md),
-  so that verification exercises the repaired cause.
+- Open every principle whose condition applies to your change and skip the
+  rest, because each met condition adds its own check while unrelated
+  principles bloat context:
+  - Designing behavioral test coverage, fixing brittle mock-heavy tests or
+    auditing slop tests:
+    [principle-test-behavior-not-implementation](../principle-test-behavior-not-implementation/SKILL.md).
+  - Changing a module boundary, interface or shared contract:
+    [principle-independent-requirements](../principle-independent-requirements/SKILL.md).
+  - Validating untrusted input, parsing raw payloads or enforcing fail-closed
+    error handling:
+    [principle-boundary-and-type-discipline](../principle-boundary-and-type-discipline/SKILL.md).
+  - Retiring superseded internal APIs, removing compatibility shims or
+    migrating callers off a legacy path:
+    [principle-outcome-oriented-execution](../principle-outcome-oriented-execution/SKILL.md).
+  - Changing writes, retries, locks, temp state or partial-failure recovery:
+    [principle-crash-safe-and-isolated](../principle-crash-safe-and-isolated/SKILL.md).
+  - Changing a user interaction or UI behavior:
+    [principle-visible-effects](../principle-visible-effects/SKILL.md).
+  - Hitting a recurring defect or a second failed fix on the same issue:
+    [principle-attack-the-premise](../principle-attack-the-premise/SKILL.md).
 - Each author returns base and final SHA, changed paths, actual writing labs,
   commands and results, evidence locations, remaining risks and clean-tree
   status. Integrate exact commits in dependency order. Verify ancestry and

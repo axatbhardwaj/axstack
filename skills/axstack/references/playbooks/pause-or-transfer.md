@@ -7,10 +7,14 @@ state needs reconstructing.
 
 **Inputs.** Pin the responsible actor, intended destination, scope and
 authority. Collect the last confirmed state and checkpoint, current effects
-and outstanding commands, deadlines, promises, approvals and holds. Apply
-[observe and adjust](../tenets/observe-and-adjust.md),
-[independent verification](../tenets/independent-verification.md) and
-[recurring failures](../tenets/recurring-failures.md) when applicable.
+and outstanding commands, deadlines, promises, approvals and holds. Open only
+matching principles when triggered:
+[principle-observe-and-adjust](../../../principle-observe-and-adjust/SKILL.md)
+for live state readback,
+[principle-independent-verification](../../../principle-independent-verification/SKILL.md)
+for approval or independence checks and
+[principle-attack-the-premise](../../../principle-attack-the-premise/SKILL.md)
+when a failure repeats or recovery has stalled.
 
 1. Pause the affected transition. Read back the live source and destination
    before any retry, because an unknown response can conceal a completed

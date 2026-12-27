@@ -2,11 +2,12 @@
 // edited or already-missing stale files stay reported as stale.
 // Uninstall behavior is unchanged.
 import { expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from '../../src/posixpath.js';
 import { makeTempRoot, runCli as runBunCli, writeFixtureBundle } from './helpers.js';
 
-const CLI = join(import.meta.dir, '../../bin/axstack.js');
+const ROOT = join(import.meta.dir, '../..');
+const CLI = join(ROOT, 'bin/axstack.js');
 const runCli = (args, opts) => runBunCli(CLI, args, opts);
 const install = (bundle, skillsDir, opts) => runCli(
   ['install', '--preset', 'mixed', '--bundle', bundle, '--skills-dir', skillsDir],
@@ -161,4 +162,114 @@ test('stale-removal rollback restores bytes and mode when a later step fails', (
   expect(readFileSync(stale, 'utf8')).toBe(beforeBytes);
   expect(statSync(stale).mode & 0o777).toBe(0o640);
   expect(STALE_REL in manifestFiles(skillsDir)).toBe(true);
+});
+
+function discoverPrincipleSkills(skillsRoot = join(ROOT, 'skills')) {
+  const names = readdirSync(skillsRoot, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && entry.name.startsWith('principle-'))
+    .map((entry) => entry.name)
+    .sort();
+  expect(names.length).toBeGreaterThan(0);
+  return names;
+}
+
+test('principle upgrade, downgrade, re-upgrade, and uninstall preserve user edits and clean pristine files', () => {
+  const principles = discoverPrincipleSkills();
+  const root = makeTempRoot('axstack-principle-lifecycle-');
+  const skillsDir = join(root, 'skills');
+
+  // Legacy 10.2.1-shaped bundle: tenets exist, no principle-* skills.
+  const v10 = writeFixtureBundle(root, {
+    name: 'v10',
+    skillName: 'axstack-debug',
+    skillBody: '# Debug v10\n',
+    supportFiles: {},
+  });
+  mkdirSync(join(v10, 'skills', 'axstack', 'references', 'tenets'), { recursive: true });
+  writeFileSync(join(v10, 'skills', 'axstack', 'references', 'tenets', 'observe-and-adjust.md'), '# Tenet v10\n');
+  writeFileSync(join(v10, 'skills', 'axstack', 'references', 'tenets', 'visible-effects.md'), '# Visible v10\n');
+
+  // 11.0.0-shaped bundle: 16 principles, no tenets.
+  const v11 = writeFixtureBundle(root, {
+    name: 'v11',
+    skillName: 'axstack-debug',
+    skillBody: '# Debug v11\n',
+    supportFiles: {},
+  });
+  mkdirSync(join(v11, 'skills', 'axstack', 'references'), { recursive: true });
+  writeFileSync(join(v11, 'skills', 'axstack', 'references', 'routing.md'), '# Routing v11\n');
+  for (const name of principles) {
+    mkdirSync(join(v11, 'skills', name), { recursive: true });
+    writeFileSync(join(v11, 'skills', name, 'SKILL.md'), `# ${name} v11\n`);
+  }
+
+  // 1. Install v10 and simulate user edits to a phase skill and one tenet.
+  expect(install(v10, skillsDir).ok).toBe(true);
+  const editedPhase = join(skillsDir, 'axstack-debug', 'SKILL.md');
+  const editedTenet = join(skillsDir, 'axstack', 'references', 'tenets', 'visible-effects.md');
+  const pristineTenet = join(skillsDir, 'axstack', 'references', 'tenets', 'observe-and-adjust.md');
+  writeFileSync(editedPhase, '# User custom debug skill\n');
+  writeFileSync(editedTenet, '# User custom tenet\n');
+
+  // 2. Upgrade to v11: installs 16 principles, removes pristine tenet, keeps edited phase & tenet.
+  const upgraded = install(v11, skillsDir);
+  expect(upgraded.ok).toBe(true);
+  for (const name of principles) {
+    expect(readFileSync(join(skillsDir, name, 'SKILL.md'), 'utf8')).toBe(`# ${name} v11\n`);
+  }
+  expect(existsSync(pristineTenet)).toBe(false);
+  expect(readFileSync(editedPhase, 'utf8')).toBe('# User custom debug skill\n');
+  expect(readFileSync(editedTenet, 'utf8')).toBe('# User custom tenet\n');
+
+  // 3. Edit one principle, then downgrade to v10: removes pristine principles, keeps edited principle & restores pristine tenet.
+  const editedName = 'principle-observe-and-adjust';
+  expect(principles).toContain(editedName);
+  const pristinePrinciples = principles.filter((name) => name !== editedName);
+  const editedPrinciple = join(skillsDir, editedName, 'SKILL.md');
+  writeFileSync(editedPrinciple, '# User custom principle\n');
+  const downgraded = install(v10, skillsDir);
+  expect(downgraded.ok).toBe(true);
+  expect(readFileSync(editedPrinciple, 'utf8')).toBe('# User custom principle\n');
+  for (const name of pristinePrinciples) {
+    expect(existsSync(join(skillsDir, name, 'SKILL.md'))).toBe(false);
+  }
+  expect(readFileSync(pristineTenet, 'utf8')).toBe('# Tenet v10\n');
+  expect(readFileSync(editedPhase, 'utf8')).toBe('# User custom debug skill\n');
+  expect(readFileSync(editedTenet, 'utf8')).toBe('# User custom tenet\n');
+
+  // 4. Re-upgrade to v11: restores pristine principles, removes pristine tenet, keeps all user edits.
+  const reupgraded = install(v11, skillsDir);
+  expect(reupgraded.ok).toBe(true);
+  expect(readFileSync(editedPrinciple, 'utf8')).toBe('# User custom principle\n');
+  for (const name of pristinePrinciples) {
+    expect(readFileSync(join(skillsDir, name, 'SKILL.md'), 'utf8')).toBe(`# ${name} v11\n`);
+  }
+  expect(existsSync(pristineTenet)).toBe(false);
+
+  // 5. Uninstall: removes all pristine files and keeps every edited file.
+  const uninstalled = runCli(['uninstall', '--skills-dir', skillsDir]);
+  expect(uninstalled.ok).toBe(true);
+  for (const name of pristinePrinciples) {
+    expect(existsSync(join(skillsDir, name, 'SKILL.md'))).toBe(false);
+  }
+  expect(readFileSync(editedPrinciple, 'utf8')).toBe('# User custom principle\n');
+  expect(readFileSync(editedPhase, 'utf8')).toBe('# User custom debug skill\n');
+  expect(readFileSync(editedTenet, 'utf8')).toBe('# User custom tenet\n');
+});
+
+test('unowned pre-existing principle file conflicts and exits nonzero before mutation', () => {
+  const root = makeTempRoot('axstack-principle-conflict-');
+  const bundle = writeFixtureBundle(root, { skillName: 'axstack-debug', supportFiles: {} });
+  mkdirSync(join(bundle, 'skills', 'principle-observe-and-adjust'), { recursive: true });
+  writeFileSync(join(bundle, 'skills', 'principle-observe-and-adjust', 'SKILL.md'), '# Bundled principle\n');
+
+  const skillsDir = join(root, 'skills');
+  mkdirSync(join(skillsDir, 'principle-observe-and-adjust'), { recursive: true });
+  writeFileSync(join(skillsDir, 'principle-observe-and-adjust', 'SKILL.md'), '# Unowned user file\n');
+
+  const res = install(bundle, skillsDir, { expectFail: true });
+  expect(res.ok).toBe(false);
+  expect(res.out).toMatch(/unknown pre-existing file|would be overwritten/i);
+  expect(readFileSync(join(skillsDir, 'principle-observe-and-adjust', 'SKILL.md'), 'utf8')).toBe('# Unowned user file\n');
+  expect(existsSync(join(skillsDir, 'axstack-debug', 'SKILL.md'))).toBe(false);
 });
