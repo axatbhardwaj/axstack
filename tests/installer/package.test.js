@@ -21,10 +21,66 @@ import {
 } from 'node:fs';
 import { join } from '../../src/posixpath.js';
 import { RETIRED_SKILL_NAMES } from '../../src/installer.js';
-import { publicDocPaths, relativeLinks } from '../workflows/public-docs.js';
+import { docLinkIssues, publicDocPaths, relativeLinks } from '../workflows/public-docs.js';
 import { BUN_BIN, makeTempRoot, runCli as runBunCli, writeFixtureBundle } from './helpers.js';
 
 const ROOT = join(import.meta.dir, '../..');
+
+// Independent expected list of the 16 principle skills (never imported from
+// src/installer.js, so an omission there cannot hide from package checks).
+const EXPECTED_PRINCIPLE_SKILLS = Object.freeze([
+  'principle-observe-and-adjust',
+  'principle-never-block-on-the-human',
+  'principle-guard-the-context-window',
+  'principle-candor-over-sycophancy',
+  'principle-independent-requirements',
+  'principle-smallest-adequate-change',
+  'principle-exhaust-the-design-space',
+  'principle-outcome-oriented-execution',
+  'principle-boundary-and-type-discipline',
+  'principle-model-the-domain',
+  'principle-minimize-reader-load',
+  'principle-test-behavior-not-implementation',
+  'principle-visible-effects',
+  'principle-independent-verification',
+  'principle-attack-the-premise',
+  'principle-crash-safe-and-isolated',
+]);
+
+const VALID_PRINCIPLE_DIR = /^principle-[a-z]+(?:-[a-z]+)*$/;
+
+function assertPackedPrinciples(listing) {
+  const legacyTenets = listing.filter((member) => member.startsWith('package/skills/axstack/references/tenets/'));
+  if (legacyTenets.length > 0) {
+    throw new Error(`legacy tenets still shipped: ${legacyTenets.join(', ')}`);
+  }
+
+  const found = new Set();
+  for (const member of listing) {
+    if (!member.startsWith('package/skills/')) continue;
+    const rest = member.slice('package/skills/'.length);
+    const slash = rest.indexOf('/');
+    const top = slash === -1 ? rest : rest.slice(0, slash);
+    if (!/^principle/i.test(top)) continue;
+    if (!VALID_PRINCIPLE_DIR.test(top)) {
+      throw new Error(`malformed principle folder name: ${top}`);
+    }
+    const inner = slash === -1 ? '' : rest.slice(slash + 1);
+    if (inner !== 'SKILL.md') {
+      throw new Error(`stray file inside principle folder ${top}: ${inner || '<none>'}`);
+    }
+    found.add(top);
+  }
+
+  const missing = EXPECTED_PRINCIPLE_SKILLS.filter((name) => !found.has(name));
+  const extra = [...found].filter((name) => !EXPECTED_PRINCIPLE_SKILLS.includes(name)).sort();
+  if (missing.length > 0 || extra.length > 0) {
+    const parts = [];
+    if (missing.length > 0) parts.push(`missing principles: ${missing.join(', ')}`);
+    if (extra.length > 0) parts.push(`unexpected principles: ${extra.join(', ')}`);
+    throw new Error(parts.join('; '));
+  }
+}
 
 // Docs Bun packs automatically even when absent from `files` (verified:
 // README.md + LICENSE land in the tarball unlisted).
@@ -186,7 +242,12 @@ function fullCycle(pkgDir, neutral, label, preset) {
   const skippedAssets = allAssets.filter((path) =>
     path.startsWith('axstack/workflows/') || retiredSet.has(path.split('/')[0]));
   const rels = allAssets.filter((path) => !skippedAssets.includes(path));
-  if (label.startsWith('root-')) expect(rels).toContain('axstack-publish/SKILL.md');
+  if (label.startsWith('root-')) {
+    expect(rels).toContain('axstack-publish/SKILL.md');
+    for (const name of EXPECTED_PRINCIPLE_SKILLS) {
+      expect(rels).toContain(`${name}/SKILL.md`);
+    }
+  }
   expect(rels.length).toBeGreaterThan(0);
   expect(rels.filter((r) => r.endsWith('SKILL.md')).length).toBeGreaterThan(0);
 
@@ -204,7 +265,12 @@ function fullCycle(pkgDir, neutral, label, preset) {
   const ownedFiles = JSON.parse(
     readFileSync(join(skillsDir, '.axstack-manifest.json'), 'utf8'),
   ).files;
-  if (label.startsWith('root-')) expect(ownedFiles['axstack-publish/SKILL.md']).toBeString();
+  if (label.startsWith('root-')) {
+    expect(ownedFiles['axstack-publish/SKILL.md']).toBeString();
+    for (const name of EXPECTED_PRINCIPLE_SKILLS) {
+      expect(ownedFiles[`${name}/SKILL.md`]).toBeString();
+    }
+  }
   expect(ownedFiles['axstack/roles.json']).toBeString();
 
   const again = runPacked(['install', '--preset', preset, '--bundle', pkgDir, '--skills-dir', skillsDir]);
@@ -254,9 +320,58 @@ test('tarball members match the full source tree with no silent omissions', () =
   expect(listing).not.toContain('package/profiles/presets/claude-only.json');
   expect([...expected].filter((m) => !listing.includes(m))).toEqual([]);
   expect(listing.filter((m) => !expected.has(m))).toEqual([]);
+  assertPackedPrinciples(listing);
+  const shippedMarkdown = [...expected]
+    .filter((member) => member.endsWith('.md') && member !== 'package/skills/axstack-anatomy/README.md')
+    .map((member) => member.slice('package/'.length));
+  expect(docLinkIssues(ROOT, shippedMarkdown)).toEqual([]);
   for (const asset of ['scripts/single-server.js', 'systemd/axstack-single-server.service', 'systemd/axstack-single-server.timer']) {
     expect(listing).toContain(`package/skills/axstack/${asset}`);
   }
+});
+
+test('packed principle check rejects missing, extra, malformed, stray, and legacy tenet members', () => {
+  const valid = EXPECTED_PRINCIPLE_SKILLS.map((name) => `package/skills/${name}/SKILL.md`);
+  expect(() => assertPackedPrinciples(valid)).not.toThrow();
+
+  // All 16 missing.
+  expect(() => assertPackedPrinciples(['package/skills/axstack-plan/SKILL.md'])).toThrow(/missing principles/);
+
+  // One missing.
+  expect(() => assertPackedPrinciples(valid.slice(1))).toThrow(/missing principles.*principle-observe-and-adjust/);
+
+  // One extra valid-looking principle.
+  expect(() => assertPackedPrinciples([...valid, 'package/skills/principle-extra/SKILL.md'])).toThrow(
+    /unexpected principles.*principle-extra/,
+  );
+
+  // Malformed principle folder names.
+  for (const bad of [
+    'package/skills/principle/SKILL.md',
+    'package/skills/principle-/SKILL.md',
+    'package/skills/principles/SKILL.md',
+    'package/skills/principle_bad/SKILL.md',
+    'package/skills/principle-Bad/SKILL.md',
+    'package/skills/principle-foo--bar/SKILL.md',
+    'package/skills/principle-foo-/SKILL.md',
+    'package/skills/principle-loose.md',
+  ]) {
+    expect(() => assertPackedPrinciples([...valid, bad]), bad).toThrow(/malformed principle folder name/);
+  }
+
+  // Stray files inside a principle folder.
+  for (const stray of [
+    'package/skills/principle-observe-and-adjust/notes.md',
+    'package/skills/principle-observe-and-adjust/references/extra.md',
+  ]) {
+    expect(() => assertPackedPrinciples([...valid, stray]), stray).toThrow(/stray file inside principle folder/);
+  }
+
+  // Legacy tenets directory still shipped.
+  expect(() => assertPackedPrinciples([
+    ...valid,
+    'package/skills/axstack/references/tenets/observe-and-adjust.md',
+  ])).toThrow(/legacy tenets still shipped/);
 });
 
 test('package ships every public doc and excludes historical baselines', () => {
