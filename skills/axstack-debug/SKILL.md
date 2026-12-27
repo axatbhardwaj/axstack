@@ -60,10 +60,12 @@ timers or replacement runs, because T3 delivers the result to the
 caller.
 
 Before a custom wait, record the original job handle, a fixed
-deadline and how to verify completion and effects, because a shell
-can match its own command line. Use the verified handle to recover
-the job's own exit status, because PIDs can be reused and a wrapper
-can succeed after its child fails.
+deadline and how to verify completion and effects, because the
+response may never arrive. Never use process name or command line
+searches to decide whether to keep waiting or declare completion,
+because the waiting shell can match itself. Wait on the verified
+handle and recover the job's own exit status, because PIDs can be
+reused and a wrapper can succeed after its child fails.
 
 After 10 minutes without observable progress, inspect the job's
 activity, logs and pending input before proceeding, because quiet
