@@ -216,22 +216,24 @@ interaction. Leave unknowns open. Prototypes authorize no push or release.
   approval, the question stays open.
 - **Result.** Tested and met passes. Tested and missed fails, even when
   close, changing the decision, because disproved assumptions cannot
-  stand. Not properly tested is unclear, including failed mock page
-  checks. Stop at the cap and leave the question open with a resolver and
-  next check, holding only dependent design, acceptance or implementation,
-  so that other work continues.
-- **Claims.** Mock, stub or sandbox results never prove live guarantees or
-  shipped work, because lower fidelity proves nothing live. Never publish
-  or promote scratch code, because scratch skips review.
+  stand. Not properly tested is unclear, including page checks that failed
+  before testing the criterion. Stop at the cap and leave the question
+  open with a resolver and next check, holding only dependent design,
+  acceptance or implementation, so that other work continues.
+- **Claims.** No prototype result, even from reading a real system, proves
+  a delivered requirement, because shipped code did not run. Mock, stub or
+  sandbox results are never live guarantees, because lower fidelity proves
+  nothing live. Never publish or promote scratch code, because scratch
+  skips review.
 
 **Example · Vendor search.** Hypothetically, vendor docs omit search
 pagination during edits, deciding direct queries or a local index. Cap at
 30 minutes, one revision. An approved verification run edits disposable
 sandbox records between fetches while the prototype only reads. Pass if
-all pages together return exactly the still-matching records once each,
-failing on wrong, missing or repeated ones. Passing keeps direct queries,
-failing adds an index, and a mid-run outage is unclear, holding only
-search.
+every record matching throughout appears once and no never-matching record
+appears, failing on missing, repeated or never-matching ones. Passing
+keeps direct queries, failing adds an index, and a mid-run outage is
+unclear, holding only search.
 
 ## Spec and tickets
 
@@ -244,8 +246,8 @@ Lead with the outcome and a worked example. Before the diagrams give each
 decision a plain name, status, choice, reason, alternative, cost, owner,
 date and source, so that readers can distinguish settled commitments from
 proposals. When a prototype informed a decision, add its conclusion,
-observation, limits and reproducible evidence link beside it with
-consistent diagrams, so that claims stay verifiable. List proposals and
+observation, limits, evidence link and steps to repeat it beside the
+decision with consistent diagrams, so that claims stay verifiable. List proposals and
 open items separately with resolver and check. Use glossary terms and
 distinguish facts from estimates. Cover constraints, exclusions, risks,
 rollback, data ownership, compatibility, security and rollout as
