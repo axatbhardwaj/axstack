@@ -15,6 +15,11 @@ complexity tax every subsequent change.
 - Rule out keeping the current design or doing less only with a concrete unmet
   requirement, because hypothetical future needs cannot justify complexity
   today.
+- Before tuning a guard, threshold or limit, check its callers and requirements
+  and evaluate removing it first; retain the restriction solely if that check
+  identifies a caller or concrete requirement that would break without it
+  (checking and dropping an unneeded restriction covered by the task is routine
+  simplification), because retuning idle bounds preserves dead complexity.
 - Justify each larger boundary, option or layer with the specific constraint
   and cost it solves, so that scope stays tight.
 - When trimming dead paths, never remove code that live product code or
