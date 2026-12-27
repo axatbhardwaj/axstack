@@ -53,6 +53,27 @@ because T3's cleanup skips checkouts that belong to no thread.
 
 ## 2. Build and verify
 
+- Use the matching T3 completion without extra polling, timers or
+  replacement runs, because native waits already wake the caller.
+- Before each custom wait, verify the original handle and record
+  a fixed deadline and a
+  [recovery plan](../axstack-debug/SKILL.md#command-waits) for
+  job status and effects, because replies can get lost. Never
+  infer that a job is running or finished from a process name or
+  command line search, because the waiting shell can match itself.
+  Wait on the verified handle and preserve the job's exit status,
+  because PIDs can be reused and a wrapper can mask failure.
+- Inspect the job after 10 minutes without observable progress and
+  continue only while healthy within budget, because quiet work
+  can be waiting for input. Never kill on silence or expiry alone,
+  because the job may still be healthy.
+- On expiry, lost identity or a missing reply, stop waiting and
+  check the job and destination independently even if one check
+  fails, because a failed job can still write. Count only effects
+  verified against the original run, because old output can remain
+  at the destination. Hold on uncertainty and retry
+  only with permission after confirmed exit and proof of no effect,
+  because a lost reply can hide a completed write.
 - For each behavior change, run the smallest meaningful failing check before
   implementing. Show the expected and actual failure at the public boundary.
   Missing modules, fixture errors and setup failures do not count. Make it

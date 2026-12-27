@@ -52,3 +52,34 @@ authorized owner launches Council and a fresh hypothesis needs independent
 challenge. Route sooner on stalls or moving symptoms. Resume authorized repairs
 with regression proof under [review limits](../axstack-implement/SKILL.md#3-publish-and-review).
 Never hide regressions with a bypass or a retry loop.
+
+## Command waits
+
+Leave native T3 waits to their matching wake without extra polls,
+timers or replacement runs, because T3 delivers the result to the
+caller.
+
+Before each custom wait, record the original handle, a fixed
+deadline and a recovery plan covering job status and effects,
+because the reply may never arrive.
+Never use process name or command line searches to decide whether
+to keep waiting or declare completion,
+because the waiting shell can match itself. Wait on the verified
+handle and recover the job's own exit status, because PIDs can be
+reused and a wrapper can succeed after its child fails.
+
+After 10 minutes without observable progress, inspect the job's
+activity, logs and pending input before proceeding, because quiet
+work can look like a blocked prompt. Continue waiting only for
+healthy work within the original deadline, because repeated checks
+can otherwise extend a wait indefinitely.
+
+On expiry, lost identity or a missing reply, stop waiting and
+check the job and destination independently even if either check
+fails, because a failed job can still write. Count only effects
+verified against the original run, because an existing file may
+belong to an earlier run. Never kill a job on silence or expiry
+alone, because it may still be working. Report blocked or uncertain
+state and hold the affected step, because guessing can lose work.
+Retry only with permission, confirmed termination and proof of no
+effect, because a second run can duplicate the first.
