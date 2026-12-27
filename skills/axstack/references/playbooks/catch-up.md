@@ -7,9 +7,11 @@ that supported it. For ambiguous work already attempted, also use
 
 **Inputs.** Read the authorized request, live owner and task identity, last
 confirmed revision and checkpoint, current project ticket, PR, build results
-and relevant T3 history. Apply
-[observe and adjust](../tenets/observe-and-adjust.md) and
-[independent verification](../tenets/independent-verification.md).
+and relevant T3 history. Open only matching principles when triggered:
+[principle-observe-and-adjust](../../../principle-observe-and-adjust/SKILL.md)
+when current state could change the resume step, and
+[principle-independent-verification](../../../principle-independent-verification/SKILL.md)
+when prior approvals or claims need fresh independence checks.
 
 1. Compare the last verified state with current source records and any active
    work, because an interrupted turn can leave running jobs or completed
