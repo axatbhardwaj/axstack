@@ -6,7 +6,15 @@ description: Reproduce this bug or find what caused the failure.
 # Debug
 
 Follow [contracts](../axstack/references/contracts.md). Preserve original
-state and keep diagnosis separate from landing a fix.
+state and keep diagnosis separate from landing a fix. Open only a principle
+whose trigger matches the current step, so that diagnosis stays focused:
+
+- A surprising swing or anomaly in a metric, count or measurement — or live
+  state that contradicts assumptions — needs ground-truth verification before
+  relying on it:
+  [principle-observe-and-adjust](../principle-observe-and-adjust/SKILL.md).
+- Two fixes have failed on the same issue:
+  [principle-attack-the-premise](../principle-attack-the-premise/SKILL.md).
 
 1. **Reproduce the exact symptom.** Pin revision, local changes, environment,
    inputs, expected outcome and actual failure. Prefer one runnable command
@@ -33,9 +41,14 @@ state and keep diagnosis separate from landing a fix.
    Use [Plan](../axstack-plan/SKILL.md) for a material redesign. Verify both
    repros and adjacent behavior after the repair.
 
-Exclude probes and setup failures. Carry failed attempts across restarts
-and recheck assumptions. Automatically use [Council](../axstack-council/SKILL.md)
-after two failed fixes or sooner on stalls or moving symptoms, because a
-new hypothesis needs testing. Resume authorized repairs with regression
-proof under [review limits](../axstack-implement/SKILL.md#3-publish-and-review).
+Exclude probes and setup failures from the failed-fix count. Carry failed
+attempts across restarts and recheck assumptions. After two failed fixes open
+[principle-attack-the-premise](../principle-attack-the-premise/SKILL.md) and
+halt before trying a third tweak on the same fix; uncover the shared belief
+underlying both misses, keep rival hypotheses distinct from verified facts so
+no guess reads as established truth, and hand the full diagnostic packet back
+to the owner for [Council](../axstack-council/SKILL.md), because only an
+authorized owner launches Council and a fresh hypothesis needs independent
+challenge. Route sooner on stalls or moving symptoms. Resume authorized repairs
+with regression proof under [review limits](../axstack-implement/SKILL.md#3-publish-and-review).
 Never hide regressions with a bypass or a retry loop.
