@@ -151,20 +151,20 @@ After acceptance group human decisions by owner with recommendation and
 downside, so that consent stays specific. Proceed autonomously on reversible
 choices in scope, because grants cover them. Compare viable options including
 the simplest against checks, exclusions, trade-offs and evidence.
-After need acceptance run [Brainstorm](../axstack/references/routing.md#brainstorm)
-before drafting a spec or ticket, because Align establishes need and Research
-grounds the comparison of approaches. Reuse verified work on unchanged inputs.
-Use ADRs for decisions outliving a ticket. Keep ordinary Council checks for
-substantive non-design work, so that independent peers weigh options.
+[Research](../axstack-research/SKILL.md) missing facts. Use ADRs for decisions
+outliving a ticket. Default substantive scope, design, spec and ticket work to Council,
+so that independent peers weigh options. Never plan alone.
 
 ### System design
 
-For a first design or material redesign require one verified nine-call
-[Arena](../axstack-council/SKILL.md#arena) after Research and before the
-first design draft or dependent tickets, because proposals can conceal
-conflicting assumptions. This replaces Brainstorm's comparison. Keep choices
-together when one can invalidate another. Separate designs only when each
-has independent constraints and can be approved and tested alone.
+For a first system design or material redesign require an accepted need
+and Research before one verified nine-call [Arena](../axstack-council/SKILL.md#arena),
+because proposals can conceal conflicting assumptions. Use it in place of
+[Brainstorm's comparison](../axstack/references/routing.md#brainstorm)
+before the first design draft or dependent tickets, so that the design is
+compared once. Keep choices together when one can invalidate another.
+Separate designs only when each has independent constraints and can be
+approved and tested alone.
 
 Route by effect even inside a ticket or review, because one line can change
 a guarantee. Check service and trust boundaries, data and retry ownership,
