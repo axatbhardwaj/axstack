@@ -1,6 +1,6 @@
 import { lstatSync, readFileSync } from 'node:fs';
 
-const caps = { global: 6000, project: 1500, owner: 1000, handoff: 750, tenet: 500, playbook: 1500 };
+const caps = { global: 6000, project: 1500, owner: 1000, handoff: 750, principle: 500, playbook: 1500 };
 
 // Bound temporary arrays, because the longest token is 128 bytes and
 // even the largest admissible unit therefore fits within 768000 bytes.
