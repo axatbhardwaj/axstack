@@ -2,6 +2,7 @@
 // Deterministic v2 dispatch CLI: wraps quota-pick.js with worktree isolation,
 // cross-lab review round caps, live capabilities validation, and judged Council phase panels.
 import * as fs from 'node:fs';
+import { decodeUtf8 } from './lib/strict-input.js';
 import { classificationTarget, completeFacts } from './classification.js';
 import { checkEvidence, seatRules } from './council-evidence.js';
 import { RACE_FORMAT, RACE_MODES, raceCapHold, raceEvidence, racePlan } from './race-dispatch.js';
@@ -18,16 +19,16 @@ export const help = `Usage:
                    [--purpose P] [--tokens N] [--mode browser|device|video] [--round N] [--security] [--after-council]
                    [--capabilities FILE] [--settings FILE] [--usage-file FILE]
                    [--catalog-dir DIR] [--cache-file FILE] [--now ISO] [--json]
-  axstack dispatch --council [--phase P] [--budget] [--judge] [--tokens N] [--capabilities FILE]
+  axstack dispatch --council [--phase P] [--arena] [--budget] [--judge] [--tokens N] [--capabilities FILE]
                    [--capabilities-reread FILE] [...] [--json]
-  axstack dispatch --council [--phase P] [--budget] --evidence FILE [--json]
+  axstack dispatch --council [--phase P] [--arena] [--budget] --evidence FILE [--json]
   axstack dispatch --race standard|budget [--round N] [--security] [--after-council]
                    (--capabilities FILE | --catalog-dir DIR) [...] [--json]
   axstack dispatch --race standard|budget --evidence FILE [--json]
 Classification: read a JSON file of already collected status, monitoring, triage or sweep facts:
   {"kind":"status","coverage":"complete","ambiguous":false,"facts":[{"id":"ci","state":"pass"}]}
   Use unique IDs and pass, fail or pending. A target grants no authority. Hold uncertain results for verification.
-Flags: --role (${ROLES.join('|')}), --council, --phase (${PHASES.join('|')}), --budget, --judge,
+Flags: --role (${ROLES.join('|')}), --council, --arena, --phase (${PHASES.join('|')}), --budget, --judge,
   --race (${RACE_MODES.join('|')}), --evidence, --author-lab, --lab, --exclude, --purpose, --tokens, --mode (browser|device|video),
   --round, --security, --capabilities, --capabilities-reread, --settings, --usage-file,
   --catalog-dir, --cache-file, --now, --json, --help.
@@ -46,6 +47,17 @@ Evidence JSON: { format: "axstack-council-evidence/1", phase, budget?, briefDige
   fallback is { from, reason } for Opus replacing Fable. Each run is one whitespace-free run
   reference. Include seatRules verbatim in both brief and packet. The packet must hold no run
   reference, metadata line or self-identification. Valid output adds outsideLabPoints.
+Arena: --arena requires Council phase spec. It inserts three fresh challenges using
+  the proposal bindings. Pass --arena to --evidence to require nine completed runs.
+  Add arena: true, challengePacket, challengePacketDigest and challenges[] like proposals
+  with challengePacketDigest instead of briefDigest. Use separate A/B/C labels per group.
+  Every seat adds stage (proposal|challenge|judge), startedAt and completedAt (Unix ms),
+  reads (ordered slice objects from council-evidence.js), output and outputDigest.
+  Use the first turn (ordinal:1) of nine distinct fresh T3 threads.
+  Each stage starts after the prior one completes.
+  Use anonymous output strings. Judge output is JSON.stringify({rank,objections,strongestIdea}).
+  challengePacket is JSON.stringify({brief,proposals}) and packet adds challenges last.
+  Both groups in packets are objects {A,B,C} mapping labels in order to exact output strings.
 Re-read: --capabilities-reread FILE (Council only; needs --capabilities) is a second read of the
   driver host in the same capabilities shape, taken at least 30 seconds after --capabilities,
   because catalogs blink. The first read, intersected with --catalog-dir when given, plans once
@@ -108,12 +120,12 @@ const VALUE = ['--classify', '--race', '--role', '--lab', '--purpose', '--tokens
   '--settings', '--usage-file', '--catalog-dir', '--cache-file', '--now', '--phase', '--evidence',
   '--capabilities-reread'];
 const MULTI = ['--author-lab', '--exclude'];
-const BOOL = ['--council', '--judge', '--budget', '--security', '--after-council', '--json'];
+const BOOL = ['--arena', '--council', '--judge', '--budget', '--security', '--after-council', '--json'];
 // Single-role flags that a Council panel rejects, so that no flag silently narrows or skips a seat.
 const NOT_PANEL = ['--round', '--security', '--after-council'];
-const EVIDENCE_ONLY = ['--council', '--phase', '--budget', '--judge', '--evidence', '--json'];
+const EVIDENCE_ONLY = ['--arena', '--council', '--phase', '--budget', '--judge', '--evidence', '--json'];
 // Flags a race plan never takes, so that no single-role or panel flag narrows or skips a race slot.
-const NOT_RACE = ['--role', '--council', '--phase', '--budget', '--judge', '--author-lab', '--exclude', '--lab', '--purpose',
+const NOT_RACE = ['--arena', '--role', '--council', '--phase', '--budget', '--judge', '--author-lab', '--exclude', '--lab', '--purpose',
   '--tokens', '--mode', '--capabilities-reread'];
 const REREAD_AFTER_SECONDS = 30;
 const REREAD_NEXT = 'Re-read the same host\'s capabilities at least 30 s later and rerun with --capabilities-reread FILE.';
@@ -157,6 +169,9 @@ export function parseArgs(argv) {
   const role = f['--council'] ? 'axstack-council' : f['--role'];
   if (!role) throw Error('dispatch requires --role or --council');
   if (!ROLES.includes(role)) throw Error(`unknown role ${role}`);
+  if (f['--arena'] && (role !== 'axstack-council' || (f['--phase'] ?? 'spec') !== 'spec')) {
+    throw Error('--arena requires --council --phase spec');
+  }
   if (f['--judge'] && role !== 'axstack-council') throw Error('--judge requires --council');
   if (f['--capabilities-reread'] !== undefined && role !== 'axstack-council') {
     throw Error('--capabilities-reread applies only to --council');
@@ -497,15 +512,16 @@ function rereadResult(base, excluded, gaps, extras) {
     grantsAuthority: false } };
 }
 
-function councilResult(picked, excluded, capabilities, checkCrossProvider, extras = {}) {
+function councilResult(picked, excluded, capabilities, checkCrossProvider, extras, arena) {
   const { proposals, judges, ...base } = picked;
   for (const seat of [...proposals, ...judges]) {
     const err = capabilities && capabilityMismatch(capabilities, seat.target, DRIVERS[seat.lab], { checkCrossProvider });
     if (err) return { code: 2, result: { ...base, action: 'held', excluded, reason: `capability mismatch: ${err}`, ...extras } };
   }
   const proposalRole = ['scout', 'research'].includes(picked.phase) ? 'research' : 'design';
-  const evidenceCheck = `axstack dispatch --council --phase ${picked.phase}${picked.budget ? ' --budget' : ''} --evidence FILE`;
-  return { code: 0, result: { ...base, excluded, mode: 'judged', requiredCalls: 6, seatRules,
+  const evidenceCheck = `axstack dispatch --council --phase ${picked.phase}${picked.budget ? ' --budget' : ''}${arena ? ' --arena' : ''} --evidence FILE`;
+  return { code: 0, result: { ...base, excluded, mode: 'judged', requiredCalls: arena ? 9 : 6, seatRules,
+    ...(arena ? { arena: true, challenges: proposals.map(seat => panelSeat(seat, 'review')) } : {}),
     proposals: proposals.map((seat) => panelSeat(seat, proposalRole)),
     judges: judges.map((seat) => panelSeat(seat, 'review')),
     blindLabels: ['A', 'B', 'C'],
@@ -545,8 +561,10 @@ export async function dispatch(f) {
   if (f['--race'] !== undefined) return race(f);
   const { role } = f;
   if (f['--evidence']) {
-    const result = checkEvidence(JSON.parse(fs.readFileSync(f['--evidence'], 'utf8')),
-      { phase: f['--phase'] ?? 'spec', budget: f['--budget'] === true });
+    const source = decodeUtf8(fs.readFileSync(f['--evidence']));
+    if (source === null) throw Error('Council evidence requires UTF-8');
+    const result = checkEvidence(JSON.parse(source),
+      { phase: f['--phase'] ?? 'spec', budget: f['--budget'] === true, arena: f['--arena'] === true });
     return { code: result.action === 'valid' ? 0 : 2, result };
   }
   let review;
@@ -580,14 +598,14 @@ export async function dispatch(f) {
       { capabilities, reread }, inputs.dirCatalogs)) : [];
     if (panel.length && panel.every(Boolean)) {
       return councilResult({ ...picked, action: 'pick', reason: COUNCIL_PICK_REASON, effort: plan.effort,
-        proposals: panel.slice(0, 3), judges: panel.slice(3) }, excluded, null, checkCrossProvider, extras);
+        proposals: panel.slice(0, 3), judges: panel.slice(3) }, excluded, null, checkCrossProvider, extras, f['--arena']);
     }
     const capReasons = excluded.filter((e) => e.reason?.startsWith('capability mismatch:')).map((e) => e.reason);
     return { code: 2, result: { ...picked, excluded, reason: capReasons.length ? `${picked.reason} (${capReasons.join('; ')})` : picked.reason,
       ...extras } };
   }
   if (role === 'axstack-council' || role === 'axstack-scout') {
-    return councilResult(picked, excluded, capabilities, checkCrossProvider, extras);
+    return councilResult(picked, excluded, capabilities, checkCrossProvider, extras, f['--arena']);
   }
   if (capabilities) {
     const err = capabilityMismatch(capabilities, picked.target, DRIVERS[picked.lab], { checkCrossProvider });

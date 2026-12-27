@@ -70,3 +70,12 @@ test('CLI provides help and rejects missing files, extra arguments and unknown c
     expect(run(...args).exitCode).toBe(1);
   }
 });
+
+test('Arena can deliver the frozen brief before proposals and holds incomplete later phases', () => {
+  const brief = seatRules + '\nWhich store owns retries?';
+  const e = { arena: true, phase: 'spec', stage: 'proposal', brief, briefDigest: digest(brief) };
+  expect(preflight(JSON.stringify(e)).stdout.toString().trim()).toBe(e.briefDigest);
+  for (const stage of ['challenge', 'judge', 'other']) {
+    expect(preflight(JSON.stringify({ ...input(), ...e, stage })).exitCode).toBe(1);
+  }
+});

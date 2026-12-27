@@ -865,3 +865,17 @@ describe('Opus 5.6 pins', () => {
     expect(stale.stdout).not.toContain(`"${STALE}"`);
   });
 });
+
+test('Arena reuses the spec bindings for three fresh challengers and pins the nine-run check', () => {
+  const fx = makeFixture({ caps: liveCapabilities() });
+  const args = ['--council', '--arena', '--capabilities', fx.capsFile, ...fx.baseArgs];
+  const result = runDispatch(args);
+  expect(result.json).toMatchObject({ action: 'pick', phase: 'spec', arena: true, requiredCalls: 9,
+    evidenceCheck: 'axstack dispatch --council --phase spec --arena --evidence FILE' });
+  expect(result.json.challenges).toHaveLength(3);
+  expect(result.json.challenges.map(s => s.delegateArgs.target)).toEqual(result.json.proposals.map(s => s.delegateArgs.target));
+  expect(result.json.challenges.every(s => s.delegateArgs.role === 'review')).toBe(true);
+  for (const flags of [['--council', '--phase', 'alignment'], ['--race', 'standard'], ['--role', 'axstack-author']]) {
+    expect(runDispatch([...flags, '--arena', ...fx.baseArgs]).exitCode).toBe(1);
+  }
+});

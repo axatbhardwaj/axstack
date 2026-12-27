@@ -155,6 +155,31 @@ the simplest against checks, exclusions, trade-offs and evidence.
 outliving a ticket. Default substantive scope, design, spec and ticket work to Council,
 so that independent peers weigh options. Never plan alone.
 
+### System design
+
+For a first system design or material redesign require an accepted need
+and Research before one verified nine-call [Arena](../axstack-council/SKILL.md#arena),
+because proposals can conceal conflicting assumptions. Use it in place of
+[Brainstorm's comparison](../axstack/references/routing.md#brainstorm)
+before the first design draft or dependent tickets, so that the design is
+compared once. Keep choices together when one can invalidate another.
+Separate designs only when each has independent constraints and can be
+approved and tested alone.
+
+Route by effect even inside a ticket or review, because one line can change
+a guarantee. Check service and trust boundaries, data and retry ownership,
+public contracts, consistency and cross-service success and failure paths.
+Moving retry ownership to a worker or weakening strong consistency requires
+a new Arena even with unchanged containers. Resolve unclear impact first. Routine tickets,
+reviews, formatting and unchanged designs need no Arena.
+
+Recheck changed facts at source and withdraw unsupported conclusions, because
+a new measurement can affect one setting alone. Reopen Align for a changed
+goal. Repeat Arena only for material design changes. Before drafting check
+the combined design against every constraint and trace owners, guarantees
+and failures across the planned views, because individually sound choices
+can conflict.
+
 ## Prototype
 
 Cap time and revisions first. Test one question in isolated scratch only
@@ -166,14 +191,29 @@ interaction. Leave unknowns open. Prototypes authorize no push or release.
 
 ## Spec and tickets
 
-Use glossary terms, so that meanings match. Lead with outcome, example
-and open decisions. Cover approach, rationale, alternatives, constraints,
-exclusions, risks, rollback and applicable data ownership, compatibility,
-security and rollout. Detail capability inputs, outputs, dependencies,
-failures and observable acceptance. Separate facts, proposals and estimates.
-Link sources. Edit drafts in place.
+Use the full format for every new spec and substantive amendment, because
+readers need the whole decision even when the design stands. Changing a
+timeout within existing guarantees qualifies without Arena. Keep spelling,
+layout and equivalent wording edits local. Leave untouched specs alone.
 
-Require exactly three Mermaid diagrams per new or amended spec, so that
+Lead with the outcome and a worked example. Before the diagrams give each
+decision a plain name, status, choice, reason, alternative, cost, owner,
+date and source, so that readers can distinguish settled commitments from
+proposals. Separate proposals and open questions. Name the resolver and
+check for each open item. Use glossary terms and distinguish facts from
+estimates. Cover constraints, exclusions, risks, rollback, data ownership,
+compatibility, security and rollout as applicable. Detail capability inputs,
+outputs, dependencies, failures and observable acceptance. Edit drafts in place.
+
+**Example · Queue owns retries (proposed).** In a hypothetical design the
+queue persists the attempt number before dispatch. A worker's local ledger
+would lose the count on replacement. Durability costs a write per attempt.
+The container view assigns the count to the queue. Failed jobs return to
+pending twice and stop on the third failure. In sequence replace the worker
+after attempt two. A fourth dispatch or a worker incrementing the count
+contradicts the design even if all three views name both components.
+
+Require exactly three Mermaid diagrams in the full format, so that
 acceptance covers structure and behavior. Give each view its own Markdown
 section with explanatory prose around the fence, so that readers can interpret it.
 
@@ -187,9 +227,10 @@ section with explanatory prose around the fence, so that readers can interpret i
 
 Run [ticket-check](../axstack/scripts/ticket-check.js) with `--spec` before
 seeking acceptance, because invalid specs block handoff. Check actual failure
-behavior and reconcile diagrams and prose with the glossary, because syntax
-cannot prove meaning. Show all three views and each map diagram inline to
-the owner, so that they can check them.
+behavior and reconcile owners, guarantees and failures in prose and all
+three views with the glossary, because syntax cannot prove meaning. Present
+the exact draft with its views and each map diagram inline to the owner,
+so that they can check the revision they would accept.
 On any diagram or text edit to an accepted spec return to draft, pin amendments
 separately and renew acceptance and any lane vote it affects before dependent work,
 because approval binds one revision.
