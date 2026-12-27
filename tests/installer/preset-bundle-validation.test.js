@@ -273,4 +273,25 @@ describe('v2 preset bundle validation', () => {
     const installed = JSON.parse(readFileSync(join(skillsDir, 'axstack', 'roles.json'), 'utf8'));
     expect(installed).toEqual({ version: 1, preset: 'mixed', roles: mixed });
   });
+
+  test('custom bundles may omit or include a subset of principle skills while symlinked principles fail closed', async () => {
+    const subsetRoot = makeTempRoot('axstack-principle-subset-');
+    const subsetBundle = writeFixtureBundle(subsetRoot, { presets: null });
+    for (const name of ['principle-observe-and-adjust', 'principle-attack-the-premise']) {
+      mkdirSync(join(subsetBundle, 'skills', name), { recursive: true });
+      writeFileSync(join(subsetBundle, 'skills', name, 'SKILL.md'), `# ${name}\n`);
+    }
+    const validated = await validateBundle(subsetBundle, 'mixed');
+    const rels = validated.files.map(({ rel }) => rel);
+    expect(rels).toContain('principle-observe-and-adjust/SKILL.md');
+    expect(rels).toContain('principle-attack-the-premise/SKILL.md');
+
+    const linkRoot = makeTempRoot('axstack-principle-symlink-');
+    const linkBundle = writeFixtureBundle(linkRoot, { presets: null });
+    const outside = join(linkRoot, 'outside-principle');
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(outside, 'SKILL.md'), '# Outside\n');
+    symlinkSync(outside, join(linkBundle, 'skills', 'principle-observe-and-adjust'));
+    await expect(validateBundle(linkBundle, 'mixed')).rejects.toThrow(/symlink|real directory/i);
+  });
 });
