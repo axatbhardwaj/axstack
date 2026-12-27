@@ -1979,19 +1979,34 @@ set -o pipefail
 export LC_ALL=C npm_config_registry=https://registry.npmjs.org
 action=$1
 host=$2
-version=$3
+version=\${3:-}
 global_bun=\${4:-}
 data=$HOME/.local/share/axstack
 cli=$HOME/.local/bin/axstack
 global_cli=$HOME/.bun/bin/axstack
-global_entry=$HOME/.bun/install/global/node_modules/axstack/bin/axstack.js
-package_dir=$data/releases/$version/package
+global_pkg=$HOME/.bun/install/global/node_modules/axstack
 
 emit() { printf 'AXSTACK %s\\n' "$*"; }
 hold() { emit "hold $1"; exit 0; }
 
 stable_version() {
   [[ $1 =~ ^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$ ]]
+}
+
+stable_version "$version" || hold unknown
+package_dir=$data/releases/$version/package
+
+global_command() {
+  "$bun" --no-env-file -e '
+    import { realpathSync, statSync } from "node:fs";
+    const root = realpathSync(Bun.argv[1]);
+    const entry = (await Bun.file(root + "/package.json").json()).bin?.axstack;
+    if (typeof entry !== "string" || entry.split("/").some(part =>
+      !/^[a-zA-Z0-9._-]+$/.test(part) || part === "." || part === "..")) process.exit(1);
+    const path = root + "/" + entry;
+    if (realpathSync(path) !== path || !statSync(path).isFile()) process.exit(1);
+    console.log(path);
+  ' "$global_pkg" 2>/dev/null
 }
 
 package_version() {
@@ -2019,31 +2034,53 @@ timer() {
 }
 
 skills() {
-  local marker skill harness
   [[ -r $package_dir/bin/axstack.js && -s $package_dir/skills/axstack-implement/SKILL.md ]] || return 1
-  local -a markers=(axstack/references/t3-runtime.md)
-  for skill in "$package_dir"/skills/axstack-* "$package_dir"/skills/voa; do
-    markers+=("\${skill##*/}/SKILL.md")
-  done
-  for skill in "$package_dir"/skills/principle-*; do
-    [[ -e $skill || -L $skill ]] || continue
-    [[ -d $skill && ! -L $skill ]] || return 1
-    markers+=("\${skill##*/}/SKILL.md")
-  done
-  local -a roots=("$HOME/.agents/skills" "$HOME/.claude/skills")
-  if [[ $host == io || $host == axat-vps ]]; then roots+=("$HOME/.config/opencode/skills"); fi
-  for marker in "\${markers[@]}"; do
-    [[ -s $package_dir/skills/$marker ]] || return 1
-    for harness in "\${roots[@]}"; do
-      cmp -s "$package_dir/skills/$marker" "$harness/$marker" || return 1
-    done
-  done
+  "$bun" --no-env-file -e '
+    import { lstatSync, readFileSync, readdirSync } from "node:fs";
+    const [, pkg, ...roots] = Bun.argv;
+    const source = pkg + "/skills";
+    function bytes(path) {
+      if (!lstatSync(path).isFile()) process.exit(1);
+      return readFileSync(path);
+    }
+    function compare(dir, copies) {
+      for (const root of [dir, ...copies]) {
+        if (!lstatSync(root).isDirectory()) process.exit(1);
+      }
+      for (const name of readdirSync(dir)) {
+        const path = dir + "/" + name;
+        if (path === source + "/axstack/workflows") continue;
+        const targets = copies.map(root => root + "/" + name);
+        if (lstatSync(path).isDirectory()) {
+          compare(path, targets);
+        } else {
+          const expected = bytes(path);
+          for (const target of targets) if (!expected.equals(bytes(target))) process.exit(1);
+        }
+      }
+    }
+    compare(source, roots);
+    // Match installedRoleBytes without executing code from the retained release.
+    const { version, roles } = JSON.parse(bytes(pkg + "/profiles/presets/mixed.json"));
+    if (version !== 1 || !Array.isArray(roles) || !roles.length) process.exit(1);
+    const expected = Buffer.from(JSON.stringify({ version, preset: "mixed", roles }, null, 2) + "\\n");
+    for (const root of roots) if (!expected.equals(bytes(root + "/axstack/roles.json"))) process.exit(1);
+  ' "$package_dir" "$HOME/.claude/skills" "$HOME/.agents/skills" \\
+    "$HOME/.config/opencode/skills" "$HOME/.gemini/config/skills" 2>/dev/null
 }
 
 observe() {
   installed=absent
-  if [[ $host == axat-vps && -L $cli ]]; then
-    [[ $cli -ef $global_entry && $global_cli -ef $global_entry ]] || return 1
+  global=n/a
+  if [[ $host == axat-vps ]]; then
+    global=$(package_version "$global_pkg") || return 1
+    if [[ $global != absent ]]; then
+      stable_version "$global" || return 1
+      global_entry=$(global_command) || return 1
+    fi
+    if [[ -L $cli ]]; then
+      [[ $global != absent && $cli -ef $global_entry && $global_cli -ef $global_entry ]] || return 1
+    fi
   fi
   if [[ -e $cli || -L $cli ]]; then
     installed=$("$cli" --version 2>/dev/null) || return 1
@@ -2064,11 +2101,6 @@ observe() {
   fi
   package_skills=absent
   if skills; then package_skills=present; fi
-  global=n/a
-  if [[ $host == axat-vps ]]; then
-    global=$(package_version "$HOME/.bun/install/global/node_modules/axstack") || return 1
-    [[ $global == absent ]] || stable_version "$global" || return 1
-  fi
 }
 
 ready() {
@@ -2092,21 +2124,26 @@ stage_vps() (
 )
 
 install_release() {
+  local harness
+  local -a installer=("$cli")
   if [[ $host == axat-vps ]]; then
     stage_vps || return $?
     # The shadow Claude settings are symlinked on this host.
-    env -u CLAUDE_CONFIG_DIR "$global_bun" "$package_dir/bin/axstack.js" install --preset mixed --harness claude --yes || return $?
-    env -u CLAUDE_CONFIG_DIR "$global_bun" "$package_dir/bin/axstack.js" install --preset mixed --harness codex --yes || return $?
-    env -u CLAUDE_CONFIG_DIR "$global_bun" "$package_dir/bin/axstack.js" install --preset mixed --harness opencode --no-claude-settings --yes || return $?
-    "$global_bun" add -g "axstack@$version" || return $?
-    # Both PATH entries must resolve to the one package-managed binary.
-    [[ -x $global_cli && $global_cli -ef $global_entry ]] || return 1
-    ln -sfnT -- "$global_cli" "$cli"
+    installer=(env -u CLAUDE_CONFIG_DIR "$global_bun" "$package_dir/bin/axstack.js")
+    for harness in claude codex; do
+      "\${installer[@]}" install --preset mixed --harness "$harness" --yes || return $?
+    done
   else
     printf '%s\\n' "$reinstall" | bash -s -- "$version" || return $?
-    if [[ $host == io ]]; then
-      bash -lc '"$HOME/.local/bin/axstack" install --preset mixed --harness opencode --no-claude-settings --yes'
-    fi
+  fi
+  for harness in opencode antigravity; do
+    "\${installer[@]}" install --preset mixed --harness "$harness" --no-claude-settings --yes || return $?
+  done
+  if [[ $host == axat-vps ]]; then
+    "$global_bun" add -g "axstack@$version" || return $?
+    global_entry=$(global_command) || return 1
+    [[ -x $global_cli && $global_cli -ef $global_entry ]] || return 1
+    ln -sfnT -- "$global_cli" "$cli"
   fi
 }
 
@@ -2144,7 +2181,7 @@ if ready; then receipt 'done'; else receipt mismatch; fi
 
 // release-reinstall-runtime.mjs
 var NAME = "axstack-release-reinstall";
-var VERSION = 15;
+var VERSION = 16;
 var IDENTITY = NAME + "@" + VERSION;
 var routes = { io: "xzat@io", iobook: "iobook", iobox: "xzat@iobox", iosatellite: "xzat@iosatellite", "axat-vps": "local" };
 var hosts = Object.keys(routes);
