@@ -29,7 +29,11 @@ const LEAKS = [
   new RegExp(String.raw`\bGenerated${separator}+(by|with|using)\b${separator}*${filler}${attributionName}`, 'i'),
 ];
 
-const ARENA_LEAKS = [...LEAKS, /^\s*#*\s*challenge [ABC] by\s+/im];
+// Anchor decorated bylines to the line start, because prose can discuss a labeled option.
+const ARENA_LEAKS = [
+  ...LEAKS,
+  /^(?:[-+*>#_]|[^\S\r\n])*(?:\d{1,9}[.)][ \t]+[*_]*)?(?:proposal|challenge)[ \t]+[ABC][*_]*[ \t]+by\s+/im,
+];
 
 const sha256 = (text) => new Bun.CryptoHasher('sha256').update(text).digest('hex');
 const text = (value) => typeof value === 'string' && value.trim() !== '';
