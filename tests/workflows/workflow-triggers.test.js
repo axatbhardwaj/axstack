@@ -80,7 +80,6 @@ for (const [label, from, to] of [
   ['second document', on, on + '---\n'],
   ['indentation tab', '  policy:', '\tpolicy:'],
   ['byte order mark', 'on:', '\uFEFFon:'],
-  ['bare carriage return', 'name: Policy', 'name: Pol\ricy'],
   ['unclosed list', '[submitted]', '[submitted'],
 ]) test('workflow refuses ' + label, () => {
   expect(parse(policy).get(path).text).toBe(policy);
@@ -93,11 +92,11 @@ const fields = [
   ['types', '    types: [submitted]\n', '    types:', '[submitted]'],
   ['jobs', jobs, 'jobs:', '{}'],
   ['job', job, '  policy:', '{}'],
-  ...Object.entries({ name: 'Policy', uses: 'example/project/.github/workflows/check.yml@main', strategy: '{}', steps: '[]' })
+  ...Object.entries({ name: 'Policy', uses: 'example/project/.github/workflows/check.yml@main', strategy: '{}', steps: '[]', env: '{}' })
     .map(([key, value]) => [key, '    name: Policy\n', '    ' + key + ':', value]),
 ];
 for (const [label, original, key, value] of fields) {
-  const prefix = 'env:\n  VALUE: &ref ' + value + '\n';
+  const prefix = 'defaultsForTest:\n  VALUE: &ref ' + value + '\n';
   const source = raw => prefix + policy.replace(original, key + ' ' + raw + '\n');
   const indent = ' '.repeat(key.length - key.trimStart().length + 2);
   for (const [marker, raw] of [
@@ -111,7 +110,7 @@ for (const [label, original, key, value] of fields) {
 }
 
 for (const [key, value] of [['on:', trigger], ['on:\n  pull_request_review:\n    types:', 'submitted']]) {
-  const prefix = 'env:\n  VALUE: &ref ' + value + '\n' + key;
+  const prefix = 'defaultsForTest:\n  VALUE: &ref ' + value + '\n' + key;
   for (const list of [' [ITEM]', '\n      - ITEM', '\n      -\n        ITEM']) {
     test('list elements at ' + key + ' in ' + JSON.stringify(list), () => {
       const read = item => parse(prefix + list.replace('ITEM', item) + '\n' + jobs);
@@ -548,5 +547,142 @@ test('reviewed metadata job discards API output and writes its step summary', ()
 test('comments, quoted separators and both discard spellings', () => {
   for (const extra of ['# a comment', 'echo a#b', 'echo "one; two | three"', 'echo ok >/dev/null', 'echo ok > /dev/null']) {
     expect(accepts(command + '\n' + extra)).toBe(true);
+  }
+});
+
+for (const char of ['\0', '\x85', '\u2028', '\u2029', '\x7f', '\uFEFF']) {
+  for (const [label, source] of [
+    ['trigger', on + '  # note~  push:\n' + jobs],
+    ['job', policy + '  # note~  other:~    name: Policy\n'],
+    ['service', policy + '    # note~    services: {}\n'],
+  ]) test(label + ' behind a comment with U+' + char.codePointAt(0).toString(16), () => {
+    expect(choose(source.replaceAll('~', ' '))).toEqual(answer);
+    expect(parse(source.replaceAll('~', char))).toBeNull();
+  });
+}
+test('bare carriage return even where Bun accepts the comment', () => {
+  const comment = '# 日本語 🎯\t~ # ok\n' + policy;
+  expect(choose(comment.replace('~', '\r\n'))).toEqual(answer);
+  const input = comment.replace('~', '\r');
+  expect(Bun.YAML.parse(input).jobs.policy.name).toBe('Policy');
+  expect(parse(input)).toBeNull();
+});
+for (const [key, prefix, value, suffix, spaces] of [
+  ['name', on + 'jobs:\n  p:\n    name:', 'Policy', '    runs-on: x\n', 6],
+  ['on', 'on:', trigger, jobs, 2],
+  ['event', 'on:\n  pull_request_review:', 'edited', jobs, 4],
+  ['types', 'on:\n  pull_request_review:\n    types:', 'submitted', jobs, 6],
+]) {
+  const indent = ' '.repeat(spaces);
+  const read = raw => parse(prefix + ' ' + raw + '\n' + suffix);
+  for (const style of ['>-', '|-', '>', '|']) test(key + ' refuses block scalar ' + style, () => {
+    expect(read(value)).not.toBeNull();
+    expect(read(style + '\n' + indent + value + '\n' + indent.slice(1) + '# note')).toBeNull();
+  });
+  for (const quote of ['', '"', "'"]) test(key + ' refuses continuation in ' + (quote || 'plain text'), () => {
+    expect(read(quote + value + ' text' + quote)).not.toBeNull();
+    expect(read(quote + value + '\n' + indent + 'text' + quote)).toBeNull();
+    expect(read('\n' + indent + quote + value + quote)).toBeNull();
+  });
+}
+for (const [label, from, to] of [
+  ['types', '[submitted]', '[submitted, ? *ref]'],
+  ['list', '[submitted]', '[? submitted]'],
+  ['mapping', 'name: Policy', 'env: {? X: value}'],
+  ['continued env', 'name: Policy', 'env: {\n      X: value}'],
+]) test('ambiguous inline value at ' + label, () => {
+  const input = 'defaultsForTest:\n  value: &ref edited\n' + policy;
+  expect(choose(input)).toEqual(answer);
+  expect(parse(input.replace(from, to))).toBeNull();
+});
+
+test('the display name replaces the job id', () => {
+  expect(choose(policy, 'Policy')).toEqual(answer);
+  expect(choose(policy, 'policy')).toBeUndefined();
+  const file = workflow(command);
+  expect(confirm(file)).toBe(true);
+  file.jobs.Notify.name = 'Elsewhere';
+  expect(confirm(file)).toBe(false);
+});
+for (const name of ['" Policy "', '"Policy "', `" \${{ inputs.x }}"`]) test('trimmed competitor ' + name, () => {
+  expect(competitor('Policy', '" Other "')).toEqual(answer);
+  expect(competitor('Policy', name)).toBeNull();
+  expect(choose(policy.replace('Policy', name))).toBeNull();
+});
+for (const [reported, other, field = ''] of [
+  ['Notify', `\${{ 'Notify' }}`], ['Notify', `Not\${{ inputs.x }}`], ['Notify', '" Notify "'],
+  ['A (B)', 'A', matrix], ['A / B', 'A', caller], ['A / B (linux) / C', 'A / B', matrix + '\n    ' + caller],
+]) test('metadata rejects a second possible job ' + other + ' for ' + reported, () => {
+  const check = name => {
+    const script = '    steps:\n      - run: ' + command + '\n';
+    const input = 'on: pull_request\njobs:\n  a:\n    name: ' + reported + '\n' + script +
+      '  b:\n    name: ' + name + '\n    ' + field + '\n    services: {tool: {image: example/tool}}\n' + script;
+    return metadata(parse(input).get(path), { name: reported }, log.replace('Notify', reported));
+  };
+  expect(check('Other')).toBe(true);
+  expect(check(other)).toBe(false);
+});
+for (const [allowed, refused] of [
+  ['echo "a word"', 'echo "a \'$(make)\'"'], ['echo "a b"', 'echo "a\nb"'],
+  ['[ -n "$x" ]', '[ -n $x ]'], ['[ "$a" = b ]', '[ $a = b ]'], ['[ a = "$b" ]', '[ a = $b ]'],
+]) test('quoted command boundary ' + JSON.stringify(refused), () => {
+  expect(accepts(command + '\n' + allowed)).toBe(true);
+  expect(accepts(command + '\n' + refused)).toBe(false);
+});
+test('a group must close before runner cleanup', () => {
+  const end = time + ' ##[endgroup]';
+  expect(confirm(workflow(command))).toBe(true);
+  expect(confirm(workflow(command), log.replace(end + '\n', '') + '\n' + end)).toBe(false);
+});
+test('trim both sides for comparison without granting a padded literal', () => {
+  expect(choose(policy, ' Policy ')).toBeNull();
+  expect(choose(policy.replace('Policy', '" Policy "'), ' Policy ')).toBeNull();
+  expect(competitor('A  / B', 'A', caller)).toBeNull();
+  expect(competitor('A  (B)', 'A', matrix)).toBeNull();
+  expect(competitor('Policy', 'Pol' + expression + 'licy')).toEqual(answer);
+  expect(metadata(workflow(command), {}, log)).toBe(false);
+  expect(metadata(workflow(command), { name: ' Notify ' }, log.replace('Notify', ' Notify '))).toBe(false);
+});
+test('a tab before a comment is still indentation', () => {
+  expect(choose('# note\n' + policy)).toEqual(answer);
+  expect(parse('\t# note\n' + policy)).toBeNull();
+});
+test('literal punctuation and ordinary block environment entries are readable', () => {
+  const input = policy.replace('    name: Policy', '    env:\n      LANGUAGE: 日本語\n    name: "Policy?"');
+  expect(choose(input, 'Policy?')).toEqual(answer);
+  expect(parse(input.replace('LANGUAGE: 日本語', '{LANGUAGE: 日本語}'))).toBeNull();
+});
+
+test('two literal jobs remain ambiguous even when both logs would match', () => {
+  const file = workflow(command);
+  file.jobs.Other = { name: 'Other', steps: [{ run: command }] };
+  expect(confirm(file)).toBe(true);
+  file.jobs.Other.name = 'Notify';
+  expect(confirm(file)).toBe(false);
+});
+test('job names must start on the key line even for empty block values', () => {
+  expect(choose(policy.replace('Policy', '"Policy"  # label'))).toEqual(answer);
+  for (const raw of ['|', '>', '# label', '']) expect(parse(policy.replace('name: Policy', 'name: ' + raw))).toBeNull();
+});
+test('ordinary workflow labels, punctuation, inline comments and numeric object ids', () => {
+  const text = 'name: |\n  Build and notify\n' + policy.replace('[submitted]', '[submitted]  # actions')
+    .replace('  policy:', '  job.id-1: {}  # job\n  "job.id-2": {}\n  \'job.id-3\': {}\n  policy:');
+  const input = entry(text, 'Policy.YAML');
+  input.object.oid = '0123456789abcdef'.repeat(3).slice(0, 40);
+  expect(producer(workflows(tree([input])), 'Policy')).toEqual({ path: '.github/workflows/Policy.YAML', id: 'policy' });
+});
+test('inline environment entries cannot take their value from an alias', () => {
+  const text = 'defaultsForTest:\n  value: &ref test\n' + policy + '    env: {LANGUAGE: test}\n';
+  expect(choose(text)).toEqual(answer);
+  expect(parse(text.replace('LANGUAGE: test', 'LANGUAGE: *ref'))).toBeNull();
+});
+test('commented list entries still require an ordinary value', () => {
+  const input = 'defaultsForTest:\n  value: &ref submitted\n' + policy.replace('[submitted]', '# choices\n      - # item\n        submitted');
+  expect(choose(input)).toEqual(answer);
+  expect(parse(input.replace('        submitted', '        *ref'))).toBeNull();
+});
+test('ordinary tabs and quoted operands in inline commands', () => {
+  for (const text of ['gh\tapi x', command + "\n[ -n 'sample' ]", command + `\necho "\${PR_NUMBER}"`]) {
+    expect(accepts(text)).toBe(true);
   }
 });
