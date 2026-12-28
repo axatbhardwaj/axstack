@@ -177,9 +177,9 @@ for (const name of [
   for (const other of ['Other', `Other \${{ inputs.x }}`]) expect(competitor('Policy', other)).toEqual(answer);
   expect(competitor('Policy', name)).toBeNull();
 });
-test('a closing delimiter is ambiguous only with an expression', () => {
-  expect(competitor('Policy', '"Other }}"')).toEqual(answer);
-  expect(competitor('Policy', `"Other \${{ '}}' }}"`)).toBeNull();
+test('a quoted expression only has a reliable prefix', () => {
+  expect(competitor('Policy', '"Other }}"')).toBeNull();
+  expect(competitor('Policy', `"Other \${{ '}}' }}"`)).toEqual(answer);
 });
 test('unrelated expressions cannot match the required name', () => {
   expect(competitor('A / B', 'A')).toEqual(answer);
@@ -635,7 +635,8 @@ for (const [label, from, to] of [
 
 test('the display name replaces the job id', () => {
   expect(choose(policy, 'Policy')).toEqual(answer);
-  expect(choose(policy, 'policy')).toBeUndefined();
+  expect(choose(policy, 'policy')).toBeNull();
+  expect(choose(policy.replace('Policy', 'Elsewhere'), 'policy')).toBeUndefined();
   const file = workflow(command);
   expect(confirm(file)).toBe(true);
   file.jobs.Notify.name = 'Elsewhere';
@@ -722,4 +723,116 @@ test('ordinary tabs and quoted operands in inline commands', () => {
   for (const text of ['gh\tapi x', command + "\n[ -n 'sample' ]", command + `\necho "\${PR_NUMBER}"`]) {
     expect(accepts(text)).toBe(true);
   }
+});
+
+test('all JavaScript whitespace at YAML boundaries', () => {
+  const whitespace = [];
+  for (let point = 0; point <= 0x10ffff; point++) {
+    const char = String.fromCodePoint(point);
+    if (/\s/u.test(char)) whitespace.push(char);
+  }
+  const sample = '--- # start\n' + policy.replace('[submitted]', '[edited, submitted] # events')
+    .replace('name: Policy', 'name: Policy\n      # note') + '    steps:\n      - run: echo ok\n';
+  expect(choose(sample)).toEqual(answer);
+  expect(choose(sample.replaceAll('\n', '\r\n'))).toEqual(answer);
+  expect(choose(sample.replace('# note', '#\tnote'))).toEqual(answer);
+  expect(parse(sample.replace('  policy:', '\tpolicy:'))).toBeNull();
+  let positions = 0;
+  for (const [i, char] of [...sample].entries()) {
+    if (char !== ' ' && char !== '\n') continue;
+    positions++;
+    for (const space of whitespace) {
+      if (' \t\n'.includes(space)) continue;
+      const changed = sample.slice(0, i) + space + sample.slice(i + 1);
+      expect(parse(changed), 'U+' + space.codePointAt(0).toString(16) + ' at ' + i).toBeNull();
+    }
+  }
+  console.log({ whitespace: whitespace.length, positions });
+});
+for (const sequence of ['\\0', '\\x07', '\\r', '\\x1b', '\\u007f', '\\u0085']) {
+  test('decoded controls in a nested YAML key or value ' + sequence, () => {
+    for (const pattern of ['"a~b": ok', 'key: "a~b"', 'key: ["a~b"]']) {
+      const input = policy + '    env:\n      ' + pattern + '\n';
+      expect(choose(input.replace('~', ' '))).toEqual(answer);
+      expect(parse(input.replace('~', sequence))).toBeNull();
+    }
+  });
+}
+test('escaped tabs and line feeds remain allowed in workflow text', () => {
+  expect(choose(policy + '    env:\n      LABEL: "one\\ttwo\\nthree"\n')).toEqual(answer);
+});
+test('omitted event types differ from an explicitly empty value', () => {
+  expect(choose(policy.replace('    types: [submitted]\n', ''))).toEqual(answer);
+  for (const value of ['', 'null', '~', '# empty']) expect(choose(policy.replace('[submitted]', value))).toBeNull();
+});
+for (const start of [' ', '\n      ']) test('closed inline list after ' + JSON.stringify(start), () => {
+  const input = 'defaultsForTest:\n  value: &ref submitted\n' + policy.replace(' [submitted]', start + '[edited, submitted]');
+  expect(choose(input)).toEqual(answer);
+  expect(parse(input.replace('edited, submitted]', 'edited, # ]\n        *ref]'))).toBeNull();
+});
+
+function checkNames(target, other, field = '') {
+  const source = on + 'jobs:\n  policy:\n    name: ' + JSON.stringify(target) +
+    '\n    steps:\n      - run: ' + command + '\n  other:\n    name: ' + JSON.stringify(other) + '\n    ' + field + '\n';
+  const files = parse(source);
+  return [producer(files, target), metadata(files.get(path), { name: target }, log.replace('Notify', () => target))];
+}
+const named = [answer, true], ambiguous = [null, false];
+test('only exact names qualify, including the length boundary', () => {
+  expect(checkNames('A'.repeat(99), 'Other')).toEqual(named);
+  expect(checkNames('A'.repeat(100), 'Other')).toEqual(ambiguous);
+  for (const other of ['POLICY', 'Ｐｏｌｉｃｙ', 'Po li cy', 'Policy }}', 'Other ${{']) {
+    expect(checkNames('Policy', other)).toEqual(ambiguous);
+  }
+  expect(checkNames('Policy', expression + ' tests')).toEqual(named);
+  expect(checkNames('Policy', expression + ' Policy ' + expression)).toEqual(ambiguous);
+  expect(checkNames('Policy', 'Policy ' + expression)).toEqual(ambiguous);
+  expect(checkNames('Policy', expression + ' Policy')).toEqual(ambiguous);
+  expect(checkNames('Policy', expression + ' ' + expression)).toEqual(ambiguous);
+  expect(checkNames('Policy', 'Other ' + expression)).toEqual(named);
+  expect(checkNames('Policy', 'Other ' + expression + ' }}')).toEqual(ambiguous);
+  expect(checkNames('Policy/linux', 'Policy', caller)).toEqual(ambiguous);
+  expect(checkNames('Policy(linux)', 'Policy', matrix)).toEqual(ambiguous);
+  expect(choose(policy.replace('Policy', 'POLICY'))).toBeNull();
+});
+
+function* render(parts, values) {
+  if (parts.length === 1) yield parts[0];
+  else for (const value of values) for (const suffix of render(parts.slice(1), values)) yield parts[0] + value + suffix;
+}
+test('rendered job names cannot compete with a producer or a metadata job', () => {
+  let renderings = 0, collisions = 0, comparisons = 0;
+  const missed = [];
+  for (const [baseName, suffix, field] of [
+    ['Policy', '', ''], ['Policy', ' (linux)', matrix], ['Policy', ' / build', caller],
+    ['Policy', ' / build (linux)', caller + '\n    ' + matrix],
+  ]) {
+    const target = baseName + suffix;
+    const values = ['', ' ', target, baseName, 'Pol', 'icy', 'P', 'ol', 'cy'];
+    for (const count of [1, 2, 3]) for (const literal of ['', ' ', 'Policy', 'Policy ', ' Policy', ' Policy ', 'Pol', 'icy', 'Other']) {
+      for (let slot = 0; slot <= count; slot++) {
+        const parts = Array(count + 1).fill('');
+        parts[slot] = literal;
+        let matches = false;
+        for (const rendered of render(parts, values)) {
+          renderings++;
+          if (rendered.trim() + suffix !== target) continue;
+          collisions++;
+          matches = true;
+        }
+        if (!matches) continue;
+        for (const token of [expression, `\${{ '}}' && inputs.x }}`]) {
+          const template = parts.join(token);
+          for (const candidate of [template, template.toUpperCase()]) {
+            comparisons++;
+            const [selected, confirmed] = checkNames(target, candidate, field);
+            if (selected !== null || confirmed) missed.push({ target, candidate, selected, confirmed });
+          }
+        }
+      }
+    }
+  }
+  console.log({ renderings, collisions, comparisons, missed: missed.length });
+  expect(collisions).toBeGreaterThan(0);
+  expect(missed.slice(0, 3)).toEqual([]);
 });
