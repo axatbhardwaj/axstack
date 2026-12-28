@@ -1,87 +1,78 @@
 import { expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from '../../src/posixpath.js';
-import { switchFrontend } from '../../src/voa-desktop.js';
-import { makeTempRoot } from './helpers.js';
+import { makeTempRoot, runCli } from './helpers.js';
 
-function setup() {
-  const root = makeTempRoot('voa-desktop-');
-  const settings = join(root, 'desktop-settings.json');
+const cli = join(import.meta.dir, '../../bin/axstack.js');
+const directory = '/retired';
+const manual = { version: 1, directory, present: false };
+const managed = { ...manual, managed: true };
+const custom = { ...manual, present: true, previous: { directory: '/old' } };
+
+function setup(current, saved) {
+  const home = makeTempRoot('voa-desktop-');
+  const settings = join(home, 'desktop-settings.json');
   const receipt = settings + '.voa.json';
-  function build(name) {
-    const dir = join(root, name);
-    mkdirSync(dir);
-    writeFileSync(join(dir, 'index.html'), 'test');
-    return dir;
-  }
-  const install = (dir) => switchFrontend(settings, dir, { managed: true });
-  const read = () => JSON.parse(readFileSync(settings, 'utf8'));
-  return { settings, receipt, install, read, first: build('first'), next: build('next') };
+  const original = JSON.stringify({ customFrontend: current, theme: 'dark' });
+  writeFileSync(settings, original);
+  if (saved !== undefined) writeFileSync(receipt, saved);
+  const disable = (expectFail = false) =>
+    runCli(cli, ['voa', 'disable', '--settings', settings], { env: { HOME: home }, expectFail }).out;
+  return { settings, receipt, original, disable };
 }
 
-test('reinstall leaves an identical unowned frontend and settings untouched', () => {
-  const { settings, receipt, install, first } = setup();
-  const original = JSON.stringify({ customFrontend: { directory: first } });
-  writeFileSync(settings, original);
-  install(first);
+test('disable restores the exact earlier binding and keeps other preferences', () => {
+  for (const base of [manual, managed]) {
+    for (const previous of [undefined, null, custom.previous, { server: 'https://example.org', publicKey: 'key' }]) {
+      const saved = { ...base, present: previous !== undefined, previous };
+      const { settings, receipt, disable } = setup({ directory }, JSON.stringify(saved));
+      disable();
+      const expected = previous === undefined ? {} : { customFrontend: previous };
+      expect(JSON.parse(readFileSync(settings, 'utf8'))).toStrictEqual({ ...expected, theme: 'dark' });
+      expect(existsSync(receipt)).toBe(false);
+    }
+  }
+});
+
+test('disable removes only the receipt when neither side has a custom frontend', () => {
+  for (const current of [undefined, null]) {
+    for (const saved of [manual, { ...managed, present: true, previous: null }]) {
+      const { settings, receipt, original, disable } = setup(current, JSON.stringify(saved));
+      expect(disable()).toContain('Nothing needed restoring');
+      expect(readFileSync(settings, 'utf8')).toBe(original);
+      expect(existsSync(receipt)).toBe(false);
+    }
+  }
+});
+
+function refuses(current, saved) {
+  const { settings, receipt, original, disable } = setup(current, saved);
+  expect(disable(true)).toContain('Check');
   expect(readFileSync(settings, 'utf8')).toBe(original);
-  expect(existsSync(receipt)).toBe(false);
-});
+  if (saved === undefined) expect(existsSync(receipt)).toBe(false);
+  else expect(readFileSync(receipt, 'utf8')).toBe(saved);
+}
 
-test('automatic setup leaves manual choices and extra frontend options alone', () => {
-  const { settings, receipt, install, first, next } = setup();
-  for (const customFrontend of [{ directory: next }, { directory: first, extra: true }]) {
-    const original = JSON.stringify({ customFrontend });
-    writeFileSync(settings, original);
-    expect(() => install(first)).toThrow('frontend');
-    expect(readFileSync(settings, 'utf8')).toBe(original);
-    expect(existsSync(receipt)).toBe(false);
+test('disable preserves manual edits and never discards a saved custom frontend', () => {
+  for (const current of [undefined, null, { directory: '/manual' }, { directory, extra: true }]) {
+    refuses(current, JSON.stringify(custom));
   }
 });
 
-test('managed upgrades preserve the original binding and unrelated preferences', () => {
-  const { settings, receipt, install, first, next, read } = setup();
-  for (const original of [{}, { customFrontend: null }]) {
-    writeFileSync(settings, JSON.stringify(original));
-    install(first);
-    writeFileSync(settings, JSON.stringify({ ...read(), theme: 'dark' }));
-    expect(() => switchFrontend(settings, next)).toThrow('Disable');
-    install(next);
-    expect(read()).toEqual({ customFrontend: { directory: next }, theme: 'dark' });
-    const inode = statSync(settings).ino;
-    install(next);
-    expect(statSync(settings).ino).toBe(inode);
-    expect(statSync(receipt).mode & 0o777).toBe(0o600);
-    switchFrontend(settings);
-    expect(read()).toEqual({ ...original, theme: 'dark' });
-    expect(existsSync(receipt)).toBe(false);
+test('disable refuses missing or damaged receipts even when no frontend is set', () => {
+  for (const current of [undefined, { directory }]) {
+    for (const saved of [
+      undefined,
+      '{',
+      JSON.stringify({ ...manual, version: 2 }),
+      JSON.stringify({ ...manual, unexpected: true }),
+      JSON.stringify({ ...manual, directory: 'relative' }),
+      JSON.stringify({ ...manual, managed: false }),
+      JSON.stringify({ ...manual, present: true }),
+      JSON.stringify({ ...manual, previous: null }),
+      JSON.stringify({ ...custom, previous: {} }),
+      JSON.stringify({ ...custom, previous: 42 }),
+    ])
+      refuses(current, saved);
   }
-});
-
-test('a later manual change blocks an automatic update', () => {
-  const { settings, receipt, install, first, next } = setup();
-  writeFileSync(settings, '{}');
-  install(first);
-  const saved = readFileSync(receipt, 'utf8');
-  writeFileSync(settings, '{}');
-  expect(() => install(next)).toThrow('frontend changed');
-  expect(readFileSync(receipt, 'utf8')).toBe(saved);
-  expect(readFileSync(settings, 'utf8')).toBe('{}');
-});
-
-test('automatic setup does not replace a different manually enabled build', () => {
-  const { settings, receipt, install, first, next, read } = setup();
-  writeFileSync(settings, '{}');
-  switchFrontend(settings, first);
-  const old = readFileSync(receipt, 'utf8');
-  expect(() => install(next)).toThrow('Disable');
-  expect(read().customFrontend).toEqual({ directory: first });
-  expect(readFileSync(receipt, 'utf8')).toBe(old);
-  // A verified match can upgrade an existing receipt without rewriting settings.
-  const inode = statSync(settings).ino;
-  install(first);
-  expect(statSync(settings).ino).toBe(inode);
-  install(next);
-  switchFrontend(settings);
-  expect(read()).toEqual({});
 });
