@@ -217,9 +217,10 @@ function withHooks(first = started, last = completed) {
     .replace(time + ' Cleaning up', last + time + ' Cleaning up');
 }
 const summaryPipe = '| tee -a "$GITHUB_STEP_SUMMARY"';
-const jobName = { name: 'Notify' };
+const success = { status: 'completed', conclusion: 'success' };
+const report = { name: 'Notify', steps: [success] };
 const workflow = (...scripts) => ({ jobs: { Notify: { steps: scripts.map(run => ({ run })) } } });
-const confirm = (file, output = log) => matches(file, jobName, output);
+const confirm = (file, output = log) => matches(file, report, output);
 const accepts = script => confirm(workflow(script), runner(script));
 
 test('job id, display name and unrelated jobs', () => {
@@ -381,7 +382,7 @@ for (const [reported, other, field = ''] of [
     const script = '    steps:\n      - run: ' + command + '\n';
     const input = 'on: pull_request\njobs:\n  a:\n    name: ' + reported + '\n' + script +
       '  b:\n    name: ' + name + '\n    ' + field + '\n    services: {tool: {image: example/tool}}\n' + script;
-    return matches(parse(input).get(path), { name: reported }, log.replace('Notify', reported));
+    return matches(parse(input).get(path), { ...report, name: reported }, log.replace('Notify', reported));
   };
   expect(check('Other')).toBe(true);
   expect(check(other)).toBe(false);
@@ -398,7 +399,7 @@ test('trim both sides for comparison without granting a padded literal', () => {
   expect(competitor('A  (B)', 'A', matrix)).toBeNull();
   expect(competitor('Policy', 'Pol' + expression + 'licy')).toEqual(answer);
   expect(matches(workflow(command), {}, log)).toBe(false);
-  expect(matches(workflow(command), { name: ' Notify ' }, log.replace('Notify', ' Notify '))).toBe(false);
+  expect(matches(workflow(command), { ...report, name: ' Notify ' }, log.replace('Notify', ' Notify '))).toBe(false);
 });
 test('a tab before a comment is still indentation', () => {
   expect(choose('# note\n' + policy)).toEqual(answer);
@@ -488,7 +489,7 @@ function checkNames(target, other, field = '') {
   const source = on + 'jobs:\n  policy:\n    name: ' + JSON.stringify(target) +
     '\n    steps:\n      - run: ' + command + '\n  other:\n    name: ' + JSON.stringify(other) + '\n    ' + field + '\n';
   const files = parse(source);
-  return [producer(files, target), matches(files.get(path), { name: target }, log.replace('Notify', () => target))];
+  return [producer(files, target), matches(files.get(path), { ...report, name: target }, log.replace('Notify', () => target))];
 }
 const named = [answer, true], ambiguous = [null, false];
 test('only exact names qualify, including the length boundary', () => {
@@ -563,7 +564,7 @@ test('each documented key is allowed and environment contents are unverified', (
     permissions: {}, env, concurrency: 'notify', 'timeout-minutes': 5, outputs: {} });
   Object.assign(file.jobs.Notify.steps[0], { name: 'one', id: 'one', if: true, env, 'timeout-minutes': 1, 'working-directory': '.' });
   const output = runner(command, 'npm test').replace('/usr/bin/bash', '/bin/bash').replace('GH_TOKEN: ***', 'odd value');
-  expect(inlineSteps(file, jobName, output)).toEqual({ match: true });
+  expect(inlineSteps(file, report, output)).toEqual({ match: true });
 });
 
 const shell = 'shell: /usr/bin/bash -e {0}', close = '##[endgroup]', cleanup = 'Cleaning up orphan processes';
@@ -585,6 +586,7 @@ const contradictions = [
     ['git ' + verb, '/usr/bin/GIT -C dir -c key=value --quiet ' + verb]),
 ];
 const refusals = [
+  ['results', (_, job) => { delete job.steps; }],
   ['job', file => { file.jobs.Notify.name = 'Other'; }],
   ['job', file => { file.jobs.other = { name: 'Notify' }; }],
   ['job', file => { file.jobs.Notify.strategy = {}; }],
@@ -621,9 +623,10 @@ test('one change to a matching pair reaches each refusal reason', () => {
   const reached = new Set();
   for (const [index, [reason, change]] of refusals.entries()) {
     const file = workflow(command);
-    expect(inlineSteps(file, jobName, log)).toEqual({ match: true });
-    const output = change(file);
-    const result = inlineSteps(file, jobName, output === undefined ? log : output);
+    expect(inlineSteps(file, report, log)).toEqual({ match: true });
+    const job = { ...report };
+    const output = change(file, job);
+    const result = inlineSteps(file, job, output === undefined ? log : output);
     expect(result, 'change ' + index).toEqual({ match: false, reason });
     reached.add(result.reason);
   }
@@ -663,4 +666,40 @@ test('remove, repeat, swap, insert and truncate every position of a two-step log
     const emptyEnv = [5, 9].includes(i) && marker === 'env:';
     check(lines.toSpliced(i, 0, marker), setup || output || emptyEnv || (i === lines.length && marker === orphan));
   }
+});
+
+const skipped = { ...success, conclusion: 'skipped' };
+const finished = { ...report, steps: [{ ...success, name: 'Set up job' }, success, { ...success, name: 'Complete job' }] };
+for (const [label, job] of [
+  ['missing', { name: report.name }], ['empty', { ...report, steps: [] }],
+  ['non-array', { ...report, steps: { length: 1 } }], ['malformed entry', { ...report, steps: [null] }],
+  ...[skipped, { ...success, conclusion: 'failure' }, { ...success, conclusion: 'cancelled' },
+    { ...success, status: 'in_progress' }, { status: 'completed' }, { conclusion: 'success' }]
+    .map(step => [JSON.stringify(step), { ...report, steps: [success, step, success] }]),
+]) test('GitHub step results must all be complete and successful, refusing ' + label, () => {
+  const file = workflow(command);
+  expect(inlineSteps(file, finished, log)).toEqual({ match: true });
+  expect(inlineSteps(file, job, log)).toEqual({ match: false, reason: 'results' });
+});
+
+for (const area of ['output', 'environment']) test('a skipped step imitated in ' + area + ' cannot match', () => {
+  const file = workflow(command, 'echo b');
+  const second = [title + 'echo b', 'echo b', shell, close];
+  const body = area === 'output' ? [close, ...second] : ['env:', '  T: a', close, ...second.slice(0, -1), close];
+  const text = [version, identity, title + command, command, shell, ...body, cleanup].map(line => time + ' ' + line).join('\n');
+  expect(inlineSteps(file, finished, text)).toEqual({ match: true });
+  expect(inlineSteps(file, { ...report, steps: [success, skipped] }, text)).toEqual({ match: false, reason: 'results' });
+});
+
+const continuation = '\\' + '\n';
+for (const script of ['git' + continuation + ' clone x', 'git' + continuation + 'clone x',
+  'git -C a ' + continuation + 'checkout b', 'git ' + continuation + 'clo' + continuation + 'ne x']) {
+  test('check continued source lines for ' + JSON.stringify(script), () => {
+    expect(accepts('gh api ' + continuation + 'repos/example/project')).toBe(true);
+    expect(inlineSteps(workflow(script), report, runner(script))).toEqual({ match: false, reason: 'visible' });
+  });
+}
+test('keep independent source lines and runner output separate', () => {
+  expect(accepts('git\nclone x')).toBe(true);
+  expect(confirm(workflow(command), log.replace('src/build/test.js', 'git' + continuation + time + '  clone x'))).toBe(true);
 });
