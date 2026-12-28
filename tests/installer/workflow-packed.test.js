@@ -21,7 +21,13 @@ test.skipIf(!t3)('packed axstack stays dormant until opt-in and the real T3 load
   check(['tar', '-xzf', join(scratch, tar)], { cwd: scratch });
   const packageRoot = join(scratch, 'package');
   expect(existsSync(join(packageRoot, 'tests/workflows/isolated-t3.js'))).toBe(false);
-  await usingIsolatedT3({ t3, defaultLocation: true }, async (server) => {
+  // T3 moves a due daily slot to the nearest 02:00 when that is still ahead, so a slot due now runs only between
+  // 02:00 and 14:00 local time. Start the isolated server where it is about 08:00, so that every hour behaves alike.
+  const hoursAhead = ((8 - new Date().getUTCHours() + 36) % 24) - 12;
+  const beforeStart = ({ env }) => {
+    env.TZ = `Etc/GMT${hoursAhead < 0 ? '+' : '-'}${Math.abs(hoursAhead)}`; // Etc zone signs are inverted.
+  };
+  await usingIsolatedT3({ t3, defaultLocation: true, beforeStart }, async (server) => {
     const cli = (...args) => check([BUN_BIN, join(packageRoot, 'bin/axstack.js'), ...args], {
       env: server.env, cwd: scratch,
     });
@@ -131,6 +137,7 @@ test.skipIf(!t3)('packed axstack stays dormant until opt-in and the real T3 load
     });
     expect(heldHealth.exitCode).toBe(2);
     expect(held.status).toBe('paused');
+    expect(triageRuns()).toHaveLength(1);
     expect(held.detail).toContain('private binding is missing, invalid, or changed');
     expect(server.command('workflow', 'show', held.runId, '--json').steps.map((step) => step.name))
       .toEqual(['claim-slot', 'collect-facts']);
