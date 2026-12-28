@@ -13,15 +13,17 @@ config:
 flowchart TB
 %% layout-fallback: GitHub uses the default layout for this narrow flow.
     accTitle: From request to delivery
-    accDescr: The driver scopes a request, assigns an author and checks the proof. Outside review and local checks precede a pull request. The driver merges only when authorized and all checks pass.
-    A[Your request] -->|Goal and limits| B[Driver checks scope]
-    B -->|Brief and base commit| C[Author builds and tests]
-    C -->|Commit and proof| D[Driver checks the change]
-    D -->|Exact revision| E[Outside approvals]
-    E -->|Local checks pass| F[Draft pull request]
-    F -->|Checks and consent| G{All gates clear?}
+    accDescr: The driver checks each revision. Findings return to the author for repair and fresh review. Missing evidence holds a merge until the driver rechecks the gates.
+    A[Driver scopes request] -->|Brief| B[Author builds and tests]
+    B -->|Commit and proof| C[Driver verifies]
+    C -->|Exact revision| D[Fresh reviewers]
+    D -->|Defect| E[Author repairs]
+    E -->|Retest| C
+    D -->|Approved, CI green| F[Draft pull request]
+    F -->|GitHub CI| G{Gates clear?}
     G -->|Yes| H[Merge and verify]
-    G -->|No| I[Report the hold]
+    G -->|No| I[Report hold]
+    I -->|Resolved| G
 ```
 
 ## One request from start to finish
@@ -30,22 +32,12 @@ flowchart TB
 
 Suppose you've authorized delivery through a pull request (PR) to a development branch that deploys nothing.
 
-1. **Scope.** The driver defines a round-trip check. Read the exported file with a CSV reader and compare
-   every field and row with the input. After the [risk vote](#review-and-recovery), the driver checks that
-   independent reviewers are available before assigning an author.
-2. **Build.** In a separate checkout, the author runs the check against the old exporter.
-   It reads one extra column. The author fixes quoting, reruns the check and returns the commit and results.
-3. **Review.** The driver verifies the change, checks PR facts before pushing the branch and gives outside
-   reviewers the same revision and proof. A reviewer tries `Jo "JJ" Lee`. The round trip loses the quotes.
-4. **Repair.** The driver confirms the failure. The author adds that case, shows it fail, fixes escaping
-   and shows both cases pass with the original headers and row order. The driver repeats the checks,
-   updates the branch and sends the new revision and prior finding to **fresh reviewers**.
-5. **Deliver.** Once local continuous integration (CI) and outside review pass, the driver opens a short
-   draft PR with each requirement, its implementation and test results. GitHub runs CI. If a required
-   check is missing, the driver holds the merge and reports what needs to run.
-6. **Finish.** After the [merge checks](#when-can-the-driver-merge) pass, the authorized driver merges,
-   verifies the commit on the target and checks the exported CSV again. The driver reports the PR and
-   proof, preserves the evidence and retires only owned, settled resources. Shared or unmerged work stays.
+1. **Scope.** Read the exported file with a CSV reader and compare every field and row with the input. After the [risk vote](#review-and-recovery), the driver checks reviewer availability before assigning an author.
+2. **Build.** In a separate checkout the author runs the check. It reads one extra column. The author fixes quoting, reruns the check and returns the commit and results.
+3. **Review.** The driver verifies the change, checks PR facts before pushing and gives reviewers the same revision and proof. A reviewer tries `Jo "JJ" Lee`. The round trip loses the quotes.
+4. **Repair.** The driver confirms the failure. The author adds that case, shows it fail, fixes escaping and shows both cases pass with the original headers and row order. The driver rechecks, updates the branch and sends the new revision and prior finding to **fresh reviewers**.
+5. **Deliver.** After local continuous integration (CI) and outside review pass, the driver opens a short draft PR with each requirement, implementation and test result. GitHub runs CI. A missing check holds the merge until the driver verifies the result.
+6. **Finish.** After the [merge checks](#when-can-the-driver-merge) pass, the authorized driver merges, verifies the commit on the target and checks the CSV again. The driver reports the PR and proof, preserves evidence and retires only owned, settled resources. Shared or unmerged work stays.
 
 Follow [Implement](skills/axstack-implement/SKILL.md) for the full procedure and [Cleanup](skills/axstack-cleanup/SKILL.md) for how to tell when a checkout is safe to remove.
 
@@ -63,18 +55,39 @@ config:
 ---
 flowchart TB
 %% layout-fallback: Keep the delegation tree readable with GitHub's default renderer.
-    accTitle: Who starts each thread
-    accDescr: A standing owner assigns one job to one driver. The driver starts the author and reviewers directly. Each returns to the driver.
-    O[Standing owner] -->|One job brief| D[Driver]
+    accTitle: One driver per job
+    accDescr: A standing owner briefs one driver. The driver starts authors and reviewers directly, checks their results and reports to the owner.
+    O[Standing owner] -->|Job brief| D[Driver]
     D -->|Build| A[Author]
     D -->|Review| R[Reviewers]
+    A -->|Proof| V[Driver verifies]
+    R -->|Review result| V
+    V -->|Result and gaps| P[Owner checks]
 ```
 
-A **standing owner** is a long-lived thread responsible for a project. It assigns one driver (also called a Commander) per job. The driver starts each allowed worker directly via T3's
-`delegate_task`. Workers inside the job start nobody. Their results go back to the driver. The owner checks the deciding facts before reporting the result.
+A **standing owner** is a long-lived project thread. It assigns one driver (Commander) per job. The driver starts each allowed worker directly.
+Use T3's `delegate_task` for every child. Never use harness-native subagent tools, because T3 tracks the work and its checkout.
+Workers inside a job start nobody. Delegation never expands permission.
 
-An ordinary chat can handle one bounded task directly. A standing owner can start the three risk votes before a job exists. Owners and authorized drivers can also start lasting watchers with a defined
-stop condition. Delegation can narrow permissions and can never expand them.
+```mermaid
+---
+config:
+  flowchart:
+    nodeSpacing: 40
+    rankSpacing: 40
+---
+flowchart TB
+%% layout-fallback: GitHub can display these independent routes without ELK.
+    accTitle: Optional workers and scheduled collection
+    accDescr: The driver starts verifiers, scout panels or Council seats only as needed and checks their results. Separately, a T3 schedule runs a sweeper for its owner.
+    D[Driver] -->|As needed| W[Verifier, scout panel or Council seats]
+    W -->|Evidence or advice| V[Driver checks]
+    S[T3 schedule] -->|When due| T[Sweeper]
+    T -->|Triage report| O[Schedule owner]
+```
+
+An ordinary chat can handle a bounded task directly. A standing owner can start the three risk votes before a job exists.
+Owners and authorized drivers can start lasting watchers with a stop condition. [Scheduled work](skills/axstack/references/automations.md) stays within its grant.
 
 | Role | Job | Limit |
 | --- | --- | --- |
@@ -91,18 +104,27 @@ See [job ownership](skills/axstack/references/lifecycle.md#one-commander-per-job
 
 ### What travels with a job
 
-- **Brief.** A child gets its task without the parent's chat history. The driver includes the goal,
-  exclusions, allowed actions, sources, revision, checks and where to return private evidence.
-  For the CSV fix, that includes the example name and the promise to preserve row order.
-- **Checkout.** T3 starts a local author's isolated Git worktree at the parent commit.
-  Uncommitted edits stay behind. The author can inspect the repository and its instructions there.
-- **Optional shared context.** Teams can keep lasting rules in a private repository bound with
-  `axstack bind`. [Context sync](src/context.js) can render those rules into local agent instructions.
-  It previews by default. A brief must still identify relevant sources because delegation does not
-  automatically copy the parent's context into the task.
-- **Evidence.** The author returns the base and final commit IDs, changed paths, the labs (model makers) that contributed,
-  commands, results, evidence locations, remaining risks and checkout status. The driver checks
-  the combined result and sends the owner a summary with proof, open questions and links.
+```mermaid
+---
+config:
+  flowchart:
+    nodeSpacing: 40
+    rankSpacing: 40
+---
+flowchart TB
+%% layout-fallback: GitHub can show the author's inputs with its default layout.
+    accTitle: What a local author receives and returns
+    accDescr: A brief and isolated checkout reach the author. Shared rules are optional. Parent chat and uncommitted edits stay behind. The driver receives the commit and evidence.
+    P[Parent keeps chat and uncommitted edits] -->|T3 delivers| B[Job brief and isolated checkout]
+    B -->|Scope and base| A[Author]
+    R[Shared context] -.->|If configured| A
+    A -->|Commit and evidence| D[Driver]
+```
+
+- **Brief.** Include the goal, limits, allowed actions, sources, revision, checks and private evidence path. For CSV, include the example name and row order constraint.
+- **Checkout.** T3 creates the local author's isolated Git worktree from the parent commit. The child inherits neither the parent's conversation nor its uncommitted edits.
+- **Optional shared context.** `axstack bind` can bind a private repository of lasting rules. [Context sync](src/context.js) previews by default and can render local agent instructions. Delegation never copies the parent's context automatically.
+- **Evidence.** Return base and final commits, paths, contributing labs (model makers), commands, results, evidence locations, risks and checkout status. The driver verifies the combined result and sends the owner a summary with links.
 
 See [Brief and return](skills/axstack/references/t3-runtime.md#brief-and-return) and [verification on real targets](skills/axstack-implement/references/verification.md).
 
