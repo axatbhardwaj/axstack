@@ -5,6 +5,7 @@ Axstack helps AI agents take a request through implementation, independent revie
 
 ```mermaid
 ---
+title: Delivery
 config:
   flowchart:
     nodeSpacing: 40
@@ -14,16 +15,14 @@ flowchart TB
 %% layout-fallback: GitHub uses the default layout for this narrow flow.
     accTitle: From request to delivery
     accDescr: The driver checks each revision. Findings return to the author for repair and fresh review. Missing evidence holds a merge until the driver rechecks the gates.
-    A[Driver scopes request] -->|Brief| B[Author builds and tests]
+    A[Driver scopes request] -->|Brief| B[Author builds or repairs]
     B -->|Commit and proof| C[Driver verifies]
     C -->|Exact revision| D[Fresh reviewers]
-    D -->|Defect| E[Author repairs]
-    E -->|Retest| C
-    D -->|Approved, CI green| F[Draft pull request]
-    F -->|GitHub CI| G{Gates clear?}
-    G -->|Yes| H[Merge and verify]
-    G -->|No| I[Report hold]
-    I -->|Resolved| G
+    D -->|Finding| B
+    D -->|Approvals and local CI| F[Check draft PR]
+    F -->|GitHub CI| G[Driver checks gates]
+    G -->|Hold until fixed| F
+    G -->|All clear| H[Merge and verify]
 ```
 
 ## One request from start to finish
@@ -48,21 +47,22 @@ For example, `axstack dispatch` checks available models and quota. It neither st
 
 ```mermaid
 ---
+title: One job
 config:
   flowchart:
     nodeSpacing: 40
     rankSpacing: 40
 ---
 flowchart TB
-%% layout-fallback: Keep the delegation tree readable with GitHub's default renderer.
+%% layout-fallback: Keep the delegation path readable with GitHub's default renderer.
     accTitle: One driver per job
     accDescr: A standing owner briefs one driver. The driver starts authors and reviewers directly, checks their results and reports to the owner.
     O[Standing owner] -->|Job brief| D[Driver]
     D -->|Build| A[Author]
-    D -->|Review| R[Reviewers]
-    A -->|Proof| V[Driver verifies]
-    R -->|Review result| V
-    V -->|Result and gaps| P[Owner checks]
+    A -->|Change and proof| V[Driver verifies]
+    V -->|Request review| R[Reviewers]
+    R -->|Findings or approval| C[Driver checks results]
+    C -->|Result and gaps| P[Owner checks]
 ```
 
 A **standing owner** is a long-lived project thread. It assigns one driver (Commander) per job. The driver starts each allowed worker directly.
@@ -71,17 +71,32 @@ Workers inside a job start nobody. Delegation never expands permission.
 
 ```mermaid
 ---
+title: On demand
 config:
   flowchart:
     nodeSpacing: 40
     rankSpacing: 40
 ---
 flowchart TB
-%% layout-fallback: GitHub can display these independent routes without ELK.
-    accTitle: Optional workers and scheduled collection
-    accDescr: The driver starts verifiers, scout panels or Council seats only as needed and checks their results. Separately, a T3 schedule runs a sweeper for its owner.
+%% layout-fallback: GitHub uses its default layout for this single column.
+    accTitle: Optional workers
+    accDescr: The driver starts verifiers, scout panels or Council seats only as needed and checks their results.
     D[Driver] -->|As needed| W[Verifier, scout panel or Council seats]
     W -->|Evidence or advice| V[Driver checks]
+```
+
+```mermaid
+---
+title: Schedules
+config:
+  flowchart:
+    nodeSpacing: 40
+    rankSpacing: 40
+---
+flowchart TB
+%% layout-fallback: Keep scheduled work separate on narrow GitHub pages.
+    accTitle: Scheduled collection
+    accDescr: A T3 schedule runs a sweeper that reports to the schedule owner.
     S[T3 schedule] -->|When due| T[Sweeper]
     T -->|Triage report| O[Schedule owner]
 ```
@@ -106,6 +121,7 @@ See [job ownership](skills/axstack/references/lifecycle.md#one-commander-per-job
 
 ```mermaid
 ---
+title: Inputs
 config:
   flowchart:
     nodeSpacing: 40
@@ -116,8 +132,7 @@ flowchart TB
     accTitle: What a local author receives and returns
     accDescr: A brief and isolated checkout reach the author. Shared rules are optional. Parent chat and uncommitted edits stay behind. The driver receives the commit and evidence.
     P[Parent keeps chat and uncommitted edits] -->|T3 delivers| B[Job brief and isolated checkout]
-    B -->|Scope and base| A[Author]
-    R[Shared context] -.->|If configured| A
+    B -->|Scope and base| A[Author reads optional shared context]
     A -->|Commit and evidence| D[Driver]
 ```
 
@@ -163,6 +178,7 @@ They work independently at high effort on the same base, head commit, diff and p
 
 ```mermaid
 ---
+title: Repairs
 config:
   flowchart:
     nodeSpacing: 40
