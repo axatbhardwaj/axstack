@@ -93,7 +93,10 @@ function onlyReview(on) {
   if (!mapping(on)) return on === trigger || (Array.isArray(on) && on.length === 1 && on[0] === trigger);
   if (Object.keys(on).length !== 1 || !(trigger in on)) return false;
   const event = on[trigger];
-  return event === null || (mapping(event) && (!('types' in event) || (Array.isArray(event.types) && event.types.includes('submitted'))));
+  if (event === null) return true;
+  if (!mapping(event)) return false;
+  return !('types' in event) || (Array.isArray(event.types) && event.types.every(type => typeof type === 'string')
+    && event.types.includes('submitted'));
 }
 
 const normalName = text => text.normalize('NFKC').replace(/\s/g, '').toLowerCase();
@@ -120,7 +123,7 @@ function mayMatch(name, target) {
 
 function jobMatch(id, job, context) {
   const name = 'name' in job ? job.name : id;
-  if (typeof name !== 'string' || !normalName(name) || [...context].length >= 100) return 'possible';
+  if (typeof name !== 'string' || name.length > 1000 || context.length >= 100 || !normalName(name)) return 'possible';
   if (name === context && name === name.trim() && !name.includes('${{') && !name.includes('}}')
     && !('strategy' in job) && !('uses' in job)) return 'literal';
   const target = normalName(context);
@@ -135,7 +138,8 @@ function jobMatch(id, job, context) {
 }
 
 // Returns null for a disqualified or ambiguous producer and undefined for no match.
-// Checks posted through the API are invisible here.
+// This cannot see API checks or workflows outside this commit's workflow folder,
+// including organization requirements from another repository and GitHub default setups.
 export function producer(files, context) {
   let found;
   for (const [path, { on, jobs }] of files) for (const [id, job] of Object.entries(jobs)) {
@@ -160,10 +164,18 @@ const stamp = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z /;
 const announcement = phase => `A job ${phase} hook has been configured by the self-hosted runner administrator`;
 const title = '##[group]Run ', close = '##[endgroup]';
 
+// Search the suffix only once per tool, because an option can appear many times on a long line.
+function afterOption(line, option, verb) {
+  const match = option.exec(line);
+  return match !== null && verb.test(line.slice(match.index + match[0].length));
+}
+
 function visible(line) {
   return /Download(?:ing)? action|HEAD is now at|Syncing repository|Cloning into|\[command\]|actions\/checkout/i.test(line)
-    || /\bgit\s+(?:-.*?\s+)?(?:clone|checkout|fetch|pull|switch|worktree)\b/i.test(line)
-    || /\bgh\s+(?:repo\s+clone|pr\s+checkout)\b/i.test(line);
+    || /\bgit\s+(?:clone|checkout|fetch|pull|switch|worktree)\b/i.test(line)
+    || afterOption(line, /\bgit\s+-/i, /\b(?:clone|checkout|fetch|pull|switch|worktree)\b/i)
+    || /\bgh\s+(?:repo\s+clone|pr\s+checkout)\b/i.test(line)
+    || afterOption(line, /\bgh\s+(?:(?:repo|pr)\s+)?-/i, /\b(?:clone|checkout)\b/i);
 }
 
 function visibleSource(script) {
@@ -202,7 +214,8 @@ function compareSteps(lines, scripts) {
 }
 
 // For a file from workflows, confirms only exact inline steps in a complete log without visible checkout.
-// GitHub must report every step completed successfully.
+// Supply the file from the same commit and the job and log from the same run attempt.
+// Only the job name is compared for identity. GitHub must report every step completed successfully.
 // The marker list cannot prove nothing was fetched. Script effects, environment and runner hooks are
 // unverified. Even an inline test of old code can match. Check match === true and never describe
 // the job as harmless, metadata-only or a passed test.
@@ -223,6 +236,7 @@ export function inlineSteps(file, job, log) {
   if (!known(file, workflowKeys) || !known(executed, jobKeys)) return refuse(inlineReasons.keys);
   const { steps } = executed;
   if (!Array.isArray(steps) || !steps.length) return refuse(inlineReasons.steps);
+  if (job.steps.length < steps.length) return refuse(inlineReasons.results);
   const scripts = [];
   for (const step of steps) {
     if (!mapping(step)) return refuse(inlineReasons.steps);
