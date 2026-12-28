@@ -169,6 +169,19 @@ for (const [context, extra, prefixes] of [
   expect(competitor(context, 'Other', extra)).toEqual(answer);
   for (const name of prefixes) expect(competitor(context, name, extra)).toBeNull();
 });
+for (const name of [
+  `"\${{ '}}' == 'x' && 'nope' || 'Policy' }}"`,
+  `"\${{ format('{0}}}', 'x') }}"`,
+  `"\${{ format('{{0}}') }}icy"`,
+  `"Pol\${{ '}}' && 'icy' }}"`,
+]) test('ambiguous expression boundary in ' + name, () => {
+  for (const other of ['Other', 'Other ${{ inputs.x }}']) expect(competitor('Policy', other)).toEqual(answer);
+  expect(competitor('Policy', name)).toBeNull();
+});
+test('a closing delimiter is ambiguous only with an expression', () => {
+  expect(competitor('Policy', '"Other }}"')).toEqual(answer);
+  expect(competitor('Policy', `"Other \${{ '}}' }}"`)).toBeNull();
+});
 test('unrelated expressions cannot match the required name', () => {
   expect(competitor('A / B', 'A')).toEqual(answer);
   expect(competitor('A (B)', 'A')).toEqual(answer);
