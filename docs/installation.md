@@ -45,8 +45,8 @@ preferences and opt-ins belong to the user.
 These commands leave credentials and MCP registrations alone. Register
 Executor through the intended client's supported settings. In T3 use
 `t3_mcp_server_update` for MCP changes, because T3 owns its registrations.
-Keep an existing [VOA frontend](voa.md) on its separate opt-in path,
-because status lines and provider setup cannot establish frontend compatibility.
+If your desktop still uses the retired VOA frontend, you can
+[restore its earlier setting](voa.md#restore-your-earlier-t3-desktop-setting).
 
 ### Private harness context
 
