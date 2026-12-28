@@ -84,6 +84,8 @@ function onlyReview(on) {
 function mayMatch(name, context) {
   const parts = name.split(/\$\{\{.*?\}\}/s);
   if (parts.some(part => part.includes('${{'))) return true;
+  // A quoted }} can end the split early and leave the real delimiter in a literal part.
+  if (parts.length > 1 && parts.some(part => part.includes('}}'))) return true;
   let index = 0;
   if (!context.startsWith(parts[0]) || !context.endsWith(parts.at(-1))) return false;
   for (const part of parts) {
