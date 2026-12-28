@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from '../../src/posixpath.js';
-import { makeTempRoot, runCli } from './helpers.js';
+import { BUN_BIN, makeTempRoot, runCli } from './helpers.js';
 
 const cli = join(import.meta.dir, '../../bin/axstack.js');
 function fixture() {
@@ -46,62 +46,47 @@ test('read-only reporting works with local files and no optional weekly report',
   expect(readdirSync(home).filter((entry) => entry !== '.bun')).toEqual(['snapshot.json']);
 });
 
-test('desktop switch is reversible and preserves unrelated changes', () => {
-  const { settings, frontend, run } = fixture();
-  const args = ['--settings', settings, '--frontend', frontend];
-  const initial = { customFrontend: { directory: '/old' }, theme: 'dark' };
-  const read = () => JSON.parse(readFileSync(settings, 'utf8'));
-  writeFileSync(settings, JSON.stringify(initial));
-  mkdirSync(frontend);
-  expect(run(['enable', ...args], true)).toContain('nonempty index.html');
-  expect(read()).toEqual(initial);
-  writeFileSync(join(frontend, 'index.html'), '<!doctype html>');
-  run(['enable', ...args]);
-  run(['enable', ...args]);
-  expect(read().customFrontend).toEqual({ directory: frontend });
-  writeFileSync(settings, JSON.stringify({ ...read(), theme: 'light' }));
-  run(['disable', '--settings', settings]);
-  expect(read()).toEqual({ ...initial, theme: 'light' });
+test('VOA help lists only available commands', () => {
+  const help = fixture().run(['--help']);
+  expect(help).toContain('axstack voa disable --settings FILE');
+  expect(help).not.toMatch(/axstack voa (release|verify|install|enable)\b/);
 });
 
-test('refuse to overwrite a manually changed frontend on rollback', () => {
-  const { home, settings, frontend, run } = fixture();
-  mkdirSync(frontend);
-  writeFileSync(join(frontend, 'index.html'), '<!doctype html>');
-  writeFileSync(settings, '{}');
-  run(['enable', '--settings', settings, '--frontend', frontend]);
-  const edited = '{"customFrontend":{"directory":"/manual"}}';
-  writeFileSync(settings, edited);
-  run(['disable', '--settings', settings], true);
-  expect(readFileSync(settings, 'utf8')).toBe(edited);
-  expect(existsSync(join(home, '.t3'))).toBe(false);
-});
-
-test('desktop rollback distinguishes absent and null bindings and leaves no receipt', () => {
-  for (const prior of [{}, { customFrontend: null }]) {
-    const { settings, frontend, run } = fixture();
+for (const command of ['release', 'verify', 'install', 'enable']) {
+  test(`retired ${command} always gives rollback and report guidance without writing`, () => {
+    const { home, settings, frontend } = fixture();
     mkdirSync(frontend);
-    writeFileSync(join(frontend, 'index.html'), 'test');
-    writeFileSync(settings, JSON.stringify(prior));
-    run(['enable', '--settings', settings, '--frontend', frontend]);
-    run(['disable', '--settings', settings]);
-    expect(JSON.parse(readFileSync(settings, 'utf8'))).toEqual(prior);
-    expect(existsSync(settings + '.voa.json')).toBe(false);
-  }
-});
-
-test('desktop saves the exact real directory T3 checks when starting up', () => {
-  const { settings, frontend, run } = fixture();
-  mkdirSync(frontend);
-  writeFileSync(join(frontend, 'index.html'), 'test');
-  writeFileSync(settings, '{}');
-  run(['enable', '--settings', settings, '--frontend', frontend + '/']);
-  run(['enable', '--settings', settings, '--frontend', frontend]);
-  symlinkSync(frontend, frontend + '-link');
-  run(['enable', '--settings', settings, '--frontend', frontend + '-link/'], true);
-  expect(JSON.parse(readFileSync(settings, 'utf8')).customFrontend.directory).toBe(frontend);
-  run(['disable', '--settings', settings]);
-});
+    const index = join(frontend, 'index.html');
+    writeFileSync(index, 'test');
+    writeFileSync(settings, '{}');
+    const flags = {
+      release: ['--json'],
+      verify: ['--frontend', frontend],
+      install: ['--frontend', frontend, '--settings', settings],
+      enable: ['--settings', settings, '--frontend', frontend],
+    };
+    for (const args of [flags[command], [], ['--help'], ['--unknown']]) {
+      const result = Bun.spawnSync([BUN_BIN, cli, 'voa', command, ...args], { env: { HOME: home } });
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stdout.toString()).toBe('');
+      const error = result.stderr.toString();
+      expect(error).toContain('Axstack Now for T3 Desktop is retired');
+      expect(error).toContain('Close T3 Desktop');
+      expect(error).toContain('axstack voa disable --settings FILE');
+      expect(error).toContain('earlier desktop setting');
+      expect(error).toContain('axstack voa dashboard');
+      expect(error).toContain('offline report');
+      expect(readFileSync(settings, 'utf8')).toBe('{}');
+      expect(readFileSync(index, 'utf8')).toBe('test');
+      expect(readdirSync(frontend)).toEqual(['index.html']);
+      expect(
+        readdirSync(home)
+          .filter((entry) => entry !== '.bun')
+          .sort(),
+      ).toEqual(['desktop-settings.json', 'web']);
+    }
+  });
+}
 
 test('dashboard rejects corrupt reports instead of masking stale or missing coverage', () => {
   const { home, run } = fixture();
