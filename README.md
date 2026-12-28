@@ -202,6 +202,9 @@ Axstack supports Linux hosts only. You need **Bun >=1.3.14**, **Git**, **GitHub 
 
 ## Quick start
 
+**Editor (optional).** We use [Zed](https://zed.dev/) to read files and diffs. Any editor works.
+T3 Code manages threads, checkouts, delegation and review. Axstack supplies the skills and CLI checks.
+
 Install the CLI and skills, then verify the host. This example uses Codex.
 
 ```sh
@@ -240,6 +243,9 @@ Open your repository in T3 Code. Invoke skills with `$skill` in Codex or `/skill
 ```text
 $axstack-implement Fix CSV export so "Lee, Jo" stays in one column. Keep the headers and row order.
 ```
+
+To inspect the author's work, [open](https://zed.dev/docs/reference/cli) the exact checkout T3 created with `zed /path/to/checkout` (some [Linux packages](https://zed.dev/docs/linux) use `zeditor`).
+For a committed change, select the commit in [File History](https://zed.dev/docs/git#file-history) to see that file's diff.
 
 See [Getting started](docs/getting-started.md) and [Guides](docs/guides.md) for full journeys.
 
