@@ -218,7 +218,7 @@ function withHooks(first = started, last = completed) {
 }
 const summaryPipe = '| tee -a "$GITHUB_STEP_SUMMARY"';
 const success = { status: 'completed', conclusion: 'success' };
-const report = { name: 'Notify', steps: [success] };
+const report = { name: 'Notify', steps: [success, success] };
 const workflow = (...scripts) => ({ jobs: { Notify: { steps: scripts.map(run => ({ run })) } } });
 const confirm = (file, output = log) => matches(file, report, output);
 const accepts = script => confirm(workflow(script), runner(script));
@@ -702,4 +702,91 @@ for (const script of ['git' + continuation + ' clone x', 'git' + continuation + 
 test('keep independent source lines and runner output separate', () => {
   expect(accepts('git\nclone x')).toBe(true);
   expect(confirm(workflow(command), log.replace('src/build/test.js', 'git' + continuation + time + '  clone x'))).toBe(true);
+});
+
+test('each source step needs a successful GitHub result, with room for runner steps', () => {
+  const file = workflow('first', 'second'), output = runner('first', 'second');
+  expect(inlineSteps(file, report, output)).toEqual({ match: true });
+  expect(inlineSteps(file, finished, output)).toEqual({ match: true });
+  expect(inlineSteps(file, { ...report, steps: [success] }, output)).toEqual({ match: false, reason: 'results' });
+});
+
+test('review types must all be strings even when a comment seems to close a list item', () => {
+  const input = 'defaults:\n  x: &ref submitted\n' + policy.replace('[submitted]', '[edited, submitted]');
+  expect(choose(input)).toEqual(answer);
+  for (const types of ['[1, submitted]', '[submitted, null]', '[{}, submitted]', '\n      - {a: # }\n        *ref}\n      - submitted']) {
+    expect(choose(input.replace('[edited, submitted]', types))).toBeNull();
+  }
+});
+
+test('use runner length for the requested name and bound competitor length', () => {
+  expect(checkNames('🚀' + 'a'.repeat(97), 'Other')).toEqual(named);
+  expect(checkNames('🚀' + 'a'.repeat(98), 'Other')).toEqual(ambiguous);
+  expect(checkNames('Policy', 'a'.repeat(1000))).toEqual(named);
+  expect(checkNames('Policy', 'a'.repeat(1001))).toEqual(ambiguous);
+});
+test('literal names cannot contain either expression delimiter', () => {
+  for (const name of ['${{', '}}']) expect(checkNames(name, 'Other')).toEqual(ambiguous);
+  expect(checkNames('Policy', `Other }} \${{ 'x' }}`)).toEqual(ambiguous);
+});
+
+for (const [noun, verb] of [['pr', 'checkout'], ['repo', 'clone']]) {
+  for (const middle of [noun + ' -R o/r', '-R o/r ' + noun, '--repo=o/r ' + noun + ' --verbose']) {
+    const script = 'gh ' + middle + ' ' + verb + ' 7';
+    test('visible command with options ' + script, () => {
+      expect(inlineSteps(workflow(script), report, runner(script))).toEqual({ match: false, reason: 'visible' });
+      expect(confirm(workflow(command), log.replace('Operating System', script))).toBe(false);
+    });
+  }
+}
+
+test('every previously visible command stays visible on generated short lines', () => {
+  const git = /\bgit\s+(?:-.*?\s+)?(?:clone|checkout|fetch|pull|switch|worktree)\b/i;
+  const gh = /\bgh\s+(?:repo\s+clone|pr\s+checkout)\b/i;
+  const file = workflow(command);
+  let checked = 0;
+  for (const prefix of ['git', '/bin/GIT', 'gh', 'gh repo', 'GH pr', 'git - git', 'echo git']) {
+    for (const middle of [' ', '\t', ' - ', ' -C a ', ' --quiet -c a=b ', ' -x; tool ', ' -a\tb\t', ' -d x git - ']) {
+      for (const verb of ['clone', 'CHECKOUT', 'fetch', 'pull', 'switch', 'worktree']) for (const end of ['', ' x', ';']) {
+        const line = prefix + middle + verb + end;
+        if (!git.test(line) && !gh.test(line)) continue;
+        checked++;
+        expect(inlineSteps(file, report, log.replace('Operating System', line)), line).toEqual({ match: false, reason: 'visible' });
+      }
+    }
+  }
+  expect(checked).toBeGreaterThan(500);
+});
+
+function withinSecond(label, read) {
+  const start = performance.now();
+  const result = read();
+  const elapsed = performance.now() - start;
+  console.log(label, elapsed.toFixed(2) + ' ms');
+  expect(elapsed, label).toBeLessThan(1000);
+  return result;
+}
+for (const unit of ['git - ', 'git   ', 'gh repo ', 'gh   ', 'gh - ', 'gh pr - ', 'gh repo - ', 'Download', ' ', '\x1b[1;', '1']) {
+  test('long log and script line ' + JSON.stringify(unit), () => {
+    const line = unit.repeat(Math.ceil(60000 / unit.length));
+    const file = workflow(command), output = log.replace('Operating System', line);
+    expect(withinSecond('log ' + JSON.stringify(unit), () => confirm(file, output))).toBe(true);
+    const script = 'echo ' + line;
+    expect(withinSecond('script ' + JSON.stringify(unit), () => accepts(script))).toBe(true);
+  });
+}
+for (const unit of ['${{', `\${{x}}`, `\${{''}}`, 'a']) {
+  test('long job name ' + unit, () => {
+    const name = unit.repeat(Math.ceil(60000 / unit.length));
+    expect(withinSecond('name ' + unit, () => checkNames('Policy', name))).toEqual(ambiguous);
+  });
+}
+
+test('option scans only count whole verbs after the option', () => {
+  for (const script of ['clone git -C here status', 'checkout gh -R o/r pr view',
+    'git -C here reclone fetched', 'gh pr -R o/r precheckout clones']) {
+    expect(accepts(script)).toBe(true);
+  }
+  expect(accepts('git -C here status && git -C there switch branch')).toBe(false);
+  expect(accepts('gh -R o/r pr view && gh pr -R o/r checkout 7')).toBe(false);
 });
