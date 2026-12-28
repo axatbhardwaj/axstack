@@ -111,7 +111,7 @@ for (const [label, original, key, value] of fields) {
 
 for (const [key, value] of [['on:', trigger], ['on:\n  pull_request_review:\n    types:', 'submitted']]) {
   const prefix = 'defaultsForTest:\n  VALUE: &ref ' + value + '\n' + key;
-  for (const list of [' [ITEM]', '\n      - ITEM', '\n      -\n        ITEM']) {
+  for (const list of [' [ITEM]', ' [' + value + ', ITEM]', '\n      - ITEM', '\n      -\n        ITEM']) {
     test('list elements at ' + key + ' in ' + JSON.stringify(list), () => {
       const read = item => parse(prefix + list.replace('ITEM', item) + '\n' + jobs);
       expect(read(value)).not.toBeNull();
@@ -339,7 +339,7 @@ for (const [label, changed] of [
   ['changed echo', log.replace('36;1mgh', '36;1mother')], ['changed title', log.replace(command, 'other')],
   ['missing shell', log.replace('shell:', 'other:')], ['missing end', log.replace('##[endgroup]', '')],
   ['unknown header', log.replace('env:', 'extra:')], ['missing indent', log.replace('  GH_TOKEN', 'GH_TOKEN')],
-  ...['Download action', 'Downloading action', 'HEAD is now at abc', 'Syncing repository', 'Cloning into', 'git checkout branch']
+  ...['Download action', 'download action', 'Downloading action', 'HEAD is now at abc', 'Syncing repository', 'Cloning into', 'git checkout branch']
     .map(marker => [marker, log.replace('src/build/test.js', marker)]),
   ...['./run-tests {0}', 'C:\\Program Files\\PowerShell\\7\\pwsh.EXE -command ". \'{0}\'"', '/bin/sh -e {0}', 'bash']
     .map(shell => [shell, log.replace('/usr/bin/bash -e {0}', shell)]),
@@ -435,17 +435,54 @@ test('ordinary combinations agree across boundaries', () => {
   };
   for (const script of Object.values(examples)) expect(accepts(script), script).toBe(true);
 });
-test('unsupported group, loop, redirect and substitution boundaries', () => {
+test('only the listed commands and arguments are allowed', () => {
   for (const [valid, invalid] of [
     ['for x in a; do echo a; done', 'for x in a; echo x; do echo a; done'],
     [group + summaryPipe, 'if echo ok; then\n' + group + summaryPipe + '; fi'],
     ['x=one', 'x=one >/dev/null'],
     ['echo $(echo a)', 'echo $(echo a'],
     ['echo $(echo a)', 'echo $()'],
+    [group + summaryPipe, group + summaryPipe.replace('tee', 'make')],
+    [group + summaryPipe, group + summaryPipe.replace('-a', 'make')],
+    ['echo "$x"', 'echo "$GITHUB_STEP_SUMMARY"'],
+    ['gh api x', 'make api x'],
+    ['gh api x', 'gh api TARBALL'],
+    ['set -euo pipefail', 'make -euo pipefail'],
+    ['set -euo pipefail', 'set -x pipefail'],
+    ['set -euo pipefail', 'set -euo make'],
+    ['set -euo pipefail', 'set -euo pipefail make'],
+    ['set -euo pipefail', '; set -euo pipefail'],
+    ['[ -n "$x" ]', 'make -n "$x" ]'],
+    ['[ -n "$x" ]', '[ -n "$x" ] ]'],
+    ['[ "$x" = b ]', '[ "$x" = b ] ]'],
+    ['if echo a; then echo b; fi', 'if echo a; then echo b; fi make'],
+    ['if echo a; then echo b; fi', 'if echo a; else echo b; fi'],
+    ['if echo a; then echo b; else echo c; fi', 'if echo a; echo b; else echo c; fi'],
+    ['if echo a; then echo b; else echo c; fi', 'if echo a; then echo b; else echo c; done'],
+    ['for f in a b; do echo a; done', 'for f in a b; do echo a; done make'],
+    ['for f in a b; do echo a; done', 'for f a b; do echo a; done'],
+    ['echo a', 'echo {'],
+    ['echo a', 'echo }'],
+    ['echo a', '>/dev/null echo a'],
+    [`echo \${x}`, `echo \${!x}`],
   ]) {
     expect(accepts(command + '\n' + valid), valid).toBe(true);
     expect(accepts(command + '\n' + invalid), invalid).toBe(false);
   }
+});
+
+for (const [prefix, suffix] of [
+  ['if echo a', 'then echo b; fi'],
+  ['if echo a; then echo b', 'elif echo c; then echo d; fi'],
+  ['if echo a; then echo b', 'else echo c; fi'],
+  ['if echo a; then echo b', 'fi'],
+  ['for f in a b', 'do echo a; done'],
+  ['for f in a b; do echo a', 'done'],
+  ['{ echo a', '} ' + summaryPipe],
+]) test('an operator must not lead into ' + suffix.split(' ')[0], () => {
+  const script = separator => command + '\n' + prefix + separator + ' ' + suffix;
+  expect(accepts(script(';'))).toBe(true);
+  for (const op of [' |', ' &&']) expect(accepts(script(op)), script(op)).toBe(false);
 });
 
 test('unsupported command forms hold as text', () => {
