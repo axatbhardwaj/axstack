@@ -14,14 +14,16 @@ config:
 flowchart TB
 %% layout-fallback: GitHub uses the default layout for this narrow flow.
     accTitle: From request to delivery
-    accDescr: The driver checks each revision. Findings return to the author for repair and fresh review. Missing evidence holds a merge until the driver rechecks the gates.
+    accDescr: The driver confirms findings before repair. A changed commit needs new proof, verification and fresh review. For more than a small fix the driver closes the ordinary draft and returns to the branch. Missing evidence or consent holds the same revision until the driver rechecks the gates.
     A[Driver scopes request] -->|Brief| B[Author builds or repairs]
-    B -->|Commit and proof| C[Driver verifies]
-    C -->|Exact revision| D[Fresh reviewers]
-    D -->|Finding| B
-    D -->|Approvals and local CI| F[Check draft PR]
+    B -->|Commit, proof| C[Driver verifies]
+    C -->|Revision| D[Fresh reviewers]
+    D -->|Report| E[Driver confirms findings]
+    E -->|Defect| B
+    E -->|Approvals and local CI| F[Check draft PR]
     F -->|GitHub CI| G[Driver checks gates]
-    G -->|Hold until fixed| F
+    G -->|Fix| B
+    G -->|Hold cleared| F
     G -->|All clear| H[Merge and verify]
 ```
 
@@ -35,7 +37,10 @@ Suppose you've authorized delivery through a pull request (PR) to a development 
 2. **Build.** In a separate checkout the author runs the check. It reads one extra column. The author fixes quoting, reruns the check and returns the commit and results.
 3. **Review.** The driver verifies the change, checks PR facts before pushing and gives reviewers the same revision and proof. A reviewer tries `Jo "JJ" Lee`. The round trip loses the quotes.
 4. **Repair.** The driver confirms the failure. The author adds that case, shows it fail, fixes escaping and shows both cases pass with the original headers and row order. The driver rechecks, updates the branch and sends the new revision and prior finding to **fresh reviewers**.
-5. **Deliver.** After local continuous integration (CI) and outside review pass, the driver opens a short draft PR with each requirement, implementation and test result. GitHub runs CI. A missing check holds the merge until the driver verifies the result.
+5. **Deliver.** After local continuous integration (CI) and outside review pass, the driver opens a short draft PR with each requirement, implementation and test result. GitHub runs CI.
+   - **Missing evidence or consent.** The driver reports the hold and rechecks the gates once the missing item arrives.
+   - **Change required.** The author repairs the code. The driver verifies the new commit, refreshes proof and PR facts, and gets fresh reviews and CI results. Earlier approvals cover only the earlier revision.
+   - For more than a small fix, the driver closes the draft and returns to the branch. A user-requested draft stays open until the user agrees to close it.
 6. **Finish.** After the [merge checks](#when-can-the-driver-merge) pass, the authorized driver merges, verifies the commit on the target and checks the CSV again. The driver reports the PR and proof, preserves evidence and retires only owned, settled resources. Shared or unmerged work stays.
 
 Follow [Implement](skills/axstack-implement/SKILL.md) for the full procedure and [Cleanup](skills/axstack-cleanup/SKILL.md) for how to tell when a checkout is safe to remove.
@@ -131,8 +136,8 @@ flowchart TB
 %% layout-fallback: GitHub can show the author's inputs with its default layout.
     accTitle: What a local author receives and returns
     accDescr: A brief and isolated checkout reach the author. Shared rules are optional. Parent chat and uncommitted edits stay behind. The driver receives the commit and evidence.
-    P[Parent keeps chat and uncommitted edits] -->|T3 delivers| B[Job brief and isolated checkout]
-    B -->|Scope and base| A[Author reads optional shared context]
+    P[T3 starts a child] -->|No chat or uncommitted edits| B[Job brief and isolated checkout]
+    B -->|Plus optional shared rules| A[Author builds and tests]
     A -->|Commit and evidence| D[Driver]
 ```
 
@@ -167,7 +172,7 @@ The risk level, called a **lane**, sets the number of outside approvals.
 | --- | --- | --- |
 | Fast | All three vote fast | One |
 | Normal | Other combinations | Two preferred, one if the second cannot run |
-| Sensitive | Any sensitive vote or required escalation | Two unless Axat explicitly waives one for that PR |
+| Sensitive | Any sensitive vote or required escalation | Two unless Axat, the maintainer, explicitly waives one for that PR |
 
 Sensitive paths, actual effects and reviewers can only raise the lane. The author never chooses it. Sign-in, money, migrations, production settings, releases and every change to Axstack itself are sensitive.
 For normal work, quota, an outage or a missing model can make a second reviewer unavailable. A pending review or disagreement doesn't count as unavailability.
@@ -188,7 +193,7 @@ flowchart TB
 %% layout-fallback: GitHub's default layout keeps the two repair paths side by side.
     accTitle: How a confirmed finding gets fixed
     accDescr: The driver checks whether recovery is due. Council helps change a stalled approach. The author proves the repair and the driver requests fresh review.
-    A[Driver confirms defect] -->|Check round history| B{Stall or cap?}
+    A[Driver confirms defect] -->|Check recovery triggers| B{Recovery due?}
     B -->|Yes| C[Council advises]
     C -->|New approach| D[Author repairs]
     B -->|No| D
@@ -205,9 +210,9 @@ Continue until the required approvals are in. Run Council again if work stalls.
 `axstack pr facts` reports on the checkout and supplied evidence. A passing report and green CI cannot approve or perform a merge. The driver runs `axstack pr facts --ready`.
 After `ready: pass`, the driver marks the PR Ready and requests its authorized human reviewer in the same step. The driver needs a fresh pass before merging.
 
-Only authorized own PRs below staging can auto-merge after all [merge checks](skills/axstack-implement/references/pr.md#merge-checks)
+The driver can auto-merge authorized own PRs below staging after all [merge checks](skills/axstack-implement/references/pr.md#merge-checks)
 pass, including current CI, proof, approvals, resolved feedback and repository protections. The driver verifies deployment triggers and downstream effects. Unknown effects or explicit stops block merging.
-Peer PRs never auto-merge. Staging or higher, live changes including releases on any branch, irreversible actions and messages to people require [human consent](skills/axstack/references/contracts.md).
+Peer PRs never auto-merge. This repository has a separate opt-in [Dependabot workflow](docs/workflow-activation.md#dependabot-merge) for eligible GitHub Actions updates. Staging or higher, live changes including releases on any branch, irreversible actions and messages to people require [human consent](skills/axstack/references/contracts.md).
 
 [PR facts](skills/axstack-implement/references/pr.md) also checks both sides of renames, commit format, PR body length and reviewer requests. Use the required merge method (`--merge` for direct GitHub merges).
 A queue entry still needs monitoring until the merged commit is verified.
