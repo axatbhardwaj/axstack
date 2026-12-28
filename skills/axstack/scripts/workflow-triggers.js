@@ -5,7 +5,7 @@ function plainValue(raw, block) {
   if (/^[&*!]/.test(raw)) return false;
   if (block && raw.startsWith('{')) return /^\{\}(?:\s+#.*)?$/.test(raw);
   if (!/^[\[{]/.test(raw)) return true;
-  return /[\]}](?:\s+#.*)?$/.test(raw) && !/(?:^|[[{,:])\s*[&*!]/.test(raw);
+  return /[\]}](?:\s+#.*)?$/.test(raw) && !/(?:^|[[{,:])\s*[&*!?]/.test(raw);
 }
 
 // Compare the source keys before trusting a parser that silently replaces duplicate keys.
@@ -14,7 +14,7 @@ function outlined(text, workflow) {
   const stack = [{ indent: -1, value: workflow, keys: [], depth: 0 }];
   const agrees = frame => !frame.keys || JSON.stringify(frame.keys) === JSON.stringify(Object.keys(frame.value));
   for (const line of text.split(/\r?\n/)) {
-    if (/^ *\t|\uFEFF|\r/.test(line)) return false;
+    if (!/^(?:\t|[^\p{Cc}\p{Zl}\p{Zp}\uFEFF])*$/u.test(line) || /^ *\t/.test(line)) return false;
     const body = line.trimStart(), indent = line.length - body.length;
     if (!body || body.startsWith('#')) continue;
     if (!started && /^---\s*(?:#.*)?$/.test(line)) { started = true; continue; }
@@ -26,6 +26,7 @@ function outlined(text, workflow) {
     const parent = stack.at(-1);
     if (parent.closed) return false;
     if (parent.pending) {
+      if (parent.env && /^[\[{]/.test(body)) return false;
       if (!plainValue(body, parent.block)) return false;
       parent.pending = false;
       parent.closed = /^[\[{]/.test(body);
@@ -50,12 +51,18 @@ function outlined(text, workflow) {
     if (/^[&*!]|^\{\s*<</.test(raw) || (read && !plainValue(raw, block))) return false;
     parent.keys.push(key);
     const pending = read && (!raw || raw.startsWith('#'));
-    const closed = read && /^[\[{]/.test(raw);
-    stack.push({ indent, value, depth, block, read, pending, closed, keys: block && mapping(value) ? [] : null });
+    // Both Bun versions must see the same scalar, because a folded comment can change the name or trigger.
+    const single = (depth === 3 && key === 'name') || ((block || key === 'types') && typeof value === 'string');
+    if (single && (pending || /^[|>]/.test(raw))) return false;
+    const closed = single || (read && /^[\[{]/.test(raw));
+    stack.push({ indent, value, depth, block, read, pending, closed, env: key === 'env',
+      keys: block && mapping(value) ? [] : null });
   }
   return stack.every(agrees);
 }
 
+// Returns one commit's workflows or null when unclear. Duplicate or aliased keys inside env and steps
+// are outside the outline, so metadata also checks the job log.
 export function workflows(commit) {
   const entries = commit?.file?.object?.entries, files = new Map();
   if (!Array.isArray(entries)) return null;
@@ -96,18 +103,27 @@ function mayMatch(name, context) {
   return parts.length > 1 || name === context;
 }
 
+function jobMatch(id, job, context) {
+  const name = 'name' in job ? job.name : id;
+  if (typeof name !== 'string' || !name.trim()) return 'possible';
+  const target = context.trim();
+  if (name === context && name === target && !name.includes('${{') && !('strategy' in job) && !('uses' in job)) return 'literal';
+  const targets = [target];
+  for (const [field, separator] of [['uses', ' / '], ['strategy', ' (']]) {
+    if (!(field in job)) continue;
+    for (let i = target.indexOf(separator); i >= 0; i = target.indexOf(separator, i + 1)) targets.push(target.slice(0, i).trim());
+  }
+  return targets.some(part => mayMatch(name.trim(), part)) ? 'possible' : 'none';
+}
+
+// Returns null for a disqualified or ambiguous producer and undefined for no match.
+// Checks posted through the API are invisible here.
 export function producer(files, context) {
   let found;
   for (const [path, { on, jobs }] of files) for (const [id, job] of Object.entries(jobs)) {
-    const name = 'name' in job ? job.name : id;
-    if (typeof name !== 'string' || !name.trim()) return null;
-    const targets = [context];
-    for (const [field, separator] of [['uses', ' / '], ['strategy', ' (']]) {
-      if (!(field in job)) continue;
-      for (let i = context.indexOf(separator); i >= 0; i = context.indexOf(separator, i + 1)) targets.push(context.slice(0, i));
-    }
-    if (!targets.some(target => mayMatch(name, target))) continue;
-    if (found || name !== context || name.includes('${{') || 'strategy' in job || 'uses' in job || !onlyReview(on)) return null;
+    const match = jobMatch(id, job, context);
+    if (match === 'none') continue;
+    if (found || match !== 'literal' || !onlyReview(on)) return null;
     found = { path, id };
   }
   return found;
@@ -246,10 +262,19 @@ function matchesLog(log, name, scripts) {
   return step === scripts.length;
 }
 
+// Needs a file from workflows. Confirms no other program ran in the visible steps.
+// API calls can still write to GitHub, including merging, dispatching workflows and creating checks.
 export function metadata(file, job, log) {
-  const matches = Object.entries(file.jobs).filter(([id, value]) => (value.name ?? id) === job.name);
-  const executed = matches[0]?.[1], steps = executed?.steps;
-  if (matches.length !== 1 || !Array.isArray(steps) || steps.some(step => !mapping(step) || typeof step.run !== 'string')) return false;
+  if (typeof job?.name !== 'string') return false;
+  let executed;
+  for (const [id, value] of Object.entries(file.jobs)) {
+    const match = jobMatch(id, value, job.name);
+    if (match === 'none') continue;
+    if (executed || match !== 'literal') return false;
+    executed = value;
+  }
+  const steps = executed?.steps;
+  if (!Array.isArray(steps) || steps.some(step => !mapping(step) || typeof step.run !== 'string')) return false;
   for (const scope of [file, executed, ...steps]) {
     if (['uses', 'shell', 'container', 'services', 'defaults', 'strategy'].some(key => key in scope)
       || ('env' in scope && (!mapping(scope.env) || !Object.keys(scope.env).every(environmentName)))) return false;
