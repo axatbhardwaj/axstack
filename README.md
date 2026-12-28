@@ -296,7 +296,7 @@ T3 pages for other visuals. Scoped models can only fill designated roles.
 
 ## Documentation
 
-[Axstack VOA](docs/voa.md) is optional. Run `axstack voa --help` for offline reports and verified Axstack Now desktop installation.
+[Axstack VOA](docs/voa.md) provides offline reports and rollback for the retired [Axstack Now desktop frontend](https://github.com/axatbhardwaj/axstack/tree/main/voa-now).
 
 | Page | Use it for |
 | --- | --- |
