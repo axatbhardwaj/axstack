@@ -14,7 +14,7 @@ function outlined(text, workflow) {
   const stack = [{ indent: -1, value: workflow, keys: [], depth: 0 }];
   const agrees = frame => !frame.keys || JSON.stringify(frame.keys) === JSON.stringify(Object.keys(frame.value));
   for (const line of text.split(/\r?\n/)) {
-    if (!/^(?:\t|[^\p{Cc}\p{Zl}\p{Zp}\uFEFF])*$/u.test(line) || /^ *\t/.test(line)) return false;
+    if (!/^(?:[ \t]|[^\p{Cc}\s])*$/u.test(line) || /^ *\t/.test(line)) return false;
     const body = line.trimStart(), indent = line.length - body.length;
     if (!body || body.startsWith('#')) continue;
     if (!started && /^---\s*(?:#.*)?$/.test(line)) { started = true; continue; }
@@ -61,6 +61,14 @@ function outlined(text, workflow) {
   return stack.every(agrees);
 }
 
+// Check decoded keys and values too, because YAML escapes can introduce control characters.
+function cleanStrings(value, seen = new WeakSet()) {
+  if (typeof value === 'string') return /^(?:[\t\n]|[^\p{Cc}])*$/u.test(value);
+  if (!value || typeof value !== 'object' || seen.has(value)) return true;
+  seen.add(value);
+  return Object.entries(value).every(([key, item]) => cleanStrings(key, seen) && cleanStrings(item, seen));
+}
+
 // Returns one commit's workflows or null when unclear. Duplicate or aliased keys inside env and steps
 // are outside the outline, so metadata also checks the job log.
 export function workflows(commit) {
@@ -74,7 +82,7 @@ export function workflows(commit) {
       || blob.isTruncated !== false || typeof blob.text !== 'string' || typeof blob.oid !== 'string' || !/^[a-f0-9]{40}$/.test(blob.oid)) return null;
     try {
       const file = Object(Bun.YAML.parse(blob.text));
-      if (!mapping(file?.jobs) || !outlined(blob.text, file) || !Object.values(file.jobs).every(mapping)) return null;
+      if (!mapping(file?.jobs) || !cleanStrings(file) || !outlined(blob.text, file) || !Object.values(file.jobs).every(mapping)) return null;
       files.set(path, { ...file, text: blob.text });
     } catch { return null; }
   }
@@ -85,35 +93,45 @@ function onlyReview(on) {
   if (!mapping(on)) return on === trigger || (Array.isArray(on) && on.length === 1 && on[0] === trigger);
   if (Object.keys(on).length !== 1 || !(trigger in on)) return false;
   const event = on[trigger];
-  return event === null || (mapping(event) && (event.types == null || (Array.isArray(event.types) && event.types.includes('submitted'))));
+  return event === null || (mapping(event) && (!('types' in event) || (Array.isArray(event.types) && event.types.includes('submitted'))));
 }
 
-function mayMatch(name, context) {
-  const parts = name.split(/\$\{\{.*?\}\}/s);
-  if (parts.some(part => part.includes('${{'))) return true;
-  // A quoted }} can end the split early and leave the real delimiter in a literal part.
-  if (parts.length > 1 && parts.some(part => part.includes('}}'))) return true;
+const normalName = text => text.normalize('NFKC').replace(/\s/g, '').toLowerCase();
+
+function mayMatch(name, target) {
+  const opening = name.indexOf('${{');
+  // Only the prefix is reliable when a quoted expression can contain its own delimiters.
+  if (opening >= 0 && /['"]/.test(name) && name.includes('}}', opening + 3)) {
+    const prefix = name.slice(0, opening);
+    return prefix.includes('}}') || target.startsWith(normalName(prefix));
+  }
+  const parts = name.split(/\$\{\{.*?\}\}/s).map(normalName);
+  if (parts.some(part => part.includes('${{') || part.includes('}}'))) return true;
+  if (parts.length === 1) return parts[0] === target;
+  if (!target.startsWith(parts[0]) || !target.endsWith(parts.at(-1))) return false;
   let index = 0;
-  if (!context.startsWith(parts[0]) || !context.endsWith(parts.at(-1))) return false;
   for (const part of parts) {
-    index = context.indexOf(part, index);
+    index = target.indexOf(part, index);
     if (index < 0) return false;
     index += part.length;
   }
-  return parts.length > 1 || name === context;
+  return true;
 }
 
 function jobMatch(id, job, context) {
   const name = 'name' in job ? job.name : id;
-  if (typeof name !== 'string' || !name.trim()) return 'possible';
-  const target = context.trim();
-  if (name === context && name === target && !name.includes('${{') && !('strategy' in job) && !('uses' in job)) return 'literal';
-  const targets = [target];
-  for (const [field, separator] of [['uses', ' / '], ['strategy', ' (']]) {
+  if (typeof name !== 'string' || !normalName(name) || [...context].length >= 100) return 'possible';
+  if (name === context && name === name.trim() && !name.includes('${{') && !name.includes('}}')
+    && !('strategy' in job) && !('uses' in job)) return 'literal';
+  const target = normalName(context);
+  if (mayMatch(name, target)) return 'possible';
+  for (const [field, separator] of [['uses', '/'], ['strategy', '(']]) {
     if (!(field in job)) continue;
-    for (let i = target.indexOf(separator); i >= 0; i = target.indexOf(separator, i + 1)) targets.push(target.slice(0, i).trim());
+    for (let i = target.indexOf(separator); i >= 0; i = target.indexOf(separator, i + 1)) {
+      if (mayMatch(name, target.slice(0, i))) return 'possible';
+    }
   }
-  return targets.some(part => mayMatch(name.trim(), part)) ? 'possible' : 'none';
+  return 'none';
 }
 
 // Returns null for a disqualified or ambiguous producer and undefined for no match.
