@@ -148,7 +148,7 @@ export function producer(files, context) {
 }
 
 export const inlineReasons = Object.freeze({
-  job: 'job', keys: 'keys', steps: 'steps', visible: 'visible', log: 'log', script: 'script', group: 'group',
+  job: 'job', results: 'results', keys: 'keys', steps: 'steps', visible: 'visible', log: 'log', script: 'script', group: 'group',
 });
 const refuse = reason => ({ match: false, reason });
 const known = (value, names) => Object.keys(value).every(key => names.includes(key));
@@ -164,6 +164,13 @@ function visible(line) {
   return /Download(?:ing)? action|HEAD is now at|Syncing repository|Cloning into|\[command\]|actions\/checkout/i.test(line)
     || /\bgit\s+(?:-.*?\s+)?(?:clone|checkout|fetch|pull|switch|worktree)\b/i.test(line)
     || /\bgh\s+(?:repo\s+clone|pr\s+checkout)\b/i.test(line);
+}
+
+function visibleSource(script) {
+  const source = script.join('\n');
+  // Check both split words and commands whose continuation separates two words.
+  return source.replaceAll('\\\n', '').split('\n').some(visible)
+    || source.replaceAll('\\\n', ' ').split('\n').some(visible);
 }
 
 function compareSteps(lines, scripts) {
@@ -195,6 +202,7 @@ function compareSteps(lines, scripts) {
 }
 
 // For a file from workflows, confirms only exact inline steps in a complete log without visible checkout.
+// GitHub must report every step completed successfully.
 // The marker list cannot prove nothing was fetched. Script effects, environment and runner hooks are
 // unverified. Even an inline test of old code can match. Check match === true and never describe
 // the job as harmless, metadata-only or a passed test.
@@ -208,6 +216,10 @@ export function inlineSteps(file, job, log) {
     executed = value;
   }
   if (!executed) return refuse(inlineReasons.job);
+  if (!Array.isArray(job.steps) || !job.steps.length) return refuse(inlineReasons.results);
+  for (const result of job.steps) {
+    if (result?.status !== 'completed' || result.conclusion !== 'success') return refuse(inlineReasons.results);
+  }
   if (!known(file, workflowKeys) || !known(executed, jobKeys)) return refuse(inlineReasons.keys);
   const { steps } = executed;
   if (!Array.isArray(steps) || !steps.length) return refuse(inlineReasons.steps);
@@ -222,7 +234,7 @@ export function inlineSteps(file, job, log) {
   const raw = log.replace(/^\uFEFF/, '').replace(/\r?\n$/, '').split(/\r?\n/);
   if (!raw.every(line => stamp.test(line))) return refuse(inlineReasons.log);
   const lines = raw.map(line => line.replace(stamp, '').replace(color, ''));
-  if (scripts.some(script => script.some(visible)) || lines.some(visible)) return refuse(inlineReasons.visible);
+  if (scripts.some(visibleSource) || lines.some(visible)) return refuse(inlineReasons.visible);
   const start = lines.indexOf('Complete job name: ' + job.name), end = lines.indexOf('Cleaning up orphan processes');
   if (!/^Current runner version: '[^']+'$/.test(lines[0]) || start < 0 || end <= start
     || lines.some((line, i) => (i && line.startsWith('Current runner version:'))
