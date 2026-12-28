@@ -1,0 +1,539 @@
+import { expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { metadata, producer, workflows } from '../../skills/axstack/scripts/workflow-triggers.js';
+
+const trigger = 'pull_request_review';
+const policy = 'on:\n  pull_request_review:\n    types: [submitted]\njobs:\n  policy:\n    name: Policy\n    runs-on: linux\n';
+const path = '.github/workflows/policy.yml';
+const entry = (text = policy, name = 'policy.yml') => ({
+  name, mode: 33188, type: 'blob',
+  object: { oid: 'd'.repeat(40), isBinary: false, isTruncated: false, text },
+});
+const tree = entries => ({ file: { object: { entries } } });
+const parse = text => workflows(tree([entry(text)]));
+
+test('read both shipped workflows and ignore non-YAML entries', () => {
+  const files = ['ci.yml', 'publish.yml'].map(name =>
+    entry(readFileSync(import.meta.dir + '/../../.github/workflows/' + name, 'utf8'), name));
+  files[1].mode = 33261;
+  const result = workflows(tree([...files, entry('invalid: [', 'notes.txt')]));
+  expect(result.size).toBe(2);
+  for (const file of files) expect(result.get('.github/workflows/' + file.name).text).toBe(file.object.text);
+});
+
+test('read ordinary workflow syntax without interpreting block scalar contents', () => {
+  const ordinary = [
+    '--- # start', '# workflow', '"on":', '  push:', "    paths: ['**/*.js', ':!path']",
+    '    branches:', '    - main', '  schedule:', "    - cron: '0 * * * *'", "'jobs':",
+    '  notify:', '    if: ${{ !cancelled() &&', "      github.actor != 'bot' }}", '    steps:',
+    '    - run: |', '        case "$name" in', "          *test) echo '&nbsp;' ;;", '        esac',
+    '    - run: |', '        - [Report](link)',
+  ].join('\n');
+  expect(parse(ordinary).get(path).on.push.branches).toEqual(['main']);
+  expect(parse(ordinary.replaceAll('\n', '\r\n')).get(path).jobs.notify.steps).toHaveLength(2);
+});
+
+for (const [label, change] of [
+  ['missing tree', t => { delete t.file; }],
+  ['missing entries', t => { delete t.file.object.entries; }],
+  ['non-string oid', t => { t.file.object.entries[0].object.oid = ['d'.repeat(40)]; }],
+  ['non-string text', t => { t.file.object.entries[0].object.text = Object(policy); }],
+  ['duplicate file', t => t.file.object.entries.push(entry())],
+  ...Object.entries({ type: 'tree', mode: 40960, name: 'nested/policy.yml' }).map(([field, value]) =>
+    [field, t => { t.file.object.entries[0][field] = value; }]),
+  ...['', null, 'x\ny.yml'].map(name => ['bad name ' + JSON.stringify(name), t => { t.file.object.entries[0].name = name; }]),
+  ...Object.entries({ isBinary: true, isTruncated: true, text: null, oid: 'g'.repeat(40) }).map(([field, value]) =>
+    [field, t => { t.file.object.entries[0].object[field] = value; }]),
+  ...['isBinary', 'isTruncated', 'text', 'oid'].map(field =>
+    ['absent ' + field, t => { delete t.file.object.entries[0].object[field]; }]),
+]) test('tree refuses ' + label, () => {
+  const input = tree([entry()]);
+  expect(workflows(input).get(path).text).toBe(policy);
+  change(input);
+  expect(workflows(input)).toBeNull();
+});
+
+const job = '  policy:\n    name: Policy\n    runs-on: linux\n';
+const jobs = 'jobs:\n' + job;
+const event = '  pull_request_review:\n    types: [submitted]\n';
+const on = 'on:\n' + event;
+for (const [label, from, to] of [
+  ['duplicate document key', on, on + on],
+  ['duplicate event', event, event + event],
+  ['duplicate types', '    types:', '    types: [edited]\n    types:'],
+  ['duplicate job', job, job + job],
+  ['duplicate name', '    name:', '    name: Other\n    name:'],
+  ['inline events', on, 'on: {pull_request_review: null}\n'],
+  ['continued events', on, 'on: {\n  pull_request_review: {}, pull_request_review: null }\n'],
+  ['continued types', event, '  pull_request_review: {\n    types: [edited], types: [submitted] }\n'],
+  ['inline jobs', jobs, 'jobs: {policy: {}}\n'],
+  ['inline job', job, '  policy: {name: Policy}\n'],
+  ['continued job', job, '  policy: {\n    name: Policy, name: Other }\n'],
+  ['continued list', '[submitted]', '[\n      submitted]'],
+  ['continued events list', on, 'on: [\n  pull_request_review]\n'],
+  ['missing jobs', jobs, ''],
+  ['empty list of jobs', jobs, 'jobs: []'],
+  ['scalar jobs', jobs, 'jobs: invalid'],
+  ['scalar job', job, '  policy: invalid'],
+  ['list of jobs', job, '  - policy'],
+  ['explicit document end', jobs, jobs + '...\n'],
+  ['second document', on, on + '---\n'],
+  ['indentation tab', '  policy:', '\tpolicy:'],
+  ['byte order mark', 'on:', '\uFEFFon:'],
+  ['bare carriage return', 'name: Policy', 'name: Pol\ricy'],
+  ['unclosed list', '[submitted]', '[submitted'],
+]) test('workflow refuses ' + label, () => {
+  expect(parse(policy).get(path).text).toBe(policy);
+  expect(parse(policy.replace(from, to))).toBeNull();
+});
+
+const fields = [
+  ['on', on, 'on:', trigger],
+  ['event', event, '  pull_request_review:', '{}'],
+  ['types', '    types: [submitted]\n', '    types:', '[submitted]'],
+  ['jobs', jobs, 'jobs:', '{}'],
+  ['job', job, '  policy:', '{}'],
+  ...Object.entries({ name: 'Policy', uses: 'example/project/.github/workflows/check.yml@main', strategy: '{}', steps: '[]' })
+    .map(([key, value]) => [key, '    name: Policy\n', '    ' + key + ':', value]),
+];
+for (const [label, original, key, value] of fields) {
+  const prefix = 'env:\n  VALUE: &ref ' + value + '\n';
+  const source = raw => prefix + policy.replace(original, key + ' ' + raw + '\n');
+  const indent = ' '.repeat(key.length - key.trimStart().length + 2);
+  for (const [marker, raw] of [
+    ['anchor', '&other ' + value], ['alias', '*ref'], ['tag', '!custom ' + value],
+    ['merge', '{<<: {other: ignored}}'], ['continued alias', '\n' + indent + '*ref'],
+    ['continued anchor', '\n' + indent + '&other ' + value], ['continued tag', '\n' + indent + '!custom ' + value],
+  ]) test(label + ' refuses ' + marker, () => {
+    expect(parse(source(value))).not.toBeNull();
+    expect(parse(source(raw))).toBeNull();
+  });
+}
+
+for (const [key, value] of [['on:', trigger], ['on:\n  pull_request_review:\n    types:', 'submitted']]) {
+  const prefix = 'env:\n  VALUE: &ref ' + value + '\n' + key;
+  for (const list of [' [ITEM]', '\n      - ITEM', '\n      -\n        ITEM']) {
+    test('list elements at ' + key + ' in ' + JSON.stringify(list), () => {
+      const read = item => parse(prefix + list.replace('ITEM', item) + '\n' + jobs);
+      expect(read(value)).not.toBeNull();
+      for (const item of ['*ref', '&other ' + value, '!custom ' + value]) expect(read(item)).toBeNull();
+    });
+  }
+}
+
+const answer = { path, id: 'policy' };
+const choose = (text, context = 'Policy') => producer(parse(text), context);
+test('identify a review producer by job id or literal name', () => {
+  expect(choose(policy)).toEqual(answer);
+  expect(choose(policy.replace('    name: Policy\n', ''), 'policy')).toEqual(answer);
+  expect(choose(policy, 'Absent')).toBeUndefined();
+  for (const value of [trigger, '[' + trigger + ']', '\n  pull_request_review:', '\n  pull_request_review: {}']) {
+    expect(choose('on: ' + value + '\n' + jobs)).toEqual(answer);
+  }
+  expect(choose(policy.replace('[submitted]', '[edited, submitted]'))).toEqual(answer);
+});
+for (const [label, change] of [
+  ['second trigger', on + '  push:\n'], ['other event', 'on:\n  push:\n'],
+  ['two events in a list', 'on: [pull_request_review, push]\n'], ['different list event', 'on: [push]\n'],
+  ['push', 'on: push\n'], ['missing trigger', ''], ['event scalar', 'on:\n  pull_request_review: edited\n'],
+  ...['[edited]', '[dismissed]', '[]', 'submitted'].map(types => ['types ' + types, on.replace('[submitted]', types)]),
+]) test('producer needs a submitted review, rejects ' + label, () => {
+  expect(choose(policy)).toEqual(answer);
+  expect(choose(change + jobs)).toBeNull();
+});
+
+const caller = 'uses: example/project/.github/workflows/check.yml@main';
+const matrix = 'strategy:\n      matrix: {os: [linux]}';
+const expression = `\${{ matrix.os }}`;
+function competitor(context, name, extra = '') {
+  const source = policy.replace('name: Policy', 'name: ' + context);
+  return choose(source + '  other:\n    name: ' + name + '\n    ' + extra + '\n', context);
+}
+for (const name of ['Policy', 'P' + expression + 'y', expression, 'P${{', '42', 'null', '""', '"  "']) {
+  test('competing producer ' + name, () => {
+    expect(competitor('Policy', 'Other')).toEqual(answer);
+    expect(competitor('Policy', name)).toBeNull();
+  });
+}
+for (const [name, extra] of [['Policy', caller], ['Policy', matrix], [expression, '']]) {
+  test('sole producer cannot be dynamic ' + name + extra, () => {
+    expect(choose(policy)).toEqual(answer);
+    expect(choose(policy.replace('name: Policy', 'name: ' + name + '\n    ' + extra))).toBeNull();
+  });
+}
+for (const [context, extra, prefixes] of [
+  ['A / B / C / D', caller, ['A', 'A / B', 'A / B / C']],
+  ['A (B) (C) (D)', matrix, ['A', 'A (B)', 'A (B) (C)']],
+  ['A / B (linux) / C', caller + '\n    ' + matrix, ['A', 'A / B', 'A / B (linux)']],
+]) test('producer compares every prefix of ' + context, () => {
+  expect(competitor(context, 'Other', extra)).toEqual(answer);
+  for (const name of prefixes) expect(competitor(context, name, extra)).toBeNull();
+});
+test('unrelated expressions cannot match the required name', () => {
+  expect(competitor('A / B', 'A')).toEqual(answer);
+  expect(competitor('A (B)', 'A')).toEqual(answer);
+  expect(competitor('PoP', 'P')).toEqual(answer);
+  for (const name of ['oli' + expression, expression + 'oli', 'Other' + expression, expression + 'Other', 'P' + expression + 'Other' + expression + 'y']) {
+    expect(competitor('Policy', name)).toEqual(answer);
+  }
+});
+
+test('the requested name itself must be literal even when it equals the source', () => {
+  expect(choose(policy)).toEqual(answer);
+  expect(choose(policy.replace('Policy', expression), expression)).toBeNull();
+});
+
+const time = '2026-01-01T00:00:00Z';
+const command = 'gh api repos/example/project/pulls/7';
+function runner(...steps) {
+  return ["Current runner version: '2.0.0'", "Runner name: 'host'", 'Operating System', 'Linux', 'Runner Image', 'Image: ubuntu',
+    'Runner Image Provisioner', 'Build Date: 2026-01-01', 'GITHUB_TOKEN Permissions', 'Contents: read', 'Secret source: Actions',
+    'Prepare workflow directory', 'Prepare all required actions', 'Complete job name: Notify',
+    ...steps.flatMap(script => ['##[group]Run ' + script.split('\n')[0],
+      ...script.split('\n').map(line => '\x1b[36;1m' + line + '\x1b[0m'), 'shell: /usr/bin/bash -e {0}', 'env:',
+      '  GH_TOKEN: ***', '##[endgroup]', 'src/build/test.js', 'test/changed.js']), 'Cleaning up orphan processes']
+    .map(line => time + ' ' + line).join('\n');
+}
+const log = runner(command);
+const hook = phase => [`A job ${phase} hook has been configured by the self-hosted runner administrator`,
+  "##[group]Run '/opt/runner/hook.sh'", 'shell: /usr/bin/bash -e {0}', '##[endgroup]'].map(line => time + ' ' + line + '\n').join('');
+const started = hook('started'), completed = hook('completed');
+function withHooks(first = started, last = completed) {
+  return log.replace(time + ' ##[group]Run', first + time + ' ##[group]Run')
+    .replace(time + ' Cleaning up', last + time + ' Cleaning up');
+}
+const summaryPipe = '| tee -a "$GITHUB_STEP_SUMMARY"';
+const group = '{ echo ok; } ';
+const jobName = { name: 'Notify' };
+const workflow = (...scripts) => ({ jobs: { Notify: { steps: scripts.map(run => ({ run })) } } });
+const confirm = (file, output = log) => metadata(file, jobName, output);
+const accepts = script => confirm(workflow(script), runner(script));
+
+test('job id, display name and unrelated jobs', () => {
+  const file = workflow(command);
+  expect(confirm(file)).toBe(true);
+  file.jobs.Other = { name: 'Elsewhere', steps: [{ run: 'make' }] };
+  expect(confirm(file)).toBe(true);
+  file.jobs.Other.name = 'Notify';
+  expect(confirm(file)).toBe(false);
+  delete file.jobs.Notify;
+  expect(confirm(file)).toBe(false);
+  file.jobs.Other.steps[0].run = command;
+  expect(confirm(file)).toBe(true);
+  file.jobs.Other.name = 'Elsewhere';
+  expect(confirm(file)).toBe(false);
+});
+test('all steps must be visible and one must call the API', () => {
+  const file = workflow(command, 'echo done');
+  expect(confirm(file, runner(command, 'echo done'))).toBe(true);
+  expect(confirm(file)).toBe(false);
+  expect(confirm(workflow(command), runner(command, 'echo done'))).toBe(false);
+  expect(confirm(workflow(command, 'npm test'), runner(command, 'npm test'))).toBe(false);
+  expect(accepts(command)).toBe(true);
+  for (const text of ['echo done', "echo 'gh api x'", '# gh api x', '']) expect(accepts(text)).toBe(false);
+  expect(confirm(workflow(command + '\r\n'))).toBe(true);
+});
+test('an overwritten run cannot match the log of the first command', () => {
+  const source = 'on: push\njobs:\n  Notify:\n    steps:\n      - run: ' + command + '\n';
+  expect(confirm(parse(source).get(path))).toBe(true);
+  expect(confirm(parse(source + '        run: gh api other\n').get(path))).toBe(false);
+});
+
+for (const [label, change] of [
+  ['absent steps', j => { delete j.steps; }], ['non-array steps', j => { j.steps = {}; }],
+  ['non-object step', j => { j.steps[0] = null; }], ['non-string run', j => { j.steps[0].run = 1; }],
+  ['action step', j => { j.steps[0] = { uses: 'example/action@main' }; }],
+]) test('metadata refuses ' + label, () => {
+  const file = workflow(command);
+  expect(confirm(file)).toBe(true);
+  change(file.jobs.Notify);
+  expect(confirm(file)).toBe(false);
+});
+
+const scopes = file => [file, file.jobs.Notify, file.jobs.Notify.steps[0]];
+for (const [index, label] of ['workflow', 'job', 'step'].entries()) {
+  test('unsupported fields at ' + label, () => {
+    for (const field of ['uses', 'shell', 'container', 'services', 'defaults', 'strategy', 'env']) {
+      const file = workflow(command);
+      expect(confirm(file)).toBe(true);
+      scopes(file)[index][field] = field === 'env' ? [] : 'unknown';
+      expect(confirm(file), field).toBe(false);
+    }
+  });
+}
+const reserved = [
+  'BASH_ENV', 'BASHOPTS', 'BASH_FUNC_gh%%', 'SHELL', 'SHELLOPTS', 'PS4', 'ENV', 'PATH', 'path', 'IFS',
+  'CDPATH', 'GLOBIGNORE', 'HOME', 'LD_PRELOAD', 'LD_AUDIT', 'LD_LIBRARY_PATH', 'DYLD_LIBRARY_PATH',
+  'GCONV_PATH', 'LOCPATH', 'XDG_CONFIG_HOME', 'GIT_EXEC_PATH', 'PAGER', 'BROWSER', 'EDITOR', 'VISUAL',
+  'ACTIONS_RUNTIME_URL', 'RUNNER_TEMP', 'GH_CONFIG_DIR', 'GH_PAGER', 'GITHUB_WORKSPACE', 'GITHUB_ENV',
+  'GITHUB_PATH', 'GITHUB_STEP_SUMMARY', 'bad-name', '9NAME',
+];
+function environment(name) {
+  const source = [0, 1, 2].map(index => {
+    const file = workflow(command);
+    scopes(file)[index].env = { [name]: 'value' };
+    return confirm(file);
+  });
+  const output = log.replace('GH_TOKEN: ***', name + ': ***');
+  return [...source, confirm(workflow(command), output), accepts(command + '\n' + name + '=value'),
+    accepts(command + '\nfor ' + name + ' in a; do echo a; done')];
+}
+for (const key of reserved) test('environment rejects ' + key + ' in all six positions', () => {
+  expect(environment('PR_NUMBER')).toEqual(Array(6).fill(true));
+  expect(environment(key)).toEqual(Array(6).fill(false));
+});
+test('ordinary environment names, runner additions and both Bash paths', () => {
+  for (const name of ['GH_TOKEN', 'GH_HOST', 'GH_REPO', 'GITHUB_TOKEN', '_CUSTOM_2']) {
+    expect(environment(name)).toEqual(Array(6).fill(true));
+  }
+  expect(confirm(workflow(command), log.replace('/usr/bin/bash', '/bin/bash'))).toBe(true);
+  expect(confirm(workflow(command), log.replace('GH_TOKEN: ***', 'EXTRA:'))).toBe(true);
+});
+
+const hooked = withHooks();
+test('a single announced hook must be on the correct side of the steps', () => {
+  for (const [phase, other] of [[started, completed], [completed, started]]) {
+    const output = phase === started ? withHooks(started, '') : withHooks('', completed);
+    expect(confirm(workflow(command), output)).toBe(true);
+    expect(confirm(workflow(command), output.replace(phase, other))).toBe(false);
+  }
+});
+test('a BOM, runner hooks with their own shell and orphan cleanup', () => {
+  const output = '\uFEFF' + withHooks(started.replace('/usr/bin/bash', '/bin/sh')) + '\n' + time + ' Terminate orphan process: pid (1)\n';
+  expect(confirm(workflow(command), output)).toBe(true);
+});
+for (const [label, changed] of [
+  ['unannounced', withHooks(started.slice(started.indexOf('\n') + 1))],
+  ['unannounced end', withHooks(started, completed.slice(completed.indexOf('\n') + 1))],
+  ['duplicate start', withHooks(started + started)], ['duplicate end', withHooks(started, completed + completed)],
+  ['late start', withHooks(started, started)], ['early completion', withHooks(completed, completed)],
+  ['relative path', withHooks(started.replace('/opt', 'opt'))], ['unquoted', withHooks(started.replaceAll("'", ''))],
+  ['body', withHooks(started.replace('shell:', '\x1b[36;1mecho x\x1b[0m\n' + time + ' shell:'))],
+]) test('hook refuses ' + label, () => {
+  expect(confirm(workflow(command), hooked)).toBe(true);
+  expect(confirm(workflow(command), changed)).toBe(false);
+});
+
+for (const [label, changed] of [
+  ['missing', null], ['empty', ''], ['cut', log.slice(0, -4)], ['no timestamp', log.slice(time.length + 1)],
+  ['runner version', log.replace('Current runner', 'Other runner')],
+  ['cleanup stamp', log.replace(time + ' Cleaning', 'Cleaning')], ['trailing text', log + '\n' + time + ' extra'],
+  ['unstamped orphan', log + '\nTerminate orphan process: pid (1)'],
+  ['late job name', log.replace(time + ' Complete job name: Notify\n', '')
+    .replace('Cleaning up', 'Complete job name: Notify\n' + time + ' Cleaning up')],
+  ['wrong job', log.replace('Complete job name: Notify', 'Complete job name: Another')],
+  ['missing echo', log.split('\n').filter(line => !line.includes('36;1m')).join('\n')],
+  ['extra echo', log.replace('shell:', '\x1b[36;1mecho x\x1b[0m\n' + time + ' shell:')],
+  ['changed echo', log.replace('36;1mgh', '36;1mother')], ['changed title', log.replace(command, 'other')],
+  ['missing shell', log.replace('shell:', 'other:')], ['missing end', log.replace('##[endgroup]', '')],
+  ['unknown header', log.replace('env:', 'extra:')], ['missing indent', log.replace('  GH_TOKEN', 'GH_TOKEN')],
+  ...['Download action', 'Downloading action', 'HEAD is now at abc', 'Syncing repository', 'Cloning into', 'git checkout branch']
+    .map(marker => [marker, log.replace('src/build/test.js', marker)]),
+  ...['./run-tests {0}', 'C:\\Program Files\\PowerShell\\7\\pwsh.EXE -command ". \'{0}\'"', '/bin/sh -e {0}', 'bash']
+    .map(shell => [shell, log.replace('/usr/bin/bash -e {0}', shell)]),
+  ...['MISSING', 'NAME:value'].map(line => [line, log.replace('GH_TOKEN: ***', line)]),
+]) test('runner log refuses ' + label, () => {
+  expect(confirm(workflow(command))).toBe(true);
+  expect(confirm(workflow(command), changed)).toBe(false);
+});
+test('the last group must end even when the command prints nothing', () => {
+  const quiet = log.replace(time + ' src/build/test.js\n' + time + ' test/changed.js\n', '');
+  expect(confirm(workflow(command), quiet)).toBe(true);
+  expect(confirm(workflow(command), quiet.replace(time + ' ##[endgroup]\n', ''))).toBe(false);
+});
+test('blank lines in scripts must match', () => {
+  const script = command + '\n\necho ok';
+  expect(accepts(script)).toBe(true);
+  expect(confirm(workflow(script), runner(command + '\necho ok'))).toBe(false);
+});
+
+test('52-line metadata job with continued commands and an inline summary', () => {
+  const script = [
+    '# Read the event', 'set -euo pipefail', 'repo=example/project', 'number=7',
+    'event=$(gh api "repos/$repo/pulls/$number")',
+    'a=$(echo "$event" | jq -r \'.base.ref\')',
+    'b=$(echo "$event" | jq -r \'.head.ref\')',
+    '', '# Select changed files',
+    'files=$(gh api --paginate "repos/$repo/pulls/$number/files" |',
+    '  jq -r \'.[] |', '    select(.changes > 0) |', '    select(.status != "removed") |',
+    '    {name: .filename, label: "# file"} |', '    .name\')',
+    '', '# Select reviewers',
+    'reviews=$(gh api "repos/$repo/pulls/$number/reviews")',
+    'names=$(echo "$reviews" | jq -r \'.[] |', '  select(.state != "DISMISSED") |', '  .user.login\')',
+    '', '# Send requests', 'if [ "$a" != "$b" ]; then', '  for name in $names; do',
+    '    if [ -n "$name" ]; then',
+    '      gh api --method POST "repos/$repo/pulls/$number/requested_reviewers" \\',
+    '        -f "reviewers[]=$name" > /dev/null \\', '        && echo requested \\', '        || echo skipped',
+    '    fi', '  done', 'else', '  echo unchanged', 'fi',
+    '', '# Write the summary', '{', '  echo "## Reviewers"',
+    '  echo "Count: $(echo "$reviews" | jq -r \'map(.user.login) | length\')"',
+    '  echo "$names"', '  echo "## Changed files"', '  echo "$files"',
+    '  if [ -z "$files" ]; then', '    echo none', '  elif [ "$a" = main ]; then',
+    '    echo main', '  else', '    echo "$a"', '  fi', '} ' + summaryPipe, 'echo done',
+  ];
+  expect(script).toHaveLength(52);
+  const run = script.join('\n');
+  const output = runner(run).replace(time + ' ##[group]Run', started + time + ' ##[group]Run')
+    .replace(time + ' Cleaning up', completed + time + ' Cleaning up');
+  expect(confirm(workflow(run), '\uFEFF' + output)).toBe(true);
+});
+
+test('each command boundary accepts only the listed forms', () => {
+  const actions = ['gh api x', 'echo done', 'jq .', 'x=one y=two', 'set -euo pipefail', '[ -n "$x" ]', '[ x != y ]'];
+  for (const action of actions) for (const discard of ['', ' >/dev/null', ' > /dev/null']) {
+    if (discard && !/^(gh|echo|jq) /.test(action)) continue;
+    for (const end of ['\n', '; ', ' | ', ' && ', ' || ', ' &&\n', ' # note\n', ')', '']) for (const join of ['', ' \\\n ']) {
+      const row = action + discard + join;
+      const body = end === ')' ? 'echo "$(' + row + ')"' : row + end + (end ? 'echo next' : '');
+      const suffix = end ? '\n' : '; ';
+      const contexts = [body, 'if [ -n "$x" ]; then ' + body + suffix + 'fi', 'for x in a b; do ' + body + suffix + 'done',
+        'echo "$(' + body + ')"'];
+      for (const inner of contexts) {
+        const run = command + '\n{ ' + inner + '\n} ' + summaryPipe + '\n' + body;
+        expect(accepts(run), run).toBe(true);
+        for (const bad of [run.replace(action + discard + join, 'make' + discard + join), run.replace(row, row + ' >file'),
+          run.replace(row, row + ' 2>/dev/null'), run.replace(summaryPipe, summaryPipe + ' extra'), run.replace('"', ''),
+          run.replace('} ', ''), run.replace('repos/', "repos/'tar'ball/")]) expect(accepts(bad), bad).toBe(false);
+        if (inner.startsWith('if ') || inner.startsWith('for ')) expect(accepts(run.replace(/; (then|do) /, '; '))).toBe(false);
+      }
+    }
+  }
+});
+
+const summaryCommand = summaryPipe.slice(2);
+test('ordinary combinations agree across boundaries', () => {
+  const examples = {
+    'discard, newline, echo': `${command} > /dev/null\necho done`,
+    'discard && echo || echo, one line': `${command} > /dev/null && echo done || echo skipped`,
+    'discard, continuation, && echo, continuation, || echo': `${command} > /dev/null \\\n  && echo done \\\n  || echo skipped`,
+    'no discard, continuation, both operators': `${command} \\\n  && echo done \\\n  || echo skipped`,
+    'discard | echo': `${command} > /dev/null | echo a`,
+    'discard then ;': `${command} > /dev/null; echo a`,
+    'discard, continuation, more arguments': `${command} > /dev/null \\\n  -f a=b`,
+    'discard then comment': `${command} > /dev/null # note\necho a`,
+    'discard inside if condition': `if ${command} > /dev/null; then\n  echo a\nfi`,
+    'quoted substitution with single-quoted jq filter': `x=1\necho "Count: $(${command} --jq '.a | .[] | "#\\(.b)"')"`,
+    'summary group with substitutions': `{\n  echo "## Title"\n  echo "- $(echo "$x" | jq -r '.a | length')"\n} | ${summaryCommand}\n${command}`,
+    'summary group, continued pipe': `{\n  echo a\n} \\\n  | ${summaryCommand}\n${command}`,
+    'summary group then && echo': `{ echo a; } | ${summaryCommand} && echo b\n${command}`,
+    'joined operator': command + ' &\\\n& echo done',
+    'joined substitution': command + '\necho $\\\n(echo done)',
+    'joined variable': command + '\necho $\\\n{na\\\nme}',
+    'joined discard': command + ' >\\\n /dev/null',
+  };
+  for (const script of Object.values(examples)) expect(accepts(script), script).toBe(true);
+});
+test('unsupported group, loop, redirect and substitution boundaries', () => {
+  for (const [valid, invalid] of [
+    ['for x in a; do echo a; done', 'for x in a; echo x; do echo a; done'],
+    [group + summaryPipe, 'if echo ok; then\n' + group + summaryPipe + '; fi'],
+    ['x=one', 'x=one >/dev/null'],
+    ['echo $(echo a)', 'echo $(echo a'],
+    ['echo $(echo a)', 'echo $()'],
+  ]) {
+    expect(accepts(command + '\n' + valid), valid).toBe(true);
+    expect(accepts(command + '\n' + invalid), invalid).toBe(false);
+  }
+});
+
+test('unsupported command forms hold as text', () => {
+  const refused = [
+    'make', './t.sh', 'x=1 make', '"make"', "'make'", '$cmd', `\${cmd}`, 'echo $(make)', 'echo "$(make)"',
+    `echo "\${x:-$(make)}"`, 'echo a | sh', 'echo a|bash -s', 'true && make', 'if make; then echo; fi', '! make',
+    'for x in $(make); do echo; done', 'for x in a; do make; done', 'time make', 'eval x', '. ./x', 'source x',
+    'exec make', 'command make', 'env make', 'xargs make', 'f() { make; }; f', 'cat <(make)', 'echo x > jq',
+    'echo a & make', '`make`', 'ec\\ho x; ma\\ke', "echo $'\\''; make; echo 'b'", "echo $'\\''; make; echo $'\\''",
+    'gh pr checkout 7', 'gh extension exec x', 'gh repo clone o/r', 'gh api x; gh run download',
+    'gh\tapi x\tmake; make', 'alias jq=make', 'PATH=. jq', 'jq . x || make', '[[ a ]] || make',
+    '[[ a && b ]] && make', '[ a ] && make', '[[ $(make) ]]', 'echo a # x\nmake', 'gh api repos/o/r/tarball/main',
+    'gh api repos/o/r/zip\\\nball/main', 'case a in a) make;; esac', 'x=(make)', 'echo a\rmake',
+    'while make; do echo; done', 'coproc make', 'gh api graphql -f query=\'x\' | python3', 'x="$(gh api y)" make',
+    'echo a;make', 'else make', '# a\nmake', '#a\\\nmake', 'echo a # b\\\nmake', 'echo a#b; make',
+    "# it's\nmake\necho 'x'", '# "\nmake\n# "', 'echo $# ; make', `echo \${#x}; make`, 'echo "#"; make',
+    "echo '#'; make", '$(echo #)\nmake)', 'x=$(echo a # )\nmake\n)', 'echo a >/dev/null2', 'echo a >/dev/null/x',
+    'echo a >/dev/null;make', 'echo a >/dev/null make | sh', '>/dev/null make', 'make >/dev/null',
+    'echo a >  /dev/null', 'echo a >>/dev/null', 'echo a 2>/dev/null', 'echo a &>/dev/null', 'echo a >"/dev/null"',
+    'echo a >/dev/null >x', 'echo a >x', 'echo a | tee x', 'echo a | tee -a x', 'echo a | tee "$GITHUB_STEP_SUMMARY"',
+    'echo a | tee -a $GITHUB_STEP_SUMMARY', `echo a | tee -a "\${GITHUB_STEP_SUMMARY}"`,
+    `echo a | ${summaryCommand} x`, `{ echo a; } | ${summaryCommand} x`, `{ echo a; } | ${summaryCommand} "$x"`,
+    `{ echo a; }; ${summaryCommand}`, `{ echo a; } || ${summaryCommand}`, `{ make; } | ${summaryCommand}`,
+    `{ echo a; make; } | ${summaryCommand}`, `{ echo $(make); } | ${summaryCommand}`,
+    `{ echo "$(make)"; } | ${summaryCommand}`, `{ echo a; } | ${summaryCommand} | sh`, '{ echo a; } | sh',
+    '{ echo a; } > x', '{ make; }', `{ echo a | ${summaryCommand}`, `echo a; } | ${summaryCommand}`,
+    `f() { echo a; } | ${summaryCommand}`, `GITHUB_STEP_SUMMARY=x\n{ echo a; } | ${summaryCommand}`,
+    `for GITHUB_STEP_SUMMARY in x; do { echo a; } | ${summaryCommand}; done`,
+    `x=1 GITHUB_STEP_SUMMARY=y\n{ echo a; } | ${summaryCommand}`, `{ echo a; } | ${summaryCommand} && make`,
+    `{ echo a; } | ${summaryCommand}\nmake`, `{ { make; }; } | ${summaryCommand}`,
+    `{ echo a; } | x=1 ${summaryCommand}`, `{ echo a; } | tee -a "$GITHUB_STEP_SUMMARY$(make)"`,
+    `{ echo a; } | tee -a "$GITHUB_STEP_SUMMARY/../x"`, `{echo a; } | ${summaryCommand}`, `{ echo a; } | tee -a "@"`,
+    'echo @ | tee -a @', '{ echo a; } | tee -a @', "echo $'\\'' ; ./evil # '", "[[ 'x[$(./evil)]' -eq 0 ]]",
+    "n='x[$(./evil)]'\n[[ \"$n\" -gt 0 ]]", "test -v 'x[$(./evil)]'", "z='x[$(./evil)]'\necho \"$[z]\"",
+    `x='$(./evil)'\necho "\${x@P}"`, 'X=1 [[ a || ./evil ]]', "gh api repos/o/r/'tar'ball/main", '[[ "$x" == a ]]',
+    'echo ok 2\\\n>/dev/null', 'x=one echo ok', '[ "$x" -eq 1 ]', '[ "$x" "$op" x ]', 'gh api',
+    '[ "$a" -gt 1 ]', '[ "$a" "$op" b ]', '[ -v x ]', '[ a != b ] || make', 'x="a" gh api y', 'PAGER=x',
+    '"gh" api', `echo \${x:-$(make)}`, 'if [ a = b ]; echo a; fi', 'then echo a', 'for x in a; echo b; done',
+    'echo a &&', '|| echo a', 'echo a ||\n', '{ echo a; } | tee -a "$GITHUB_STEP_SUMMARY" \\\n  file',
+    'gh api x >/dev/null >/dev/null', 'echo a |', '&& echo a', 'if echo ok; then echo a', 'for x in a; done',
+  ];
+  expect(accepts(command)).toBe(true);
+  for (const text of refused) expect(accepts(command + '\n' + text), text).toBe(false);
+});
+
+for (const extra of ['git fetch', 'jq . | bash', 'echo ok && ./tools', 'echo ok || python script', 'echo ok; node file',
+  'echo "$(git status)"', 'x=$(gh api repos/sample | sh)', 'x=one env', 'echo ok & npm test', 'echo ok\n$tool',
+  'if true; then command sh; fi', 'gh repo clone project', 'gh api repos/sample/tarball', 'gh api repos/sample/zipball',
+  'gh api repos/sample/archive', 'echo "$GITHUB_ENV"', 'echo "$GITHUB_PATH"', 'echo `date`', 'cat <<END', 'cat <(echo ok)',
+  'f() { echo ok; }', 'echo "missing', 'echo \'missing', 'source script', 'eval "$x"', 'awk program', 'sed program',
+  'echo ok | xargs echo', 'echo ok | find .', 'trap exit EXIT', 'exec tool', '. script', 'echo ok | /usr/bin/other']) {
+  test('unsupported script line ' + extra, () => {
+    expect(accepts(command)).toBe(true);
+    expect(accepts(command + '\n' + extra)).toBe(false);
+  });
+}
+
+for (const extra of [
+  'echo ok # note\nmake', 'echo a#b; make', '# ignore \\\nmake', 'echo ok # \'note\nmake\n# end\'',
+  ...['>/dev/null2', '>/dev/null/x', '> file', '>>/dev/null', '2>/dev/null', '&>/dev/null'].map(tail => 'echo ok ' + tail),
+  'make >/dev/null', 'tee file', 'tee -a file', 'tee -a "$GITHUB_STEP_SUMMARY"', 'echo ok ' + summaryPipe,
+  ...['tee file', 'tee -a file', 'tee "$GITHUB_STEP_SUMMARY"', 'tee -a $GITHUB_STEP_SUMMARY',
+    `tee -a "\${GITHUB_STEP_SUMMARY}"`, 'tee -a "$GITHUB_STEP_SUMMARY" echo', 'sh'].map(tail => group + '| ' + tail),
+  'GITHUB_STEP_SUMMARY=other\n' + group + summaryPipe, '{ make; } ' + summaryPipe, '{ echo a;', 'f() { echo a; }',
+  'echo a; } ' + summaryPipe, group + summaryPipe + '; make', group + summaryPipe + ' >/dev/null2',
+]) test('unsupported summary or discard ' + extra, () => {
+  expect(accepts(command)).toBe(true);
+  expect(accepts(command + '\n' + extra)).toBe(false);
+});
+
+test('complete hosted runner log agrees with inline reviewer assignment', () => {
+  const script = [
+    'set -euo pipefail',
+    'config="$(gh api "repos/$REPO/contents/config?ref=$BASE" --jq .content)"',
+    'files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" | jq -r \'.[] | .filename\')',
+    'reviews=$(gh api "repos/$REPO/pulls/$PR/reviews")',
+    'names=$(echo "$config" | jq -r \'map(select(.paths | any(.[]; . != ""))) | .[].name\')',
+    'if [ -n "$files" ] && [ -n "$reviews" ]; then',
+    '  for name in $names; do',
+    '    gh api --method POST "repos/$REPO/pulls/$PR/requested_reviewers" -f "reviewers[]=$name"',
+    '    echo "$name"', '  done', 'fi',
+  ].join('\n');
+  expect(accepts(script)).toBe(true);
+});
+
+test('reviewed metadata job discards API output and writes its step summary', () => {
+  const script = [
+    "# Collect review data; ignore this comment's punctuation",
+    'data=$(gh api repos/example/project/pulls/7)',
+    'names=$(echo "$data" | jq -r \'.[] |',
+    '  {name: .login, label: "# reviewer"} |',
+    '  select(any(.[]; . != "")) | .name\')',
+    'gh api --method POST repos/example/project/pulls/7/requested_reviewers >/dev/null',
+    '{', '  echo "# Reviewers"', '  echo "$names" # print the names', '} ' + summaryPipe + ' > /dev/null',
+  ].join('\n');
+  expect(accepts(script)).toBe(true);
+});
+
+test('comments, quoted separators and both discard spellings', () => {
+  for (const extra of ['# a comment', 'echo a#b', 'echo "one; two | three"', 'echo ok >/dev/null', 'echo ok > /dev/null']) {
+    expect(accepts(command + '\n' + extra)).toBe(true);
+  }
+});
