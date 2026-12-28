@@ -70,7 +70,7 @@ function cleanStrings(value, seen = new WeakSet()) {
 }
 
 // Returns one commit's workflows or null when unclear. Duplicate or aliased keys inside env and steps
-// are outside the outline, so metadata also checks the job log.
+// are outside the outline, so inlineSteps also checks the job log.
 export function workflows(commit) {
   const entries = commit?.file?.object?.entries, files = new Map();
   if (!Array.isArray(entries)) return null;
@@ -147,156 +147,86 @@ export function producer(files, context) {
   return found;
 }
 
-function environmentName(name) {
-  if (!/^[A-Za-z_]\w*$/.test(name)) return false;
-  const key = name.toUpperCase();
-  if (['GH_TOKEN', 'GH_REPO', 'GH_HOST', 'GITHUB_TOKEN'].includes(key)) return true;
-  return !/^(?:BASH|SHELL|LD_|DYLD_|XDG_|GIT_|ACTIONS_|RUNNER_|GH_|GITHUB_)/.test(key)
-    && !/^(?:PS\d|ENV|PATH|IFS|CDPATH|GLOBIGNORE|HOME|GCONV_PATH|LOCPATH|PAGER|BROWSER|EDITOR|VISUAL)$/.test(key);
-}
-
-function commands(source) {
-  if (/[\r\x60]/.test(source)) return null;
-  const dollar = /\$(?:\\\n)*(?:\(|\{(?:\\\n)*[A-Za-z_](?:\w|\\\n)*\}|[A-Za-z_]\w*)/;
-  const other = /\\\n|'[^']*'|&(?:\\\n)*&|\|(?:\\\n)*\||>(?:\\\n)* ?|./;
-  const tokens = new RegExp(dollar.source + '|' + other.source, 'gs');
-  const blocked = /GITHUB_(?:ENV|PATH|STEP_SUMMARY)|\b(?:BASH_ENV|ENV|PATH|LD_PRELOAD|PAGER|GH_PAGER|BROWSER)\b|tarball|zipball|\/archive/i;
-  const operand = value => /^(?:"[^"]*"|'[^']*'|[^"'\x24]+)$/.test(value);
-  let api = false;
-  function list(nested) {
-    const flow = [];
-    let words = [], word = '', quoted = false, redirect = '', pending = false, sink = false, seen = false;
-    for (;;) {
-      let t = tokens.lastIndex === source.length ? '' : tokens.exec(source)[0];
-      if (t === '\\\n') continue;
-      if (!t.startsWith("'")) t = t.replaceAll('\\\n', '');
-      if (t === '$(') {
-        if (!list(true)) return false;
-        word += '$()';
-        continue;
-      }
-      if (t === '"') { quoted = !quoted; word += t; continue; }
-      if (t === '$' || t === '\\' || t === "'" || (quoted && (!t || t.startsWith("'") || t === '\n'))) return false;
-      if (quoted) { word += t; continue; }
-      if (t === '#' && !word) {
-        const newline = source.indexOf('\n', tokens.lastIndex);
-        tokens.lastIndex = newline < 0 ? source.length : newline;
-        continue;
-      }
-      if (['&', '<', '('].includes(t) || (['{', '}'].includes(t) && (word || words.length))) return false;
-      const operator = ['|', '&&', '||'].includes(t), end = !t || t === ')';
-      if (!operator && !end && !['\n', ';', ' ', '\t', '>', '> '].includes(t)) { word += t; continue; }
-      if (redirect === 'target') {
-        if (word !== '/dev/null') return false;
-        redirect = 'done';
-      } else if (word) {
-        if (blocked.test(word.replace(/['"]/g, '')) && !(sink && word === '"$GITHUB_STEP_SUMMARY"')) return false;
-        words.push(word);
-      }
-      if (t.startsWith('>')) {
-        if (redirect || !words.length || /^\d+$/.test(word)) return false;
-        redirect = 'target';
-      }
-      word = '';
-      if (t === ' ' || t === '\t' || t.startsWith('>')) continue;
-      const first = words[0];
-      if (!words.length && t === '\n') continue;
-      if (pending && (!words.length || ['then', 'elif', 'else', 'fi', 'do', 'done', '}'].includes(first))) return false;
-      if (flow.at(-1) === 'do' && first !== 'do') return false;
-      while (['{', 'if', 'then', 'elif', 'else', 'do'].includes(words[0])) {
-        const key = words.shift(), state = flow.at(-1);
-        if (sink || (key === '{' && (nested || flow.length))) return false;
-        if (key === '{' || key === 'if') flow.push(key === '{' ? '}' : 'then');
-        else {
-          if (!seen || (['elif', 'else'].includes(key) ? state !== 'fi' : state !== key)) return false;
-          flow[flow.length - 1] = key === 'then' ? 'fi' : key === 'elif' ? 'then' : key === 'else' ? 'end' : 'done';
-        }
-        seen = false;
-      }
-      const top = flow.at(-1);
-      const [cmd, a, b, c, d] = words, count = words.length;
-      if (redirect && !['gh', 'jq', 'echo', 'tee'].includes(cmd)) return false;
-      if (sink) {
-        if (count !== 3 || cmd !== 'tee' || a !== '-a' || b !== '"$GITHUB_STEP_SUMMARY"') return false;
-        sink = false;
-      } else if (!count) {
-        if (operator || t === ';' || (first && end)) return false;
-      } else if (['fi', 'done', '}'].includes(cmd)) {
-        if (!seen || count !== 1 || flow.pop() !== (cmd === 'fi' && top === 'end' ? 'end' : cmd)) return false;
-        if (cmd === '}' && t !== '|') return false;
-        sink = cmd === '}';
-      } else if (cmd === 'for') {
-        if (operator || count < 4 || !environmentName(a) || b !== 'in') return false;
-        flow.push('do');
-      } else if (cmd === '[') {
-        if (!(count === 4 && ['-n', '-z'].includes(a) && operand(b) && c === ']')
-          && !(count === 5 && operand(a) && ['=', '!='].includes(b) && operand(c) && d === ']')) return false;
-      } else if (cmd === 'gh' && a === 'api' && count >= 3) api = true;
-      else if (!['jq', 'echo'].includes(cmd) && !(count === 3 && cmd === 'set' && a === '-euo' && b === 'pipefail')
-        && !words.every(value => value.includes('=') && environmentName(value.split('=', 1)[0]))) return false;
-      if (count) seen = true;
-      if (end) return nested === (t === ')') && !flow.length && !sink && (!nested || seen);
-      words = [];
-      redirect = '';
-      pending = operator;
-    }
-  }
-  return list(false) ? api : null;
-}
-
+export const inlineReasons = Object.freeze({
+  job: 'job', keys: 'keys', steps: 'steps', visible: 'visible', log: 'log', script: 'script', group: 'group',
+});
+const refuse = reason => ({ match: false, reason });
+const known = (value, names) => Object.keys(value).every(key => names.includes(key));
+const workflowKeys = ['name', 'run-name', 'on', 'permissions', 'env', 'concurrency', 'jobs', 'text'];
+const jobKeys = ['name', 'runs-on', 'if', 'needs', 'permissions', 'env', 'concurrency', 'timeout-minutes', 'outputs', 'steps'];
+const stepKeys = ['name', 'id', 'if', 'env', 'run', 'timeout-minutes', 'working-directory'];
 const color = new RegExp('\x1b' + String.raw`\[[\d;]*m`, 'g');
 const stamp = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z /;
 const announcement = phase => `A job ${phase} hook has been configured by the self-hosted runner administrator`;
+const title = '##[group]Run ', close = '##[endgroup]';
 
-function matchesLog(log, name, scripts) {
-  if (typeof log !== 'string' || /Download(?:ing)? action|HEAD is now at|Syncing repository|Cloning into|\bgit checkout\b/i.test(log)) return false;
-  const raw = log.replace(/^\uFEFF/, '').replace(/\r?\n$/, '').split(/\r?\n/);
-  const lines = raw.map(line => line.replace(stamp, '').replace(color, ''));
-  const start = lines.indexOf('Complete job name: ' + name), end = lines.indexOf('Cleaning up orphan processes');
-  if (!stamp.test(raw[0]) || !/^Current runner version: '[^']+'$/.test(lines[0]) || start < 0 || end <= start
-    || !stamp.test(raw[end]) || !raw.slice(end + 1).every(line => stamp.test(line) && /^Terminate orphan process\b/.test(line.replace(stamp, '')))) return false;
-  let step = 0, started = false, completed = false;
-  for (const [i, line] of lines.entries()) {
-    if (!line.startsWith('##[group]Run ')) continue;
-    const stop = lines.indexOf('##[endgroup]', i + 1);
-    if (i <= start || stop < 0 || stop >= end || completed) return false;
-    const body = lines.slice(i + 1, stop), shell = body.findIndex(value => value.startsWith('shell: '));
-    if (shell < 0 || (body.length > shell + 1 && (body[shell + 1] !== 'env:' || !body.slice(shell + 2).every(value => value.startsWith('  '))))) return false;
-    const title = line.slice('##[group]Run '.length);
-    if (shell === 0 && /^'\/[^']+'$/.test(title)) {
-      if (lines[i - 1] === announcement('started') && !started && !step) started = true;
-      else if (lines[i - 1] === announcement('completed') && step === scripts.length) completed = true;
-      else return false;
-    } else {
-      if (!['shell: /usr/bin/bash -e {0}', 'shell: /bin/bash -e {0}'].includes(body[shell])) return false;
-      for (const entry of body.slice(shell + 2)) {
-        const match = /^ {2}(\w+):(?: .*)?$/.exec(entry);
-        if (!match || !environmentName(match[1])) return false;
-      }
-      const script = scripts[step++];
-      if (!script || title !== script.split('\n')[0] || body.slice(0, shell).join('\n') !== script) return false;
-    }
-  }
-  return step === scripts.length;
+function visible(line) {
+  return /Download(?:ing)? action|HEAD is now at|Syncing repository|Cloning into|\[command\]|actions\/checkout/i.test(line)
+    || /\bgit\s+(?:-.*?\s+)?(?:clone|checkout|fetch|pull|switch|worktree)\b/i.test(line)
+    || /\bgh\s+(?:repo\s+clone|pr\s+checkout)\b/i.test(line);
 }
 
-// Needs a file from workflows. Confirms no other program ran in the visible steps.
-// API calls can still write to GitHub, including merging, dispatching workflows and creating checks.
-export function metadata(file, job, log) {
-  if (typeof job?.name !== 'string') return false;
+function compareSteps(lines, scripts) {
+  let step = 0, started = false, completed = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.startsWith(close)) return refuse(inlineReasons.group);
+    if (!line.startsWith('##[group]')) continue;
+    if (!line.startsWith(title) || completed) return refuse(inlineReasons.group);
+    if (/^'\/[^']+'$/.test(line.slice(title.length)) && lines[i + 1]?.startsWith('shell: ')) {
+      if (lines[i - 1] === announcement('started') && !started && !step) started = true;
+      else if (lines[i - 1] === announcement('completed') && step === scripts.length) completed = true;
+      else return refuse(inlineReasons.group);
+      i++;
+    } else {
+      const script = scripts[step++];
+      if (!script || line !== title + script[0]) return refuse(inlineReasons.script);
+      for (const echo of script) if (lines[++i] !== echo) return refuse(inlineReasons.script);
+      if (!['shell: /usr/bin/bash -e {0}', 'shell: /bin/bash -e {0}'].includes(lines[++i])) return refuse(inlineReasons.script);
+    }
+    if (lines[++i] === 'env:') {
+      while (++i < lines.length && !lines[i].startsWith(close)) {
+        if (lines[i].startsWith('##[group]')) return refuse(inlineReasons.group);
+      }
+    }
+    if (lines[i] !== close) return refuse(inlineReasons.group);
+  }
+  return step === scripts.length ? { match: true } : refuse(inlineReasons.script);
+}
+
+// For a file from workflows, confirms only exact inline steps in a complete log without visible checkout.
+// The marker list cannot prove nothing was fetched. Script effects, environment and runner hooks are
+// unverified. Even an inline test of old code can match. Check match === true and never describe
+// the job as harmless, metadata-only or a passed test.
+export function inlineSteps(file, job, log) {
+  if (typeof job?.name !== 'string') return refuse(inlineReasons.job);
   let executed;
   for (const [id, value] of Object.entries(file.jobs)) {
     const match = jobMatch(id, value, job.name);
     if (match === 'none') continue;
-    if (executed || match !== 'literal') return false;
+    if (executed || match !== 'literal') return refuse(inlineReasons.job);
     executed = value;
   }
-  const steps = executed?.steps;
-  if (!Array.isArray(steps) || steps.some(step => !mapping(step) || typeof step.run !== 'string')) return false;
-  for (const scope of [file, executed, ...steps]) {
-    if (['uses', 'shell', 'container', 'services', 'defaults', 'strategy'].some(key => key in scope)
-      || ('env' in scope && (!mapping(scope.env) || !Object.keys(scope.env).every(environmentName)))) return false;
+  if (!executed) return refuse(inlineReasons.job);
+  if (!known(file, workflowKeys) || !known(executed, jobKeys)) return refuse(inlineReasons.keys);
+  const { steps } = executed;
+  if (!Array.isArray(steps) || !steps.length) return refuse(inlineReasons.steps);
+  const scripts = [];
+  for (const step of steps) {
+    if (!mapping(step)) return refuse(inlineReasons.steps);
+    if (!known(step, stepKeys)) return refuse(inlineReasons.keys);
+    if (typeof step.run !== 'string' || !step.run.trim() || step.run.includes('${{')) return refuse(inlineReasons.steps);
+    scripts.push(step.run.replace(/\r?\n$/, '').split(/\r?\n/));
   }
-  const scripts = steps.map(step => step.run.replace(/\r?\n$/, '')), calls = scripts.map(commands);
-  return calls.includes(true) && !calls.includes(null) && matchesLog(log, job.name, scripts);
+  if (typeof log !== 'string') return refuse(inlineReasons.log);
+  const raw = log.replace(/^\uFEFF/, '').replace(/\r?\n$/, '').split(/\r?\n/);
+  if (!raw.every(line => stamp.test(line))) return refuse(inlineReasons.log);
+  const lines = raw.map(line => line.replace(stamp, '').replace(color, ''));
+  if (scripts.some(script => script.some(visible)) || lines.some(visible)) return refuse(inlineReasons.visible);
+  const start = lines.indexOf('Complete job name: ' + job.name), end = lines.indexOf('Cleaning up orphan processes');
+  if (!/^Current runner version: '[^']+'$/.test(lines[0]) || start < 0 || end <= start
+    || lines.some((line, i) => (i && line.startsWith('Current runner version:'))
+      || (i !== start && line.startsWith('Complete job name:')) || (i < start && line.startsWith(title)))
+    || !lines.slice(end + 1).every(line => /^Terminate orphan process\b/.test(line))) return refuse(inlineReasons.log);
+  return compareSteps(lines.slice(start + 1, end), scripts);
 }
