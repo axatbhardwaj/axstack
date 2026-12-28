@@ -175,7 +175,7 @@ for (const name of [
   `"\${{ format('{{0}}') }}icy"`,
   `"Pol\${{ '}}' && 'icy' }}"`,
 ]) test('ambiguous expression boundary in ' + name, () => {
-  for (const other of ['Other', 'Other ${{ inputs.x }}']) expect(competitor('Policy', other)).toEqual(answer);
+  for (const other of ['Other', `Other \${{ inputs.x }}`]) expect(competitor('Policy', other)).toEqual(answer);
   expect(competitor('Policy', name)).toBeNull();
 });
 test('a closing delimiter is ambiguous only with an expression', () => {
