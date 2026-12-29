@@ -80,7 +80,7 @@ function value(raw, depth, role, key, columnZero) {
     if (columnZero) requirePlain(!/(?:---|\.\.\.)(?: |$)/.test(raw.slice(start, i + 1)));
     if (exactFields.has(field) && numberLike.test(text)) requirePlain(/^-?\d+(?:\.\d+)?$/.test(text));
     requirePlain(text && !/: |:$/.test(text) && (!words || word.test(text)));
-    if (level > depth) requirePlain(!/[?]|^[-:<]| ['"]/.test(text));
+    if (level > depth) requirePlain(text !== '+' && !/[?]|^[-:<]| ['"]/.test(text));
     return scalar(text);
   }
   const result = item(depth, role === 'word', key);
