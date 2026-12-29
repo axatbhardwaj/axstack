@@ -766,12 +766,38 @@ function reference(text) {
   });
   return facts(doc.toJS({ maxAliasCount: 0 }));
 }
-function* altered(limit) {
+function picker() {
   let seed = Number(process.env.WORKFLOW_SEED ?? 7224);
   function pick(list) {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
     return list[(seed >>> 8) % list.length];
   }
+  return pick;
+}
+
+function* punctuation(limit) {
+  const pick = picker(), job = 'on: push\njobs:\n  p:\n    ', step = job + 'steps:\n      - ';
+  const bits = [...'!"#$%&\'()*+,-./:;<=>?@[\\]^_{}~ ', '\x60', 'a', 'b', '1', '0', '...', '---', ': ', ' #',
+    "''", '""', '\\"', '\\n', '\\u0041', '\\x41', expression, 'null', 'true', 'yes', '0x1', '0o7', '0b1',
+    '.inf', '-.inf', '.nan', '1e3', '1E+3', '1.', '+1', '-1', '00', '1:2', 'NaN', 'Infinity', '.5', '1_0',
+    '12:30', '2020-01-01', '<<', 'é', '🚀', 'on', '\\/', '\\ ', '\\0', '\\e', '\\_', '0-', '+.5', '1e3.5'];
+  const word = () => Array.from({ length: pick([1, 2, 3, 4, 5]) }, () => pick(bits)).join('');
+  const key = () => pick(['a', '1', 'a.b', '"x"', "'y'", 'yes', '1.0', '0x1', '-a', '.a', '/a', '_', '1e1', '2020-01-01', 'null']);
+  const positions = ['x:\n- @\n- b', 'x: a\n  @', 'x:\n- a: @\n  b: c', 'x:\n  - @\n  - b', 'env:\n  A: @',
+    'name: @', 'x: |\n  @', 'x: a # @\n# @'].map(prefix => prefix + '\n' + policy);
+  positions.push(job + 'name: @', job + 'if: @', job + 'if: a\n      @', step + 'run: @', step + 'name: @\n        run: a',
+    step + 'run: a\n          @', step + 'run: >-\n          @\n          b', step + 'run: a\n        with:\n          k: @',
+    job + 'steps: [{run: @}]', 'on: @\n' + jobs, on.replace('[submitted]', '@') + jobs);
+  for (let i = 0; i < limit; i++) {
+    const value = pick([word(), '"' + word() + '"', "'" + word() + "'", '[' + word() + ', ' + word() + ']',
+      '[' + word() + ']', '{a: ' + word() + '}', '{' + key() + ': ' + word() + ', d: ["' + word() + '", ' + word() + ']}',
+      word() + ' # ' + word()]);
+    yield pick([...positions, key() + ': @\n' + policy]).replaceAll('@', () => value) + '\n';
+  }
+}
+
+function* altered(limit) {
+  const pick = picker();
   const edits = ['q', '7', ' ', ' ', '_', 'Policy', 'word', 'x-', 'yes', '42', '\n', '\n  ', '# note', '🚀', '!', '!',
     '"', "'", '#', ' #', ' ', '  ', '|', '>', '|2', '[', ']', '{', '}', ': ', ',', '- ', '&a ', '*a',
     '!tag ', '\t', '\n', '\n  ', '\n---\n', '\u00a0', '\u2028', '\r', '\r\n', '? ', '<<: ', 'name: B\n    ', 'x', ''];
@@ -811,11 +837,11 @@ function* altered(limit) {
   }
 }
 
-test('independent reader agrees on accepted altered files', () => {
-  const count = Number(process.env.WORKFLOW_CASES ?? 3000), digest = new Bun.CryptoHasher('sha256');
+function compare(generate, limit) {
+  const count = Number(limit ?? 3000), digest = new Bun.CryptoHasher('sha256');
   let accepted = 0, differences = 0, index = 0;
   const samples = [];
-  for (const text of altered(count)) {
+  for (const text of generate(count)) {
     const file = parse(text)?.get(path);
     index++;
     if (!file) continue;
@@ -833,7 +859,9 @@ test('independent reader agrees on accepted altered files', () => {
   console.log(JSON.stringify({ count, accepted, differences, digest: digest.digest('hex'), samples }));
   expect(accepted).toBeGreaterThan(count / 10);
   expect(differences).toBe(0);
-}, 300000);
+}
+test('independent reader agrees on altered files', () => compare(altered, process.env.WORKFLOW_CASES), 300000);
+test('independent reader agrees on punctuation', () => compare(punctuation, process.env.WORKFLOW_SOUP), 300000);
 
 // Run each large fixture separately under a hard process-group memory limit.
 if (process.env.WORKFLOW_BOUND) test('workflow resource bounds', () => {
@@ -913,6 +941,8 @@ test('unsafe structure is refused before reaching the parser', () => {
     parser.mockClear();
     expect(workflows(tree([entry(), entry(padded(policy) + 'x', 'too-large.yml')]))).toBeNull();
     for (const raw of [
+      'name: Building...', 'x: Building--- now', 'x: [Building... now]', 'x: [Building--- now]',
+      'name: +1', 'x: [{run: [0-]}]', '0-: x', 'x: {0-: x}',
       'run: >\n  a\n    b', 'name: >-\n  a\n    b', 'if: |+\n  a', 'run: >+\n  a',
       'x: |', 'x: >\n\n  first', 'x: >\n  first\n  \tsecond',
       'x: ["a" "b"]', 'x: ?b', 'x: |\n     \n    first',
@@ -980,5 +1010,34 @@ for (const field of ['run', 'name', 'if']) test('block headers and deeper lines 
       if (header === '>' && field !== 'if') expect(file).toBeNull();
       else expect(file).not.toBeNull();
     }
+  }
+});
+
+test('document markers only interrupt unquoted column-zero values', () => {
+  for (const mark of ['...', '---']) {
+    expect(parse('name: Building' + mark + '\n' + policy)).toBeNull();
+    expect(parse('x: [Building' + mark + ' now]\n' + policy)).toBeNull();
+    for (const raw of ['[Building' + mark + ']', '"Building' + mark + '"', '["Building' + mark + ' now"]', 'Building' + mark + 'now']) {
+      expect(parse('x: ' + raw + '\n' + policy)).not.toBeNull();
+    }
+    expect(parse(policy + '    steps:\n      - name: Building' + mark + '\n')).not.toBeNull();
+  }
+});
+test('number-like values require plain decimals in exact fields', () => {
+  for (const raw of ['+.5', '+1', '1e3.5', '0-', '1-', '1E3']) {
+    expect(parse(policy.replace('Policy', raw))).toBeNull();
+    expect(parse(policy + '    steps: [{run: [' + raw + ']}]\n')).toBeNull();
+    expect(parse(policy + '    if: ' + raw + '\n')).not.toBeNull();
+    expect(parse(policy.replace('Policy', '"' + raw + '"'))).not.toBeNull();
+  }
+  for (const raw of ['3', '-1', '1.25']) expect(parse(policy.replace('Policy', raw))).not.toBeNull();
+  expect(parse('0-: x\n' + policy)).toBeNull();
+  expect(parse('x: {0-: x}\n' + policy)).toBeNull();
+  expect(parse('"0-": x\n' + policy)).not.toBeNull();
+});
+test('step names and scripts cannot be mappings or lists', () => {
+  for (const key of ['name', 'run']) for (const value of ['{a: .nan}', '{a: .inf}', '[one, two]']) {
+    expect(parse(policy + '    steps: [{' + key + ': ' + value + '}]\n')).toBeNull();
+    expect(parse(policy + '    steps:\n      - ' + key + ': ' + value + '\n')).toBeNull();
   }
 });
