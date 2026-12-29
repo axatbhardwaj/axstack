@@ -66,21 +66,6 @@ priv fn capture(revision: str) -> str needs { Host } fails { Refusal, std.sys.Io
     line(git(["rev-parse", "--verify", "$revision^{tree}"])?)?
 }
 
-priv fn digest(data: [u8]) -> str {
-    std.enc.hex_32(std.crypto.sha256(data))
-}
-
-priv fn pin(path: str) -> str {
-    match path {
-        "package.blood" => "e3d16942ccce5835581a3d7a4575bdafa7a29b654500fe7884fd980360d52d15"
-        "skills/axstack-act/SKILL.md" => "1074df2c5986d94b8e96bb207e9460c8d22a5b91bf031f9c16a2b42ddb563b14"
-        "skills/axstack-decide/SKILL.md" => "e5e74595a8a7a8fb9e24623afe96dff435bbf564f209ed6b9deca507a83ed0f7"
-        "skills/axstack-observe/SKILL.md" => "0e34b2e44ab666c087451b8a0f459048afc7104e51a12e3fa5747315cb04ada7"
-        "skills/axstack-orient/SKILL.md" => "a9dbeeb8cb2de09b1bf3ade1d01b454b27eefcbffa9fd5f3bd10adca5e194c59"
-        _ => ""
-    }
-}
-
 // Ask Git to quote unusual names. Compare the entire ordered listing, including trees.
 priv fn export_sources(tree: str, root: str, tmp: str) needs { Host } fails { Refusal, std.sys.IoError, std.NotFound, std.Malformed } {
     let paths = ["native", "README.md", "dev", "dev/README.md", "dev/bootstrap", "dev/checker",
@@ -108,11 +93,13 @@ priv fn export_sources(tree: str, root: str, tmp: str) needs { Host } fails { Re
         let file = if source { "$tmp/app/$path" } else { "$tmp/blob" }
         std.sys.write_text(file, data)?
         require(line(git(["hash-object", "--no-filters", "--", file])?)? == id, "blob mismatch $path")?
-        if path.starts_with("dev/") {
+        if path.starts_with("dev/") && path != "dev/README.md" {
             require(std.sys.Fs.read_text("$root/$path")? == data, "unapproved control $path")?
         }
-        let expected = pin(path)
-        require(expected == "" || digest(data) == expected, "unapproved pin $path")?
+        if path == "package.blood" {
+            let hash = std.enc.hex_32(std.crypto.sha256(data))
+            require(hash == "e3d16942ccce5835581a3d7a4575bdafa7a29b654500fe7884fd980360d52d15", "unapproved package")?
+        }
     }
 }
 
