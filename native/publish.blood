@@ -1,0 +1,100 @@
+namespace axstack
+
+priv fn selection() -> str needs { Disk } fails { Problem, std.os.Errno, std.sys.IoError } {
+    let entries = std.sys.Fs.list("/prefix")?
+    if entries.len() == 0 { return "" }
+    for entry in entries {
+        let path = "/prefix/${entry.name}"
+        if slot(entry.name) {
+            directory(path)?
+        } else {
+            require(entry.name == "current" || temporary(entry.name))?
+            check_meta(std.os.lstat(path)?, 0o100600)?
+        }
+    }
+    let raw = bytes("/prefix/current", 0o100600, 4)?
+    let name = raw.to_str() ?? { fail .Invalid }
+    require(slot(name))?
+    directory("/prefix/$name")?
+    name
+}
+
+priv fn available(prefix: str, limit: u64) -> str needs { Disk } fails { Problem, std.sys.IoError } {
+    for number in 0..limit {
+        let name = "$prefix$number"
+        if !std.sys.Fs.exists("/prefix/$name")? { return name }
+    }
+    fail .Invalid
+}
+
+priv fn save(path: str, content: [u8], executable: bool) needs { Disk } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600)?
+    try {
+        std.sys.Fs.write_all(fd, content)?
+        if executable { std.sys.set_file_mode(fd, 0o700)? }
+        std.sys.Fs.sync(fd, .Stable)?
+    } catch { e => { std.sys.Fs.close_quiet(move fd); fail e } }
+    std.sys.Fs.close(move fd)?
+}
+
+priv fn sync_dir(path: str) needs { Disk } fails { std.sys.IoError } {
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(path))?
+}
+
+// Never reclaim a slot here, because even a partial attempt can contain user edits.
+priv fn publish(old: str, source: str, version: str) needs { Disk } fails { Problem, std.os.Errno, std.sys.IoError } {
+    let name = available(version, 8)?
+    let dir = "/prefix/$name"
+    let next = available("next", 16)?
+    let pending = "/prefix/$next"
+    let trusted = reference(name)
+    let _ = compare(source, trusted, "")?
+    std.sys.Fs.create_dir_mode(dir, 0o700)?
+    let executable = program(source)?
+    save("$dir/axstack", executable.view_of(), true)?
+    for id in ["axstack-observe", "axstack-orient", "axstack-decide", "axstack-act"] {
+        let folder = "$dir/$id"
+        let content = skill(source, id)?
+        std.sys.Fs.create_dir_mode(folder, 0o700)?
+        save("$folder/SKILL.md", content.view_of(), false)?
+        sync_dir(folder)?
+    }
+    sync_dir(dir)?
+    let _ = compare(dir, trusted, "")?
+    sync_dir("/prefix")?
+    save(pending, name, false)?
+    if old == "" {
+        require(!std.sys.Fs.exists("/prefix/current")?)?
+    } else {
+        require(selection()? == old)?
+    }
+    std.sys.Fs.rename(pending, "/prefix/current")?
+    sync_dir("/prefix") ?? { fail .Uncertain }
+}
+
+priv fn change(action: str, current: str) needs { Disk } fails { Problem, std.os.Errno, std.sys.IoError } {
+    let dir = "/prefix/$current"
+    if action == "recover" {
+        require(current != "")?
+        if reference(current) == "/ref/one" {
+            let valid: Option<str> = try compare(dir, "/ref/one", "")
+            if valid is .Some(_) { return }
+        }
+        publish(current, "/ref/one", "one")?
+        return
+    }
+
+    let target = if action == "install" { "one" } else { "two" }
+    let trusted = "/ref/$target"
+    if current == "" {
+        require(action == "install")?
+    } else {
+        let _ = compare(dir, reference(current), "")?
+        if reference(current) == trusted {
+            let _ = compare("/bundle", trusted, "")?
+            return
+        }
+        require(action == "update")?
+    }
+    publish(current, "/bundle", target)?
+}
