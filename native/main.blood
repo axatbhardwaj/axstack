@@ -4,8 +4,8 @@ priv fn run(args: Vec<str>) needs { Disk, std.sys.Process, std.sys.Stdio } fails
     if args.len() == 1 && args[0] == "--help" {
         std.sys.Stdio.write_out("Usage: axstack --prefix /private/directory install|update|recover|verify|skill read axstack-PHASE\n")?
         std.sys.Stdio.write_out("Run from a trusted release. Install, update and recover select a copy under the prefix and keep old copies. Recover can replace a damaged selection. Verify and skill read check all five files. No network or service changes.\n")?
-        std.sys.Stdio.write_out("axstack receipt < request.json checks live Orca task, chat, worker and mail records with ORCA_CLI_COMMAND. Read only. No verdict or authority granted.\n")?
-        std.sys.Stdio.write_out("axstack review WRITER BASE HEAD DIFF_SHA256 NONCE SPEC_SHA256 < pair.json verifies two live Orca reports. Read only. Exit 0 for two approvals, 2 for changes, 1 for unknown. No delivery authority.\n")?
+        std.sys.Stdio.write_out("axstack receipt < request.json checks live Orca task, chat, worker and mail records with ORCA_CLI_COMMAND. Orca may record brief access. No verdict or authority granted.\n")?
+        std.sys.Stdio.write_out("axstack review WRITER BASE HEAD DIFF_SHA256 NONCE SPEC_SHA256 < pair.json verifies two live Orca reports. Orca may record brief access. Exit 0 for two approvals, 2 for changes, 1 for unknown. No delivery authority.\n")?
         return
     }
     require(args.len() >= 3 && args[0] == "--prefix")?
