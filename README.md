@@ -1,5 +1,8 @@
 # Axstack
 
+For the four Markdown skills in T3 Code, see `native/README.md` in this repository.
+The rest of this page describes the installed v12 package.
+
 Axstack helps AI agents take a request through implementation, independent review and delivery in T3 Code. You set the goal and limits. A **driver** coordinates the work and checks the result.
 [Jump to installation](#quick-start).
 
