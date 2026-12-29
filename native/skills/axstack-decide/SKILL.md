@@ -1,19 +1,19 @@
 ---
 name: axstack-decide
-description: Compare designs, prototype a risky assumption, write a spec or plan parallel tickets and dependencies in T3 Code. Stop at the requested design or plan.
+description: Compare designs, prototype a risky assumption, write a spec or plan parallel tickets and dependencies. Stop at the requested design or plan.
 ---
 
 # Decide
 
-Apply [Working in T3](../axstack-observe/SKILL.md#working-in-t3). Verify
-current evidence and both outside checks of substantial findings, signed
-problem, requirements and scope, and permission to plan. Return disputed facts
-to Observe and changed requirements to Orient. Hold dependent work on gaps.
+Apply [Shared rules](../axstack-observe/SKILL.md#shared-rules). Start from the
+approved problem or a bounded request for options. Check relevant evidence
+and permission to plan. Return disputed facts to Observe and material scope
+questions to Orient. An options request needs no implementation plan.
 
 ## Choose a design
 
 Compare the smallest viable change with doing nothing. Use
-[Council](../axstack-observe/SKILL.md#council) for consequential choices.
+[Council](../axstack-observe/SKILL.md#evidence-and-council) for consequential choices.
 When competing designs warrant an Arena, add a blind challenge round before
 judging. Each lab tries to break every proposal. Give judges the same
 anonymous proposals and challenges. Verify every stage.
@@ -23,22 +23,21 @@ with a time limit and failure criterion. Use the closest authorized target
 in isolation. Record how to repeat it, what happened and what remains
 unproven. A prototype cannot establish shipped behavior.
 
-## Review two decisions separately
+## Make the decision usable
 
-1. **Spec.** Lead with a worked example. Define the outcome, boundaries,
-   constraints, alternatives, trade-offs, failure and recovery behavior,
-   and observable acceptance. Explain the design using applicable project
-   and personal guidance. Have fresh reviewers from both other families
-   independently check the frozen spec against the research and signed scope.
-   Resolve findings and require both approvals. Stop for a spec-only request.
-2. **Plan.** Read back the approved revision. Split by demonstrable outcomes.
-   Show dependencies, parallel lanes and where they join. For each portable
-   ticket name the owner, inputs, outputs, exclusions, failure case, proof per
-   requirement, integration check and rollback. Link shared decisions instead
-   of copying them. Have a new independent pair outside the planning family
-   check the frozen plan against the approved spec. Require both approvals.
+For a small change, state the chosen approach, trade-off and observable check.
+For substantial work, invite both outside families to challenge the design.
+Use one reviewable packet for the spec and plan when both are requested.
 
-For each revision exclude all authors of that artifact from review. Recheck
-changed inputs and renew affected approvals. Return the requested document
-and evidence links. Filing tickets and implementing work each require their
-own authority. A plan-only request ends here.
+- **Spec.** Lead with a worked example. Define the outcome, boundaries,
+  alternatives, failure and recovery behavior, and observable acceptance.
+  Explain the container, state and sequence diagrams. Stop for a spec-only
+  request.
+- **Plan.** Use the project's tracker. Split independent outcomes into parallel
+  tickets. Show where they join. Give each a design diagram, owner, dependencies,
+  exclusions, acceptance criteria, proof per requirement and rollback.
+  Link shared decisions and the source of scope approval.
+
+Have both independent families review substantial deliverables against the
+original request, research and approved scope. Resolve findings before relying
+on them. Check authority separately before filing tickets or implementing.
