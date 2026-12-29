@@ -1,89 +1,258 @@
 const mapping = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const trigger = 'pull_request_review';
+const uncertain = Symbol('ambiguous plain name');
+const keyPattern = /^(?:([\w./-]+)|'([\w./-]+)'|"([\w./-]+)"):(?: +|$)/;
+const word = /^[a-z_]+$/;
+const dash = /^-(?: |$)/;
 
-function plainValue(raw, block) {
-  if (/^[&*!]/.test(raw)) return false;
-  if (block && raw.startsWith('{')) return /^\{\}(?:\s+#.*)?$/.test(raw);
-  if (!/^[\[{]/.test(raw)) return true;
-  return /[\]}](?:\s+#.*)?$/.test(raw) && !/(?:^|[[{,:])\s*[&*!?]/.test(raw);
+function requirePlain(condition) {
+  if (!condition) throw Error('outside plain workflow syntax');
 }
 
-// Compare the source keys before trusting a parser that silently replaces duplicate keys.
-function outlined(text, workflow) {
-  let started = false;
-  const stack = [{ indent: -1, value: workflow, keys: [], depth: 0 }];
-  const agrees = frame => !frame.keys || JSON.stringify(frame.keys) === JSON.stringify(Object.keys(frame.value));
-  for (const line of text.split(/\r?\n/)) {
-    if (!/^(?:[ \t]|[^\p{Cc}\s])*$/u.test(line) || /^ *\t/.test(line)) return false;
-    const body = line.trimStart(), indent = line.length - body.length;
-    if (!body || body.startsWith('#')) continue;
-    if (!started && /^---\s*(?:#.*)?$/.test(line)) { started = true; continue; }
-    started = true;
-    while (stack.at(-1).indent >= indent) {
-      if (stack.at(-1).indent === indent && Array.isArray(stack.at(-1).value) && /^-(?:\s|$)/.test(body)) break;
-      if (!agrees(stack.pop())) return false;
-    }
-    const parent = stack.at(-1);
-    if (parent.closed) return false;
-    if (parent.pending) {
-      if (parent.env && /^[\[{]/.test(body)) return false;
-      if (!plainValue(body, parent.block)) return false;
-      parent.pending = false;
-      parent.closed = /^[\[{]/.test(body);
-    }
-    if (!parent.keys) {
-      if (parent.read && Array.isArray(parent.value) && /^-(?:\s|$)/.test(body)) {
-        // Deeper dashes may be text inside a step's block scalar.
-        parent.listIndent ??= indent;
-        if (indent !== parent.listIndent) continue;
-        const item = body.slice(1).trim();
-        if (!plainValue(item, false)) return false;
-        parent.pending = !item || item.startsWith('#');
+function scalar(text) {
+  if (/^(?:true|True|TRUE)$/.test(text)) return true;
+  if (/^(?:false|False|FALSE)$/.test(text)) return false;
+  if (/^(?:null|Null|NULL|~)$/.test(text)) return null;
+  if (/^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][-+]?\d+)?$|^0(?:x[\da-fA-F]+|o[0-7]+)$/.test(text)) return Number(text);
+  return text;
+}
+
+function keyOf(match, result) {
+  requirePlain(match);
+  const key = match[1] ?? match[2] ?? match[3];
+  requirePlain(!Object.hasOwn(result, key) && (!match[1] || typeof scalar(key) === 'string'));
+  return key;
+}
+
+// Consume one line with a single cursor. A collection opens its own key set.
+function value(raw, depth, role) {
+  let i = 0;
+  const spaces = () => { while (raw[i] === ' ') i++; };
+  function item(level, words) {
+    spaces();
+    const first = raw[i], start = i;
+    if (first === '[' || first === '{') {
+      requirePlain(level <= 32 && !words);
+      const list = first === '[', end = list ? ']' : '}', result = list ? [] : Object.create(null);
+      i++;
+      spaces();
+      while (raw[i] !== end) {
+        let key;
+        if (!list) {
+          const match = keyPattern.exec(raw.slice(i));
+          key = keyOf(match, result);
+          i += match[0].length;
+        }
+        const next = item(level + 1, role === 'on' || role === 'types');
+        if (list) result.push(next);
+        else result[key] = next;
+        spaces();
+        if (raw[i] === end) break;
+        requirePlain(raw[i++] === ',');
+        spaces();
       }
-      continue;
+      i++;
+      return result;
     }
-    const match = /^(?:([\w.-]+)|'([\w.-]+)'|"([\w.-]+)"):(?:\s|$)/.exec(body);
-    if (!match) return false;
-    const key = match[1] ?? match[2] ?? match[3], value = parent.value[key];
-    const raw = body.slice(match[0].length).trim(), depth = parent.depth + 1;
-    const block = depth === 1 ? ['on', 'jobs'].includes(key) : depth === 2;
-    const read = block || ['types', 'name', 'uses', 'strategy', 'steps', 'env'].includes(key);
-    if (/^[&*!]|^\{\s*<</.test(raw) || (read && !plainValue(raw, block))) return false;
-    parent.keys.push(key);
-    const pending = read && (!raw || raw.startsWith('#'));
-    // Both Bun versions must see the same scalar, because a folded comment can change the name or trigger.
-    const single = (depth === 3 && key === 'name') || ((block || key === 'types') && typeof value === 'string');
-    if (single && (pending || /^[|>]/.test(raw))) return false;
-    const closed = single || (read && /^[\[{]/.test(raw));
-    stack.push({ indent, value, depth, block, read, pending, closed, env: key === 'env',
-      keys: block && mapping(value) ? [] : null });
+    if (first === '"' || first === "'") {
+      requirePlain(!words);
+      i++;
+      while (i < raw.length) {
+        const c = raw[i++];
+        if (first === '"' && c === '\\') i++;
+        else if (c === first) {
+          if (c === "'" && raw[i] === "'") { i++; continue; }
+          const text = first === "'" ? raw.slice(start + 1, i - 1).replaceAll("''", "'") : JSON.parse(raw.slice(start, i));
+          requirePlain(!/[\p{Cc}\p{Cs}]/u.test(text.replace(/[\n\t]/g, '')));
+          return text;
+        }
+      }
+      requirePlain(false);
+    }
+    requirePlain(first && !/[&*!?|>%@`#,\]}]/.test(first) && !/^[-:](?: |$)/.test(raw.slice(i, i + 2)));
+    while (i < raw.length && !(i > 0 && raw[i] === '#' && raw[i - 1] === ' ')) {
+      if (level > depth && /[\[\]{},]/.test(raw[i])) break;
+      i++;
+    }
+    const text = raw.slice(start, i).trimEnd();
+    requirePlain(text && !/: |:$/.test(text) && (!words || word.test(text)));
+    if (level > depth) requirePlain(!/[?]|^[-:<]| ['"]/.test(text));
+    return scalar(text);
   }
-  return stack.every(agrees);
+  const result = item(depth, role === 'word');
+  spaces();
+  requirePlain(i === raw.length || (raw[i] === '#' && raw[i - 1] === ' '));
+  return result;
 }
 
-// Check decoded keys and values too, because YAML escapes can introduce control characters.
-function cleanStrings(value, seen = new WeakSet()) {
-  if (typeof value === 'string') return /^(?:[\t\n]|[^\p{Cc}])*$/u.test(value);
-  if (!value || typeof value !== 'object' || seen.has(value)) return true;
-  seen.add(value);
-  return Object.entries(value).every(([key, item]) => cleanStrings(key, seen) && cleanStrings(item, seen));
+function plain(text) {
+  const lines = text.split(/\r?\n/);
+  let index = 0;
+  function peek() {
+    while (index < lines.length) {
+      const line = lines[index];
+      requirePlain(!/[\p{Cc}\p{Cs}]|[^\S ]/u.test(line));
+      const body = line.trimStart();
+      if (body && !body.startsWith('#')) return { body, indent: line.length - body.length };
+      index++;
+    }
+    return { body: '', indent: -1 };
+  }
+
+  function script(owner, header) {
+    let indent, blank = 0;
+    const body = [];
+    while (index < lines.length) {
+      const line = lines[index], width = /^ */.exec(line)[0].length;
+      if (width !== line.length) {
+        if (width <= owner) break;
+        indent ??= width;
+        requirePlain(width >= indent && blank <= indent);
+      } else if (indent === undefined) blank = Math.max(blank, width);
+      requirePlain(!/[\p{Cc}\p{Cs}\u2028\u2029]/u.test(line.replaceAll('\t', '')));
+      index++;
+      body.push(line.slice(indent ?? width));
+    }
+    if (index === lines.length && lines.at(-1) === '') body.pop();
+    // Only literal blocks may start with a blank, because Bun versions fold it differently.
+    requirePlain(indent !== undefined);
+    requirePlain(header[0] !== '>' || (body[0] !== '' && !body.some(line => line.startsWith('\t'))));
+    const parts = [];
+    let previous = -1;
+    for (const [i, line] of body.entries()) {
+      if (!line) continue;
+      const fold = header[0] === '>' && previous >= 0 && !/^[ \t]/.test(body[previous]) && !/^[ \t]/.test(line);
+      const breaks = i - previous - (previous < 0 || fold ? 1 : 0);
+      parts.push(fold && !breaks ? ' ' : '\n'.repeat(breaks), line);
+      previous = i;
+    }
+    const tail = header[1] === '+' ? body.length - previous : Number(header[1] !== '-');
+    return parts.join('') + '\n'.repeat(tail);
+  }
+
+  function block(indent, depth, role) {
+    requirePlain(depth <= 32);
+    const list = dash.test(peek().body), result = list ? [] : Object.create(null);
+    if (role === 'types' || role === 'steps') requirePlain(list);
+    if (['root', 'jobs', 'job', 'review'].includes(role)) requirePlain(!list);
+    while (true) {
+      const line = peek();
+      if (line.indent < indent || (list && !dash.test(line.body) && line.indent === indent)) break;
+      requirePlain(line.indent === indent && dash.test(line.body) === list);
+      let raw = line.body, key, bare;
+      if (list) {
+        raw = raw.slice(1).trimStart();
+        if (keyPattern.test(raw) || dash.test(raw)) {
+          requirePlain(role !== 'on' && role !== 'types');
+          const column = lines[index].length - raw.length;
+          lines[index] = ' '.repeat(column) + raw;
+          result.push(block(column, depth + 1, 'other'));
+          continue;
+        }
+      } else {
+        const match = keyPattern.exec(raw);
+        key = keyOf(match, result);
+        bare = match[1];
+        raw = raw.slice(match[0].length);
+      }
+      index++;
+      const empty = !raw || raw.startsWith('#');
+      let child = 'other';
+      if (role === 'root' && ['on', 'jobs'].includes(key)) child = key;
+      if (role === 'jobs') {
+        requirePlain(bare && /^[A-Za-z_][\w-]*$/.test(key) && empty);
+        child = 'job';
+      }
+      if (role === 'on' && !list) {
+        requirePlain(bare && word.test(key));
+        if (key === trigger) child = 'review';
+      }
+      if (list && (role === 'on' || role === 'types')) child = 'word';
+      if (role === 'review' && key === 'types') child = 'types';
+      if (role === 'job' && (key === 'name' || key === 'steps')) child = key;
+      let part;
+      if (empty) {
+        const next = peek();
+        const nested = next.indent > indent || (!list && next.indent === indent && dash.test(next.body));
+        requirePlain(child !== 'word' && (!nested || child !== 'name'));
+        part = nested ? block(next.indent, depth + 1, child) : null;
+      } else if (/^[|>]/.test(raw)) {
+        requirePlain(child === 'other' && /^[|>][+-]?(?: +#.*| *)$/.test(raw));
+        part = script(indent, raw);
+      } else {
+        requirePlain(child !== 'jobs' && (child !== 'review' || /^\{\}(?: +#.*| *)$/.test(raw)));
+        const quoted = /^['"]/.test(raw), flow = /^[\[{]/.test(raw);
+        if (child === 'name') requirePlain(!flow && !raw.includes('\\'));
+        if (child === 'on' && !flow) child = 'word';
+        if (child === 'types' || child === 'steps' || child === 'on') requirePlain(raw.startsWith('['));
+        part = value(raw, depth + 1, child);
+        if (child === 'name' && !quoted && typeof part === 'string'
+          && /^(?:yes|no|on|off|y|n|true|false|null|[-+]?\.(?:inf|nan)|\d{4}-\d\d?-\d\d?(?:[T ].*)?)$/i.test(part)) result[uncertain] = true;
+        if (child === 'other' && !quoted && !flow && !raw.includes(' #')) {
+          const parts = [part];
+          while (true) {
+            const previous = index, next = peek();
+            if (next.indent <= indent) break;
+            requirePlain(lines.slice(previous, index).every(line => !line.includes('#')));
+            requirePlain(!/: |: *$| #|^-(?: |$)|^[&*!?]/.test(next.body));
+            parts.push('\n'.repeat(index - previous) || ' ', next.body.trimEnd());
+            index++;
+          }
+          if (parts.length > 1) part = parts.join('');
+        }
+      }
+      if (child === 'job' || child === 'jobs') requirePlain(mapping(part));
+      if (child === 'types' || child === 'on' || child === 'word') {
+        requirePlain(mapping(part) || (Array.isArray(part) ? part.every(x => typeof x === 'string') : typeof part === 'string'));
+      }
+      if (child === 'steps') requirePlain(Array.isArray(part) && part.every(mapping));
+      if (list) result.push(part);
+      else result[key] = part;
+    }
+    return result;
+  }
+
+  try {
+    const first = peek();
+    if (first.indent === 0 && /^---(?: +#.*| *)$/.test(first.body)) index++;
+    const file = block(0, 1, 'root');
+    requirePlain(index === lines.length && mapping(file.jobs) && !('text' in file));
+    return file;
+  } catch { return null; }
 }
 
-// Returns one commit's workflows or null when unclear. Duplicate or aliased keys inside env and steps
-// are outside the outline, so inlineSteps also checks the job log.
+// Check every collection and key, but scalar coercion in unrelated fields such as env cannot decide a job.
+function agrees(seen, parsed, field = '') {
+  if (seen === parsed) return true;
+  const container = item => item !== null && typeof item === 'object';
+  if (!container(seen) && !container(parsed)) return !['name', 'run', 'on', trigger, 'types'].includes(field);
+  if (!container(seen) || !container(parsed) || Array.isArray(seen) !== Array.isArray(parsed)) return false;
+  const keys = Object.keys(seen), other = Object.keys(parsed);
+  return keys.length === other.length && keys.every((key, i) => key === other[i] && agrees(seen[key], parsed[key], Array.isArray(seen) ? field : key));
+}
+
+// Check the whole commit's byte budget before scanning or parsing a single file.
+// A parser disagreement can only veto facts already read from the source.
 export function workflows(commit) {
   const entries = commit?.file?.object?.entries, files = new Map();
   if (!Array.isArray(entries)) return null;
+  let total = 0;
   for (const entry of entries) {
     if (typeof entry?.name !== 'string' || !/^[^/\p{Cc}]+$/u.test(entry.name)) return null;
     if (!/\.ya?ml$/i.test(entry.name)) continue;
     const path = '.github/workflows/' + entry.name, blob = entry.object;
     if (files.has(path) || entry.type !== 'blob' || ![33188, 33261].includes(entry.mode) || blob?.isBinary !== false
       || blob.isTruncated !== false || typeof blob.text !== 'string' || typeof blob.oid !== 'string' || !/^[a-f0-9]{40}$/.test(blob.oid)) return null;
+    const bytes = Buffer.byteLength(blob.text);
+    total += bytes;
+    if (bytes > 262144 || total > 2097152) return null;
+    files.set(path, blob.text);
+  }
+  for (const [path, text] of files) {
     try {
-      const file = Object(Bun.YAML.parse(blob.text));
-      if (!mapping(file?.jobs) || !cleanStrings(file) || !outlined(blob.text, file) || !Object.values(file.jobs).every(mapping)) return null;
-      files.set(path, { ...file, text: blob.text });
+      const file = plain(text);
+      if (!file || !agrees(file, Bun.YAML.parse(text))) return null;
+      files.set(path, { ...file, text });
     } catch { return null; }
   }
   return files;
@@ -93,47 +262,23 @@ function onlyReview(on) {
   if (!mapping(on)) return on === trigger || (Array.isArray(on) && on.length === 1 && on[0] === trigger);
   if (Object.keys(on).length !== 1 || !(trigger in on)) return false;
   const event = on[trigger];
-  if (event === null) return true;
-  if (!mapping(event)) return false;
-  return !('types' in event) || (Array.isArray(event.types) && event.types.every(type => typeof type === 'string')
-    && event.types.includes('submitted'));
+  return event === null || (mapping(event) && (!('types' in event) || event.types.includes('submitted')));
 }
 
-const normalName = text => text.normalize('NFKC').replace(/\s/g, '').toLowerCase();
-
-function mayMatch(name, target) {
-  const opening = name.indexOf('${{');
-  // Only the prefix is reliable when a quoted expression can contain its own delimiters.
-  if (opening >= 0 && /['"]/.test(name) && name.includes('}}', opening + 3)) {
-    const prefix = name.slice(0, opening);
-    return prefix.includes('}}') || target.startsWith(normalName(prefix));
-  }
-  const parts = name.split(/\$\{\{.*?\}\}/s).map(normalName);
-  if (parts.some(part => part.includes('${{') || part.includes('}}'))) return true;
-  if (parts.length === 1) return parts[0] === target;
-  if (!target.startsWith(parts[0]) || !target.endsWith(parts.at(-1))) return false;
-  let index = 0;
-  for (const part of parts) {
-    index = target.indexOf(part, index);
-    if (index < 0) return false;
-    index += part.length;
-  }
-  return true;
-}
-
+const fold = text => text.replaceAll(' ', '').toLowerCase();
 function jobMatch(id, job, context) {
+  if (typeof context !== 'string' || context.length >= 100 || !/^[ -~]+$/.test(context)
+    || context !== context.trim() || context.includes('${{') || context.includes('}}')) return 'possible';
   const name = 'name' in job ? job.name : id;
-  if (typeof name !== 'string' || name.length > 1000 || context.length >= 100 || !normalName(name)) return 'possible';
-  if (name === context && name === name.trim() && !name.includes('${{') && !name.includes('}}')
-    && !('strategy' in job) && !('uses' in job)) return 'literal';
-  const target = normalName(context);
-  if (mayMatch(name, target)) return 'possible';
-  for (const [field, separator] of [['uses', '/'], ['strategy', '(']]) {
-    if (!(field in job)) continue;
-    for (let i = target.indexOf(separator); i >= 0; i = target.indexOf(separator, i + 1)) {
-      if (mayMatch(name, target.slice(0, i))) return 'possible';
-    }
-  }
+  if (job[uncertain] || typeof name !== 'string' || !name.trim()) return 'possible';
+  if (name === context && !('strategy' in job) && !('uses' in job)) return 'literal';
+  const stop = name.search(/\$\{\{|[^ -~]/);
+  const certain = stop < 0 ? name : name.slice(0, stop);
+  if (certain.length > 100 || certain.includes('}}')) return 'possible';
+  const prefix = fold(certain), target = fold(context);
+  if (stop >= 0) return target.startsWith(prefix) ? 'possible' : 'none';
+  if (target === prefix || ('uses' in job && target.startsWith(prefix + '/'))
+    || ('strategy' in job && target.startsWith(prefix + '('))) return 'possible';
   return 'none';
 }
 
