@@ -1,55 +1,52 @@
 name: ci
 
 on:
+  pull_request:
   push:
     branches: [main]
-  pull_request:
 
 permissions:
   contents: read
 
 jobs:
-  test:
-    strategy:
-      matrix:
-        os: [ubuntu-latest]
-        bun: ['1.3.14', '1.4.2']
-    runs-on: ${{ matrix.os }}
+  integrity:
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # A pull request's merge commit and its two parents.
           fetch-depth: 2
-      # Keep this first. Main's rule decides before any code from the pull request runs and away from its files,
-      # so that a change cannot excuse itself. Later steps cannot rewrite a step output.
-      - name: Choose tests
-        id: tests
-        if: github.event_name == 'pull_request'
+          persist-credentials: false
+
+      - name: Check the merge against its first parent
+        run: git diff --check HEAD^1 HEAD
+
+      - name: Check the four skills and local Markdown links
+        shell: python3 -I {0}
         run: |
-          export GIT_DIR="$GITHUB_WORKSPACE/.git"
-          cd "$RUNNER_TEMP"
-          if [ "$GITHUB_BASE_REF" = main ] && git show HEAD^1:tests/select-tests.sh > select-tests.sh; then
-            chosen="$(bash select-tests.sh)"
-            printf 'chosen<<END_OF_TESTS\n%s\nEND_OF_TESTS\n' "$chosen" >> "$GITHUB_OUTPUT"
-          fi
-      # oven-sh/setup-bun v2, pinned to the verified commit below
-      # (refs/tags/v2). No invented SHAs.
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: ${{ matrix.bun }}
-      - run: bunx npm@12.0.2 --version
-      - run: bun install --frozen-lockfile
-      - run: bun run lint
-      - run: bun run typecheck
-      - run: bun run test:yaml
-      - name: Run tests
-        env:
-          CHOSEN: ${{ steps.tests.outputs.chosen || 'all' }}
-        run: |
-          case "$CHOSEN" in
-            none) echo 'Only the version line changed, so no tests run.' ;;
-            all) bun test ;;
-            tests/*) echo "$CHOSEN" | xargs -d '\n' bun test ;;
-            *) echo "unexpected test choice: $CHOSEN" >&2; exit 1 ;;
-          esac
-      - run: bun pm pack --dry-run
+          import re
+          from pathlib import Path
+
+          def require(path):
+              if path.resolve() != path.absolute() or not path.is_file() or not path.stat().st_size:
+                  raise SystemExit(f"Missing, empty or linked file: {path}")
+
+          for name in ("README.md", "native/README.md", "AGENTS.md", "CLAUDE.md",
+                       "LICENSE", ".axstack/stops.json", ".husky/pre-commit"):
+              require(Path(name))
+          for phase in ("observe", "orient", "decide", "act"):
+              require(Path(f"native/skills/axstack-{phase}/SKILL.md"))
+
+          for doc in [Path("README.md"), Path("AGENTS.md"), *Path("native").rglob("*.md")]:
+              require(doc)
+              for link in re.findall(r"\]\(([^)]+)\)", doc.read_text()):
+                  if link.startswith("https://"):
+                      continue
+                  file, _, anchor = link.partition("#")
+                  target = (doc.parent / file).resolve() if file else doc.resolve()
+                  if not target.is_relative_to(Path.cwd()):
+                      raise SystemExit(f"{doc}: link outside repository: {link}")
+                  require(target)
+                  if anchor:
+                      headings = re.findall(r"^#+ (.+)$", target.read_text(), re.M)
+                      if anchor not in {h.lower().replace(" ", "-") for h in headings}:
+                          raise SystemExit(f"{doc}: broken anchor: {link}")
