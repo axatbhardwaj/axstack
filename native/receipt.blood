@@ -130,7 +130,9 @@ priv fn matches_task(prompt: str, spec: str) -> bool {
     parts.len() == 2 && parts[0] != "" && parts[1] == spec
 }
 
-priv fn check_receipt(cli: str, r: Request) needs { Reader } fails { Problem, std.NotFound, std.sys.IoError, std.Malformed } {
+priv struct Receipt { handle: str, session: str, spec: str, body: str }
+
+priv fn check_receipt(cli: str, r: Request) -> Receipt needs { Reader } fails { Problem, std.NotFound, std.sys.IoError, std.Malformed } {
     require(cli.starts_with("/") && token(r.coordinator) && token(r.host))?
     require(token(r.task) && token(r.dispatch) && token(r.run))?
     require(r.task.starts_with("task_") && r.dispatch.starts_with("ctx_") && r.run.starts_with("run_"))?
@@ -161,6 +163,7 @@ priv fn check_receipt(cli: str, r: Request) needs { Reader } fails { Problem, st
 
     let inbox = query(cli, r.coordinator, ["orchestration", "inbox", "--terminal", "run:${r.run}", "--limit", "100", "--full"])?
     completion(inbox, r, result, handle)?
+    Receipt { handle: handle, session: session, spec: spec, body: field(result, "body")? }
 }
 
 priv fn completion(inbox: std.json.Value, r: Request, result: std.json.Value, handle: str) fails { Problem, std.NotFound } {
