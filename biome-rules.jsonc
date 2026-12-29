@@ -1,8 +1,0 @@
-{
-  // Exclusions in biome.json: skills/axstack-anatomy/{kit,scripts,references,examples}/**
-  // are vendored upstream assets (all lint rules); its listed Markdown/LICENSE files and
-  // skills/axstack-explain/references/frontend-design/{FRONTEND-DESIGN.md,LICENSE.txt}
-  // are upstream prose, outside the JavaScript linter. .github is maintained by CI owners.
-  // jsconfig.json checks all src/, bin/ and skills/axstack/scripts/ JavaScript:
-  // tests (fixture types) and other skills (vendored/browser code) are outside its baseline.
-}
