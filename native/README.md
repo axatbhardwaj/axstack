@@ -57,8 +57,13 @@ See [developer checks](dev/README.md) for the disposable Git and recovery suite.
 ## Verify one Orca worker receipt
 
 From an Orca session with trusted paired environments and the matching absolute
-`ORCA_CLI_COMMAND`, run `"$cli" receipt < request.json`. This read-only command
-queries the coordinator and execution host. Provide a private JSON object with
+`ORCA_CLI_COMMAND`, run `"$cli" receipt < request.json`. This command queries
+the coordinator and execution host. Run it as the coordinator. Orca 1.4.326
+can stamp a first brief fetch for a worker or unbound caller. The verifier
+only requests briefs for completed dispatches and never uses that timestamp
+as evidence of delivery. It starts no jobs and changes no files or verdicts.
+
+Provide a private JSON object with
 the following string fields. Keep the expected inputs independently of the
 worker, because a worker can claim any model or outcome.
 
