@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/bin:/bin
+bin=${AXSTACK_CHECKER:?set AXSTACK_CHECKER to the trusted external executable}
+case "$bin" in /*) ;; *) echo "invalid checker" >&2; exit 1 ;; esac
+test -f "$bin" && test -x "$bin" && test ! -L "$bin" || { echo "invalid checker" >&2; exit 1; }
+resolved=$(realpath -e -- "$bin")
+here=$(pwd -P)
+case "$resolved" in "$here"/*) echo "invalid checker" >&2; exit 1 ;; esac
+exec "$resolved" ci "$@"
