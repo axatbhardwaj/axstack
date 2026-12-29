@@ -61,8 +61,10 @@ function value(raw, depth, role, key, columnZero) {
       i++;
       while (i < raw.length) {
         const c = raw[i++];
-        if (first === '"' && c === '\\') i++;
-        else if (c === first) {
+        if (first === '"' && c === '\\') {
+          requirePlain(!/^u[dD][89a-fA-F]/.test(raw.slice(i, i + 3)));
+          i++;
+        } else if (c === first) {
           if (c === "'" && raw[i] === "'") { i++; continue; }
           const text = first === "'" ? raw.slice(start + 1, i - 1).replaceAll("''", "'") : JSON.parse(raw.slice(start, i));
           requirePlain(!/[\p{Cc}\p{Cs}]/u.test(text.replace(/[\n\t]/g, '')));
@@ -112,10 +114,10 @@ function plain(text) {
         if (width <= owner) break;
         if (indent === undefined) requirePlain(line[width] !== '\t');
         indent ??= width;
-        // Require uniform indentation for exact folded text, because Bun versions fold deeper lines differently.
-        if (header[0] === '>' && exactFields.has(field)) requirePlain(width === indent);
         requirePlain(width >= indent && blank <= indent);
       } else if (indent === undefined) blank = Math.max(blank, width);
+      // Require uniform indentation for exact folded text, because Bun versions fold deeper lines differently.
+      if (header[0] === '>' && exactFields.has(field) && indent !== undefined) requirePlain(width <= indent);
       requirePlain(!/[\p{Cc}\p{Cs}\u2028\u2029]/u.test(line.replaceAll('\t', '')));
       index++;
       body.push(line.slice(indent ?? width));
@@ -180,7 +182,7 @@ function plain(text) {
       if (empty) {
         const next = peek();
         const nested = next.indent > indent || (!list && next.indent === indent && dash.test(next.body));
-        requirePlain(child !== 'word' && (!nested || child !== 'name'));
+        requirePlain(child !== 'word' && (nested ? child !== 'name' : !list));
         part = nested ? block(next.indent, depth + 1, child) : null;
       } else if (/^[|>]/.test(raw)) {
         requirePlain(child === 'other' && /^[|>]-?(?: +#.*| *)$/.test(raw));
@@ -195,7 +197,7 @@ function plain(text) {
         if (child === 'name' && !quoted && typeof part === 'string'
           && /^(?:yes|no|on|off|y|n|true|false|null|[-+]?\.(?:inf|nan)|\d{4}-\d\d?-\d\d?(?:[T ].*)?)$/i.test(part)) result[uncertain] = true;
         if (child === 'other' && !quoted && !flow && !raw.includes(' #')) {
-          const parts = [part];
+          const parts = [raw.trimEnd()];
           while (true) {
             const previous = index, next = peek();
             if (next.indent <= indent) break;
@@ -243,7 +245,8 @@ function agrees(seen, parsed, field = '') {
 }
 
 // Check the whole commit's byte budget before scanning or parsing a single file.
-// A parser disagreement can only veto facts already read from the source.
+// Only triggers, types, job ids, keys, names, step counts and run texts are checked against the parser.
+// Do not rely on other values, because the parser can interpret them differently.
 export function workflows(commit) {
   const entries = commit?.file?.object?.entries, files = new Map();
   if (!Array.isArray(entries)) return null;
