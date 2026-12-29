@@ -70,7 +70,7 @@ priv fn capture(revision: str) -> str needs { Host } fails { Refusal, std.sys.Io
 priv fn export_sources(tree: str, root: str, tmp: str) needs { Host } fails { Refusal, std.sys.IoError, std.NotFound, std.Malformed } {
     let paths = ["native", "README.md", "dev", "dev/README.md", "dev/bootstrap", "dev/checker",
         "dev/checker/main.blood", "dev/checker/package.blood", "dev/ci", "dev/pre-commit", "dev/test",
-        "files.blood", "launch.blood", "main.blood", "package.blood", "publish.blood", "receipt.blood", "skills",
+        "files.blood", "launch.blood", "main.blood", "package.blood", "publish.blood", "receipt.blood", "review.blood", "skills",
         "skills/axstack-act", "skills/axstack-act/SKILL.md", "skills/axstack-decide",
         "skills/axstack-decide/SKILL.md", "skills/axstack-observe", "skills/axstack-observe/SKILL.md",
         "skills/axstack-orient", "skills/axstack-orient/SKILL.md", "slots.blood"]
@@ -115,7 +115,7 @@ priv fn tests(report: str) needs { std.sys.Stdio } fails { Refusal, std.NotFound
     }
     let choices = r.get("choices")?
     let count = choices.len()
-    require(choices.is_array() && count >= 5, "missing native tests")?
+    require(choices.is_array() && count >= 6, "missing native tests")?
     for key in ["picked", "executed", "passed"] {
         require(r.get(key)?.as_u64() == .Some(count), "wrong $key count")?
     }
@@ -132,6 +132,7 @@ priv fn tests(report: str) needs { std.sys.Stdio } fails { Refusal, std.NotFound
     }
     for required in ["receipt.blood/axstack.chat receipt requires one complete matching input",
                      "receipt.blood/axstack.one completion must agree with the worker and Task report",
+                     "review.blood/axstack.approval must name the exact target and include evidence",
                      "slots.blood/axstack.accept only the four public names and exact temporary paths",
                      "slots.blood/axstack.selector names must be exact and bounded",
                      "files.blood/axstack.compare validates every installed phase before returning the requested file"] {
