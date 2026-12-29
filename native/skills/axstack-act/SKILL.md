@@ -1,23 +1,19 @@
 ---
 name: axstack-act
-description: Implement, repair and verify an approved change in T3 Code. Review the exact result against the research, spec, plan and observed effects.
+description: Implement, repair and verify an approved change. Review the exact result against the research, spec, plan and observed effects.
 ---
 
 # Act
 
-Apply [Working in T3](../axstack-observe/SKILL.md#working-in-t3). Before
-editing, verify at source that all of these apply to the current target.
+Apply [Shared rules](../axstack-observe/SKILL.md#shared-rules). Start from a
+bounded implementation request, ticket or approved plan. Verify the original
+intent, success criteria, execution authority, dependencies and isolated branch.
+Reuse prior evidence. A clear small request can supply the plan and proof.
 
-- Current findings, resolved challenges and signed problem, requirements and scope.
-- Exact spec and dependent plan, **each** independently approved by both
-  outside families in separate reviews. Check actual verdicts and revisions.
-- Satisfied ticket dependencies, explicit execution authority and a verified
-  isolated branch at the intended base. Reserve both outside reviewers.
-
-Reject missing, stale, revoked or mismatched inputs. Reopen Observe for new
-facts, Orient for scope or Decide for design and planning. Repeat only the
-affected checks before resuming. While edits await approval, continue
-already authorized read-only reproduction and other independent work.
+For substantial work, check the research, agreed scope and reviewed design
+and plan. Get both outside families' input and reserve fresh reviewers.
+Route missing facts to Observe, scope decisions to Orient and unresolved
+design to Decide. Keep unrelated work moving.
 
 ## Deliver and prove
 
@@ -37,11 +33,11 @@ work. Capture screenshots for UI changes. Run applicable build, lint, format,
 tests and delivery checks. Mark unavailable checks and simulated results
 explicitly. Never treat a green command as proof of the underlying effect.
 
-Have both non-writing families independently review the same immutable base,
+For substantial or sensitive work have both outside families review the same base,
 head, diff and proof against the research, spec, plan and requirements.
 Exclude every contributing writer, integrator and repair lab. Require both
-approvals. After repairs rerun affected checks and obtain fresh reviews of
-the new head. Keep internal verdicts private.
+approvals. Use project review rules for smaller changes. After repairs rerun
+affected checks and obtain fresh reviews of the new head. Keep internal verdicts private.
 
 Report the result, proof, limits, rollback and owner of open work. Stop at
 the authorized boundary. Check targets, downstream effects, protections and
