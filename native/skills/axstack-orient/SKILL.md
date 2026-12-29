@@ -18,8 +18,9 @@ plan yet fail the user, so reviewers can test the direction itself.
    Never turn missing access into an assumed requirement. If the owner
    challenges a finding, check the evidence and explain what changed or
    why the original conclusion still holds.
-2. For substantial work ask both other families what could invalidate the premise,
-   which constraints conflict and what questions would change the scope.
+2. For substantial work ask both other families independently what could
+   invalidate the premise, which constraints conflict and what questions
+   would change the scope. Test the requirements against a concrete example.
    Push back with evidence, including when leaving things alone is enough.
    Use [Council](../axstack-observe/SKILL.md#evidence-and-council) for consequential choices.
 3. Map which choices depend on others. Ask the owner **one material question
@@ -30,6 +31,9 @@ plan yet fail the user, so reviewers can test the direction itself.
 4. Record the answer, prune branches it closes and revisit assumptions it
    changes. Stop when every material branch is settled or explicitly excluded.
    Keep unresolved dependencies visible and hold only the affected work.
+
+When friction recurs, show the evidence, its impact and a proposed remedy.
+Keep nonblocking improvements separate until the owner signs off.
 
 Read back the problem, requirements, success and failure examples, exclusions
 and open decisions. Obtain explicit signoff on that scope and link its source
