@@ -743,7 +743,7 @@ for (const [from, to] of [
 test('plain lists, nested collections, block text and plain continuations', () => {
   const extras = [
     '--- # one\n# two\n', 'x: {a: [b, "c,d", {d: e}]} # ok\n', 'x: plain\n  and more\n',
-    'x:\n  - a: x\n    b: "hello"\n  - c: [one, two]\n', 'x: |+\n  &a *a !tag ? << ---\n',
+    'x:\n  - a: x\n    b: "hello"\n  - c: [one, two]\n', 'x: |\n  &a *a !tag ? << ---\n',
     'x: >- # fold\n  one\n  two\n', "'a/b-c.d': 'it''s ok'\n",
   ];
   for (const prefix of extras) expect(choose(prefix + policy), prefix).toEqual(answer);
@@ -755,7 +755,7 @@ function facts(file) {
   const review = file.on?.pull_request_review;
   return [Object.keys(file), file.on, Object.keys(review ?? {}), review?.types,
     Object.entries(file.jobs).map(([id, value]) => [id, Object.keys(value), value.name,
-      value.steps?.length, Array.isArray(value.steps) ? value.steps.map(step => step?.run) : null])];
+      value.steps?.length, Array.isArray(value.steps) ? value.steps.map(step => [step?.name, step?.run]) : null])];
 }
 function reference(text) {
   const docs = parseAllDocuments(text, { uniqueKeys: true });
@@ -786,6 +786,14 @@ function* altered(limit) {
       const changed = edit(text, i);
       if (text !== changed) { yield changed; count++; }
     }
+  }
+  for (let i = 0; i < limit / 3 && count < limit; i++, count++) {
+    const field = pick(['run', 'name', 'if']), header = pick(['|', '|-', '|+', '>', '>-', '>+']);
+    const lines = ['first', ...Array.from({ length: pick([0, 1, 2, 3, 4, 5]) },
+      () => pick(['next', '  deeper', '    deep', 'more', '', '# text', '\ttab', 'a: b']))];
+    const end = pick(['', '\n', '\n\n', '\n\n\n', '\n    ', '\n\n      - run: next\n', '\n# comment\n']);
+    yield policy + '    steps:\n      - ' + field + ': ' + header + '\n' +
+      lines.map(line => line ? '          ' + line : pick(['', '    ', '          '])).join('\n') + end;
   }
   while (count < limit) {
     const eventText = pick([on, 'on: [push, pull_request]\n', 'on: pull_request_review\n', 'on:\n  - push\n', on.replace('[submitted]', '\n      - submitted')]);
@@ -905,6 +913,7 @@ test('unsafe structure is refused before reaching the parser', () => {
     parser.mockClear();
     expect(workflows(tree([entry(), entry(padded(policy) + 'x', 'too-large.yml')]))).toBeNull();
     for (const raw of [
+      'run: >\n  a\n    b', 'name: >-\n  a\n    b', 'if: |+\n  a', 'run: >+\n  a',
       'x: |', 'x: >\n\n  first', 'x: >\n  first\n  \tsecond',
       'x: ["a" "b"]', 'x: ?b', 'x: |\n     \n    first',
       'a b: x', 'x: [a, b', 'x: "unfinished', 'x: "a" text', 'x: "\\u0001"', 'x: a: b', 'x: ab:',
@@ -955,7 +964,21 @@ test('literal blocks retain tabs inside lines and at the start of later lines', 
   expect(parse(source).get(path).jobs.policy.steps[0].run).toBe('a\tb\n\tsecond\n');
 });
 
-test('inline steps match with or without the final file newline', () => {
-  const source = 'on: push\njobs:\n  Notify:\n    steps:\n      - run: |\n          ' + command;
+for (const header of ['|', '|-', '>', '>-']) test('final newline does not change inline steps for ' + header, () => {
+  const source = 'on: push\njobs:\n  Notify:\n    steps:\n      - run: ' + header + '\n          ' + command;
   for (const end of ['', '\n']) expect(inlineSteps(parse(source + end).get(path), report, log)).toEqual({ match: true });
+});
+
+for (const field of ['run', 'name', 'if']) test('block headers and deeper lines in step ' + field, () => {
+  const step = policy + '    steps:\n      - ' + field + ': ';
+  const flat = '\n          a\n          b\n', deep = '\n          a\n            x\n          b\n          c\n';
+  for (const header of ['|', '>']) {
+    expect(parse(step + header + flat)).not.toBeNull();
+    expect(parse(step + header + '+' + flat)).toBeNull();
+    for (const suffix of ['', '-']) {
+      const file = parse(step + header + suffix + deep);
+      if (header === '>' && field !== 'if') expect(file).toBeNull();
+      else expect(file).not.toBeNull();
+    }
+  }
 });
