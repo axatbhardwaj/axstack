@@ -1,0 +1,42 @@
+namespace axstack
+
+priv fn running(proc: str, expected: str) -> bool needs { Disk } fails { Problem, std.os.Errno, std.sys.IoError } {
+    let identity = std.os.lstat(expected)?
+    check_meta(identity, 0o100700)?
+    let binary = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("$proc/exe"))?
+    binary.dev == std.sys.stat_dev(identity) && binary.inode == std.sys.stat_ino(identity)
+}
+
+priv fn check_parent() needs { Disk } fails { Problem, std.os.Errno, std.sys.IoError } {
+    let status = std.sys.Fs.read_text("/proc/self/status") ?? { fail .Invalid }
+    for line in std.text.split(status, "\n") {
+        if std.text.starts_with(line, "PPid:") {
+            let parts = std.text.split_whitespace(line)
+            require(parts.len() == 2)?
+            let pid = std.text.parse_u64(parts[1]) ?? { fail .Invalid }
+            require(running("/proc/$pid", "/ref/one/axstack")?)?
+            return
+        }
+    }
+    fail .Invalid
+}
+
+// Keep the verified descriptor open through exec, because a path can be replaced.
+priv fn launch(current: str, name: str, expected: str) needs { Disk, std.sys.Process, std.sys.Stdio } fails { Problem, std.os.Errno, std.sys.IoError } {
+    let dir = "/prefix/$current"
+    let trusted = reference(current)
+    let fd = std.sys.Fs.open("$dir/axstack", .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    check_meta(fd.fstat()?, 0o100700)?
+    let code = std.sys.Fs.read_regular_bounded_fd(fd, 33554432)?
+    let original = program(trusted)?
+    require(std.bytes.eq(code.view_of(), original.view_of()))?
+    let number = fd.borrow().raw_fd()
+    let cmd = std.sys.command("/proc/self/fd/$number")
+    std.sys.arg(mut cmd, "internal-read")
+    std.sys.arg(mut cmd, name)
+    std.sys.timeout(mut cmd, 5000000000)
+    let out = std.sys.Process.run_status(cmd)?
+    require(!out.timed_out && out.status == .Code { code: 0 } && out.stdout == expected)?
+    std.sys.Stdio.write_out(out.stdout)?
+}
