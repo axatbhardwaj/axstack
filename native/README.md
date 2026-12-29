@@ -69,7 +69,7 @@ worker, because a worker can claim any model or outcome.
 
 | Fields | Source |
 | --- | --- |
-| `coordinator`, `host` | Orca environment selectors, or `local` for this machine |
+| `coordinator`, `host` | Use `local` for the coordinator and a local worker. For a remote worker use the coordinator’s exact paired environment ID frozen at launch |
 | `run`, `task`, `dispatch` | Coordinator's launch receipt |
 | `agent`, `model`, `effort` | Expected launch settings |
 | `spec_sha256`, `body_sha256` | Lowercase SHA-256 of the frozen Task spec and the report body being checked, exact UTF-8 bytes |
@@ -86,13 +86,14 @@ freshness and reviewer independence separately. The command cannot establish
 attention, authority or protection from a compromised account or runtime.
 Use a fresh chat per dispatch. This checks only the visible turn and coordinator
 mail. It cannot certify earlier history, later model switches or helper work.
-Use the same environment selector for both fields when the worker is local.
+The remote host must match the coordinator's recorded server ID and be reachable.
+Use simple environment IDs. Spaced names and relayed WSL selectors are unsupported.
 
 The command refuses terminal runs, missing or shortened messages, ambiguous
 truncation, and chats or mailboxes at the 100-entry limit. Tool calls count
-toward that limit. Orca 1.4.326 also marks the chat limited when a tool row
-is shortened. That case can pass when the exact dispatch remains first and
-all messages are intact. The receipt makes no claim about tool output.
+toward that limit. Every limited chat holds, even if the visible prompt matches.
+Orca 1.4.326 uses the same flag for shortened tools and omitted history.
+Reserve the line `=== TASK ===` for Orca's own prompt delimiter.
 Keep receipts private.
 
 ## Verify a pair of reviews
@@ -112,7 +113,9 @@ Keep the full Git commit IDs, SHA-256 of `git diff --binary BASE...HEAD`,
 a fresh random 16-byte nonce and SHA-256 of the entire spec independently.
 Use lowercase hex. Each report must start with `APPROVE BASE HEAD DIFF NONCE`
 or `REQUEST_CHANGES BASE HEAD DIFF NONCE`, then evidence on the next line.
-Read both reports before supplying their body hashes.
+Keep verdict labels off subsequent lines. Read both reports before supplying
+their body hashes. A third Task mentioning the same nonce in this Run
+holds the round, because selecting two reports could hide a rejection.
 
 ```sh
 "$cli" review "$writer" "$base" "$head" "$diff" "$nonce" "$spec_sha256" <pair.json
