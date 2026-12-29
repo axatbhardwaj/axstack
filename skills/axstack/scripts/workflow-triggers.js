@@ -1,5 +1,6 @@
 const mapping = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const trigger = 'pull_request_review';
+const exactFields = new Set(['name', 'run', 'on', trigger, 'types']);
 const uncertain = Symbol('ambiguous plain name');
 const keyPattern = /^(?:([\w./-]+)|'([\w./-]+)'|"([\w./-]+)"):(?: +|$)/;
 const word = /^[a-z_]+$/;
@@ -99,7 +100,7 @@ function plain(text) {
     return { body: '', indent: -1 };
   }
 
-  function script(owner, header) {
+  function script(owner, header, field) {
     let indent, blank = 0;
     const body = [];
     while (index < lines.length) {
@@ -108,6 +109,8 @@ function plain(text) {
         if (width <= owner) break;
         if (indent === undefined) requirePlain(line[width] !== '\t');
         indent ??= width;
+        // Require uniform indentation for exact folded text, because Bun versions fold deeper lines differently.
+        if (header[0] === '>' && exactFields.has(field)) requirePlain(width === indent);
         requirePlain(width >= indent && blank <= indent);
       } else if (indent === undefined) blank = Math.max(blank, width);
       requirePlain(!/[\p{Cc}\p{Cs}\u2028\u2029]/u.test(line.replaceAll('\t', '')));
@@ -127,8 +130,7 @@ function plain(text) {
       parts.push(fold && !breaks ? ' ' : '\n'.repeat(breaks), line);
       previous = i;
     }
-    const tail = header[1] === '+' ? body.length - previous : Number(header[1] !== '-');
-    return parts.join('') + '\n'.repeat(tail);
+    return parts.join('') + (header[1] === '-' ? '' : '\n');
   }
 
   function block(indent, depth, role) {
@@ -178,8 +180,8 @@ function plain(text) {
         requirePlain(child !== 'word' && (!nested || child !== 'name'));
         part = nested ? block(next.indent, depth + 1, child) : null;
       } else if (/^[|>]/.test(raw)) {
-        requirePlain(child === 'other' && /^[|>][+-]?(?: +#.*| *)$/.test(raw));
-        part = script(indent, raw);
+        requirePlain(child === 'other' && /^[|>]-?(?: +#.*| *)$/.test(raw));
+        part = script(indent, raw, key);
       } else {
         requirePlain(child !== 'jobs' && (child !== 'review' || /^\{\}(?: +#.*| *)$/.test(raw)));
         const quoted = /^['"]/.test(raw), flow = /^[\[{]/.test(raw);
@@ -226,7 +228,7 @@ function plain(text) {
 function agrees(seen, parsed, field = '') {
   if (seen === parsed) return true;
   const container = item => item !== null && typeof item === 'object';
-  if (!container(seen) && !container(parsed)) return !['name', 'run', 'on', trigger, 'types'].includes(field);
+  if (!container(seen) && !container(parsed)) return !exactFields.has(field);
   if (!container(seen) || !container(parsed) || Array.isArray(seen) !== Array.isArray(parsed)) return false;
   const keys = Object.keys(seen), other = Object.keys(parsed);
   return keys.length === other.length && keys.every((key, i) => key === other[i] && agrees(seen[key], parsed[key], Array.isArray(seen) ? field : key));
