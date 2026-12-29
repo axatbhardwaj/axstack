@@ -87,19 +87,15 @@ priv fn received(chat: std.json.Value, session: str, prompt: str) fails { Proble
     require(field(chat, "state")? == "done")?
     let entries = chat.get("entries")?
     require(entries.is_array() && entries.len() > 0 && entries.len() < 100)?
-    // Orca returns newest entries first in priority, then displays them chronologically.
-    // The complete dispatch must still be the first entry. Only tool rows may be shortened.
-    let short_tool = false
+    // A shortened tool and a dropped turn share one flag. Neither proves a complete history.
+    require(chat.get("limited")?.as_bool() == .Some(false))?
     for i in 0..entries.len() {
         let row = entries.at(i)?
         let kind = field(row, "kind")?
         let flag = try row.get("shortened")
-        let short = false
-        if flag is .Ok(value) { short = value.as_bool() ?? { fail .Invalid } }
-        if i > 0 && kind == "tool" {
-            if short { short_tool = true }
-        } else {
-            require(kind == "message" && !short)?
+        if flag is .Ok(value) { require(value.as_bool() == .Some(false))? }
+        if i == 0 || kind != "tool" {
+            require(kind == "message")?
             if i == 0 {
                 require(field(row, "role")? == "user" && field(row, "text")? == prompt)?
             } else {
@@ -107,7 +103,6 @@ priv fn received(chat: std.json.Value, session: str, prompt: str) fails { Proble
             }
         }
     }
-    require(chat.get("limited")?.as_bool() == .Some(short_tool))?
 }
 
 // Orca uses database names for local dispatches and a smaller projection for remote ones.
@@ -132,7 +127,7 @@ priv fn matches_task(prompt: str, spec: str) -> bool {
 
 priv struct Receipt { handle: str, session: str, spec: str, body: str }
 
-priv fn check_receipt(cli: str, r: Request) -> Receipt needs { Reader } fails { Problem, std.NotFound, std.sys.IoError, std.Malformed } {
+priv fn check_receipt(cli: str, r: Request, sibling: str, nonce: str) -> Receipt needs { Reader } fails { Problem, std.NotFound, std.sys.IoError, std.Malformed } {
     require(cli.starts_with("/") && token(r.coordinator) && token(r.host))?
     require(token(r.task) && token(r.dispatch) && token(r.run))?
     require(r.task.starts_with("task_") && r.dispatch.starts_with("ctx_") && r.run.starts_with("run_"))?
@@ -143,13 +138,34 @@ priv fn check_receipt(cli: str, r: Request) -> Receipt needs { Reader } fails { 
     require(field(task, "run_id")? == r.run && field(task, "status")? == "completed")?
     let spec = field(task, "spec")?
     require(digest(spec) == r.spec_sha256)?
+    if sibling != "" {
+        let rows = tasks.get("tasks")?
+        let other = only(rows, "id", sibling)?
+        require(field(other, "spec")? == spec)?
+        for i in 0..rows.len() {
+            let item = rows.at(i)?
+            let id = field(item, "id")?
+            if id != sibling && id != r.task {
+                require(!field(item, "spec")?.contains(nonce))?
+            }
+        }
+    }
     let result = std.json.Value.parse(field(task, "result")?) ?? { fail .Invalid }
     require(field(result, "provenance")? == "worker_report" && field(result, "outcome")? == "succeeded")?
     let handle = field(result, "reportedBy")?
     require(field(result, "completedBy")? == handle && digest(field(result, "body")?) == r.body_sha256)?
 
     // The remote Run ID can differ. The Task and Dispatch must agree at both ends.
-    let origin = query(cli, r.coordinator, ["orchestration", "dispatch-show", "--task", r.task.clone(), "--full"])?
+    let origin = if r.coordinator == r.host {
+        query(cli, r.coordinator, ["orchestration", "dispatch-show", "--task", r.task.clone(), "--full"])?
+    } else {
+        // Pairing IDs are local to the coordinator. A matching display name is insufficient.
+        require(r.coordinator == "local")?
+        let record = query(cli, "local", ["orchestration", "worker-show", "--dispatch", r.dispatch.clone(), "--full"])?
+        let server = record.get("server")?
+        require(field(server, "environmentId")? == r.host && server.get("reachable")?.as_bool() == .Some(true))?
+        record
+    }
     let remote = query(cli, r.host, ["orchestration", "worker-show", "--dispatch", r.dispatch.clone(), "--full"])?
     let session = worker_session(r, remote, handle)?
     dispatch_pair(r, origin.get("dispatch")?, remote.get("dispatch")?, session, handle)?
@@ -200,8 +216,7 @@ test "chat receipt requires one complete matching input" {
     assert duplicate is .None
     let tool = r#"{"kind":"tool","shortened":true}"#
     let prefix = r#"{"source":"chat","state":"done","orcaSessionId":"s","limited":true,"entries":["#
-    received(std.json.Value.parse("$prefix$row,$tool]}")?, "s", "spec")?
-    for rows in [row.clone(), "$tool,$row", "$row,$tool,$row",
+    for rows in ["$row,$tool", row.clone(), "$tool,$row", "$row,$tool,$row",
         r#"{"kind":"message","role":"user","shortened":true,"text":"spec"}"#] {
         let invalid = std.json.Value.parse("$prefix$rows]}")?
         let held: Option<()> = try received(invalid, "s", "spec")
