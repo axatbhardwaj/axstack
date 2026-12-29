@@ -282,11 +282,16 @@ expected=local
 case "$2" in
     worker-show|read) expected=${FIXTURE_HOST:-remote};;
 esac
+key=$2
+if [[ $key == worker-show && ${@: -2:1} == local && $expected != local ]]; then
+    key=coordinator
+    expected=local
+fi
 [[ ${@: -3:1} == --environment && ${@: -2:1} == "$expected" && ${@: -1} == --json ]] || exit 1
 case " $* " in
     *" task_second "*|*" ctx_second "*|*" orca_session_id:second "*) source=seat-second;;
 esac
-exec jq -c --arg key "$2" '{ok:true,result:.[$key]}' "$source"
+exec jq -c --arg key "$key" '{ok:true,result:.[$key]}' "$source"
 STUB
     chmod 700 orca-fixture
     export ORCA_CLI_COMMAND="$PWD/orca-fixture"
@@ -297,7 +302,7 @@ STUB
         "intro\n=== TASK ===\nspec" as $prompt |
         {"task-list":{runId:"run_1",tasks:[{id:"task_a",run_id:"run_1",status:"completed",spec:"spec",
             result:($report+{messageId:"msg",reportedBy:"w",completedBy:"w",outcome:"succeeded",provenance:"worker_report"}|tojson)}]},
-        "dispatch-show":{dispatch:$origin},
+        coordinator:{dispatch:$origin,server:{environmentId:"remote",reachable:true}},
         "worker-show":{dispatch:($origin+{runId:"run_other",assigneeHandle:"w",processIncarnation:"structured:s"}),
             observation:{exactWorker:true},worker:{agentTerminalHandle:"w",dispatchId:"ctx_d",state:"succeeded",
             startOptions:{agent:"a",mode:{mode:"structured"},launch:{requested:$settings,effective:$settings},
@@ -305,8 +310,8 @@ STUB
             effects:[{kind:"terminal",id:"w",role:"agent",action:"created",sessionId:"s"},
                 {kind:"dispatch_input",id:"w",role:"agent",state:"accepted"}]}},
         brief:{taskId:"task_a",dispatchId:"ctx_d",preamble:$prompt},
-        read:{agent:"a",kind:"chat",source:"chat",orcaSessionId:"s",state:"done",limited:true,
-            entries:[{kind:"message",role:"user",text:$prompt},{kind:"tool",shortened:true},{kind:"message",role:"assistant",text:"done"}]},
+        read:{agent:"a",kind:"chat",source:"chat",orcaSessionId:"s",state:"done",limited:false,
+            entries:[{kind:"message",role:"user",text:$prompt},{kind:"tool"},{kind:"message",role:"assistant",text:"done"}]},
         inbox:{count:1,messages:[$report+{type:"worker_done",id:"msg",run_id:"run_1",from_handle:"w",to_handle:"run:run_1",
             payload:({taskId:"task_a",dispatchId:"ctx_d",outcome:"succeeded"}|tojson)}]}}' > baseline
     hash_text() { printf %s "$1" | sha256sum | cut -d" " -f1; }
@@ -339,7 +344,13 @@ JSON
     receipt_case unaccepted '."worker-show".worker.effects[1].state="pending"'
     receipt_case incarnation '."worker-show".dispatch.processIncarnation="structured:other"'
     receipt_case duplicate '."worker-show".worker.effects += ."worker-show".worker.effects'
-    receipt_case wrong-task '."dispatch-show".dispatch.taskId="task_b"'
+    receipt_case wrong-task '.coordinator.dispatch.taskId="task_b"'
+    receipt_case wrong-server '.coordinator.server.environmentId="other"'
+    receipt_case unreachable '.coordinator.server.reachable=false'
+    receipt_case limited '.read.limited=true|.read.entries[1].shortened=true'
+    receipt_case provenance '."task-list".tasks[0].result |= (fromjson|.provenance="other"|tojson)'
+    receipt_case completed-by '."task-list".tasks[0].result |= (fromjson|.completedBy="other"|tojson)'
+    run receipt-invalid-cli refused env ORCA_CLI_COMMAND=relative "$root/program" receipt <request
     receipt_case prefix '.brief.preamble |= sub("spec";"extra spec") | .read.entries[0].text=.brief.preamble'
     receipt_case agent '.read.agent="other"'
     receipt_case terminal '.read.source="terminal"'
@@ -386,6 +397,9 @@ checked by $2"
                 jq --arg key "$key" '.second[$key]=.first[$key]' pair >duplicate
                 run "review-same-$key" refused "${review[@]}" <duplicate
             done
+            jq '."task-list".tasks += [(."task-list".tasks[0]|.id="task_ignored")]' records >extra
+            mv extra records
+            run review-hidden-seat refused "${review[@]}" <pair
         else
             run review-changes 'changes requested' "${review[@]}" <pair
             grep -qx 'review-changes 2' "$root/status"
