@@ -215,8 +215,13 @@ test "chat receipt requires one complete matching input" {
     let duplicate: Option<()> = try received(two, "s", "spec")
     assert duplicate is .None
     let tool = r#"{"kind":"tool","shortened":true}"#
-    let prefix = r#"{"source":"chat","state":"done","orcaSessionId":"s","limited":true,"entries":["#
-    for rows in ["$row,$tool", row.clone(), "$tool,$row", "$row,$tool,$row",
+    let limited = r#"{"source":"chat","state":"done","orcaSessionId":"s","limited":true,"entries":["#
+    let incomplete: Option<()> = try received(std.json.Value.parse("$limited$row]}")?, "s", "spec")
+    assert incomplete is .None
+    let prefix = r#"{"source":"chat","state":"done","orcaSessionId":"s","limited":false,"entries":["#
+    let plain = r#"{"kind":"tool"}"#
+    received(std.json.Value.parse("$prefix$row,$plain]}")?, "s", "spec")?
+    for rows in ["$row,$tool", "$plain,$row", "$row,$plain,$row",
         r#"{"kind":"message","role":"user","shortened":true,"text":"spec"}"#] {
         let invalid = std.json.Value.parse("$prefix$rows]}")?
         let held: Option<()> = try received(invalid, "s", "spec")
