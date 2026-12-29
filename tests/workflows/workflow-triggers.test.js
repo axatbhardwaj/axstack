@@ -893,6 +893,7 @@ test('unsafe structure is refused before reaching the parser', () => {
     parser.mockClear();
     expect(workflows(tree([entry(), entry(padded(policy) + 'x', 'too-large.yml')]))).toBeNull();
     for (const raw of [
+      'x: |', 'x: >\n\n  first', 'x: >\n  first\n  \tsecond',
       'x: ["a" "b"]', 'x: ?b', 'x: |\n     \n    first',
       'a b: x', 'x: [a, b', 'x: "unfinished', 'x: "a" text', 'x: "\\u0001"', 'x: a: b', 'x: ab:',
       'x: [what?]', 'x: [-a]', 'x: [a, @b]', 'x: [a, %b]', 'x: [a, ?b]', 'x: [a, *b]',
