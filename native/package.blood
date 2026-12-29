@@ -1,6 +1,0 @@
-Package {
-    name: "axstack"
-    version: "0.1.0"
-    entry: "axstack.main"
-    ffi: Ffi {}
-}
