@@ -1,8 +1,8 @@
 # Try the native Axstack CLI
 
-This experimental Linux build installs a program and four OODA skills in a
+This experimental Linux x86-64 build installs a program and four OODA skills in a
 private directory. The trusted external release verifies the selected copy on
-each read. The CLI has no network access or harness setup step. It leaves the
+each read. Installer commands run offline and leave the
 existing Axstack installation, project instructions, hooks and services alone.
 
 ## Build a local release
@@ -53,3 +53,29 @@ missing selected directory or unsafe permissions require manual inspection.
 A busy lock returns 75. Other refusals return 1. After an uncertain final
 sync inspect `current` and run `verify` again before deciding whether to retry.
 See [developer checks](dev/README.md) for the disposable Git and recovery suite.
+
+## Verify one Orca worker receipt
+
+From an Orca session with trusted paired environments and the matching absolute
+`ORCA_CLI_COMMAND`, run `"$cli" receipt < request.json`. This read-only command
+queries the coordinator and execution host. Provide a private JSON object with
+the following string fields. Keep the expected inputs independently of the
+worker, because a worker can claim any model or outcome.
+
+| Fields | Source |
+| --- | --- |
+| `coordinator`, `host` | Orca environment selectors, or `local` for this machine |
+| `run`, `task`, `dispatch` | Coordinator's launch receipt |
+| `agent`, `model`, `effort` | Expected launch settings |
+| `spec_sha256`, `body_sha256` | Lowercase SHA-256 of the frozen Task spec and the report body being checked, exact UTF-8 bytes |
+
+Exit 0 means the supplied hashes match live records. The verifier checks the
+actual launch settings, full dispatched prompt against the worker's single chat
+input, and Task result against one sender-bound completion message. It joins
+hosts by Task and Dispatch because each host can have its own Run ID.
+
+A worker requesting changes can have a valid receipt. Check the verdict, scope,
+freshness and reviewer independence separately. The command cannot establish
+attention, authority or protection from a compromised account or runtime.
+It refuses terminal-only runs, incomplete chats, mailboxes at the 100-message
+limit and unavailable or inconsistent evidence. Keep the result private.
