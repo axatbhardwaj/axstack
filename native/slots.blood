@@ -1,26 +1,23 @@
 namespace axstack
 
-test "selector names must be exact and bounded" {
-    assert slot("one0")
-    assert slot("two7")
-    assert !slot("two8")
-    assert !slot("one01")
-    assert !slot("one0\n")
-    assert !slot("two0/../one0")
+// A suffix keeps damaged or unfinished copies intact on retry.
+priv fn numbered(name: str) -> bool {
+    let n = std.text.parse_u64(name) ?? { return false }
+    name == "$n"
 }
 
 priv fn slot(name: str) -> bool {
-    for i in 0..8 {
-        if name == "one$i" || name == "two$i" { return true }
+    let parts = std.text.split(name, ".")
+    if parts.len() != 2 || parts[0].len() != 64 || !numbered(parts[1]) { return false }
+    for i in 0..64 {
+        if !std.text.is_ascii_hexdigit(parts[0].byte(i)) { return false }
     }
-    false
+    true
 }
 
 priv fn temporary(name: str) -> bool {
-    for i in 0..16 {
-        if name == "next$i" { return true }
-    }
-    false
+    let suffix = std.text.strip_prefix(name, "next.") ?? { return false }
+    numbered(suffix)
 }
 
 priv fn phase(name: str) -> bool {
@@ -28,11 +25,20 @@ priv fn phase(name: str) -> bool {
         name == "axstack-decide" || name == "axstack-act"
 }
 
+test "selector names must be exact and bounded" {
+    let hash = std.enc.hex_32(std.crypto.sha256("sample"))
+    assert slot("$hash.0")
+    assert !slot("$hash.01")
+    assert !slot("$hash.0\n")
+    assert !slot("$hash.0/../x")
+    assert !slot("bad.0")
+}
+
 test "accept only the four public names and exact temporary paths" {
     assert phase("axstack-observe")
     assert !phase("axstack-observe/SKILL.md")
     assert !phase("../axstack-act")
-    assert temporary("next15")
-    assert !temporary("next16")
-    assert !temporary("next00")
+    assert temporary("next.15")
+    assert !temporary("next.")
+    assert !temporary("next.00")
 }
