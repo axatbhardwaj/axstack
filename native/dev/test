@@ -190,7 +190,7 @@ reject_index() {
     run "$1" "$2" "$AXSTACK_CHECKER" index
     git restore --source=HEAD --staged --worktree -- .
 }
-for item in dev/checker/main.blood dev/test dev/ci package.blood skills/axstack-observe/SKILL.md; do
+for item in dev/checker/main.blood dev/test dev/ci package.blood; do
     echo >>"native/$item"
     reject_index "pin-${item//\//-}" unapproved
 done
@@ -214,7 +214,7 @@ git add "$main"
 run warning unused_local "$AXSTACK_CHECKER" index
 echo '{"allow":["unused_local"]}' >native/blood-lint.json
 reject_index override 'unexpected native layout'
-sed -i 's/assert slot("one0")/assert !slot("one0")/' "$slots"
+sed -i 's/assert slot(/assert !slot(/' "$slots"
 reject_index failing-test '"failed":1'
 sed -i '/^test "selector names/,/^}/d' "$slots"
 reject_index test-loss 'missing native tests'
@@ -271,28 +271,76 @@ test "$(cat "$root/existing")" = existing
 test ! -e "$root/missing"
 test -L "$root/alias" && test -L "$root/dangling" && test -d "$root/home" || exit 1
 
-# Smoke-test the retained artifact with only the pilot's mounts.
-mkdir -p "$root/ref/one" "$root/prefix"
-install -m 700 "$root/program" "$root/ref/one/axstack"
+# Use ordinary private directories. Only the outer test runner needs isolation.
+prefix="$root/private prefix"
+mkdir "$root/one" "$prefix"
+install -m 700 "$root/program" "$root/one/axstack"
 for skill in "$src"/skills/*; do
-    install -Dm 600 "$skill/SKILL.md" "$root/ref/one/${skill##*/}/SKILL.md"
-    chmod 700 "$root/ref/one/${skill##*/}"
+    install -Dm 600 "$skill/SKILL.md" "$root/one/${skill##*/}/SKILL.md"
+    chmod 700 "$root/one/${skill##*/}"
 done
-cp -R "$root/ref/one" "$root/bundle"
-loader=$(readelf -l "$root/program" | sed -n 's/.*interpreter: \(.*\)]/\1/p')
-libc=$(ldd "$root/program" | awk '/libc\.so\.6 =>/{print $3}')
-sandbox() {
-    local mounts=()
-    if [[ $1 == install ]]; then mounts+=(--ro-bind "$root/bundle" /bundle); fi
-    bwrap --clearenv --unshare-all --die-with-parent --ro-bind "$loader" "$loader" \
-        --ro-bind "$libc" "$libc" --proc /proc --dev /dev --dir /empty --chdir /empty \
-        --ro-bind "$root/ref" /ref --bind "$root/prefix" /prefix "${mounts[@]}" -- /ref/one/axstack "$@"
+cp -R "$root/one" "$root/two"
+echo "fixture revision" >>"$root/two/axstack-observe/SKILL.md"
+one=("$root/one/axstack" --prefix "$prefix")
+two=("$root/two/axstack" --prefix "$prefix")
+run help pass "$root/one/axstack" --help
+run install pass "${one[@]}" install
+first_slot=$(cat "$prefix/current")
+run repeat pass "${one[@]}" install
+test "$(cat "$prefix/current")" = "$first_slot"
+run verify pass "${one[@]}" verify
+run update pass "${two[@]}" update
+second_slot=$(cat "$prefix/current")
+test "$first_slot" != "$second_slot"
+run stale-reference refused "${one[@]}" verify
+for phase in observe orient decide act; do
+    run "$phase" pass "${two[@]}" skill read "axstack-$phase"
+    cmp "$root/proof/$phase" "$root/two/axstack-$phase/SKILL.md"
+done
+exec 8<"$prefix"
+flock -x 8
+run busy busy "${two[@]}" verify
+grep -qx 'busy 75' "$root/status"
+exec 8<&-
+edited="$prefix/$second_slot/axstack-orient/SKILL.md"
+echo changed >>"$edited"
+run damaged refused "${two[@]}" verify
+read_changed() {
+    "${two[@]}" skill read axstack-observe >"$root/leak"
 }
-run install pass sandbox install
-run verify pass sandbox verify
-run observe pass sandbox skill read axstack-observe
-cmp "$root/proof/observe" "$src/skills/axstack-observe/SKILL.md"
-echo "bundle-free Observe read matched"
+run cross-read refused read_changed
+test ! -s "$root/leak"
+run damaged-update refused "${one[@]}" update
+run recover pass "${two[@]}" recover
+run restored pass "${two[@]}" verify
+grep -qx changed "$edited"
+run rollback pass "${one[@]}" recover
+run rolled-back pass "${one[@]}" verify
+binary="$prefix/$(cat "$prefix/current")/axstack"
+echo changed >>"$binary"
+run changed-binary refused "${one[@]}" verify
+run repair-binary pass "${one[@]}" recover
+run repaired-binary pass "${one[@]}" verify
+test "$(tail -c8 "$binary")" = changed
+ln -s "$root" "$root/alias-dir"
+run redirected-prefix refused "$root/one/axstack" --prefix "$root/alias-dir/private prefix" verify
+run nested-prefix refused "$root/one/axstack" --prefix "$root/one/axstack-act" install
+run malformed-phase refused "${one[@]}" skill read ../axstack-act
+# Reproduce the on-disk state before a first selector rename. Preserve all remnants.
+mv "$prefix" "$root/previous"
+mkdir "$prefix" "$prefix/$first_slot"
+echo untouched >"$prefix/$first_slot/partial"
+echo pending >"$prefix/next.0"
+run interrupted-read refused "${one[@]}" verify
+run interrupted-update refused "${one[@]}" update
+run retry pass "${one[@]}" install
+run retry-verify pass "${one[@]}" verify
+grep -qx untouched "$prefix/$first_slot/partial"
+grep -qx pending "$prefix/next.0"
+printf '../outside' >"$prefix/current"
+run unsafe-selector refused "${one[@]}" install
+run unsafe-recovery refused "${one[@]}" recover
+test "$(cat "$prefix/current")" = '../outside'
 
 # Make real revisions in a separate repository before introducing any hook.
 init mixed
