@@ -1,0 +1,82 @@
+namespace axstack
+
+priv bundle Disk = { std.sys.Fs, std.os.Libc }
+@derive(Copy) priv enum Problem { Invalid, Busy, Uncertain }
+
+priv fn require(ok: bool) fails { Problem } {
+    if !ok { fail .Invalid }
+}
+
+priv fn check_meta(st: std.sys.CStat, mode: u16) fails { Problem } {
+    let uid = std.os.current_euid() ?? { fail .Invalid }
+    require(std.sys.stat_uid(st) == uid && std.sys.stat_mode(st) == mode)?
+    if mode & 0o100000 != 0 { require(std.sys.stat_nlink(st) == 1)? }
+}
+
+priv fn directory(path: str) needs { Disk } fails { Problem, std.os.Errno } {
+    check_meta(std.os.lstat(path)?, 0o40700)?
+}
+
+priv fn bytes(path: str, mode: u16, limit: u64) -> std.bytes.Bytes needs { Disk } fails { Problem, std.os.Errno, std.sys.IoError } {
+    check_meta(std.os.lstat(path)?, mode)?
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    check_meta(fd.fstat()?, mode)?
+    std.sys.Fs.read_regular_bounded_fd(fd, limit)?
+}
+
+priv fn program(path: str) -> std.bytes.Bytes needs { Disk } fails { Problem, std.os.Errno, std.sys.IoError } {
+    bytes("$path/axstack", 0o100700, 33554432)?
+}
+
+priv fn skill(path: str, name: str) -> std.bytes.Bytes needs { Disk } fails { Problem, std.os.Errno, std.sys.IoError } {
+    let dir = "$path/$name"
+    directory(dir)?
+    require(std.sys.Fs.list(dir)?.len() == 1)?
+    bytes("$dir/SKILL.md", 0o100600, 262144)?
+}
+
+priv fn reference(name: str) -> str {
+    if std.text.starts_with(name, "one") { "/ref/one" } else { "/ref/two" }
+}
+
+priv fn compare(path: str, trusted: str, requested: str) -> str needs { Disk } fails { Problem, std.os.Errno, std.sys.IoError } {
+    directory(path)?
+    directory(trusted)?
+    require(std.sys.Fs.list(path)?.len() == 5 && std.sys.Fs.list(trusted)?.len() == 5)?
+    let actual = program(path)?
+    let expected = program(trusted)?
+    require(std.bytes.eq(actual.view_of(), expected.view_of()))?
+    let result = ""
+    for name in ["axstack-observe", "axstack-orient", "axstack-decide", "axstack-act"] {
+        let installed = skill(path, name)?
+        let original = skill(trusted, name)?
+        require(std.bytes.eq(installed.view_of(), original.view_of()))?
+        if name == requested { result = installed.to_str() ?? { fail .Invalid } }
+    }
+    result
+}
+
+test "compare validates every installed phase before returning the requested file" {
+    provide { std.sys.Host, std.os.Libc } {
+        let pid = std.sys.Process.pid()
+        let root = "axstack-test-$pid"
+        std.sys.Fs.create_dir_mode(root, 0o700)?
+        for copy in ["original", "installed"] {
+            let dir = "$root/$copy"
+            std.sys.Fs.create_dir_mode(dir, 0o700)?
+            save("$dir/axstack", "test fixture", true)?
+            for name in ["axstack-observe", "axstack-orient", "axstack-decide", "axstack-act"] {
+                std.sys.Fs.create_dir_mode("$dir/$name", 0o700)?
+                save("$dir/$name/SKILL.md", name, false)?
+            }
+        }
+        let a = "$root/installed"
+        let b = "$root/original"
+        assert compare(a, b, "axstack-observe")? == "axstack-observe"
+        std.sys.write_text("$a/axstack-orient/SKILL.md", "modified")?
+        let read: Option<str> = try compare(a, b, "axstack-observe")
+        assert read is .None
+        std.sys.Fs.remove_tree(root)?
+    }
+}
