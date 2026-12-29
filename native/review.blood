@@ -47,8 +47,8 @@ priv fn review(cli: str, args: Vec<str>, pair: Pair) needs { Reader } fails { Pr
     require(a.agent != b.agent && a.model != b.model)?
     outside(a, writer, args[6])?
     outside(b, writer, args[6])?
-    let one = check_receipt(cli, a)?
-    let two = check_receipt(cli, b)?
+    let one = check_receipt(cli, a, b.task, args[5])?
+    let two = check_receipt(cli, b, a.task, args[5])?
     require(one.handle != two.handle && one.session != two.session && one.spec == two.spec)?
     let target = "${args[2]} ${args[3]} ${args[4]} ${args[5]}"
     let header = "REVIEW $writer $target ${a.agent}/${a.model} ${b.agent}/${b.model}\n"
