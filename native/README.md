@@ -70,12 +70,22 @@ worker, because a worker can claim any model or outcome.
 | `spec_sha256`, `body_sha256` | Lowercase SHA-256 of the frozen Task spec and the report body being checked, exact UTF-8 bytes |
 
 Exit 0 means the supplied hashes match live records. The verifier checks the
-actual launch settings, full dispatched prompt against the worker's single chat
-input, and Task result against one sender-bound completion message. It joins
+requested, configured and admitted model and effort. Missing runtime settings
+hold the receipt even when launch settings agree. It compares the full Task
+section and dispatched prompt with the first and only user input, then matches
+the Task report to one sender-bound completion in the coordinator inbox. It joins
 hosts by Task and Dispatch because each host can have its own Run ID.
 
 A worker requesting changes can have a valid receipt. Check the verdict, scope,
 freshness and reviewer independence separately. The command cannot establish
 attention, authority or protection from a compromised account or runtime.
-It refuses terminal-only runs, incomplete chats, mailboxes at the 100-message
-limit and unavailable or inconsistent evidence. Keep the result private.
+Use a fresh chat per dispatch. This checks only the visible turn and coordinator
+mail. It cannot certify earlier history, later model switches or helper work.
+Use the same environment selector for both fields when the worker is local.
+
+The command refuses terminal runs, missing or shortened messages, ambiguous
+truncation, and chats or mailboxes at the 100-entry limit. Tool calls count
+toward that limit. Orca 1.4.326 also marks the chat limited when a tool row
+is shortened. That case can pass when the exact dispatch remains first and
+all messages are intact. The receipt makes no claim about tool output.
+Keep receipts private.
