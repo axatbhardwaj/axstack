@@ -1,4 +1,6 @@
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
+// The independent parser checks the accepted subset in tests only. It never ships with the reader.
+import { isAlias, parseAllDocuments, visit } from 'yaml';
 import { readFileSync } from 'node:fs';
 import * as reader from '../../skills/axstack/scripts/workflow-triggers.js';
 
@@ -88,42 +90,11 @@ for (const [label, from, to] of [
   expect(parse(policy.replace(from, to))).toBeNull();
 });
 
-const fields = [
-  ['on', on, 'on:', trigger],
-  ['event', event, '  pull_request_review:', '{}'],
-  ['types', '    types: [submitted]\n', '    types:', '[submitted]'],
-  ['jobs', jobs, 'jobs:', '{}'],
-  ['job', job, '  policy:', '{}'],
-  ...Object.entries({ name: 'Policy', uses: 'example/project/.github/workflows/check.yml@main', strategy: '{}', steps: '[]', env: '{}' })
-    .map(([key, value]) => [key, '    name: Policy\n', '    ' + key + ':', value]),
-];
-for (const [label, original, key, value] of fields) {
-  const prefix = 'defaultsForTest:\n  VALUE: &ref ' + value + '\n';
-  const source = raw => prefix + policy.replace(original, key + ' ' + raw + '\n');
-  const indent = ' '.repeat(key.length - key.trimStart().length + 2);
-  for (const [marker, raw] of [
-    ['anchor', '&other ' + value], ['alias', '*ref'], ['tag', '!custom ' + value],
-    ['merge', '{<<: {other: ignored}}'], ['continued alias', '\n' + indent + '*ref'],
-    ['continued anchor', '\n' + indent + '&other ' + value], ['continued tag', '\n' + indent + '!custom ' + value],
-  ]) test(label + ' refuses ' + marker, () => {
-    expect(parse(source(value))).not.toBeNull();
-    expect(parse(source(raw))).toBeNull();
-  });
-}
-
-for (const [key, value] of [['on:', trigger], ['on:\n  pull_request_review:\n    types:', 'submitted']]) {
-  const prefix = 'defaultsForTest:\n  VALUE: &ref ' + value + '\n' + key;
-  for (const list of [' [ITEM]', ' [' + value + ', ITEM]', '\n      - ITEM', '\n      -\n        ITEM']) {
-    test('list elements at ' + key + ' in ' + JSON.stringify(list), () => {
-      const read = item => parse(prefix + list.replace('ITEM', item) + '\n' + jobs);
-      expect(read(value)).not.toBeNull();
-      for (const item of ['*ref', '&other ' + value, '!custom ' + value]) expect(read(item)).toBeNull();
-    });
-  }
-}
-
 const answer = { path, id: 'policy' };
-const choose = (text, context = 'Policy') => producer(parse(text), context);
+const choose = (text, context = 'Policy') => {
+  const files = parse(text);
+  return files && producer(files, context);
+};
 test('identify a review producer by job id or literal name', () => {
   expect(choose(policy)).toEqual(answer);
   expect(choose(policy.replace('    name: Policy\n', ''), 'policy')).toEqual(answer);
@@ -183,15 +154,6 @@ test('a quoted expression only has a reliable prefix', () => {
   expect(competitor('Policy', '"Other }}"')).toBeNull();
   expect(competitor('Policy', `"Other \${{ '}}' }}"`)).toEqual(answer);
 });
-test('unrelated expressions cannot match the required name', () => {
-  expect(competitor('A / B', 'A')).toEqual(answer);
-  expect(competitor('A (B)', 'A')).toEqual(answer);
-  expect(competitor('PoP', 'P')).toEqual(answer);
-  for (const name of ['oli' + expression, expression + 'oli', 'Other' + expression, expression + 'Other', 'P' + expression + 'Other' + expression + 'y']) {
-    expect(competitor('Policy', name)).toEqual(answer);
-  }
-});
-
 test('the requested name itself must be literal even when it equals the source', () => {
   expect(choose(policy)).toEqual(answer);
   expect(choose(policy.replace('Policy', expression), expression)).toBeNull();
@@ -240,9 +202,8 @@ test('job id, display name and unrelated jobs', () => {
 test('an overwritten run cannot match the log of the first command', () => {
   const source = 'on: push\njobs:\n  Notify:\n    steps:\n      - run: ' + command + '\n';
   expect(confirm(parse(source).get(path))).toBe(true);
-  expect(confirm(parse(source + '        run: gh api other\n').get(path))).toBe(false);
+  expect(parse(source + '        run: gh api other\n')).toBeNull();
 });
-
 const hooked = withHooks();
 test('a single announced hook must be on the correct side of the steps', () => {
   for (const [phase, other] of [[started, completed], [completed, started]]) {
@@ -325,41 +286,12 @@ for (const char of ['\0', '\x85', '\u2028', '\u2029', '\x7f', '\uFEFF']) {
   });
 }
 test('bare carriage return even where Bun accepts the comment', () => {
-  const comment = '# 日本語 🎯\t~ # ok\n' + policy;
+  const comment = '# 日本語 🎯 ~ # ok\n' + policy;
   expect(choose(comment.replace('~', '\r\n'))).toEqual(answer);
   const input = comment.replace('~', '\r');
   expect(Bun.YAML.parse(input).jobs.policy.name).toBe('Policy');
   expect(parse(input)).toBeNull();
 });
-for (const [key, prefix, value, suffix, spaces] of [
-  ['name', on + 'jobs:\n  p:\n    name:', 'Policy', '    runs-on: x\n', 6],
-  ['on', 'on:', trigger, jobs, 2],
-  ['event', 'on:\n  pull_request_review:', 'edited', jobs, 4],
-  ['types', 'on:\n  pull_request_review:\n    types:', 'submitted', jobs, 6],
-]) {
-  const indent = ' '.repeat(spaces);
-  const read = raw => parse(prefix + ' ' + raw + '\n' + suffix);
-  for (const style of ['>-', '|-', '>', '|']) test(key + ' refuses block scalar ' + style, () => {
-    expect(read(value)).not.toBeNull();
-    expect(read(style + '\n' + indent + value + '\n' + indent.slice(1) + '# note')).toBeNull();
-  });
-  for (const quote of ['', '"', "'"]) test(key + ' refuses continuation in ' + (quote || 'plain text'), () => {
-    expect(read(quote + value + ' text' + quote)).not.toBeNull();
-    expect(read(quote + value + '\n' + indent + 'text' + quote)).toBeNull();
-    expect(read('\n' + indent + quote + value + quote)).toBeNull();
-  });
-}
-for (const [label, from, to] of [
-  ['types', '[submitted]', '[submitted, ? *ref]'],
-  ['list', '[submitted]', '[? submitted]'],
-  ['mapping', 'name: Policy', 'env: {? X: value}'],
-  ['continued env', 'name: Policy', 'env: {\n      X: value}'],
-]) test('ambiguous inline value at ' + label, () => {
-  const input = 'defaultsForTest:\n  value: &ref edited\n' + policy;
-  expect(choose(input)).toEqual(answer);
-  expect(parse(input.replace(from, to))).toBeNull();
-});
-
 test('the display name replaces the job id', () => {
   expect(choose(policy, 'Policy')).toEqual(answer);
   expect(choose(policy, 'policy')).toBeNull();
@@ -397,7 +329,7 @@ test('trim both sides for comparison without granting a padded literal', () => {
   expect(choose(policy.replace('Policy', '" Policy "'), ' Policy ')).toBeNull();
   expect(competitor('A  / B', 'A', caller)).toBeNull();
   expect(competitor('A  (B)', 'A', matrix)).toBeNull();
-  expect(competitor('Policy', 'Pol' + expression + 'licy')).toEqual(answer);
+  expect(competitor('Policy', 'Pol' + expression + 'licy')).toBeNull();
   expect(matches(workflow(command), {}, log)).toBe(false);
   expect(matches(workflow(command), { ...report, name: ' Notify ' }, log.replace('Notify', ' Notify '))).toBe(false);
 });
@@ -418,27 +350,6 @@ test('two literal jobs remain ambiguous even when both logs would match', () => 
   file.jobs.Other.name = 'Notify';
   expect(confirm(file)).toBe(false);
 });
-test('job names must start on the key line even for empty block values', () => {
-  expect(choose(policy.replace('Policy', '"Policy"  # label'))).toEqual(answer);
-  for (const raw of ['|', '>', '# label', '']) expect(parse(policy.replace('name: Policy', 'name: ' + raw))).toBeNull();
-});
-test('ordinary workflow labels, punctuation, inline comments and numeric object ids', () => {
-  const text = 'name: |\n  Build and notify\n' + policy.replace('[submitted]', '[submitted]  # actions')
-    .replace('  policy:', '  job.id-1: {}  # job\n  "job.id-2": {}\n  \'job.id-3\': {}\n  policy:');
-  const input = entry(text, 'Policy.YAML');
-  input.object.oid = '0123456789abcdef'.repeat(3).slice(0, 40);
-  expect(producer(workflows(tree([input])), 'Policy')).toEqual({ path: '.github/workflows/Policy.YAML', id: 'policy' });
-});
-test('inline environment entries cannot take their value from an alias', () => {
-  const text = 'defaultsForTest:\n  value: &ref test\n' + policy + '    env: {LANGUAGE: test}\n';
-  expect(choose(text)).toEqual(answer);
-  expect(parse(text.replace('LANGUAGE: test', 'LANGUAGE: *ref'))).toBeNull();
-});
-test('commented list entries still require an ordinary value', () => {
-  const input = 'defaultsForTest:\n  value: &ref submitted\n' + policy.replace('[submitted]', '# choices\n      - # item\n        submitted');
-  expect(choose(input)).toEqual(answer);
-  expect(parse(input.replace('        submitted', '        *ref'))).toBeNull();
-});
 test('all JavaScript whitespace at YAML boundaries', () => {
   const whitespace = [];
   for (let point = 0; point <= 0x10ffff; point++) {
@@ -449,7 +360,7 @@ test('all JavaScript whitespace at YAML boundaries', () => {
     .replace('name: Policy', 'name: Policy\n      # note') + '    steps:\n      - run: echo ok\n';
   expect(choose(sample)).toEqual(answer);
   expect(choose(sample.replaceAll('\n', '\r\n'))).toEqual(answer);
-  expect(choose(sample.replace('# note', '#\tnote'))).toEqual(answer);
+  expect(parse(sample.replace('# note', '#\tnote'))).toBeNull();
   expect(parse(sample.replace('  policy:', '\tpolicy:'))).toBeNull();
   let positions = 0;
   for (const [i, char] of [...sample].entries()) {
@@ -463,28 +374,10 @@ test('all JavaScript whitespace at YAML boundaries', () => {
   }
   console.log({ whitespace: whitespace.length, positions });
 });
-for (const sequence of ['\\0', '\\x07', '\\r', '\\x1b', '\\u007f', '\\u0085']) {
-  test('decoded controls in a nested YAML key or value ' + sequence, () => {
-    for (const pattern of ['"a~b": ok', 'key: "a~b"', 'key: ["a~b"]']) {
-      const input = policy + '    env:\n      ' + pattern + '\n';
-      expect(choose(input.replace('~', ' '))).toEqual(answer);
-      expect(parse(input.replace('~', sequence))).toBeNull();
-    }
-  });
-}
-test('escaped tabs and line feeds remain allowed in workflow text', () => {
-  expect(choose(policy + '    env:\n      LABEL: "one\\ttwo\\nthree"\n')).toEqual(answer);
-});
 test('omitted event types differ from an explicitly empty value', () => {
   expect(choose(policy.replace('    types: [submitted]\n', ''))).toEqual(answer);
   for (const value of ['', 'null', '~', '# empty']) expect(choose(policy.replace('[submitted]', value))).toBeNull();
 });
-for (const start of [' ', '\n      ']) test('closed inline list after ' + JSON.stringify(start), () => {
-  const input = 'defaultsForTest:\n  value: &ref submitted\n' + policy.replace(' [submitted]', start + '[edited, submitted]');
-  expect(choose(input)).toEqual(answer);
-  expect(parse(input.replace('edited, submitted]', 'edited, # ]\n        *ref]'))).toBeNull();
-});
-
 function checkNames(target, other, field = '') {
   const source = on + 'jobs:\n  policy:\n    name: ' + JSON.stringify(target) +
     '\n    steps:\n      - run: ' + command + '\n  other:\n    name: ' + JSON.stringify(other) + '\n    ' + field + '\n';
@@ -495,16 +388,16 @@ const named = [answer, true], ambiguous = [null, false];
 test('only exact names qualify, including the length boundary', () => {
   expect(checkNames('A'.repeat(99), 'Other')).toEqual(named);
   expect(checkNames('A'.repeat(100), 'Other')).toEqual(ambiguous);
-  for (const other of ['POLICY', 'Ｐｏｌｉｃｙ', 'Po li cy', 'Policy }}', 'Other ${{']) {
+  for (const other of ['POLICY', 'Ｐｏｌｉｃｙ', 'Po li cy', 'Policy }}']) {
     expect(checkNames('Policy', other)).toEqual(ambiguous);
   }
-  expect(checkNames('Policy', expression + ' tests')).toEqual(named);
+  expect(checkNames('Policy', expression + ' tests')).toEqual(ambiguous);
   expect(checkNames('Policy', expression + ' Policy ' + expression)).toEqual(ambiguous);
   expect(checkNames('Policy', 'Policy ' + expression)).toEqual(ambiguous);
   expect(checkNames('Policy', expression + ' Policy')).toEqual(ambiguous);
   expect(checkNames('Policy', expression + ' ' + expression)).toEqual(ambiguous);
   expect(checkNames('Policy', 'Other ' + expression)).toEqual(named);
-  expect(checkNames('Policy', 'Other ' + expression + ' }}')).toEqual(ambiguous);
+  expect(checkNames('Policy', 'Test (' + expression + ')')).toEqual(named);
   expect(checkNames('Policy/linux', 'Policy', caller)).toEqual(ambiguous);
   expect(checkNames('Policy(linux)', 'Policy', matrix)).toEqual(ambiguous);
   expect(choose(policy.replace('Policy', 'POLICY'))).toBeNull();
@@ -514,7 +407,7 @@ function* render(parts, values) {
   if (parts.length === 1) yield parts[0];
   else for (const value of values) for (const suffix of render(parts.slice(1), values)) yield parts[0] + value + suffix;
 }
-test('rendered job names cannot compete with a producer or a inline job', () => {
+test('rendered job names cannot compete with a producer or an inline job', () => {
   let renderings = 0, collisions = 0, comparisons = 0;
   const missed = [];
   for (const [baseName, suffix, field] of [
@@ -522,7 +415,7 @@ test('rendered job names cannot compete with a producer or a inline job', () => 
     ['Policy', ' / build (linux)', caller + '\n    ' + matrix],
   ]) {
     const target = baseName + suffix;
-    const values = ['', ' ', target, baseName, 'Pol', 'icy', 'P', 'ol', 'cy'];
+    const values = ['', ' ', target, baseName, 'Pol', 'icy', 'P', 'ol', 'cy', 'Σ', 'e\u0301', '🚀', 'İ', 'Ｐ'];
     for (const count of [1, 2, 3]) for (const literal of ['', ' ', 'Policy', 'Policy ', ' Policy', ' Policy ', 'Pol', 'icy', 'Other']) {
       for (let slot = 0; slot <= count; slot++) {
         const parts = Array(count + 1).fill('');
@@ -530,7 +423,8 @@ test('rendered job names cannot compete with a producer or a inline job', () => 
         let matches = false;
         for (const rendered of render(parts, values)) {
           renderings++;
-          if (rendered.trim() + suffix !== target) continue;
+          // A trimmed prefix can equal the target at some cut exactly when the target starts the rendered text.
+          if (!(rendered.trim() + suffix).startsWith(target) && !rendered.trimStart().startsWith(baseName)) continue;
           collisions++;
           matches = true;
         }
@@ -711,20 +605,6 @@ test('each source step needs a successful GitHub result, with room for runner st
   expect(inlineSteps(file, { ...report, steps: [success] }, output)).toEqual({ match: false, reason: 'results' });
 });
 
-test('review types must all be strings even when a comment seems to close a list item', () => {
-  const input = 'defaults:\n  x: &ref submitted\n' + policy.replace('[submitted]', '[edited, submitted]');
-  expect(choose(input)).toEqual(answer);
-  for (const types of ['[1, submitted]', '[submitted, null]', '[{}, submitted]', '\n      - {a: # }\n        *ref}\n      - submitted']) {
-    expect(choose(input.replace('[edited, submitted]', types))).toBeNull();
-  }
-});
-
-test('use runner length for the requested name and bound competitor length', () => {
-  expect(checkNames('🚀' + 'a'.repeat(97), 'Other')).toEqual(named);
-  expect(checkNames('🚀' + 'a'.repeat(98), 'Other')).toEqual(ambiguous);
-  expect(checkNames('Policy', 'a'.repeat(1000))).toEqual(named);
-  expect(checkNames('Policy', 'a'.repeat(1001))).toEqual(ambiguous);
-});
 test('literal names cannot contain either expression delimiter', () => {
   for (const name of ['${{', '}}']) expect(checkNames(name, 'Other')).toEqual(ambiguous);
   expect(checkNames('Policy', `Other }} \${{ 'x' }}`)).toEqual(ambiguous);
@@ -789,4 +669,260 @@ test('option scans only count whole verbs after the option', () => {
   }
   expect(accepts('git -C here status && git -C there switch branch')).toBe(false);
   expect(accepts('gh -R o/r pr view && gh pr -R o/r checkout 7')).toBe(false);
+});
+
+const anchor = 'defaults:\n  a: &ref submitted\n';
+for (const [label, source] of [
+  ['alias after quote in types', anchor + policy.replace('[submitted]', '[edited, "x]\n      # ", *ref]')],
+  ['two-line job name', policy + '  q:\n    name: "Other\n      # "\n'],
+  ['alias after quote in env', anchor + policy + '    env: {A: "x}\n      # ", B: *ref}\n'],
+  ['block event', 'on:\n  - >-\n    pull_request_review\n   # note\n' + jobs],
+  ['block type', policy.replace('[submitted]', '\n      - >-\n        submitted\n       # note')],
+  ['merge in env', policy + '    env: {A: 1, <<: {B: 2}}\n'],
+  ['small reference file', anchor + policy + '    steps:\n      - run: echo ok\n        env: [*ref, *ref, *ref]\n'],
+]) test('plain forms refuse ' + label, () => expect(parse(source)).toBeNull());
+
+for (const [target, other] of [
+  ['AΣB', 'AΣ' + expression], ['ΟΔΟΣ ΑΒ', 'ΟΔΟΣ' + expression], ['Cafe\u0301 tests', 'Cafe' + expression + ' tests'],
+  ['Policy', 'PolΣ'], ['Policy', 'Pİ'], ['Policy', 'Ｐ'], ['Policy', 'Pol🚀'], ['Policy', 'P\u0301'],
+  ['Policy', 'Z'.repeat(101)], ['Policy', 'Pol' + expression + 'zzz'], ['Policy', 'Po' + expression + ' }}'],
+]) test('uncertain name ' + target + ' beside ' + other, () => expect(checkNames(target, other)).toEqual(ambiguous));
+test('only the certain part of a competing name counts', () => {
+  for (const other of ['Test ' + expression, 'Other 🚀', 'Other ' + expression + ' }}', 'x'.repeat(100)]) {
+    expect(checkNames('Policy', other)).toEqual(named);
+  }
+  for (const target of ['', ' ', ' Policy', 'Policy ', '🚀', 'a'.repeat(100)]) expect(choose(policy, target)).toBeNull();
+  for (const value of ['yes', 'Y', 'N', 'true', 'off', 'null', '~', '2026-01-01', '1e2', '42', '']) {
+    expect(competitor('Policy', value)).toBeNull();
+    if (value) expect(choose(policy.replace('Policy', JSON.stringify(value)), value)).toEqual(answer);
+  }
+});
+
+const size = 262144;
+const padded = (source, length = size) => source + '#é' + 'x'.repeat(length - Buffer.byteLength(source) - 3);
+test('UTF-8 byte limits for files and the entire commit', () => {
+  const full = padded(policy);
+  expect(parse(full)).not.toBeNull();
+  expect(parse(full + 'a')).toBeNull();
+  const files = Array.from({ length: 8 }, (_, i) => entry(full, i + '.yml'));
+  expect(workflows(tree(files)).size).toBe(8);
+  expect(workflows(tree([...files, entry(policy)]))).toBeNull();
+  files[7] = entry(padded(policy, size - Buffer.byteLength(policy) + 1), '7.yml');
+  expect(workflows(tree([...files, entry(policy)]))).toBeNull();
+});
+
+const nested = depth => 'extra:\n' + Array.from({ length: depth - 1 }, (_, i) => '  '.repeat(i + 1) + 'key:').join('\n') + ' x\n';
+test('nesting is bounded for block and flow collections', () => {
+  for (const make of [nested, n => 'extra: ' + '['.repeat(n - 1) + 'x' + ']'.repeat(n - 1) + '\n']) {
+    expect(choose(make(32) + policy)).toEqual(answer);
+    expect(parse(make(33) + policy)).toBeNull();
+  }
+});
+for (const extra of [
+  'x: &a value', 'x: !str value', 'x: *alias', 'x: [a, ? b]', 'x: {a: }', 'x: {a: b, a: c}',
+  'x: {a: 1, b: [*alias]}', 'x: [!tag text]', 'x: {a: &a b}', 'x: [a,\n  b]', 'x: |2\n  body',
+  'x: |\n    first\n  between', 'x: |\n     \n    first', 'x: {a: [b}}', 'x: plain # end\n  more',
+  'x: plain\n  more # end', 'x: plain\n  - next', 'x:\n  text', 'x:\n  "quoted"', 'x: [a, b] more',
+  'x:\n  a: 1\n  "a": 2', 'x:\n  - a: 1\n    a: 2', 'x:\n   a: 1\n  b: 2', 'x: a: value',
+  '? key: value', '%YAML 1.2', 'x: \tbad', 'x: "unfinished', 'x: {a: "unfinished}', 'x: "closed" text',
+]) test('refuse outside deciding fields ' + JSON.stringify(extra), () => expect(parse(extra + '\n' + policy)).toBeNull());
+
+for (const [from, to] of [
+  ['name: Policy', 'name: [Policy]'], ['name: Policy', 'name:\n      key: value'],
+  ['name: Policy', 'steps: [value]'], [on, 'on:\n  pull_request_review: {types: [submitted]}\n'],
+  ['policy:', '"policy":'], ['policy:', 'job.id:'], ['policy:', '7job:'], ['policy:', 'policy: {}'],
+  ['name: Policy', 'name: "P\\u006flicy"'], ['name: Policy', 'name: a\\b'], ['name: Policy', 'name: Policy\n      continued'],
+  ['name: Policy', 'name: |\n      Policy'], ['pull_request_review:', '"pull_request_review":'],
+  ['[submitted]', '["submitted"]'], ['[submitted]', '[Submitted]'], ['[submitted]', '[false, submitted]'],
+  ['[submitted]', '[submitted, 2]'], ['[submitted]', 'submitted'], ['[submitted]', '\n      - "submitted"'],
+  [on, 'on: "pull_request_review"\n'], [on, 'on: ["pull_request_review"]\n'], [on, 'on: [push, MANUAL]\n'],
+]) test('refuse deciding field ' + to, () => expect(parse(policy.replace(from, to))).toBeNull());
+
+test('plain lists, nested collections, block text and plain continuations', () => {
+  const extras = [
+    '--- # one\n# two\n', 'x: {a: [b, "c,d", {d: e}]} # ok\n', 'x: plain\n  and more\n',
+    'x:\n  - a: x\n    b: "hello"\n  - c: [one, two]\n', 'x: |+\n  &a *a !tag ? << ---\n',
+    'x: >- # fold\n  one\n  two\n', "'a/b-c.d': 'it''s ok'\n",
+  ];
+  for (const prefix of extras) expect(choose(prefix + policy), prefix).toEqual(answer);
+  expect(choose('on:\n  - pull_request_review\n' + jobs)).toEqual(answer);
+  expect(choose(policy.replace('[submitted]', '\n      - edited\n      - submitted'))).toEqual(answer);
+});
+
+function facts(file) {
+  const review = file.on?.pull_request_review;
+  return [Object.keys(file), file.on, Object.keys(review ?? {}), review?.types,
+    Object.entries(file.jobs).map(([id, value]) => [id, Object.keys(value), value.name,
+      value.steps?.length, Array.isArray(value.steps) ? value.steps.map(step => step?.run) : null])];
+}
+function reference(text) {
+  const docs = parseAllDocuments(text, { uniqueKeys: true });
+  const doc = docs[0];
+  if (docs.length !== 1 || doc.errors.length || doc.warnings.length) throw Error('reference rejected');
+  visit(doc, (_, node) => {
+    if (node && (node.tag || node.anchor || isAlias(node))) throw Error('node property');
+  });
+  return facts(doc.toJS({ maxAliasCount: 0 }));
+}
+function* altered(limit) {
+  let seed = Number(process.env.WORKFLOW_SEED ?? 7224);
+  function pick(list) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return list[(seed >>> 8) % list.length];
+  }
+  const edits = ['q', '7', ' ', ' ', '_', 'Policy', 'word', 'x-', 'yes', '42', '\n', '\n  ', '# note', '🚀', '!', '!',
+    '"', "'", '#', ' #', ' ', '  ', '|', '>', '|2', '[', ']', '{', '}', ': ', ',', '- ', '&a ', '*a',
+    '!tag ', '\t', '\n', '\n  ', '\n---\n', '\u00a0', '\u2028', '\r', '\r\n', '? ', '<<: ', 'name: B\n    ', 'x', ''];
+  let count = 0;
+  while (count < limit) {
+    const eventText = pick([on, 'on: [push, pull_request]\n', 'on: pull_request_review\n', 'on:\n  - push\n', on.replace('[submitted]', '\n      - submitted')]);
+    const name = pick(['Policy', '"Policy"', "'Policy'", 'Test (' + expression + ')', 'Other 🚀']);
+    const run = pick(['echo ok', '"echo a"', "'echo a'", '|\n          one\n          two', '>-\n          a\n          b']);
+    const prefix = pick(['', '--- # start\n', '# comment\n', 'name: Example\n']);
+    const env = pick(['{A: [a, b]}', '{A: "x:y"}', '\n      A: one\n      B: two', '{a: {b: c}}']);
+    const extra = pick(['', ' # note', '\n    if: first\n      and second']);
+    const source = (prefix + eventText + 'jobs:\n  j' + count + ':\n    name: ' + name + extra +
+      '\n    env: ' + env + '\n    steps:\n      - run: ' + run + '\n').replaceAll('\n', pick(['\n', '\r\n']));
+    for (let i = 0; i <= source.length && count < limit; i++) {
+      const insert = pick(edits);
+      const changed = source.slice(0, i) + insert + source.slice(i + (!insert || pick([false, true]) ? 1 : 0));
+      if (source !== changed) { yield changed; count++; }
+    }
+  }
+}
+
+test('independent reader agrees on accepted altered files', () => {
+  const count = Number(process.env.WORKFLOW_CASES ?? 3000), digest = new Bun.CryptoHasher('sha256');
+  let accepted = 0, differences = 0, index = 0;
+  const samples = [];
+  for (const text of altered(count)) {
+    const file = parse(text)?.get(path);
+    index++;
+    if (!file) continue;
+    accepted++;
+    const { text: original, ...workflowFile } = file;
+    const actual = JSON.stringify(facts(workflowFile));
+    digest.update(JSON.stringify([index, original, actual]));
+    try {
+      if (actual !== JSON.stringify(reference(text))) throw Error('different facts');
+    } catch (error) {
+      differences++;
+      if (samples.length < 8) samples.push([text, error.message]);
+    }
+  }
+  console.log(JSON.stringify({ count, accepted, differences, digest: digest.digest('hex'), samples }));
+  expect(accepted).toBeGreaterThan(count / 10);
+  expect(differences).toBe(0);
+}, 300000);
+
+// Run each large fixture separately under a hard process-group memory limit.
+if (process.env.WORKFLOW_BOUND) test('workflow resource bounds', () => {
+  const fill = (prefix, token) => padded(prefix + token.repeat(Math.floor((size - Buffer.byteLength(prefix) - 3) / token.length)));
+  function records(start, line, count) {
+    const rows = [start];
+    let length = start.length;
+    for (let i = 0; i < count; i++) {
+      const row = line(i);
+      if (length + row.length + 3 > size) break;
+      length += row.length;
+      rows.push(row);
+    }
+    return padded(rows.join(''));
+  }
+  const cases = {
+    references: () => padded(anchor + policy + '    env: [' + '*ref, '.repeat(43650) + '*ref]\n'),
+    chains: () => records(policy + 'x:\n  a: &r0 x\n', i => '  b' + i + ': &r' + (i + 1) + ' [*r' + i + ', *r' + i + ']\n', 10000),
+    keys: () => records(policy, i => 'k' + i + ': 1\n', size),
+    depth: () => fill(policy + 'x: ', '['),
+    name: () => fill(policy.replace('Policy\n    runs-on: linux\n', ''), '${{'),
+    jobs: () => records('on: push\njobs:\n', i => '  j' + i + ':\n    runs-on: x\n', size),
+    quotes: () => fill(policy + 'x: ', "'"),
+    brackets: () => fill(policy + 'x: [', '[],'),
+    dashes: () => fill(policy + 'x:\n  ', '- '),
+    spaces: () => fill(policy + 'x: ', ' '),
+    script: () => fill(policy + '    steps:\n      - run: |\n          ', '&a *a '),
+  };
+  const key = process.env.WORKFLOW_BOUND, text = cases[key]();
+  expect(Buffer.byteLength(text)).toBe(size);
+  const started = performance.now(), result = parse(text);
+  const ms = performance.now() - started, kb = process.resourceUsage().maxRSS;
+  console.log(JSON.stringify({ key, ms, kb, accepted: !!result }));
+  expect(ms).toBeLessThan(1000);
+  expect(kb * 1024).toBeLessThan(200000000);
+  if (['references', 'chains', 'depth', 'dashes'].includes(key)) expect(result).toBeNull();
+  if (['keys', 'name', 'jobs', 'script'].includes(key)) expect(result).not.toBeNull();
+});
+
+test('block text must have an unambiguous first content line', () => {
+  const block = raw => policy + '    steps:\n      - run: ' + raw + '\n';
+  expect(parse(block('|\n\n          one'))).not.toBeNull();
+  expect(parse(block('>-\n\n          one'))).toBeNull();
+  expect(parse(block('>-\n          one\n          \ttwo'))).toBeNull();
+  expect(parse(block('|\nname: text'))).toBeNull();
+});
+
+test('unrelated scalar values never decide a review producer', () => {
+  const input = 'env:\n  RANGE: 0-20000\n' + policy + '    if: >-\n      ok\n        and more\n      end\n';
+  expect(choose(input)).toEqual(answer);
+});
+test('a continuation cannot restart after a full line comment', () => {
+  expect(parse('x: a\n  # no continuation\n  b\n' + policy)).toBeNull();
+});
+
+test('typed keys cannot silently change the reference key set', () => {
+  for (const raw of ['null', 'NULL', 'True', '01', '0x10']) {
+    expect(parse(policy + '    ' + raw + ': value\n')).toBeNull();
+    expect(choose(policy + '    "' + raw + '": value\n')).toEqual(answer);
+  }
+  expect(parse(policy + '    env: {null: a, "": b}\n')).toBeNull();
+});
+test('keywords and dates are uncertain while digit-prefixed labels are literal', () => {
+  expect(competitor('Policy', '2025-01-02 12:00:00')).toBeNull();
+  expect(competitor('Policy', '1password')).toEqual(answer);
+});
+test('block text cannot hide line separators from the parser', () => {
+  for (const separator of ['\r', '\0', '\x85', '\u2028', '\u2029']) {
+    expect(parse(policy + '    steps:\n      - run: |\n          echo a' + separator + 'text\n')).toBeNull();
+  }
+});
+
+test('unsafe structure is refused before reaching the parser', () => {
+  const parser = spyOn(Bun.YAML, 'parse');
+  try {
+    expect(parse(policy)).not.toBeNull();
+    parser.mockClear();
+    expect(workflows(tree([entry(), entry(padded(policy) + 'x', 'too-large.yml')]))).toBeNull();
+    for (const raw of [
+      'x: ["a" "b"]', 'x: ?b', 'x: |\n     \n    first',
+      'a b: x', 'x: [a, b', 'x: "unfinished', 'x: "a" text', 'x: "\\u0001"', 'x: a: b', 'x: ab:',
+      'x: [what?]', 'x: [-a]', 'x: [a, @b]', 'x: [a, %b]', 'x: [a, ?b]', 'x: [a, *b]',
+      'x: [a, &b c]', 'x: [a, !c d]', 'x: {a: }', 'x: [? a]', 'x: # note\n  plain value',
+      'x: |\n    a\n  b', 'x: >\n     \n    first', 'x: |2\n  first', 'x: a # note\n  continued',
+      'x: a\n  # note\n  continued', 'x: a\n  b: c', 'x: a\n  b:', 'x: a\n  b # c', 'x: a\n  - item',
+      'x:\n   a: 1\n  b: 2', 'x: a\n---', 'x: a\n...', 'x: 1\n"x": 2',
+    ]) {
+      expect(parse(raw + '\n' + policy), raw).toBeNull();
+      expect(parser, raw).not.toHaveBeenCalled();
+    }
+  } finally { parser.mockRestore(); }
+});
+
+test('parser disagreement vetoes every deciding field', () => {
+  const source = policy + '    steps:\n      - run: echo ok\n';
+  const original = Bun.YAML.parse(source);
+  const parser = spyOn(Bun.YAML, 'parse');
+  try {
+    for (const change of [
+      f => { const event = f.on; delete f.on; f.on = event; },
+      f => { f.extra = true; }, f => { f.on = [trigger]; }, f => { f.on.push = null; },
+      f => { f.on[trigger].extra = true; }, f => { f.on[trigger].types = ['edited']; },
+      f => { f.jobs.extra = {}; }, f => { f.jobs.policy.uses = 'other'; }, f => { f.jobs.policy.name = 'Other'; },
+      f => { f.jobs.policy.steps.push({ run: 'extra' }); }, f => { f.jobs.policy.steps[0].run = 'changed'; },
+    ]) {
+      const file = structuredClone(original);
+      change(file);
+      parser.mockReturnValueOnce(file);
+      expect(parse(source), String(change)).toBeNull();
+    }
+  } finally { parser.mockRestore(); }
 });
