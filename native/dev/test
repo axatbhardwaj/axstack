@@ -277,7 +277,11 @@ test -L "$root/alias" && test -L "$root/dangling" && test -d "$root/home" || exi
     cat > orca-fixture <<'STUB'
 #!/bin/bash
 set -eu
-exec jq -c "{ok:true,result:. [\"$2\"]}" records
+source=records
+case " $* " in
+    *" task_second "*|*" ctx_second "*|*" orca_session_id:second "*) source=seat-second;;
+esac
+exec jq -c --arg key "$2" '{ok:true,result:.[$key]}' "$source"
 STUB
     chmod 700 orca-fixture
     export ORCA_CLI_COMMAND="$PWD/orca-fixture"
@@ -334,6 +338,47 @@ JSON
     receipt_case count '.inbox.count=2'
     receipt_case failed '.inbox.messages[0].payload |= (fromjson|.outcome="failed"|tojson)'
     receipt_case conflict '.inbox.messages[0].payload |= (fromjson|.dispatchId="ctx_b"|tojson)'
+    # Keep both responses in the same Run. The second reviewer can request changes.
+    base=$(printf 'a%.0s' {1..40})
+    head=$(printf 'b%.0s' {1..40})
+    diff=$(hash_text fixture)
+    nonce=${diff:0:32}
+    target="$base $head $diff $nonce"
+    spec="REVIEW codex $target claude/claude-opus-5-6 antigravity/gemini-4-neon
+Inspect the exact revision"
+    spec_hash=$(hash_text "$spec")
+    review=("$root/program" review codex "$base" "$head" "$diff" "$nonce" "$spec_hash")
+    make_seat() {
+        local body="$4 $target
+checked by $2"
+        jq --arg id "$1" --arg agent "$2" --arg model "$3" --arg body "$body" --arg spec "$spec" '
+            walk(if type=="string" then ({"a":$agent,"m":$model,"w":$id,"s":$id,"structured:s":("structured:"+$id)}[.] // .) else . end) |
+            .brief.preamble=("intro\n=== TASK ===\n"+$spec) | .read.entries[0].text=.brief.preamble |
+            ."task-list".tasks[0].spec=$spec |
+            ."task-list".tasks[0].result |= (fromjson|.reportedBy=$id|.completedBy=$id|.messageId=$id|.body=$body|tojson) |
+            .inbox.messages[0] |= (.id=$id|.body=$body)' baseline |
+            sed "s/task_a/task_$1/g;s/ctx_d/ctx_$1/g" >"seat-$1"
+        jq --arg id "$1" --arg agent "$2" --arg model "$3" --arg spec "$spec_hash" --arg body "$(hash_text "$body")" '
+            .agent=$agent|.model=$model|.spec_sha256=$spec|.body_sha256=$body|.task="task_"+$id|.dispatch="ctx_"+$id' request >"request-$1"
+    }
+    make_seat first claude claude-opus-5-6 APPROVE
+    for vote in APPROVE REQUEST_CHANGES; do
+        make_seat second antigravity gemini-4-neon "$vote"
+        jq -s '{first:.[0],second:.[1]}' request-first request-second >pair
+        jq -s '.[0]."task-list".tasks += .[1]."task-list".tasks | .[0].inbox.messages += .[1].inbox.messages |
+            .[0].inbox.count=2|.[0]' seat-first seat-second >records
+        if [[ $vote == APPROVE ]]; then
+            run review-approve pass "${review[@]}" <pair
+            run review-stale refused "${review[@]:0:6}" "${diff:1:32}" "$spec_hash" <pair
+            for key in agent dispatch task; do
+                jq --arg key "$key" '.second[$key]=.first[$key]' pair >duplicate
+                run "review-same-$key" refused "${review[@]}" <duplicate
+            done
+        else
+            run review-changes 'changes requested' "${review[@]}" <pair
+            grep -qx 'review-changes 2' "$root/status"
+        fi
+    done
 )
 
 # Use ordinary private directories. Only the outer test runner needs isolation.
