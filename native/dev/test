@@ -397,8 +397,8 @@ checked by $2"
                 jq --arg key "$key" '.second[$key]=.first[$key]' pair >duplicate
                 run "review-same-$key" refused "${review[@]}" <duplicate
             done
-            jq '."task-list".tasks += [(."task-list".tasks[0]|.id="task_ignored")]' records >extra
-            mv extra records
+            jq '."task-list".tasks += [(."task-list".tasks[0]|.id="task_ignored")]' records >review-extra.json
+            mv review-extra.json records
             run review-hidden-seat refused "${review[@]}" <pair
         else
             run review-changes 'changes requested' "${review[@]}" <pair
