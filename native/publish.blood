@@ -1,28 +1,31 @@
 namespace axstack
 
-priv fn selection() -> str needs { Disk } fails { Problem, std.os.Errno, std.sys.IoError } {
-    let entries = std.sys.Fs.list("/prefix")?
-    if entries.len() == 0 { return "" }
+priv fn selection(root: str) -> str needs { Disk } fails { Problem, std.os.Errno, std.sys.IoError } {
+    let entries = std.sys.Fs.list(root)?
+    let selected = false
     for entry in entries {
-        let path = "/prefix/${entry.name}"
+        let path = "$root/${entry.name}"
         if slot(entry.name) {
             directory(path)?
         } else {
             require(entry.name == "current" || temporary(entry.name))?
             check_meta(std.os.lstat(path)?, 0o100600)?
+            if entry.name == "current" { selected = true }
         }
     }
-    let raw = bytes("/prefix/current", 0o100600, 4)?
+    if !selected { return "" }
+    let raw = bytes("$root/current", 0o100600, 85)?
     let name = raw.to_str() ?? { fail .Invalid }
     require(slot(name))?
-    directory("/prefix/$name")?
+    directory("$root/$name")?
     name
 }
 
-priv fn available(prefix: str, limit: u64) -> str needs { Disk } fails { Problem, std.sys.IoError } {
+priv fn available(root: str, prefix: str) -> str needs { Disk } fails { Problem, std.sys.IoError } {
+    let limit = std.sys.Fs.list(root)?.len() + 1
     for number in 0..limit {
-        let name = "$prefix$number"
-        if !std.sys.Fs.exists("/prefix/$name")? { return name }
+        let name = "$prefix.$number"
+        if !std.sys.Fs.exists("$root/$name")? { return name }
     }
     fail .Invalid
 }
@@ -41,60 +44,44 @@ priv fn sync_dir(path: str) needs { Disk } fails { std.sys.IoError } {
     std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(path))?
 }
 
+priv struct Release { source: str, version: str }
+
 // Never reclaim a slot here, because even a partial attempt can contain user edits.
-priv fn publish(old: str, source: str, version: str) needs { Disk } fails { Problem, std.os.Errno, std.sys.IoError } {
-    let name = available(version, 8)?
-    let dir = "/prefix/$name"
-    let next = available("next", 16)?
-    let pending = "/prefix/$next"
-    let trusted = reference(name)
-    let _ = compare(source, trusted, "")?
+priv fn publish(root: str, old: str, target: Release) needs { Disk } fails { Problem, std.os.Errno, std.sys.IoError } {
+    let name = available(root, target.version)?
+    let dir = "$root/$name"
+    let next = available(root, "next")?
+    let pending = "$root/$next"
     std.sys.Fs.create_dir_mode(dir, 0o700)?
-    let executable = program(source)?
+    let executable = program(target.source)?
     save("$dir/axstack", executable.view_of(), true)?
     for id in ["axstack-observe", "axstack-orient", "axstack-decide", "axstack-act"] {
         let folder = "$dir/$id"
-        let content = skill(source, id)?
+        let content = skill(target.source, id)?
         std.sys.Fs.create_dir_mode(folder, 0o700)?
         save("$folder/SKILL.md", content.view_of(), false)?
         sync_dir(folder)?
     }
     sync_dir(dir)?
-    let _ = compare(dir, trusted, "")?
-    sync_dir("/prefix")?
+    require(fingerprint(dir)? == target.version)?
+    sync_dir(root)?
     save(pending, name, false)?
-    if old == "" {
-        require(!std.sys.Fs.exists("/prefix/current")?)?
-    } else {
-        require(selection()? == old)?
-    }
-    std.sys.Fs.rename(pending, "/prefix/current")?
-    sync_dir("/prefix") ?? { fail .Uncertain }
+    require(selection(root)? == old)?
+    std.sys.Fs.rename(pending, "$root/current")?
+    sync_dir(root) ?? { fail .Uncertain }
 }
 
-priv fn change(action: str, current: str) needs { Disk } fails { Problem, std.os.Errno, std.sys.IoError } {
-    let dir = "/prefix/$current"
-    if action == "recover" {
-        require(current != "")?
-        if reference(current) == "/ref/one" {
-            let valid: Option<str> = try compare(dir, "/ref/one", "")
-            if valid is .Some(_) { return }
-        }
-        publish(current, "/ref/one", "one")?
-        return
-    }
-
-    let target = if action == "install" { "one" } else { "two" }
-    let trusted = "/ref/$target"
+priv fn change(root: str, action: str, current: str, target: Release) needs { Disk } fails { Problem, std.os.Errno, std.sys.IoError } {
     if current == "" {
         require(action == "install")?
     } else {
-        let _ = compare(dir, reference(current), "")?
-        if reference(current) == trusted {
-            let _ = compare("/bundle", trusted, "")?
-            return
+        let installed: Option<str> = try fingerprint("$root/$current")
+        let healthy = false
+        if installed is .Some(hash) {
+            healthy = current.starts_with("$hash.")
+            if healthy && hash == target.version { return }
         }
-        require(action == "update")?
+        require(action == "recover" || (healthy && action == "update"))?
     }
-    publish(current, "/bundle", target)?
+    publish(root, current, target)?
 }
