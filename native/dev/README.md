@@ -54,7 +54,10 @@ AXSTACK_CHECKER="$PRIVATE/gate/checker" "$PRIVATE/gate/dev/ci" "$COMMIT"
 env -i PATH=/usr/bin:/bin "$APPROVED/dev/test" "$TOOLS" "$PRIVATE"
 ```
 
-The test needs procfs, binutils and flock. It exercises private prefixes,
+The test needs procfs, binutils, flock and jq. A disposable Orca fixture
+exercises the receipt CLI with local and remote Dispatch records, missing
+or conflicting runtime settings, prompt truncation and inconsistent mail.
+The fixture runs without a paired account or network. It exercises private prefixes,
 updates, rollback, tamper detection and a simulated interrupted first install.
 It keeps disposable repositories and logs under the printed directory.
 The proposed pre-commit hook runs the same index check in a mixed or shallow
