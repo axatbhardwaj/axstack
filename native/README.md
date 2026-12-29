@@ -89,3 +89,33 @@ toward that limit. Orca 1.4.326 also marks the chat limited when a tool row
 is shortened. That case can pass when the exact dispatch remains first and
 all messages are intact. The receipt makes no claim about tool output.
 Keep receipts private.
+
+## Verify a pair of reviews
+
+Before dispatch, freeze one Task spec for both reviewers. Start it with the
+following line, substituting the actual values. Put the brief on the next line.
+
+```text
+REVIEW WRITER BASE HEAD DIFF NONCE AGENT1/MODEL1 AGENT2/MODEL2
+```
+
+Use the sole writing agent as `WRITER`. This pilot recognizes `codex/gpt-6.3-astra`,
+`claude/claude-opus-5-6` and `antigravity/gemini-4-neon`. Reserve both other
+families at high effort in fresh chats on the same coordinator Run.
+
+Keep the full Git commit IDs, SHA-256 of `git diff --binary BASE...HEAD`,
+a fresh random 16-byte nonce and SHA-256 of the entire spec independently.
+Use lowercase hex. Each report must start with `APPROVE BASE HEAD DIFF NONCE`
+or `REQUEST_CHANGES BASE HEAD DIFF NONCE`, then evidence on the next line.
+Read both reports before supplying their body hashes.
+
+```sh
+"$cli" review "$writer" "$base" "$head" "$diff" "$nonce" "$spec_sha256" <pair.json
+```
+
+Supply the two receipt requests under `first` and `second` in spec order.
+Exit 0 matches both approvals. Exit 2 matches a request for changes with
+both records complete. Exit 1 holds the review as unknown. The caller must
+recheck the current revision, writer history and round before relying on
+the result. Replaying all old inputs can reproduce an old result. This check
+neither interprets findings nor authorizes delivery.
