@@ -278,6 +278,11 @@ test -L "$root/alias" && test -L "$root/dangling" && test -d "$root/home" || exi
 #!/bin/bash
 set -eu
 source=records
+expected=local
+case "$2" in
+    worker-show|read) expected=${FIXTURE_HOST:-remote};;
+esac
+[[ ${@: -3:1} == --environment && ${@: -2:1} == "$expected" && ${@: -1} == --json ]] || exit 1
 case " $* " in
     *" task_second "*|*" ctx_second "*|*" orca_session_id:second "*) source=seat-second;;
 esac
@@ -318,7 +323,14 @@ JSON
     jq '."dispatch-show".dispatch={id:"ctx_d",status:"completed",run_id:"run_1",task_id:"task_a",
         assignee_handle:"w",assignee_orca_session_id:"s",process_incarnation:"structured:s"} |
         ."worker-show".dispatch.runId="run_1"' baseline >records
-    run receipt-local pass "$root/program" receipt <local-request
+    FIXTURE_HOST=local run receipt-local pass "$root/program" receipt <local-request
+    cp baseline records
+    for hash in spec_sha256 body_sha256; do
+        jq --arg key "$hash" '.[$key]="0"*64' request >stale
+        run "receipt-wrong-$hash" refused "$root/program" receipt <stale
+    done
+    receipt_case requested '."worker-show".worker.startOptions.launch.requested.model="other"'
+    receipt_case source '."worker-show".worker.startOptions.runtime.source="configured"'
     receipt_case unknown 'del(."worker-show".worker.startOptions.runtime)'
     receipt_case model '."worker-show".worker.startOptions.runtime.model="other"'
     receipt_case effort '."worker-show".worker.startOptions.runtime.effort="low"'
