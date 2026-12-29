@@ -37,8 +37,9 @@ and start with a fresh name. The checker reads raw Git objects, verifies the
 layout, package, four skills and seven development files, then checks, lints,
 runs native tests and builds in new private space. It checks all three original
 test identities and their execution. Review test bodies separately, because
-the same name can hide a weaker assertion. Changes to trusted controls, layout
-or pins require separate review and reprovisioning. Diagnostics and the tree
+the same name can hide a weaker assertion. Changes to executable controls, layout
+or package pins require separate review and reprovisioning. Edits to skill
+text and documentation do not require a new checker. Diagnostics and the tree
 ID go to stderr. A nonzero exit refuses the result. A killed process may leave
 private scratch or an incomplete output.
 
@@ -53,8 +54,9 @@ AXSTACK_CHECKER="$PRIVATE/gate/checker" "$PRIVATE/gate/dev/ci" "$COMMIT"
 env -i PATH=/usr/bin:/bin "$APPROVED/dev/test" "$TOOLS" "$PRIVATE"
 ```
 
-The test needs Bubblewrap with user namespaces, procfs, binutils and libc
-tools. It keeps disposable repositories and logs under the printed directory.
+The test needs procfs, binutils and flock. It exercises private prefixes,
+updates, rollback, tamper detection and a simulated interrupted first install.
+It keeps disposable repositories and logs under the printed directory.
 The proposed pre-commit hook runs the same index check in a mixed or shallow
 repository. Only the current native files determine the verdict. The hook
 accepts no arguments and requires the trusted external executable. The test
