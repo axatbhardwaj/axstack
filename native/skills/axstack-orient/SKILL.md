@@ -1,11 +1,11 @@
 ---
 name: axstack-orient
-description: Grill me about an idea, challenge assumptions, clarify requirements or agree on scope before design. Use for a standalone interview in T3 Code.
+description: Grill me about an idea, challenge assumptions, clarify requirements or agree on scope before design. Use for a standalone interview.
 ---
 
 # Orient
 
-Apply [Working in T3](../axstack-observe/SKILL.md#working-in-t3). Start
+Apply [Shared rules](../axstack-observe/SKILL.md#shared-rules). Start
 with the idea, even if there is no research report. Identify who is affected,
 what happens today and what would count as success. Link the user's own
 words and amendments to the intended outcome. Give an example that could pass the
@@ -18,10 +18,10 @@ plan yet fail the user, so reviewers can test the direction itself.
    Never turn missing access into an assumed requirement. If the owner
    challenges a finding, check the evidence and explain what changed or
    why the original conclusion still holds.
-2. Ask both other families independently what could invalidate the premise,
+2. For substantial work ask both other families what could invalidate the premise,
    which constraints conflict and what questions would change the scope.
    Push back with evidence, including when leaving things alone is enough.
-   Use [Council](../axstack-observe/SKILL.md#council) for consequential choices.
+   Use [Council](../axstack-observe/SKILL.md#evidence-and-council) for consequential choices.
 3. Map which choices depend on others. Ask the owner **one material question
    at a time** whose prerequisites are settled. Recommend an answer, explain
    the trade-off and wait. For example, “Should an explicit resend create a
