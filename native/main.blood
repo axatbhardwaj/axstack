@@ -49,7 +49,7 @@ pub fn main() -> u8 {
                 let input = std.sys.Stdio.read_all_bytes(8192)?
                 if args[0] == "receipt" {
                     let request = std.json.decode<Request>(input.to_str()?)?
-                    let _ = check_receipt(cli, request)?
+                    let _ = check_receipt(cli, request, "", "")?
                     std.sys.Stdio.write_out("receipt matched (no approval inferred)\n")?
                 } else {
                     let pair = std.json.decode<Pair>(input.to_str()?)?
