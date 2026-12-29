@@ -34,10 +34,14 @@ Use one reviewable packet for the spec and plan when both are requested.
   Explain the container, state and sequence diagrams. Stop for a spec-only
   request.
 - **Plan.** Use the project's tracker. Split independent outcomes into parallel
-  tickets. Show where they join. Give each a design diagram, owner, dependencies,
+  tickets. Draw the ticket dependency graph, including where parallel work
+  joins. Give each ticket a design diagram, owner, dependencies,
   exclusions, acceptance criteria, proof per requirement and rollback.
   Link shared decisions and the source of scope approval.
 
-Have both independent families review substantial deliverables against the
-original request, research and approved scope. Resolve findings before relying
-on them. Check authority separately before filing tickets or implementing.
+Have both outside families check the spec against the original request,
+amendments, research and approved scope, then check the plan against that
+spec. Require both approvals for each substantial deliverable. A sound plan
+can implement the wrong spec. Reopen the earliest mistaken decision and
+repeat affected checks. Verify authority separately before filing tickets
+or implementing.
