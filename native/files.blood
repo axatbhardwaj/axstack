@@ -36,25 +36,34 @@ priv fn skill(path: str, name: str) -> std.bytes.Bytes needs { Disk } fails { Pr
     bytes("$dir/SKILL.md", 0o100600, 262144)?
 }
 
-priv fn reference(name: str) -> str {
-    if std.text.starts_with(name, "one") { "/ref/one" } else { "/ref/two" }
+priv struct Snapshot { digest: str, content: str }
+
+// Hash fixed-length digests in a fixed order, because raw concatenation loses file boundaries.
+priv fn inspect(path: str, requested: str) -> Snapshot needs { Disk } fails { Problem, std.os.Errno, std.sys.IoError } {
+    directory(path)?
+    require(std.sys.Fs.list(path)?.len() == 5)?
+    let content = ""
+    let code = program(path)?
+    let hashes = std.bytes.Bytes.new()
+    hashes.push_str(std.enc.hex_32(std.crypto.sha256(code.view_of())))
+    for name in ["axstack-observe", "axstack-orient", "axstack-decide", "axstack-act"] {
+        let data = skill(path, name)?
+        require(data.len() > 0)?
+        let text = data.to_str() ?? { fail .Invalid }
+        if name == requested { content = text }
+        hashes.push_str(std.enc.hex_32(std.crypto.sha256(data.view_of())))
+    }
+    Snapshot { digest: std.enc.hex_32(std.crypto.sha256(hashes.view_of())), content: content }
 }
 
-priv fn compare(path: str, trusted: str, requested: str) -> str needs { Disk } fails { Problem, std.os.Errno, std.sys.IoError } {
-    directory(path)?
-    directory(trusted)?
-    require(std.sys.Fs.list(path)?.len() == 5 && std.sys.Fs.list(trusted)?.len() == 5)?
-    let actual = program(path)?
-    let expected = program(trusted)?
-    require(std.bytes.eq(actual.view_of(), expected.view_of()))?
-    let result = ""
-    for name in ["axstack-observe", "axstack-orient", "axstack-decide", "axstack-act"] {
-        let installed = skill(path, name)?
-        let original = skill(trusted, name)?
-        require(std.bytes.eq(installed.view_of(), original.view_of()))?
-        if name == requested { result = installed.to_str() ?? { fail .Invalid } }
-    }
-    result
+priv fn fingerprint(path: str) -> str needs { Disk } fails { Problem, std.os.Errno, std.sys.IoError } {
+    inspect(path, "")?.digest
+}
+
+priv fn compare(path: str, expected: str, requested: str) -> str needs { Disk } fails { Problem, std.os.Errno, std.sys.IoError } {
+    let snapshot = inspect(path, requested)?
+    require(snapshot.digest == expected && (requested == "" || snapshot.content != ""))?
+    snapshot.content
 }
 
 test "compare validates every installed phase before returning the requested file" {
@@ -62,6 +71,7 @@ test "compare validates every installed phase before returning the requested fil
         let pid = std.sys.Process.pid()
         let root = "axstack-test-$pid"
         std.sys.Fs.create_dir_mode(root, 0o700)?
+        defer std.sys.Fs.remove_tree(root) ?? ()
         for copy in ["original", "installed"] {
             let dir = "$root/$copy"
             std.sys.Fs.create_dir_mode(dir, 0o700)?
@@ -72,11 +82,10 @@ test "compare validates every installed phase before returning the requested fil
             }
         }
         let a = "$root/installed"
-        let b = "$root/original"
+        let b = fingerprint("$root/original")?
         assert compare(a, b, "axstack-observe")? == "axstack-observe"
         std.sys.write_text("$a/axstack-orient/SKILL.md", "modified")?
         let read: Option<str> = try compare(a, b, "axstack-observe")
         assert read is .None
-        std.sys.Fs.remove_tree(root)?
     }
 }
