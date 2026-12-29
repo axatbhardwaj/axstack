@@ -35,7 +35,7 @@ export AXSTACK_CHECKER="$PRIVATE/gate/checker"
 Bootstrap builds the checker separately. Discard a failed provisioning directory
 and start with a fresh name. The checker reads raw Git objects, verifies the
 layout, package, four skills and seven development files, then checks, lints,
-runs native tests and builds in new private space. It checks all three original
+runs native tests and builds in new private space. It checks all five required
 test identities and their execution. Review test bodies separately, because
 the same name can hide a weaker assertion. Changes to executable controls, layout
 or package pins require separate review and reprovisioning. Edits to skill
