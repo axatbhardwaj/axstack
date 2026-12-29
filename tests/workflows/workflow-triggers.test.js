@@ -1041,3 +1041,8 @@ test('step names and scripts cannot be mappings or lists', () => {
     expect(parse(policy + '    steps:\n      - ' + key + ': ' + value + '\n')).toBeNull();
   }
 });
+test('a bare sign cannot join adjacent bracketed values', () => {
+  expect(parse('x: [+,Infinity]\n' + policy)).toBeNull();
+  expect(parse('x: [+]\n' + policy)).toBeNull();
+  expect(parse('x: ["+",Infinity]\n' + policy)).not.toBeNull();
+});
