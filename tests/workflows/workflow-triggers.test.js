@@ -16,12 +16,14 @@ const entry = (text = policy, name = 'policy.yml') => ({
 const tree = entries => ({ file: { object: { entries } } });
 const parse = text => workflows(tree([entry(text)]));
 
-test('read both shipped workflows and ignore non-YAML entries', () => {
-  const files = ['ci.yml', 'publish.yml'].map(name =>
-    entry(readFileSync(import.meta.dir + '/../../.github/workflows/' + name, 'utf8'), name));
+const shipped = ['ci.yml', 'publish.yml', 'registry-auth-check.yml'].map(name =>
+  entry(readFileSync(import.meta.dir + '/../../.github/workflows/' + name, 'utf8'), name));
+
+test('read shipped workflows and ignore non-YAML entries', () => {
+  const files = structuredClone(shipped);
   files[1].mode = 33261;
   const result = workflows(tree([...files, entry('invalid: [', 'notes.txt')]));
-  expect(result.size).toBe(2);
+  expect(result.size).toBe(shipped.length);
   for (const file of files) expect(result.get('.github/workflows/' + file.name).text).toBe(file.object.text);
 });
 
@@ -774,6 +776,17 @@ function* altered(limit) {
     '"', "'", '#', ' #', ' ', '  ', '|', '>', '|2', '[', ']', '{', '}', ': ', ',', '- ', '&a ', '*a',
     '!tag ', '\t', '\n', '\n  ', '\n---\n', '\u00a0', '\u2028', '\r', '\r\n', '? ', '<<: ', 'name: B\n    ', 'x', ''];
   let count = 0;
+  function edit(source, i) {
+    const insert = pick(edits);
+    return source.slice(0, i) + insert + source.slice(i + (!insert || pick([false, true]) ? 1 : 0));
+  }
+  for (const { object: { text } } of shipped) {
+    const stride = Math.max(1, Math.ceil(text.length / Math.ceil(limit / 30)));
+    for (let i = 0; i < text.length && count < limit; i += stride) {
+      const changed = edit(text, i);
+      if (text !== changed) { yield changed; count++; }
+    }
+  }
   while (count < limit) {
     const eventText = pick([on, 'on: [push, pull_request]\n', 'on: pull_request_review\n', 'on:\n  - push\n', on.replace('[submitted]', '\n      - submitted')]);
     const name = pick(['Policy', '"Policy"', "'Policy'", 'Test (' + expression + ')', 'Other 🚀']);
@@ -784,8 +797,7 @@ function* altered(limit) {
     const source = (prefix + eventText + 'jobs:\n  j' + count + ':\n    name: ' + name + extra +
       '\n    env: ' + env + '\n    steps:\n      - run: ' + run + '\n').replaceAll('\n', pick(['\n', '\r\n']));
     for (let i = 0; i <= source.length && count < limit; i++) {
-      const insert = pick(edits);
-      const changed = source.slice(0, i) + insert + source.slice(i + (!insert || pick([false, true]) ? 1 : 0));
+      const changed = edit(source, i);
       if (source !== changed) { yield changed; count++; }
     }
   }
@@ -926,4 +938,24 @@ test('parser disagreement vetoes every deciding field', () => {
       expect(parse(source), String(change)).toBeNull();
     }
   } finally { parser.mockRestore(); }
+});
+
+test('a tab cannot establish block indentation even after blank lines', () => {
+  const parser = spyOn(Bun.YAML, 'parse');
+  try {
+    for (const header of ['|', '>']) for (const blank of ['', '\n', '  \n']) {
+      expect(parse('x: ' + header + '\n' + blank + '  \tfirst\n' + policy)).toBeNull();
+      expect(parser).not.toHaveBeenCalled();
+    }
+  } finally { parser.mockRestore(); }
+});
+
+test('literal blocks retain tabs inside lines and at the start of later lines', () => {
+  const source = policy + '    steps:\n      - run: |\n          a\tb\n          \tsecond\n';
+  expect(parse(source).get(path).jobs.policy.steps[0].run).toBe('a\tb\n\tsecond\n');
+});
+
+test('inline steps match with or without the final file newline', () => {
+  const source = 'on: push\njobs:\n  Notify:\n    steps:\n      - run: |\n          ' + command;
+  for (const end of ['', '\n']) expect(inlineSteps(parse(source + end).get(path), report, log)).toEqual({ match: true });
 });
