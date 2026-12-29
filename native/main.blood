@@ -1,24 +1,23 @@
 namespace axstack
 
 priv fn run(args: Vec<str>) needs { Disk, std.sys.Process, std.sys.Stdio } fails { Problem, std.os.Errno, std.sys.IoError } {
-    require(args.len() > 0)?
-    let verb = args[0]
-    let writer = verb == "install" || verb == "update" || verb == "recover"
-    directory("/ref")?
-    directory("/ref/one")?
-    let external = running("/proc/self", "/ref/one/axstack")?
-    let child = verb == "internal-read"
-    if child {
-        require(!external && args.len() == 2 && phase(args[1]))?
-        check_parent()?
-    } else if verb == "skill" {
-        require(external && args.len() == 3 && args[1] == "read" && phase(args[2]))?
-    } else {
-        require(external && args.len() == 1 && (writer || verb == "verify"))?
+    if args.len() == 1 && args[0] == "--help" {
+        std.sys.Stdio.write_out("Usage: axstack --prefix /private/directory install|update|recover|verify|skill read axstack-PHASE\n")?
+        std.sys.Stdio.write_out("Run from a trusted release. Install, update and recover select a copy under the prefix and keep old copies. Recover can replace a damaged selection. Verify and skill read check all five files. No network or service changes.\n")?
+        return
     }
-    directory("/prefix")?
+    require(args.len() >= 3 && args[0] == "--prefix")?
+    let root = args[1]
+    let verb = args[2]
+    let writer = verb == "install" || verb == "update" || verb == "recover"
+    if verb == "skill" {
+        require(args.len() == 5 && args[3] == "read" && phase(args[4]))?
+    } else {
+        require(args.len() == 3 && (writer || verb == "verify"))?
+    }
+    let source = release(root)?
     // Linux O_DIRECTORY and O_NOFOLLOW reject non-directory and redirected roots.
-    let fd = std.os.open("/prefix", std.os.O_RDONLY | std.os.O_CLOEXEC | 0o200000 | 0o400000, 0)?
+    let fd = std.os.open(root, std.os.O_RDONLY | std.os.O_CLOEXEC | 0o200000 | 0o400000, 0)?
     defer std.sys.Fs.close_quiet(move fd)
     check_meta(fd.fstat()?, 0o40700)?
     let mode: std.os.FlockMode = if writer { .ExclusiveNonBlocking } else { .SharedNonBlocking }
@@ -27,20 +26,15 @@ priv fn run(args: Vec<str>) needs { Disk, std.sys.Process, std.sys.Stdio } fails
         if err.code == 11 { fail .Busy }
         fail .Invalid
     }
-    let current = selection()?
+    let current = selection(root)?
+    let version = fingerprint(source)?
     if writer {
-        change(verb, current)?
+        change(root, verb, current, Release { source: source, version: version })?
     } else {
-        require(current != "")?
-        let dir = "/prefix/$current"
-        let name = if child { args[1].clone() } else if verb == "skill" { args[2].clone() } else { "" }
-        let content = compare(dir, reference(current), name)?
-        if child {
-            require(running("/proc/self", "$dir/axstack")?)?
-            std.sys.Stdio.write_out(content)?
-        } else if verb == "skill" {
-            launch(current, name, content)?
-        }
+        require(current.starts_with("$version."))?
+        let name = if verb == "skill" { args[4].clone() } else { "" }
+        let content = compare("$root/$current", version, name)?
+        if verb == "skill" { std.sys.Stdio.write_out(content)? }
     }
 }
 
@@ -52,7 +46,7 @@ pub fn main() -> u8 {
         } catch {
             Problem.Busy => { std.sys.Stdio.eprintln("busy"); 75 }
             Problem.Uncertain => { std.sys.Stdio.eprintln("publication uncertain"); 1 }
-            _ => { std.sys.Stdio.eprintln("axstack one: request refused"); 1 }
+            _ => { std.sys.Stdio.eprintln("axstack: request refused (see --help)"); 1 }
         }
     }
 }
