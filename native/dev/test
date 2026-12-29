@@ -271,6 +271,71 @@ test "$(cat "$root/existing")" = existing
 test ! -e "$root/missing"
 test -L "$root/alias" && test -L "$root/dangling" && test -d "$root/home" || exit 1
 
+# Exercise the real CLI against private synthetic Orca responses. No agent or network.
+(
+    cd "$root"
+    cat > orca-fixture <<'STUB'
+#!/bin/bash
+set -eu
+exec jq -c "{ok:true,result:. [\"$2\"]}" records
+STUB
+    chmod 700 orca-fixture
+    export ORCA_CLI_COMMAND="$PWD/orca-fixture"
+    jq -n '
+        {taskId:"task_a",task_id:"task_a",id:"ctx_d",status:"completed",runId:"run_1"} as $origin |
+        {agent:"a",model:"m",effort:"high"} as $settings |
+        {subject:"review",body:"REQUEST_CHANGES"} as $report |
+        "intro\n=== TASK ===\nspec" as $prompt |
+        {"task-list":{runId:"run_1",tasks:[{id:"task_a",run_id:"run_1",status:"completed",spec:"spec",
+            result:($report+{messageId:"msg",reportedBy:"w",completedBy:"w",outcome:"succeeded",provenance:"worker_report"}|tojson)}]},
+        "dispatch-show":{dispatch:$origin},
+        "worker-show":{dispatch:($origin+{runId:"run_other",assigneeHandle:"w",processIncarnation:"structured:s"}),
+            observation:{exactWorker:true},worker:{agentTerminalHandle:"w",dispatchId:"ctx_d",state:"succeeded",
+            startOptions:{agent:"a",mode:{mode:"structured"},launch:{requested:$settings,effective:$settings},
+                runtime:{source:"admitted",model:"m",effort:"high"}},
+            effects:[{kind:"terminal",id:"w",role:"agent",action:"created",sessionId:"s"},
+                {kind:"dispatch_input",id:"w",role:"agent",state:"accepted"}]}},
+        brief:{taskId:"task_a",dispatchId:"ctx_d",preamble:$prompt},
+        read:{agent:"a",kind:"chat",source:"chat",orcaSessionId:"s",state:"done",limited:true,
+            entries:[{kind:"message",role:"user",text:$prompt},{kind:"tool",shortened:true},{kind:"message",role:"assistant",text:"done"}]},
+        inbox:{count:1,messages:[$report+{type:"worker_done",id:"msg",run_id:"run_1",from_handle:"w",to_handle:"run:run_1",
+            payload:({taskId:"task_a",dispatchId:"ctx_d",outcome:"succeeded"}|tojson)}]}}' > baseline
+    hash_text() { printf %s "$1" | sha256sum | cut -d" " -f1; }
+    cat > request <<JSON
+{"coordinator":"local","host":"remote","task":"task_a","dispatch":"ctx_d","run":"run_1","agent":"a","model":"m","effort":"high","spec_sha256":"$(hash_text spec)","body_sha256":"$(hash_text REQUEST_CHANGES)"}
+JSON
+    receipt_case() {
+        jq -e "$2" baseline > records
+        run "receipt-$1" "${3:-refused}" "$root/program" receipt < request
+    }
+    receipt_case rejection . pass
+    grep -Fq 'no approval inferred' "$root/proof/receipt-rejection"
+    jq '.host="local"' request >local-request
+    jq '."dispatch-show".dispatch={id:"ctx_d",status:"completed",run_id:"run_1",task_id:"task_a",
+        assignee_handle:"w",assignee_orca_session_id:"s",process_incarnation:"structured:s"} |
+        ."worker-show".dispatch.runId="run_1"' baseline >records
+    run receipt-local pass "$root/program" receipt <local-request
+    receipt_case unknown 'del(."worker-show".worker.startOptions.runtime)'
+    receipt_case model '."worker-show".worker.startOptions.runtime.model="other"'
+    receipt_case effort '."worker-show".worker.startOptions.runtime.effort="low"'
+    receipt_case configured '."worker-show".worker.startOptions.launch.effective.model="other"'
+    receipt_case ambiguous '."worker-show".observation.exactWorker=false'
+    receipt_case unaccepted '."worker-show".worker.effects[1].state="pending"'
+    receipt_case incarnation '."worker-show".dispatch.processIncarnation="structured:other"'
+    receipt_case duplicate '."worker-show".worker.effects += ."worker-show".worker.effects'
+    receipt_case wrong-task '."dispatch-show".dispatch.taskId="task_b"'
+    receipt_case prefix '.brief.preamble |= sub("spec";"extra spec") | .read.entries[0].text=.brief.preamble'
+    receipt_case agent '.read.agent="other"'
+    receipt_case terminal '.read.source="terminal"'
+    receipt_case unfinished '.read.state="working"'
+    receipt_case clipped '.read.entries[0].text |= .[:-1]'
+    receipt_case full-chat '.read.entries += [range(97)|{kind:"tool"}]'
+    receipt_case full-inbox '.inbox.count=100|.inbox.messages += [range(99)|{type:"status"}]'
+    receipt_case count '.inbox.count=2'
+    receipt_case failed '.inbox.messages[0].payload |= (fromjson|.outcome="failed"|tojson)'
+    receipt_case conflict '.inbox.messages[0].payload |= (fromjson|.dispatchId="ctx_b"|tojson)'
+)
+
 # Use ordinary private directories. Only the outer test runner needs isolation.
 prefix="$root/private prefix"
 mkdir "$root/one" "$prefix"
