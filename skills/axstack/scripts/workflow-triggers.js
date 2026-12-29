@@ -4,6 +4,7 @@ const exactFields = new Set(['name', 'run', 'on', trigger, 'types']);
 const uncertain = Symbol('ambiguous plain name');
 const keyPattern = /^(?:([\w./-]+)|'([\w./-]+)'|"([\w./-]+)"):(?: +|$)/;
 const word = /^[a-z_]+$/;
+const numberLike = /^[\d+.-][\d+eE.-]*$/;
 const dash = /^-(?: |$)/;
 
 function requirePlain(condition) {
@@ -21,15 +22,15 @@ function scalar(text) {
 function keyOf(match, result) {
   requirePlain(match);
   const key = match[1] ?? match[2] ?? match[3];
-  requirePlain(!Object.hasOwn(result, key) && (!match[1] || typeof scalar(key) === 'string'));
+  requirePlain(!Object.hasOwn(result, key) && (!match[1] || (!numberLike.test(key) && typeof scalar(key) === 'string')));
   return key;
 }
 
 // Consume one line with a single cursor. A collection opens its own key set.
-function value(raw, depth, role) {
+function value(raw, depth, role, key, columnZero) {
   let i = 0;
   const spaces = () => { while (raw[i] === ' ') i++; };
-  function item(level, words) {
+  function item(level, words, field) {
     spaces();
     const first = raw[i], start = i;
     if (first === '[' || first === '{') {
@@ -44,7 +45,7 @@ function value(raw, depth, role) {
           key = keyOf(match, result);
           i += match[0].length;
         }
-        const next = item(level + 1, role === 'on' || role === 'types');
+        const next = item(level + 1, role === 'on' || role === 'types', list ? field : key);
         if (list) result.push(next);
         else result[key] = next;
         spaces();
@@ -76,11 +77,13 @@ function value(raw, depth, role) {
       i++;
     }
     const text = raw.slice(start, i).trimEnd();
+    if (columnZero) requirePlain(!/(?:---|\.\.\.)(?: |$)/.test(raw.slice(start, i + 1)));
+    if (exactFields.has(field) && numberLike.test(text)) requirePlain(/^-?\d+(?:\.\d+)?$/.test(text));
     requirePlain(text && !/: |:$/.test(text) && (!words || word.test(text)));
     if (level > depth) requirePlain(!/[?]|^[-:<]| ['"]/.test(text));
     return scalar(text);
   }
-  const result = item(depth, role === 'word');
+  const result = item(depth, role === 'word', key);
   spaces();
   requirePlain(i === raw.length || (raw[i] === '#' && raw[i - 1] === ' '));
   return result;
@@ -188,7 +191,7 @@ function plain(text) {
         if (child === 'name') requirePlain(!flow && !raw.includes('\\'));
         if (child === 'on' && !flow) child = 'word';
         if (child === 'types' || child === 'steps' || child === 'on') requirePlain(raw.startsWith('['));
-        part = value(raw, depth + 1, child);
+        part = value(raw, depth + 1, child, key, indent === 0);
         if (child === 'name' && !quoted && typeof part === 'string'
           && /^(?:yes|no|on|off|y|n|true|false|null|[-+]?\.(?:inf|nan)|\d{4}-\d\d?-\d\d?(?:[T ].*)?)$/i.test(part)) result[uncertain] = true;
         if (child === 'other' && !quoted && !flow && !raw.includes(' #')) {
@@ -208,7 +211,12 @@ function plain(text) {
       if (child === 'types' || child === 'on' || child === 'word') {
         requirePlain(mapping(part) || (Array.isArray(part) ? part.every(x => typeof x === 'string') : typeof part === 'string'));
       }
-      if (child === 'steps') requirePlain(Array.isArray(part) && part.every(mapping));
+      if (child === 'steps') {
+        requirePlain(Array.isArray(part) && part.every(mapping));
+        for (const step of part) for (const value of [step.name, step.run]) {
+          requirePlain(value === null || typeof value !== 'object');
+        }
+      }
       if (list) result.push(part);
       else result[key] = part;
     }
