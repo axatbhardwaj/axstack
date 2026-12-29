@@ -106,6 +106,7 @@ function plain(text) {
       const line = lines[index], width = /^ */.exec(line)[0].length;
       if (width !== line.length) {
         if (width <= owner) break;
+        if (indent === undefined) requirePlain(line[width] !== '\t');
         indent ??= width;
         requirePlain(width >= indent && blank <= indent);
       } else if (indent === undefined) blank = Math.max(blank, width);
@@ -387,6 +388,7 @@ export function inlineSteps(file, job, log) {
     if (!mapping(step)) return refuse(inlineReasons.steps);
     if (!known(step, stepKeys)) return refuse(inlineReasons.keys);
     if (typeof step.run !== 'string' || !step.run.trim() || step.run.includes('${{')) return refuse(inlineReasons.steps);
+    // Ignore one final newline, because Bun supplies it even when a block ends at EOF without one.
     scripts.push(step.run.replace(/\r?\n$/, '').split(/\r?\n/));
   }
   if (typeof log !== 'string') return refuse(inlineReasons.log);
