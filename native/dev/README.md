@@ -35,7 +35,7 @@ export AXSTACK_CHECKER="$PRIVATE/gate/checker"
 Bootstrap builds the checker separately. Discard a failed provisioning directory
 and start with a fresh name. The checker reads raw Git objects, verifies the
 layout, package, four skills and seven development files, then checks, lints,
-runs native tests and builds in new private space. It checks all five required
+runs native tests and builds in new private space. It checks all six required
 test identities and their execution. Review test bodies separately, because
 the same name can hide a weaker assertion. Changes to executable controls, layout
 or package pins require separate review and reprovisioning. Edits to skill
@@ -57,6 +57,7 @@ env -i PATH=/usr/bin:/bin "$APPROVED/dev/test" "$TOOLS" "$PRIVATE"
 The test needs procfs, binutils, flock and jq. A disposable Orca fixture
 exercises the receipt CLI with local and remote Dispatch records, missing
 or conflicting runtime settings, prompt truncation and inconsistent mail.
+Paired cases exercise approvals, explicit rejection, replay and duplicate seats.
 The fixture runs without a paired account or network. It exercises private prefixes,
 updates, rollback, tamper detection and a simulated interrupted first install.
 It keeps disposable repositories and logs under the printed directory.
