@@ -67,19 +67,19 @@ jobs:
         shell: bash
         run: |
           runtime=false
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            runtime=true
-          else
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             changed_paths="$RUNNER_TEMP/changed-paths"
             git diff --name-only --no-renames -z HEAD^1 HEAD > "$changed_paths"
             while IFS= read -r -d '' path; do
               case "$path" in
-                runtime/*|tests/*|.github/workflows/ci.yml)
+                runtime/*|tests/*|scripts/*|.github/workflows/ci.yml)
                   runtime=true
                   break
                   ;;
               esac
             done < "$changed_paths"
+          else
+            runtime=true
           fi
           echo "runtime=$runtime" >> "$GITHUB_OUTPUT"
 
@@ -91,7 +91,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26'
-      - run: node --test tests/*.test.mjs
+      - run: node scripts/check-no-private-config.mjs
+      - run: node --test tests
