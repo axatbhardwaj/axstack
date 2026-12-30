@@ -470,7 +470,7 @@ test('quiet CLI holds on duplicate snapshot keys', (t) => {
 function quietFixture(t) {
   const file = fixtures(t);
   const lane = {
-    v: 3, schedule: 'current-schedule', captain: 'captain', project: 'project', everyMs: 1800000,
+    v: 4, schedule: 'current-schedule', captain: 'captain', project: 'project', everyMs: 1800000,
     retired: 'retired-schedule',
   };
   const thread = {
@@ -479,7 +479,10 @@ function quietFixture(t) {
   };
   const prior = '2026-01-02T03:00:00Z';
   const input = {
-    observedAt: now, repository: 'example/project', login: 'example', searches: [[], []], ancestors: {},
+    observedAt: now, repository: 'example/project', login: 'example', searches: [[], []], ancestors: {
+      vice: { thread: { threadId: 'vice', projectId: lane.project, parentThreadId: lane.captain,
+        status: 'completed', archived: false } },
+    },
     inventory: {
       args: { projectId: lane.project, includeSubagents: true },
       value: {
@@ -504,6 +507,7 @@ function quietFixture(t) {
     const continuity = [
       '## Lane state',
       '- Lane: ' + JSON.stringify(lane),
+      '- Vice Captain: {"threadId":"vice","order":null,"state":"idle"}',
       '- Pass checkpoint: ' + JSON.stringify({
         threadId: lane.captain, runId: 'prior-run', ordinal: 1,
         checkpoint: 'genesis', workspace: 'none', recordedAt: prior,
