@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { closeSync, openSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
-import { continuityCap, parseContinuity, parseJson, readFile, readback } from './check.mjs';
+import { continuityCap, isBusyStatus, parseContinuity, parseJson, readFile, readback } from './check.mjs';
 
 const usage = `node runtime/quiet/migrate.mjs forward BEFORE VICE_THREAD_ID AFTER RECEIPT
 node runtime/quiet/migrate.mjs reverse BEFORE READBACKS AFTER RECEIPT
@@ -49,7 +49,8 @@ function document(file, version) {
       requireFact(['idle', 'closed'].includes(row.state), 'invalid forward Commander state');
     }
   }
-  return { lines, bom, firstHold, lane, rows };
+  const viceIndex = lines.findIndex((line, i) => i < holds && line.startsWith('- Vice Captain: '));
+  return { lines, bom, firstHold, lane, rows, viceIndex };
 }
 
 function checked(text) {
@@ -68,7 +69,7 @@ function render(doc, version, rows, vice) {
   lines[lane.index] = field('Lane', { ...lane.value, v: version }, lane.eol);
   lines[doc.rows.index] = field('Commanders', rows, doc.rows.eol);
   if (version === 4) lines.splice(lane.index + 1, 0, field('Vice Captain', vice, lane.eol));
-  else lines.splice(lane.index + 1, 1);
+  else lines.splice(doc.viceIndex, 1);
   const text = doc.bom + lines.join('');
   requireFact(Buffer.byteLength(text) <= continuityCap, 'record exceeds 262144 bytes');
   return text;
@@ -100,6 +101,7 @@ function archiveFacts(reads, record) {
   for (const [id, raw] of Object.entries(reads)) {
     const row = readback(raw, id, lane.project);
     requireFact(row, 'invalid readback ' + id);
+    requireFact(id === lane.captain || !isBusyStatus(row.status), 'busy thread ' + id);
     if (parents.has(id)) {
       requireFact(row.parentThreadId === parents.get(id), 'wrong readback parent ' + id);
       archives[id] = row.archived;
@@ -113,20 +115,20 @@ function archiveFacts(reads, record) {
 function reverse(file, path) {
   const doc = document(file, 4);
   const record = checked(file.text);
-  requireFact(doc.lines[doc.lane.index + 1]?.startsWith('- Vice Captain: '), 'expected Vice Captain after Lane');
   const archives = archiveFacts(parseJson(load(path).text), record);
   const history = [], kept = [];
   for (const row of record.commanders) {
     const { parent, ...old } = row;
-    if (row.state === 'closed') kept.push(old);
+    if (row.state === 'closed' && parent === record.lane.captain) kept.push(old);
     else if (row.state === 'draining' && parent === record.lane.captain && archives[row.threadId] === false) {
       kept.push({ ...old, state: 'idle' });
     } else history.push(row);
   }
-  if (history.length) {
+  const open = history.filter(row => row.state !== 'closed');
+  if (open.length) {
     const index = doc.firstHold;
     const eol = ending(doc.lines[index]);
-    const additions = history.map(row => carry(row, record.holds) + eol);
+    const additions = open.map(row => carry(row, record.holds) + eol);
     doc.lines.splice(index, record.holds.length ? 0 : 1, ...additions);
   }
   return { after: render(doc, 3, kept), receipt: { archives, history } };
@@ -137,10 +139,7 @@ function unchanged(doc, version) {
   const { lines, lane, rows } = doc;
   lines[lane.index] = lane.eol;
   lines[rows.index] = rows.eol;
-  if (version === 4) {
-    requireFact(lines[lane.index + 1]?.startsWith('- Vice Captain: '), 'invalid Vice Captain position');
-    lines.splice(lane.index + 1, 1);
-  }
+  if (version === 4) lines.splice(doc.viceIndex, 1);
   return doc.bom + lines.join('');
 }
 
@@ -172,18 +171,19 @@ function verify(before, after, receipt) {
     let index = 0;
     for (const row of record.commanders) {
       const { parent, state, ...rest } = row;
-      if (state !== 'closed' && (parent !== record.lane.captain || !Object.hasOwn(archives, row.threadId) ||
-          archives[row.threadId])) moved.push(row);
+      if (parent !== record.lane.captain || (state !== 'closed' &&
+          (!Object.hasOwn(archives, row.threadId) || archives[row.threadId]))) moved.push(row);
       else same(old.rows.value[index++], { ...rest, state: state === 'closed' ? 'closed' : 'idle' }, 'Commander');
     }
     same(index, old.rows.value.length, 'Commander count');
     same(history, moved, 'history');
     same(receipt, { ...audit, archives, history }, 'receipt');
   }
-  if (moved.length) {
+  const open = moved.filter(row => row.state !== 'closed');
+  if (open.length) {
     const eol = ending(current.lines[current.firstHold]);
-    const additions = old.lines.splice(old.firstHold, moved.length);
-    same(additions, moved.map(row => carry(row, record.holds) + eol), 'carryover holds');
+    const additions = old.lines.splice(old.firstHold, open.length);
+    same(additions, open.map(row => carry(row, record.holds) + eol), 'carryover holds');
     if (!record.holds.length) current.lines.splice(current.firstHold, 1);
   }
   same(unchanged(old, 3), unchanged(current, 4), 'unchanged bytes');
