@@ -898,3 +898,27 @@ test('verify keeps the Lane and Commanders lines in place across adjacent blank 
     refuse(after.replace('\n\n' + line, '\n' + line + '\n'), /unchanged bytes mismatch/);
   }
 });
+
+test('matching inventory timestamps leave the archive decision to the readback', t => {
+  for (const archivedAt of [null, prior]) {
+    const f = fixture();
+    const { archived, ...thread } = f.ancestors.vice.thread;
+    inventory(f, { ...thread, archivedAt });
+    f.ancestors.vice.thread.archived = archivedAt !== null;
+    if (archivedAt === null) check(t, f, {});
+    else assert.deepEqual(check(t, f, { 'lane-idle': 'fail' })['lane-idle'].archived, ['vice']);
+  }
+});
+
+test('verify validates version 4 grammar for both directions', t => {
+  const file = files(t);
+  for (const direction of ['forward', 'reverse']) {
+    const up = direction === 'forward';
+    const before = fixture(up ? 3 : 4).record();
+    const { after, proof } = transfer(t, direction, before, up ? 'vice' : {});
+    const broken = (up ? after : before).replace('Quiet gate: []', 'Quiet gate: null');
+    proof[up ? 'outputSha256' : 'inputSha256'] = digest(broken);
+    migrate(['verify', file('input', up ? before : broken), file('output', up ? broken : after),
+      file('proof', proof)], /invalid continuity.*Quiet gate/);
+  }
+});
