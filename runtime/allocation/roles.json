@@ -59,7 +59,7 @@
       "model": "claude-opus-5-6",
       "modeId": "bypassPermissions",
       "thinkingOptionId": "medium",
-      "notes": "Read-only headed browser (Ardia CLI; Playwright for anonymous byte checks) and Android/iOS (agent-device) verification role. Dispatch with node runtime/allocation/dispatch.mjs --role axstack-verifier --mode browser|device|video. Browser and device require Claude Opus 5.6 medium. Video requires GPT-6.3 Astra high. Hold if unavailable."
+      "notes": "Read-only verification for browsers (headed browser CLI or Playwright for anonymous byte checks) and Android/iOS (agent-device). Dispatch with node runtime/allocation/dispatch.mjs --role axstack-verifier --mode browser|device|video. Browser and device require Claude Opus 5.6 medium. Video requires GPT-6.3 Astra high. Hold if unavailable."
     },
     {
       "id": "axstack-sweeper",
@@ -68,7 +68,7 @@
       "model": "gemini-4-neon",
       "modeId": "full-access",
       "thinkingOptionId": "medium",
-      "notes": "Scheduled periodic sweep role for VOA collectors, triage, and PR auto-merge sweeps. Paced via node runtime/allocation/quota.mjs pick --role axstack-sweeper: first healthy of Neon medium, Opus 5.6 medium, then GPT-6.3 Astra medium. --purpose maintenance --tokens N pins Haiku 5.5 medium up to 80000 tokens and holds above it."
+      "notes": "Scheduled periodic sweep role for status collectors, triage, and PR auto-merge sweeps. Paced via node runtime/allocation/quota.mjs pick --role axstack-sweeper: first healthy of Neon medium, Opus 5.6 medium, then GPT-6.3 Astra medium. --purpose maintenance --tokens N pins Haiku 5.5 medium up to 80000 tokens and holds above it."
     },
     {
       "id": "axstack-council",
