@@ -7,35 +7,37 @@ description: Explain, show me how something works, draw a diagram or compare opt
 
 Apply [Shared rules](../axstack-observe/SKILL.md#shared-rules). Start directly
 from the user's question. By default, lead with a short answer and show the
-visual inline in chat. Explaining never publishes. Sending an article outside
-the chat requires a separate explicit request through `axstack-publish`.
+visual inline in chat. Keep explanations in chat and use `axstack-publish`
+only on a separate explicit request to publish an article.
 
 If one lookup settles a routine low-risk fact, check a current authoritative
 source yourself, cite it and answer. Skip the worker, verifier and visual.
-“What is the retry limit?” is one lookup. “What happens when a job fails?”
-requires tracing a path.
+“When does the library open today?” is one lookup. “How does a returned
+book reach the next reader?” requires tracing a path.
 
 ## Check the answer and visual
 
 For a path, a comparison or behavior involving several claims, coordinate
-the work from the main thread.
+the work from the main thread. For every check and recheck, choose a verifier
+whose lab neither wrote nor edited the facts or draft. Exclude the
+main thread's lab too if it wrote or changed any claim, citation, number,
+node or edge.
 
 1. Delegate fact finding to one worker following Observe. Give it the
    question and relevant sources. Have it gather facts from code, Git
    history, docs and live state, pin each to a source and revision, and
    record when it observed live state. Ask it to return the cited facts
    and a draft visual together.
-2. Send the original question, facts and draft to a verifier from a
-   different lab than the worker. Have the verifier check every claim,
-   citation, number, diagram node and edge against the original sources
-   and try to disprove each one. Ask for evidence or a counterexample.
+2. Send the original question, facts and draft to the verifier. Have them
+   check every claim, citation, number, diagram node and edge against the
+   original sources and try to disprove each one. Ask for evidence or a
+   counterexample.
 3. Return any failed claim and counterexample to the worker. Get a fresh
-   check of the corrected draft from the other lab. Mark anything still
-   unproven as **unknown**.
-4. If you change a claim, citation, number, node or edge, have the other
-   lab recheck that part. Only then render inline from the main thread.
+   check of the corrected draft. Mark anything still unproven as **unknown**.
+4. If you change a claim, citation, number, node or edge, have a verifier
+   recheck that part. Only then render inline from the main thread.
 
-If no second lab is available, say so. Never present an unchecked visual
+If no independent lab is available, say so. Never present an unchecked visual
 as verified.
 
 ## Choose the visual
@@ -47,8 +49,8 @@ as verified.
 | Split above about 15 nodes | Needs color, hierarchy or side-by-side layout |
 | Keep it readable in an issue or pull request too | Show it in chat only |
 
-Use ELK where the diagram type supports it. Keep the sequence diagram's
-own layout.
+Where the diagram type supports ELK, set `layout: elk` under `config` in
+the diagram's YAML frontmatter. Keep the sequence diagram's own layout.
 
 Build HTML as one self-contained page with no outside loads. Override the
 embed's base background so `html`, `body` and the outer wrapper stay
