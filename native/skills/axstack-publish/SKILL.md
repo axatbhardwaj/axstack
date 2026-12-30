@@ -33,59 +33,59 @@ For new documents give origin and slug, then the allocated URL.
 
 Before private publication run `notes audience list`. Require one JSON line
 with `audiences` entries containing `name`, `title`, `reader`, `folder`,
-`disabled` and `pending`. On failure check `notes --help`. If the command is
-absent, ask nothing. Hold sharing on failure and report other errors.
-Separately authorized publication can proceed.
-
+`disabled` and `pending`. On failure hold sharing and check `notes --help`.
+If the command is absent, ask nothing. Report other errors. Separately
+authorized publication can proceed.
 Unreadable, ambiguous or pending status blocks questions and sharing.
-Only complete entries with `disabled: false` and `pending: null` qualify.
-An unshared slug has `private: null` if new. For an existing slug require both
-`private.audience` and `private.share` explicitly null.
+Require complete entries with `disabled: false` and `pending: null`.
+Unshared means `private: null` if new, otherwise both `private.audience` and
+`private.share` explicitly null.
 
-Warn that sharing exposes earlier versions. An audience the user already
-named counts only if it matches exactly one eligible entry. For an unshared
-slug with eligible entries and no valid answer, ask once. Offer eligible
-titles and “none”. End the turn and send nothing until the user answers.
-“None” is an answer. Only explicit selection authorizes that slug and audience.
+Accept a named audience only if exactly one eligible entry matches. For an
+unshared slug with eligible entries and no valid choice, ask once. Offer
+eligible titles and “none”. Warn that sharing exposes earlier versions.
+If any exist, wait for confirmation before sending, even for a named audience.
+New documents skip this pause. End the turn when asking. Send nothing until
+answered. “None” counts. Only explicit choice authorizes that slug and audience.
 Never infer membership. Silence grants nothing. Declining revokes nothing.
 
 ## Check the final article
 
 Plan both outside reviews for the writing lab before assigning one author.
-Give them the brief and sources. Use standalone HTML with reading time near
-the headline and no word cap. In public mode strip private paths, IDs, prompts,
-messages, credentials and internal records from content, data and metadata.
-
+Give the author the brief and sources. Use standalone HTML with reading time
+near the headline and no word cap. In public mode strip private IDs, paths,
+messages, prompts, credentials and internal records from content, data and metadata.
 Save UTF-8 `final.html`, byte count and SHA-256. Limit it to 5,000,000 bytes.
-Use inline CSS and scripts, data URI images and system fonts. Allow source
-links. Exclude local paths, storage, cookies, modals and popups. Reject all
-outside loads. Check attributes, srcset, CSS imports and URLs, requests,
-sockets and meta refresh. Use only checked inline SVG for diagrams, with
-text alternatives and inline viewer assets. Never ship a diagram runtime.
+Embed CSS and scripts. Use data URI images and system fonts. Allow source
+links. Exclude local paths, storage, cookies, modals and popups. Check
+attributes, srcset, CSS imports and URLs, requests, sockets and meta refresh.
+Embed diagrams as inline SVG with text alternatives. Check each rendering
+against its source. Embed viewer code in the page. Omit diagram runtimes.
 
-Before review use Playwright MCP on those bytes at 360, 390, 728 and 1440px.
-Save PNGs and results with hashes. Check layout, focus, accessible names,
-reduced motion, 4.5:1 text contrast and 12px labels at the narrowest fit.
-Verify all images load and decode, including lazy, CSS and dynamic images.
-Require zero outside requests and console errors. Have a browser verifier
-test controls, keyboard, scrolling, zoom and fallback where applicable.
+Before review have a verifier test these bytes in Playwright MCP at 360, 390,
+728 and 1440px. Check layout, focus, accessible names, reduced motion, 4.5:1
+text contrast and 12px labels at the narrowest fit. Test controls, keyboard,
+scrolling, zoom and fallback. Check all images load and decode, including
+lazy, CSS and dynamic images. Reject outside loads and console errors.
+Save PNGs and results with hashes. The owning thread must open the saved
+browser results itself. Stop before sending if they are missing or do not
+match the final SHA-256. A reviewer's verdict cannot replace them.
 
-Recheck eligibility. Give two fresh high-effort blind reviewers from distinct
-labs outside all writing labs the same round, brief, final bytes, path, size,
+Recheck reviewer eligibility. Give two fresh high-effort blind reviewers from
+distinct labs outside all writing labs the same round, brief, bytes, path, size,
 SHA-256, source paths and revisions, claim IDs, labels, limits and browser proof.
 In every review and repair check each claim against its source and label,
 including numbers, headings, tables, captions, branches and prior findings.
 Keep headings no stronger than the body. Bound absence claims by source and
 time searched. Never count context or comparators as evidence either way.
 
-Collect both verdicts privately before sharing findings. Match digest,
-round, model, lab, verdict and checks to actual runs. Verify every
-[review record](../axstack-observe/SKILL.md#evidence-and-council) yourself.
-Require both approvals of the same final bytes. Missing proof or failed
-checks block publication. Give the same author each agreed correction with
-finding ID, claim ID, label, exact location, quote and evidence. Require a
-before and after for each fix. Preserve labels and limit edits to those locations.
-Diagnose repeat failures. Recheck and obtain fresh approvals on any change.
+Collect both verdicts privately before sharing findings. Verify each
+[record](../axstack-observe/SKILL.md#evidence-and-council) yourself. Match
+digest, round, model, lab, verdict and checks to actual runs. Require both
+approvals of the same final bytes. Missing proof or failed checks stop delivery.
+Return agreed fixes to the same author with finding ID, claim ID, label, exact
+location, quote and evidence. Require before and after for each fix. Preserve
+labels and edit only those locations. Recheck and get fresh approvals on changes.
 
 ## Publish and verify
 
