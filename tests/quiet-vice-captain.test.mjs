@@ -299,6 +299,31 @@ for (const field of ['archived', 'parentThreadId', 'projectId']) {
   });
 }
 
+for (const [listed, read, state] of [
+  ['completed', 'failed', 'idle'], ['completed', 'idle', 'idle'], ['completed', 'other', 'closed'],
+  ['running', 'other', 'idle'], ['other', 'waiting', 'idle'],
+]) {
+  test('status conflict between ' + listed + ' and ' + read + ' holds the lane', t => {
+    const f = fixture();
+    f.commander.state = state;
+    inventory(f, { ...f.ancestors.command.thread, status: listed });
+    f.ancestors.command.thread.status = read;
+    const evidence = check(t, f, missing).ownership;
+    assert.equal(evidence.reason, 'missing or conflicting ancestor readback');
+    assert.equal(evidence.threadId, 'command');
+  });
+}
+
+test('rejected archive evidence from another project cannot trigger replacement', t => {
+  const f = fixture();
+  f.input.inventory.args = { allProjects: true, includeSubagents: true };
+  delete f.input.inventory.value.projectId;
+  Object.assign(f.ancestors.command.thread, { projectId: 'other', archived: true });
+  assert.deepEqual(check(t, f, missing).ownership.missing, ['command']);
+  inventory(f, { ...native('new', 'vice').thread, status: 'running' });
+  assert.equal(check(t, f, { ownership: 'unknown', 'lane-idle': 'fail' })['lane-idle'].reason, 'busy lane members');
+});
+
 function busy(t, f, id, strict, extra = {}) {
   const report = check(t, f, { 'lane-idle': 'fail', ...extra });
   assert.equal(report['lane-idle'].reason, 'busy lane members');
@@ -306,7 +331,7 @@ function busy(t, f, id, strict, extra = {}) {
   assert.equal(report.ownership.strict, strict);
 }
 
-for (const [listed, read] of [['running', 'completed'], ['completed', 'waiting'], ['waiting', 'running']]) {
+for (const [listed, read] of [['running', 'completed'], ['completed', 'waiting'], ['waiting', 'running'], ['running', 'waiting']]) {
   test('inventory ' + listed + ' and readback ' + read + ' stay busy', t => {
     const f = fixture();
     inventory(f, { ...f.ancestors.command.thread, status: listed });
@@ -601,9 +626,17 @@ test('forward preserves a byte order mark and mixed line endings', t => {
   assert.equal(transfer(t, 'reverse', after, { command: native('command', 'captain') }).after, before);
 });
 
-test('reverse refuses a misplaced Vice Captain line', t => {
-  const before = fixture().record().replace('- Vice Captain:', '\n- Vice Captain:');
-  transfer(t, 'reverse', before, {}, /after Lane/);
+test('reverse and verify accept the Vice Captain anywhere in Lane state', t => {
+  const f = fixture();
+  f.fields.Commanders = [];
+  const original = f.record() + '\n- Vice Captain: prose';
+  const line = /^- Vice Captain: .*\n/m.exec(original)[0];
+  const rest = original.replace(line, '');
+  for (const anchor of ['- Lane:', '- Pass checkpoint:', '- Pending writes:', '## Open holds']) {
+    const before = rest.replace(anchor, line + anchor);
+    const { after } = transfer(t, 'reverse', before, {});
+    assert.equal(after, rest.replace('"v":4', '"v":3'));
+  }
 });
 
 test('reverse refuses a contradictory coordinator readback', t => {
@@ -667,4 +700,64 @@ test('reverse refuses an oversized history receipt', t => {
   const f = fixture(), id = 'x'.repeat(140000);
   f.commander.threadId = id;
   transfer(t, 'reverse', f.record(), { [id]: native(id, 'vice') }, /receipt exceeds/);
+});
+
+for (const status of ['preparing', 'queued', 'starting', 'running', 'waiting']) {
+  for (const [id, parent] of [['command', 'captain'], ['command', 'vice'], ['vice', 'captain'], ['other', 'command']]) {
+    test('reverse refuses busy ' + id + ' under ' + parent + ' while ' + status, t => {
+      const f = fixture();
+      if (id === 'command' && parent === 'captain') Object.assign(f.commander, { parent, state: 'draining' });
+      const read = native(id, parent);
+      Object.assign(read.thread, { status, settled: false });
+      transfer(t, 'reverse', f.record(), { [id]: read }, new RegExp('busy.*' + id));
+    });
+  }
+}
+
+test('reverse accepts the running Captain maintenance turn', t => {
+  const f = fixture();
+  const back = transfer(t, 'reverse', f.record(), { captain: f.input.self });
+  assert.deepEqual(back.proof.history, [f.commander]);
+});
+
+for (const archived of [false, true]) {
+  test('closed Commander keeps its real parent through reverse and forward with archived ' + archived, t => {
+    const f = fixture();
+    f.commander.state = 'closed';
+    f.fields.Commanders.push({ ...closed, parent: 'captain' });
+    f.ancestors.old = native('old', 'captain');
+    f.ancestors.command.thread.archived = archived;
+    f.ancestors.old.thread.archived = archived;
+    const before = f.record();
+    const { after, proof } = transfer(t, 'reverse', before, f.ancestors);
+    assert.deepEqual(rows(after), [closed]);
+    assert.deepEqual(proof.history, [f.commander]);
+    assert.equal(after.slice(after.indexOf('## Open holds')), before.slice(before.indexOf('## Open holds')));
+    assert.deepEqual(transfer(t, 'forward', after, 'successor').proof.manifest, ['old']);
+    const file = files(t);
+    const args = ['verify', file('input', before), file('output', after)];
+    for (const history of [[], [{ ...f.commander, round: 7 }], [f.commander, f.commander]]) {
+      migrate([...args, file('proof', { ...proof, history })], /history mismatch/);
+    }
+  });
+}
+
+test('verify rejects a closed Vice Captain child reassigned to the Captain', t => {
+  const f = fixture(), old = fixture(3), file = files(t);
+  f.commander.state = old.commander.state = 'closed';
+  const before = f.record(), after = old.record();
+  const proof = { direction: 'reverse', inputSha256: digest(before), outputSha256: digest(after), archives: {}, history: [] };
+  migrate(['verify', file('input', before), file('output', after), file('proof', proof)], /Commander count mismatch/);
+});
+
+test('reverse gives only open history rows a carryover hold', t => {
+  const f = fixture();
+  f.fields.Commanders.unshift({ ...closed, parent: 'former' });
+  const { after, proof } = transfer(t, 'reverse', f.record().replace('- none', hold), {});
+  assert.deepEqual(proof.history, f.fields.Commanders);
+  assert.deepEqual(rows(after), []);
+  const carries = after.split('\n').filter(line => line.startsWith('- carryover: '));
+  assert.equal(carries.length, 1);
+  assert.ok(carries[0].includes('pr=' + encodeURIComponent(pr) + ' '));
+  assert.ok(after.includes(hold));
 });
