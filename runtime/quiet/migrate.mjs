@@ -29,7 +29,8 @@ function document(file, version) {
   const lines = file.text.split(/(?<=\n)/);
   const bom = file.bytes === Buffer.byteLength(file.text) ? '' : '\uFEFF';
   const holds = lines.findIndex(line => line.trimEnd() === '## Open holds');
-  const firstHold = lines.findIndex((line, i) => i > holds && line.startsWith('- '));
+  const watermarks = lines.findIndex(line => line.trimEnd() === '## Watermarks');
+  const firstHold = lines.findIndex((line, i) => i > holds && i < watermarks && line.startsWith('- '));
   requireFact(holds >= 0 && firstHold >= 0, 'invalid holds section');
   function compact(name) {
     const prefix = '- ' + name + ': ';
@@ -65,23 +66,27 @@ function checked(text) {
 }
 
 function render(doc, version, rows, vice) {
-  const { lines, lane } = doc;
+  const { lane } = doc, lines = doc.lines.slice();
   lines[lane.index] = field('Lane', { ...lane.value, v: version }, lane.eol);
   lines[doc.rows.index] = field('Commanders', rows, doc.rows.eol);
   if (version === 4) lines.splice(lane.index + 1, 0, field('Vice Captain', vice, lane.eol));
   else lines.splice(doc.viceIndex, 1);
-  const text = doc.bom + lines.join('');
-  requireFact(Buffer.byteLength(text) <= continuityCap, 'record exceeds 262144 bytes');
-  return text;
+  return doc.bom + lines.join('');
 }
 
-function forward(file, threadId) {
-  const doc = document(file, 3);
+// Validate the legacy grammar through its lossless projection. Only files on disk have a size limit.
+function checkedLegacy(doc, threadId) {
   const rows = doc.rows.value.map(row => ({ ...row, parent: doc.lane.value.captain,
     state: row.state === 'idle' ? 'draining' : 'closed' }));
   const after = render(doc, 4, rows, { threadId, order: null, state: 'idle' });
   checked(after.slice(doc.bom.length));
-  return { after, receipt: { threadId, manifest: rows.map(row => row.threadId) } };
+  return after;
+}
+
+function forward(file, threadId) {
+  const doc = document(file, 3);
+  const after = checkedLegacy(doc, threadId);
+  return { after, receipt: { threadId, manifest: doc.rows.value.map(row => row.threadId) } };
 }
 
 function carry(row, holds) {
@@ -131,14 +136,16 @@ function reverse(file, path) {
     const additions = open.map(row => carry(row, record.holds) + eol);
     doc.lines.splice(index, record.holds.length ? 0 : 1, ...additions);
   }
-  return { after: render(doc, 3, kept), receipt: { archives, history } };
+  const after = render(doc, 3, kept);
+  checkedLegacy(document({ text: after.slice(doc.bom.length), bytes: Buffer.byteLength(after) }, 3), record.vice.threadId);
+  return { after, receipt: { archives, history } };
 }
 
 // Compare untouched bytes separately from the rows and their new destinations.
 function unchanged(doc, version) {
   const { lines, lane, rows } = doc;
-  lines[lane.index] = lane.eol;
-  lines[rows.index] = rows.eol;
+  lines[lane.index] = '- Lane:' + lane.eol;
+  lines[rows.index] = '- Commanders:' + rows.eol;
   if (version === 4) lines.splice(doc.viceIndex, 1);
   return doc.bom + lines.join('');
 }
@@ -149,6 +156,7 @@ function verify(before, after, receipt) {
   const up = direction === 'forward';
   const old = document(up ? before : after, 3), current = document(up ? after : before, 4);
   const record = checked((up ? after : before).text);
+  checkedLegacy(old, record.vice.threadId);
   same(current.lane.value, { ...old.lane.value, v: 4 }, 'Lane');
   const audit = { direction, inputSha256, outputSha256 };
   const moved = [];
@@ -181,6 +189,7 @@ function verify(before, after, receipt) {
   }
   const open = moved.filter(row => row.state !== 'closed');
   if (open.length) {
+    same(old.firstHold, current.firstHold - 1, 'carryover position');
     const eol = ending(current.lines[current.firstHold]);
     const additions = old.lines.splice(old.firstHold, open.length);
     same(additions, open.map(row => carry(row, record.holds) + eol), 'carryover holds');
@@ -210,6 +219,7 @@ function run([direction, input, arg, output, receipt]) {
   const before = load(input, continuityCap);
   if (direction === 'verify') return verify(before, load(arg, continuityCap), parseJson(load(output, continuityCap).text));
   const result = direction === 'forward' ? forward(before, arg) : reverse(before, arg);
+  requireFact(Buffer.byteLength(result.after) <= continuityCap, 'record exceeds 262144 bytes');
   const digests = { inputSha256: before.sha256, outputSha256: hash(result.after) };
   const proof = JSON.stringify({ direction, ...digests, ...result.receipt }) + '\n';
   requireFact(Buffer.byteLength(proof) <= continuityCap, 'receipt exceeds 262144 bytes');
