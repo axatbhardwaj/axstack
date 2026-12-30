@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -28,6 +28,16 @@ function check(t, input, ...args) {
   return { code: run.status, result: JSON.parse(run.stdout) };
 }
 
+function fixture(t) {
+  const repo = scratch(t);
+  const git = (...args) => execFileSync('git', [
+    '-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    '-c', 'commit.gpgSign=false', ...args,
+  ], { encoding: 'utf8', env: { ...gitEnv(), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } }).trim();
+  git('init', '--quiet', '--template=');
+  return { repo, git, verify: (input, ...args) => check(t, input, '--repo', repo, '--check-diff', ...args) };
+}
+
 test('validation preserves declaration order within topological waves', () => {
   const { waves } = validateSliceMap(map([
     slice('storage', ['storage/**'], ['interface']),
@@ -37,6 +47,30 @@ test('validation preserves declaration order within topological waves', () => {
     slice('verify', ['tests/**'], ['storage', 'cli']),
   ]));
   assert.deepEqual(waves, [['cli', 'interface', 'docs'], ['storage'], ['verify']]);
+});
+
+test('a file claim conflicts with a nested file or directory claim', (t) => {
+  for (const nested of ['src/a.js', 'src/']) {
+    const { code, result } = check(t, map([slice('file', ['src']), slice('nested', [nested])]));
+    assert.equal(code, 2, nested);
+    assert.deepEqual(result.conflicts, [{ slices: ['file', 'nested'], patterns: ['src', nested] }]);
+  }
+});
+
+test('sibling prefixes and filenames with embedded dots are valid claims', (t) => {
+  const paths = ['src', 'src2', 'src.js', 'app/[...slug]/page.tsx', 'foo..bar.js'];
+  assert.deepEqual(validateSliceMap(map(paths.map((path, i) => slice(`part-${i}`, [path])))).waves,
+    [['part-0', 'part-1', 'part-2', 'part-3', 'part-4']]);
+  const { repo, git, verify } = fixture(t);
+  git('commit', '--allow-empty', '-qm', 'base');
+  const start = git('rev-parse', 'HEAD');
+  const route = 'app/[...slug]/page.tsx';
+  mkdirSync(join(repo, 'app/[...slug]'), { recursive: true });
+  writeFileSync(join(repo, route), 'route\n');
+  git('add', '--', route);
+  git('commit', '-qm', 'add route');
+  const tip = git('rev-parse', 'HEAD');
+  assert.equal(verify(map([{ ...slice('route', [route]), start, tip }], start)).code, 0);
 });
 
 test('overlap fails closed with both slice IDs and patterns', (t) => {
@@ -92,12 +126,7 @@ test('invalid maps, identifiers, paths and dependencies fail closed', (t) => {
 });
 
 test('Git checks catch both rename ends and export exact serial evidence', (t) => {
-  const repo = scratch(t);
-  const git = (...args) => execFileSync('git', [
-    '-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
-    '-c', 'commit.gpgSign=false', ...args,
-  ], { encoding: 'utf8', env: { ...gitEnv(), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } }).trim();
-  git('init', '--quiet', '--template=');
+  const { repo, git } = fixture(t);
   // A newline would break path-list parsing if Git were not asked for NUL separators.
   const oldPath = 'old\nname.js';
   writeFileSync(join(repo, oldPath), 'rename me\n');
@@ -135,6 +164,44 @@ test('Git checks catch both rename ends and export exact serial evidence', (t) =
     assert.equal(check(t, map([invalidWriter], start), '--repo', repo, '--export-isolation').code, 2);
   }
 });
+
+test('a gitlink change is checked even when the submodule is configured to be ignored', (t) => {
+  const { repo, git, verify } = fixture(t);
+  git('commit', '--allow-empty', '-qm', 'first submodule commit');
+  const first = git('rev-parse', 'HEAD');
+  git('commit', '--allow-empty', '-qm', 'second submodule commit');
+  const second = git('rev-parse', 'HEAD');
+  writeFileSync(join(repo, '.gitmodules'), '[submodule "nested"]\n\tpath = nested\n\turl = ./nested\n\tignore = all\n');
+  git('add', '.gitmodules');
+  git('config', 'submodule.nested.ignore', 'all');
+  git('update-index', '--add', '--cacheinfo', `160000,${first},nested`);
+  git('commit', '-qm', 'add submodule');
+  const start = git('rev-parse', 'HEAD');
+  git('update-index', '--cacheinfo', `160000,${second},nested`);
+  git('commit', '-qm', 'bump submodule');
+  const rejected = verify(map([{ ...slice('other', ['allowed.txt']), start, tip: git('rev-parse', 'HEAD') }], start));
+  assert.equal(rejected.code, 2);
+  assert.deepEqual(rejected.result.outOfSlice, [{ id: 'other', paths: ['nested'] }]);
+});
+
+for (const kind of ['shallow', 'grafts', 'replace']) {
+  test(`diff proof rejects ${kind} history`, (t) => {
+    const { repo, git, verify } = fixture(t);
+    git('commit', '--allow-empty', '-qm', 'base');
+    const start = git('rev-parse', 'HEAD');
+    git('commit', '--allow-empty', '-qm', 'tip');
+    const tip = git('rev-parse', 'HEAD');
+    if (kind === 'shallow') writeFileSync(join(repo, '.git', 'shallow'), start + '\n');
+    if (kind === 'grafts') {
+      mkdirSync(join(repo, '.git', 'info'), { recursive: true });
+      writeFileSync(join(repo, '.git', 'info', 'grafts'), start + '\n');
+    }
+    if (kind === 'replace') git('replace', start, tip);
+    const rejected = verify(map([{ ...slice('work', ['file']), start, tip }], start));
+    assert.equal(rejected.code, 2);
+    assert.match(rejected.result.reason, /shallow|graft|replace/);
+  });
+}
 
 test('CLI help is available without a map and unknown options fail', () => {
   const run = (...args) => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8' });
