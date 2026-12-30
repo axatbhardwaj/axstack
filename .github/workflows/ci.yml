@@ -50,3 +50,48 @@ jobs:
                       headings = re.findall(r"^#+ (.+)$", target.read_text(), re.M)
                       if anchor not in {h.lower().replace(" ", "-") for h in headings}:
                           raise SystemExit(f"{doc}: broken anchor: {link}")
+
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      runtime: ${{ steps.paths.outputs.runtime }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Check for runtime changes
+        id: paths
+        shell: bash
+        run: |
+          runtime=false
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            runtime=true
+          else
+            changed_paths="$RUNNER_TEMP/changed-paths"
+            git diff --name-only --no-renames -z HEAD^1 HEAD > "$changed_paths"
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                runtime/*|tests/*|.github/workflows/ci.yml)
+                  runtime=true
+                  break
+                  ;;
+              esac
+            done < "$changed_paths"
+          fi
+          echo "runtime=$runtime" >> "$GITHUB_OUTPUT"
+
+  runtime-tests:
+    needs: changes
+    if: needs.changes.outputs.runtime == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '26'
+      - run: node --test tests/*.test.mjs
