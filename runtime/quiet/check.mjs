@@ -340,7 +340,10 @@ function identity(input, list, thread, lane) {
   return pass(evidence);
 }
 
-const knownStatus = status => status === 'idle' || busy.has(status) || terminal.has(status);
+export const isBusyStatus = status => busy.has(status);
+const knownStatus = status => status === 'idle' || isBusyStatus(status) || terminal.has(status);
+const compatibleStatus = (a, b) => a === b ||
+  (knownStatus(a) && knownStatus(b) && (isBusyStatus(a) || isBusyStatus(b)));
 
 export function readback(raw, id, project) {
   const row = nativeValue(raw)?.thread;
@@ -388,19 +391,20 @@ function membership(list, ancestors, record) {
   const missing = [...required].filter(id => !Object.hasOwn(ancestors, id));
   for (const [id, raw] of Object.entries(ancestors)) {
     const parent = nativeValue(raw)?.thread;
-    if (required.has(id) && !readback({ thread: parent }, id, lane.project)) missing.push(id);
+    const accepted = !required.has(id) || readback({ thread: parent }, id, lane.project);
+    if (!accepted) missing.push(id);
     const existing = graph.get(id);
     if (!usable(parent) || !nonempty(id) || parent.threadId !== id || !nonempty(parent.projectId) ||
         (!list.global && parent.projectId !== list.current.projectId) ||
         (parent.parentThreadId != null && !nonempty(parent.parentThreadId)) ||
-        (existing && (existing.projectId !== parent.projectId || existing.parentThreadId !== (parent.parentThreadId ?? null) ||
+        (existing && (!compatibleStatus(existing.status, parent.status) || existing.projectId !== parent.projectId ||
+          existing.parentThreadId !== (parent.parentThreadId ?? null) ||
           (existing.archived !== undefined && parent.archived !== undefined && existing.archived !== parent.archived)))) {
       return { error: 'missing or conflicting ancestor readback', threadId: id };
     }
     // A busy observation at either instant precludes quiet, even if the other has already settled.
-    if (!existing) graph.set(id, parent);
-    else graph.set(id, { ...existing, archived: existing.archived ?? parent.archived,
-      status: busy.has(parent.status) ? parent.status : existing.status });
+    graph.set(id, { ...parent, archived: existing?.archived ?? (accepted ? parent.archived : undefined),
+      status: existing && !busy.has(parent.status) ? existing.status : parent.status });
   }
   // Walk each path once, including above recorded roots. A registered owner
   // cannot hide a cycle or substitute for an omitted busy thread's parent.
