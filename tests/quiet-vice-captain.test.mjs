@@ -656,3 +656,15 @@ test('verify refuses changed digests, direction and extra receipt fields', t => 
     migrate([...args, file('receipt', { ...proof, [key]: 'other' })], /mismatch|invalid/);
   }
 });
+
+test('reverse refuses oversized input even when the output would fit', t => {
+  const f = fixture();
+  f.fields.Commanders = [];
+  transfer(t, 'reverse', f.record().padEnd(262145), {}, /262144/);
+});
+
+test('reverse refuses an oversized history receipt', t => {
+  const f = fixture(), id = 'x'.repeat(140000);
+  f.commander.threadId = id;
+  transfer(t, 'reverse', f.record(), { [id]: native(id, 'vice') }, /receipt exceeds/);
+});
