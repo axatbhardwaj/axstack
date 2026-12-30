@@ -59,6 +59,8 @@ Options:
   --fleet and --routing require regular files containing UTF-8 JSON.
   --fleet <path>       Fleet manifest. Default ~/.config/axstack/fleet.json
                        Only if absent, read ~/.config/haoshoku/fleet.json
+                       Implicit manifests reject symlinks. Use an explicit
+                       --fleet path for intentional links.
   --routing <path>     Override both defaults, including invalid ones.
                        Default ~/.config/axstack/fleet-routing.json
                        Only if absent, read ~/.config/haoshoku/fleet-routing.json
@@ -175,35 +177,35 @@ function parseArgs(argv) {
   return opts;
 }
 
-function defaultFleet() {
-  const config = `${process.env.HOME ?? ''}/.config`;
-  const path = `${config}/axstack/fleet.json`;
-  try {
-    lstatSync(path);
-    return path;
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw new Error(`cannot read fleet manifest ${path}: ${error.code ?? error.message}`);
-    return `${config}/haoshoku/fleet.json`;
-  }
-}
-
-function defaultRouting() {
+function defaultConfigPath(filename, label, flag) {
   const config = `${process.env.HOME ?? ''}/.config`;
   for (const owner of ['axstack', 'haoshoku']) {
     const directory = `${config}/${owner}`;
-    const path = `${directory}/fleet-routing.json`;
+    const path = `${directory}/${filename}`;
     // Inspect parents too, because a dangling directory link also yields ENOENT.
     try {
       for (const parent of [config, directory]) {
-        if (!lstatSync(parent).isDirectory()) throw new Error('unsafe directory, use --routing for intentional links');
+        if (!lstatSync(parent).isDirectory()) {
+          throw new Error(`unsafe directory, use ${flag} for intentional links`);
+        }
       }
-      if (!lstatSync(path).isFile()) throw new Error('unsafe file, use --routing for intentional links');
+      if (!lstatSync(path).isFile()) {
+        throw new Error(`unsafe file, use ${flag} for intentional links`);
+      }
       return path;
     } catch (error) {
       if (owner === 'axstack' && error.code === 'ENOENT') continue;
-      throw new Error(`cannot read routing pool ${path}: ${error.code ?? error.message}`);
+      throw new Error(`cannot read ${label} ${path}: ${error.code ?? error.message}`);
     }
   }
+}
+
+function defaultFleet() {
+  return defaultConfigPath('fleet.json', 'fleet manifest', '--fleet');
+}
+
+function defaultRouting() {
+  return defaultConfigPath('fleet-routing.json', 'routing pool', '--routing');
 }
 
 function readJson(path, what, implicit = false) {
@@ -259,7 +261,7 @@ function readPlacementEvidence(path) {
 
 function loadConfig(opts) {
   const fleetPath = opts.fleet ?? defaultFleet();
-  const fleet = readJson(fleetPath, 'fleet manifest');
+  const fleet = readJson(fleetPath, 'fleet manifest', opts.fleet === null);
   const path = opts.routing ?? defaultRouting();
   const routing = readJson(path, 'routing pool', opts.routing === null);
   if (!Array.isArray(fleet?.hosts)) throw new Error(`fleet manifest ${fleetPath} has no hosts array`);
@@ -291,7 +293,7 @@ function loadConfig(opts) {
   }
   const hostPriority = hostList('hostPriority', DEFAULT_HOST_PRIORITY);
   const hostCeilings = hostLimits('hostCeilings', DEFAULT_HOST_CEILINGS, 1);
-  const loadCaps = hostLimits('loadCaps', DEFAULT_LOAD_CAPS, Number.MAX_VALUE);
+  const loadCaps = hostLimits('loadCaps', DEFAULT_LOAD_CAPS, 10);
   const localOnlyOrigins = hostList('localOnlyOrigins', null);
   const closedLidHosts = hostList('closedLidHosts', null);
   const placementPolicy = localOnlyOrigins && closedLidHosts ? { hosts, localOnlyOrigins, closedLidHosts } : null;
