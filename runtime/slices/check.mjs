@@ -279,6 +279,30 @@ export function mechanicalMerge(repo, base, tips) {
   }
 }
 
+export function requireMechanicalHistory(repo, target, allowedRefs) {
+  const history = gitText(repo, 'rev-list', '--reverse', '--topo-order', '--parents',
+    target, '--not', ...allowedRefs).trim();
+  const verified = new Set(allowedRefs);
+  for (const row of history.split('\n').filter(Boolean)) {
+    const [commit, ...parents] = row.split(' ');
+    const failure = `non-mechanical history at ${commit}`;
+    if (parents.length < 2) throw Error(`${failure}: expected a merge commit`);
+    for (const parent of parents) {
+      if (verified.has(parent)) continue;
+      if (!allowedRefs.some(ref => isAncestor(repo, parent, ref))) {
+        throw Error(`${failure}: parent ${parent} is outside allowed history`);
+      }
+      verified.add(parent);
+    }
+    const [first, ...rest] = parents;
+    const { tree } = mechanicalMerge(repo, first, rest);
+    if (!tree || tree !== gitText(repo, 'rev-parse', '--verify', `${commit}^{tree}`).trim()) {
+      throw Error(`${failure}: tree differs from the mechanical merge of its parents`);
+    }
+    verified.add(commit);
+  }
+}
+
 function checkCommits(repo, base, slice, dependencies, ordered) {
   const { id } = slice;
   const start = resolveCommit(repo, slice.start, { full: true });
@@ -292,7 +316,8 @@ function checkCommits(repo, base, slice, dependencies, ordered) {
     throw Error(`slice ${id} start must equal its dependency tip`);
   }
   if (dependencies.length < 2) return;
-  if (!isAncestor(repo, base, start) || dependencies.some(dep => !isAncestor(repo, dep.tip, start))) {
+  const depTips = dependencies.map(dep => dep.tip.toLowerCase());
+  if (!isAncestor(repo, base, start) || depTips.some(tip => !isAncestor(repo, tip, start))) {
     throw Error(`slice ${id} start must descend from the map base and every dependency tip`);
   }
   const required = new Set(dependencies.map(dep => dep.id));
@@ -304,6 +329,11 @@ function checkCommits(repo, base, slice, dependencies, ordered) {
   const { tree } = mechanicalMerge(repo, base, tips);
   if (!tree || tree !== gitText(repo, 'rev-parse', '--verify', `${start}^{tree}`).trim()) {
     throw Error(`slice ${id} start does not match the mechanical merge of its dependencies`);
+  }
+  try {
+    requireMechanicalHistory(repo, start, [base, ...depTips]);
+  } catch (error) {
+    throw Error(`slice ${id} start: ${error.message}`);
   }
 }
 
@@ -385,7 +415,7 @@ function main(args) {
     }
     return 0;
   } catch (error) {
-    const result = { status: 'fail', reason: error.message, ...error };
+    const result = { ...error, status: 'fail', reason: error.message };
     if (json || result.conflicts || result.outOfSlice) console.log(JSON.stringify(result));
     else console.error(`slices-check: ${result.reason}`);
     return 2;
