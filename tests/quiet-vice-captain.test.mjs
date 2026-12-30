@@ -761,3 +761,131 @@ test('reverse gives only open history rows a carryover hold', t => {
   assert.ok(carries[0].includes('pr=' + encodeURIComponent(pr) + ' '));
   assert.ok(after.includes(hold));
 });
+
+for (const id of ['vice', 'command']) {
+  for (const defect of ['missing', 'no archive flag', 'no status', 'another project']) {
+    test(id + ' inventory archive alone cannot replace a readback with ' + defect, t => {
+      const f = fixture();
+      const thread = f.ancestors[id].thread;
+      thread.archived = true;
+      if (defect === 'another project') {
+        f.input.inventory.args = { allProjects: true, includeSubagents: true };
+        delete f.input.inventory.value.projectId;
+        thread.projectId = 'other';
+      }
+      if (defect === 'no status') delete thread.status;
+      inventory(f, { ...thread });
+      if (defect === 'missing') delete f.ancestors[id];
+      if (defect === 'no archive flag') delete thread.archived;
+      assert.deepEqual(check(t, f, missing).ownership.missing, [id]);
+      inventory(f, { ...native('new', 'vice').thread, status: 'waiting' });
+      assert.equal(check(t, f, { ownership: 'unknown', 'lane-idle': 'fail' })['lane-idle'].reason, 'busy lane members');
+    });
+  }
+
+  for (const archivedAt of [null, prior]) {
+    test(id + ' rejects conflicting archivedAt ' + archivedAt, t => {
+      const f = fixture();
+      const { archived, ...thread } = f.ancestors[id].thread;
+      inventory(f, { ...thread, archivedAt });
+      f.ancestors[id].thread.archived = archivedAt === null;
+      assert.equal(check(t, f, missing).ownership.reason, 'missing or conflicting ancestor readback');
+    });
+  }
+}
+
+test('inventory cannot contradict its own archive timestamp', t => {
+  const f = fixture();
+  inventory(f, { ...f.ancestors.command.thread, archivedAt: prior });
+  assert.equal(check(t, f, missing).ownership.reason, 'missing or conflicting ancestor readback');
+});
+
+for (const [section, prefix] of [
+  ['Lane state', '  '], ['Open holds', ''], ['Watermarks', ''], ['Last pass', '## Extra\n'],
+]) {
+  test('stray Vice Captain declaration in ' + section + ' invalidates assignments', t => {
+    const f = fixture();
+    const heading = '## ' + section;
+    changeRecord(f, text => text.replace(heading, heading + '\n' + prefix + '- Vice Captain: ' + JSON.stringify(f.vice)));
+    assert.ok(check(t, f, invalid).continuity.errors.includes('Vice Captain'));
+  });
+}
+
+test('an empty second Vice Captain declaration invalidates assignments', t => {
+  const f = fixture();
+  changeRecord(f, text => text.replace('## Lane state', '## Lane state\n- Vice Captain: '));
+  assert.ok(check(t, f, invalid).continuity.errors.includes('Vice Captain'));
+});
+
+test('a child job cannot reuse another Commander task', t => {
+  const f = fixture();
+  f.fields.Commanders.push({ ...closed, parent: 'captain' });
+  job(f, { threadId: 'worker', taskId: closed.taskId });
+  f.ancestors.worker = native('worker', 'command');
+  assert.deepEqual(check(t, f, invalid).continuity.errors, ['worker reuses a Commander task']);
+});
+
+function alteredRollback(t, before) {
+  const { after, proof } = transfer(t, 'reverse', before, {});
+  const file = files(t), input = file('input', before);
+  const refuse = (text, reason = /migration refused/) => {
+    const receipt = file('proof', { ...proof, outputSha256: digest(text) });
+    migrate(['verify', input, file('output', text), receipt], reason);
+  };
+  return { after, refuse };
+}
+
+test('verify rejects a carryover moved under Watermarks even with a corrected digest', t => {
+  const { after, refuse } = alteredRollback(t, fixture().record());
+  const line = /^- carryover: .*\n/m.exec(after)[0];
+  refuse(after.replace(line, '').replace('## Watermarks\n', '## Watermarks\n' + line), /invalid holds section/);
+});
+
+test('verify rejects a carryover shifted across a blank line inside Open holds', t => {
+  const { after, refuse } = alteredRollback(t, fixture().record());
+  refuse(after.replace(/(- carryover: .*\n)\n/, '\n$1'), /carryover position/);
+});
+
+test('verify refuses every nonidentical single-line move, duplication and deletion', t => {
+  const { after, refuse } = alteredRollback(t, fixture().record() + '\nAnother summary.\n');
+  const lines = after.split('\n').slice(0, -1);
+  const accepted = [];
+  function attempt(changed, action) {
+    const text = changed.join('\n') + '\n';
+    if (text === after) return;
+    try { refuse(text); } catch (error) {
+      if (error.actual !== 0 || error.expected !== 2) throw error;
+      accepted.push(action);
+    }
+  }
+  for (const [i, line] of lines.entries()) {
+    const rest = lines.toSpliced(i, 1);
+    attempt(rest, 'delete ' + i);
+    attempt(lines.toSpliced(i, 0, line), 'duplicate ' + i);
+    for (let j = 0; j < lines.length; j++) attempt(rest.toSpliced(j, 0, line), 'move ' + i + ' to ' + j);
+  }
+  assert.deepEqual(accepted, []);
+});
+
+test('verify validates version 3 grammar for both directions', t => {
+  const file = files(t);
+  for (const direction of ['forward', 'reverse']) {
+    const up = direction === 'forward';
+    const before = fixture(up ? 3 : 4).record();
+    const { after, proof } = transfer(t, direction, before, up ? 'vice' : {});
+    const broken = (up ? before : after).replace('Quiet gate: []', 'Quiet gate: null');
+    proof[up ? 'inputSha256' : 'outputSha256'] = digest(broken);
+    migrate(['verify', file('input', up ? broken : before), file('output', up ? after : broken),
+      file('proof', proof)], /invalid continuity.*Quiet gate/);
+  }
+});
+
+test('reverse and verify accept a rollback at the exact byte limit', t => {
+  const f = fixture();
+  f.commander.base = '/'.repeat(100);
+  const before = f.record();
+  const { after } = transfer(t, 'reverse', before, {});
+  assert.ok(after.length > before.length);
+  const padding = ' '.repeat(262144 - after.length);
+  assert.equal(transfer(t, 'reverse', before + padding, {}).after, after + padding);
+});
