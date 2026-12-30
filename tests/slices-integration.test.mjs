@@ -211,7 +211,78 @@ for (const stage of ['check', 'integration']) {
     rejectMap(f, f.mapFile([...rows, row('work', edited, editedTip, ['left', 'right'])]),
       editedTip, /start.*mechanical/);
   });
+
+  for (const absorption of ['ours merge', 'merge then revert', 'partial merge']) {
+    test(`${stage} rejects a multi-dependency start with an unrelated ${absorption}`, (t) => {
+      const f = fixture(t);
+      const left = f.branch(f.base, 'left.txt');
+      const right = f.branch(f.base, 'right.txt');
+      const firstVictimCommit = f.branch(f.base, 'victim.txt', 'first\n');
+      const victim = f.save('victim-extra.txt', 'second\n');
+      f.checkout(left);
+      f.git('merge', '--quiet', '--no-edit', right);
+      const dependencyTree = f.git('rev-parse', 'HEAD^{tree}');
+      if (absorption === 'ours merge') {
+        f.git('merge', '--quiet', '--no-edit', '-s', 'ours', victim);
+      } else if (absorption === 'partial merge') {
+        f.git('merge', '--quiet', '--no-commit', firstVictimCommit);
+        f.git('rm', '--quiet', '--force', 'victim.txt');
+        f.git('commit', '-qm', 'discard partially absorbed slice');
+      } else {
+        f.git('merge', '--quiet', '--no-edit', victim);
+        f.git('revert', '--no-edit', '-m', '1', 'HEAD');
+      }
+      const start = f.current();
+      assert.equal(f.git('rev-parse', 'HEAD^{tree}'), dependencyTree);
+      const work = f.save('work.txt', 'owned\n');
+      f.git('merge', '--quiet', '--no-edit', victim);
+      const path = f.mapFile([
+        row('left', f.base, left), row('right', f.base, right),
+        { ...row('victim', f.base, victim), paths: ['victim*.txt'] },
+        row('work', start, work, ['left', 'right']),
+      ]);
+      rejectMap(f, path, f.current(), /start.*non-mechanical/);
+    });
+  }
 }
+
+for (const edit of ['commit then revert', 'unrelated ours merge']) {
+  test(`integration rejects an equal-tree head with a Commander ${edit}`, (t) => {
+    const f = fixture(t);
+    const left = f.branch(f.base, 'left.txt');
+    const right = f.branch(f.base, 'right.txt');
+    const unrelated = f.branch(f.base, 'unrelated.txt');
+    f.checkout(left);
+    f.git('merge', '--quiet', '--no-edit', right);
+    const tree = f.git('rev-parse', 'HEAD^{tree}');
+    if (edit === 'commit then revert') {
+      const leak = f.save('commander-leak.txt', 'outside the slices\n');
+      f.git('revert', '--no-edit', leak);
+    } else {
+      f.git('merge', '--quiet', '--no-edit', '-s', 'ours', unrelated);
+    }
+    assert.equal(f.git('rev-parse', 'HEAD^{tree}'), tree);
+    const { code, result } = f.verify(f.current(), '--tips', `${left},${right}`);
+    assert.equal(code, 2, JSON.stringify(result));
+    assert.equal(result.status, 'fail');
+    assert.equal(result.editFree, false);
+    assert.deepEqual(result.authorLabs, ['openai', 'claude', 'google']);
+    assert.equal(result.expectedTree, tree);
+    assert.equal(result.actualTree, tree);
+    assert.match(result.reason, /head.*non-mechanical/);
+  });
+}
+
+test('integration accepts a mechanical octopus merge', (t) => {
+  const f = fixture(t);
+  const left = f.branch(f.base, 'left.txt');
+  const middle = f.branch(f.base, 'middle.txt');
+  const right = f.branch(f.base, 'right.txt');
+  f.checkout(left);
+  f.git('merge', '--quiet', '--no-edit', middle, right);
+  assert.equal(f.git('show', '-s', '--format=%P', 'HEAD'), `${left} ${middle} ${right}`);
+  assert.equal(f.verify(f.current(), '--tips', `${left},${middle},${right}`).code, 0);
+});
 
 test('map proof checks slice paths and includes the normalized writing lab', (t) => {
   const f = fixture(t);
