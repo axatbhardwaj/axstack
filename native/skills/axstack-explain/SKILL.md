@@ -19,26 +19,26 @@ book reach the next reader?” requires tracing a path.
 
 For a path, a comparison or behavior involving several claims, coordinate
 the work from the main thread. For every check and recheck, choose a verifier
-whose lab neither wrote nor edited the facts or draft. Exclude the
-main thread's lab too if it wrote or changed any claim, citation, number,
-node or edge.
+outside every lab that wrote, added or changed any part of the facts, answer
+or visual. Exclude the main thread's lab too if it contributed.
 
 1. Delegate fact finding to one worker following Observe. Give it the
    question and relevant sources. Have it gather facts from code, Git
    history, docs and live state, pin each to a source and revision, and
    record when it observed live state. Ask it to return the cited facts
    and a draft visual together.
-2. Send the original question, facts and draft to the verifier. Have them
-   check every claim, citation, number, diagram node and edge against the
-   original sources and try to disprove each one. Ask for evidence or a
-   counterexample.
+2. Send the verifier the original question, the pinned facts and the complete
+   answer as the user will see it. Include every sentence, every citation
+   and the visual. Have the verifier check each claim, citation, number,
+   diagram node and edge against the original sources and try to disprove
+   each one. Ask for evidence or a counterexample.
 3. Return any failed claim and counterexample to the worker. Get a fresh
    check of the corrected draft. Mark anything still unproven as **unknown**.
-4. If you change a claim, citation, number, node or edge, have a verifier
-   recheck that part. Only then render inline from the main thread.
+4. Send every later addition or change back to a verifier for a recheck.
+   Omit anything still unchecked. Only then render inline from the main thread.
 
-If no independent lab is available, say so. Never present an unchecked visual
-as verified.
+If no independent lab is available, say so. Use “verified” only for what
+the verifier confirmed.
 
 ## Choose the visual
 
