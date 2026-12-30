@@ -31,8 +31,16 @@ Use one reviewable packet for the spec and plan when both are requested.
 
 - **Spec.** Lead with a worked example. Define the outcome, boundaries,
   alternatives, failure and recovery behavior, and observable acceptance.
-  Explain the container, state and sequence diagrams. Stop for a spec-only
-  request.
+  Draw and explain three fixed diagrams bound to those sections: a C4
+  container diagram of the boundaries (the sole architecture view, marking
+  changed parts and trust boundaries, and labelling every edge with what
+  crosses it and whether it is sensitive), a sequence diagram of the worked
+  example with at least one failure and recovery branch, and a state
+  diagram of failure and recovery transitions with no non-final dead ends.
+  Add an ERD only when persistent schemas or entity relationships change
+  (showing entities, keys and cardinalities). Omit ERD silently when
+  unchanged (no `N/A` lines) and require no separate architecture,
+  flowchart or DFD views. Stop for a spec-only request.
 - **Plan.** Use the project's tracker. Split independent outcomes into parallel
   tickets. Draw the ticket dependency graph, including where parallel work
   joins. Give each ticket a design diagram, owner, dependencies,
