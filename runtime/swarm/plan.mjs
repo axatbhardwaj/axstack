@@ -3,9 +3,12 @@ import { instantOf, readInputs } from '../allocation/dispatch.mjs';
 import { bindPinned, BLOCKED, MAINTENANCE_TOKENS, measuredPool } from '../allocation/quota-pick.mjs';
 import { rank } from '../allocation/quota-pace.mjs';
 
-const help = `Usage: node runtime/swarm/plan.mjs --slices N --tokens MAX --capabilities FILE [--wave-size W]
+const WAVE_SIZE = 15;
+
+const help = `Usage: node runtime/swarm/plan.mjs --slices N --tokens MAX --capabilities FILE [--wave-size 15]
   [--settings FILE] [--usage-file FILE] [--cache-file FILE] [--now ISO] [--json]
-Plan 1..30 Observe slices in waves of 1..12 (default 6). Use --now only with offline usage.
+Plan only 15 or 30 Observe Swarm slices in fixed waves of 15.
+For fewer than 15 slices, use regular Observe or Council. Use --now only with offline usage.
 Exit 0 plan, 1 invalid input, 2 held. No launches, writes or authority.`;
 
 function parse(argv) {
@@ -21,13 +24,15 @@ function parse(argv) {
   }
   if (!f['--capabilities']) throw Error('missing --capabilities');
   if (f['--now'] && (!instantOf(f['--now']) || !f['--usage-file'])) throw Error('invalid offline --now');
-  function number(key, min, max) {
-    const n = Number(f[key]);
-    if (!/^\d+$/.test(f[key]) || !Number.isSafeInteger(n) || n < min || n > max) throw Error('invalid ' + key);
-    return n;
+  if (!['15', '30'].includes(f['--slices'])) {
+    throw Error('Observe Swarm accepts only 15 or 30 slices. For fewer than 15, use regular Observe or Council.');
   }
-  return { f, slices: number('--slices', 1, 30), tokens: number('--tokens', 0, Number.MAX_SAFE_INTEGER),
-    waveSize: f['--wave-size'] ? number('--wave-size', 1, 12) : 6 };
+  if (Object.hasOwn(f, '--wave-size') && f['--wave-size'] !== String(WAVE_SIZE)) {
+    throw Error('--wave-size must be 15 for Observe Swarm.');
+  }
+  const tokens = Number(f['--tokens']);
+  if (!/^\d+$/.test(f['--tokens']) || !Number.isSafeInteger(tokens)) throw Error('invalid --tokens');
+  return { f, slices: Number(f['--slices']), tokens };
 }
 
 const held = reason => ({ action: 'held', grantsAuthority: false, reason });
@@ -37,13 +42,13 @@ const boardProtocol = {
   disprovers: 'Give each only the frozen packet and draft. No board, peer output or joint discussion.',
 };
 
-// Smooth weighted round robin carries remainders across waves, including one-slice waves.
-function schedule(entries, slices, waveSize) {
+// Smooth weighted round robin carries remainders across waves.
+function schedule(entries, slices) {
   const total = entries.reduce((sum, e) => sum + e.weight, 0);
   const waves = [];
   const scouts = [];
   for (let i = 0; i < slices; i++) {
-    if (i % waveSize === 0) waves.push({ wave: waves.length + 1, slices: [] });
+    if (i % WAVE_SIZE === 0) waves.push({ wave: waves.length + 1, slices: [] });
     for (const e of entries) e.credit += e.weight;
     const next = entries.reduce((a, b) => a.credit >= b.credit ? a : b);
     next.credit -= total;
@@ -55,7 +60,7 @@ function schedule(entries, slices, waveSize) {
 }
 
 export async function plan(argv) {
-  const { f, slices, tokens, waveSize } = parse(argv);
+  const { f, slices, tokens } = parse(argv);
   const { g: { pools, warnings }, loaded, catalogs } = await readInputs(f);
   if (warnings?.length) {
     if (warnings.some(w => /quota cache invalid/i.test(w))) return held('quota cache invalid');
@@ -90,7 +95,7 @@ export async function plan(argv) {
     }
   }
   if (!entries.length) return held('no usable scouts: ' + excluded.join(', '));
-  return { action: 'pick', grantsAuthority: false, slices, waveSize, ...schedule(entries, slices, waveSize),
+  return { action: 'pick', grantsAuthority: false, slices, waveSize: WAVE_SIZE, ...schedule(entries, slices),
     boardProtocol, synthesizer, disprovers, excluded };
 }
 
