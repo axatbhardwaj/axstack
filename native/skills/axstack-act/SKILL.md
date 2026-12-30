@@ -17,9 +17,26 @@ design to Decide. Keep unrelated work moving.
 
 ## Deliver and prove
 
-Choose workers by capability and quota. One family writes, integrates and
-repairs each PR. Parallelize independent tickets with clear file ownership.
-Preserve existing work, notices and controls.
+Choose workers by capability and quota. Keep one writing family per PR
+so both outside families can review. Even without tickets, the Commander
+splits multi-file work into disjoint file sets. Workers from that family
+implement independent slices in parallel in isolated worktrees. Preserve
+existing work, notices and controls.
+
+If parallel slices share a new or changed interface, commit the
+interface and its contract tests to the integration branch as a
+prerequisite slice. Verify that commit before branching dependent
+slices from it. Unrelated slices can proceed in parallel with the
+prerequisite.
+
+The Commander merges slice commits mechanically and routes conflicts and
+glue edits to a worker from the writing family. A merge proven edit-free
+(the integrated tree matches an independently recomputed merge) does
+not count as authorship. Any conflict resolution or glue edit adds the
+editing family to the writing set. If edit-free merge proof is missing
+or fails, count the merging family as a writer too. Hold until the
+review requirements can be met. Obtain fresh blind reviews from both
+outside families on the exact integrated head.
 
 Show the real effect for every requirement. Use a failing check first when
 it can expose a meaningful defect cheaply, especially for reproducible bugs
@@ -36,7 +53,9 @@ explicitly. Never treat a green command as proof of the underlying effect.
 For substantial or sensitive work, freeze the base, head, diff and proof.
 Have fresh reviewers from both outside families compare that same result
 with the original request, amendments, research, requirements, spec and plan.
-Exclude every lab that wrote, integrated or repaired the change. Verify
+Exclude every lab that wrote, repaired or edited the change during
+integration, including any lab whose edit-free merge proof is missing
+or failed. Verify
 [all review attempts](../axstack-observe/SKILL.md#evidence-and-council)
 and require both approvals. After repairs rerun affected checks and obtain
 fresh reviews of the new head. Follow project review rules for smaller work.
