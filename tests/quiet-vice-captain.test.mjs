@@ -922,3 +922,27 @@ test('verify validates version 4 grammar for both directions', t => {
       file('proof', proof)], /invalid continuity.*Quiet gate/);
   }
 });
+
+test('verify rejects extra valid rollback rows even when the grammar accepts them', t => {
+  const { after, refuse } = alteredRollback(t, fixture().record());
+  refuse(after.replace('- Commanders: []', '- Commanders: ' + JSON.stringify([closed])), /Commander count mismatch/);
+});
+
+test('verify rejects a missing holds heading and a completely empty holds section', t => {
+  const { after, refuse } = alteredRollback(t, fixture().record());
+  refuse(after.replace('## Open holds\n', ''), /invalid holds section/);
+  refuse(after.replace(/^- carryover: .*\n/m, ''), /invalid holds section/);
+});
+
+test('reverse inserts holds after leading blanks and preserves existing holds', t => {
+  const before = fixture().record().replace('- none', '\n' + hold);
+  const { after } = transfer(t, 'reverse', before, {});
+  assert.match(after, /## Open holds\n\n- carryover: .*\n- review:/);
+});
+
+test('an optional ancestor does not require an archive readback', t => {
+  const f = fixture();
+  f.ancestors.helper = native('helper', 'command');
+  delete f.ancestors.helper.thread.archived;
+  check(t, f, {});
+});
