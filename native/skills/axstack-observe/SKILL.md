@@ -50,11 +50,11 @@ Never interrupt or reparent running work to adopt this ladder.
 For new Mission work, start only the next tier, even for one PR.
 
 1. Yonko `[YK]` owns cross-project decisions. Reports to the user.
-   Hands work to an existing Captain without starting anyone.
 2. Captain `[CPT]` owns a project, service or review operation. Reports
    to the Yonko or user. Starts one Vice Captain per Mission.
 3. Vice Captain `[VCT]` owns the Mission's tickets, order and combined
-   result. Reports to the Captain. Starts one Commander per PR or ticket.
+   result. Reports to the Captain or temporary owner. Starts one
+   Commander per PR or ticket.
 4. Commander `[CMD]` keeps one PR or ticket through all waves, repairs,
    reviews and retries. Reports to the Vice Captain. Starts only leaf
    workers. If the project votes on how much review a ticket needs,
@@ -63,6 +63,17 @@ For new Mission work, start only the next tier, even for one PR.
    help requests to their Commander. Crew `[CRW]` implements, Scout `[SCT]`
    investigates, Inspector `[INS]` reviews independently and Elder `[ELD]`
    proposes or judges in a Council.
+
+Mission ownership is fixed at launch. An area's permanent Captain owns
+every new Mission there. Chats and Yonkos hand it over without starting
+anyone.
+
+Otherwise, only the receiving chat or the Yonko that directly owns the area
+takes the Captain's tier until that request's Missions finish or are handed
+over. This temporary owner starts one Vice Captain per Mission, never
+Commanders or workers. The role never becomes permanent. If a Captain is
+appointed later, the temporary owner keeps running Missions and all their
+tickets, including unstarted ones.
 
 Give Mission work outside any single PR (design Council, scouting wave)
 a bounded ticket with its own Commander.
@@ -73,7 +84,7 @@ and read status without starting anyone.
 
 A Yonko, Captain or Vice Captain may start a Lookout. It reports to its
 owner and never starts Mission work. When a Vice Captain finishes, its
-Lookouts move to the Captain or stop.
+Lookouts stop or move to its owner.
 
 Tiers grant no authority. Consent, publication and merge rules stand.
 
