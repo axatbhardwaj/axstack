@@ -1,8 +1,8 @@
 # Working on Axstack
 
 Start with the [skill that fits the request](native/README.md), because
-each phase can run independently. Keep the four folders together under
-`native/skills/`, because the other three link to Observe's shared rules.
+each phase can run independently. Keep the six folders together under
+`native/skills/`, because the other five link to Observe's shared rules.
 
 ## Changes and review
 
