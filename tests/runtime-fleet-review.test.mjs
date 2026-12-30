@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -14,6 +14,27 @@ function scratch(t) {
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   return directory;
 }
+
+function fleetCli(t) {
+  const home = scratch(t);
+  const bin = join(home, 'bin');
+  mkdirSync(bin);
+  for (const command of ['sh', 'ssh']) {
+    writeFileSync(join(bin, command), `#!/bin/sh
+printf '%s\\n' '0.50 0.50 0.50 1/100 1' \\
+  'MemTotal: 16777216 kB' 'MemAvailable: 12582912 kB' '4' \\
+  '---IO---' 'full avg10=0 avg60=0 avg300=0 total=0' \\
+  '---DISK1---' '100.00 50.00' '8 0 sda 0 0 0 0 0 0 0' \\
+  '---DISK2---' '101.00 50.00' '8 0 sda 0 0 0 0 0 0 0'
+`, { mode: 0o700 });
+  }
+  const run = (...args) => spawnSync(process.execPath, [
+    loadPath, '--json', '--local', 'fixture', ...args,
+  ], { encoding: 'utf8', env: { ...process.env, HOME: home, PATH: bin } });
+  return { home, run };
+}
+
+const writeJson = (file, value) => writeFileSync(file, JSON.stringify(value), { mode: 0o600 });
 
 function gitRepo(t) {
   const repo = scratch(t);
@@ -74,19 +95,11 @@ test('fleet load CLI shows help before reading config or running probes', () => 
 });
 
 test('fleet load CLI prefers Axstack config, supports legacy and explicit paths, and rejects invalid policy', (t) => {
-  const directory = scratch(t);
-  const axstack = join(directory, '.config', 'axstack');
-  const legacy = join(directory, '.config', 'haoshoku');
+  const { home, run } = fleetCli(t);
+  const axstack = join(home, '.config', 'axstack');
+  const legacy = join(home, '.config', 'haoshoku');
   mkdirSync(axstack, { recursive: true });
   mkdirSync(legacy);
-  const bin = join(directory, 'bin');
-  mkdirSync(bin);
-  writeFileSync(join(bin, 'sh'), [
-    '#!/bin/sh',
-    "printf '%s\\n' '0.50 0.50 0.50 1/100 1' 'MemTotal: 16777216 kB' 'MemAvailable: 12582912 kB' '4'",
-    '',
-  ].join('\n'), { mode: 0o700 });
-  const json = (file, value) => writeFileSync(file, JSON.stringify(value));
   const axstackFleet = join(axstack, 'fleet.json');
   const legacyFleet = join(legacy, 'fleet.json');
   const legacyRouting = join(legacy, 'fleet-routing.json');
@@ -98,13 +111,8 @@ test('fleet load CLI prefers Axstack config, supports legacy and explicit paths,
     localOnlyOrigins: ['fixture'],
     closedLidHosts: [],
   };
-  json(legacyFleet, { hosts: fleet.hosts });
-  json(legacyRouting, { pool: ['fixture'] });
-  function run(...args) {
-    return spawnSync(process.execPath, [loadPath, '--json', '--local', 'fixture', ...args], {
-      encoding: 'utf8', env: { ...process.env, HOME: directory, PATH: bin },
-    });
-  }
+  writeJson(legacyFleet, { hosts: fleet.hosts });
+  writeJson(legacyRouting, { pool: ['fixture'] });
   function report(...args) {
     const result = run(...args);
     assert.equal(result.status, 0, result.stderr);
@@ -112,8 +120,8 @@ test('fleet load CLI prefers Axstack config, supports legacy and explicit paths,
   }
   assert.deepEqual(report().thresholds.loadCaps, {});
 
-  json(axstackFleet, fleet);
-  json(join(axstack, 'fleet-routing.json'), { pool: ['fixture'] });
+  writeJson(axstackFleet, fleet);
+  writeJson(join(axstack, 'fleet-routing.json'), { pool: ['fixture'] });
   const configured = report();
   assert.equal(configured.recommendation.host, 'fixture');
   assert.deepEqual(configured.thresholds.loadCaps, { fixture: 0.5 });
@@ -125,12 +133,66 @@ test('fleet load CLI prefers Axstack config, supports legacy and explicit paths,
   assert.deepEqual(overrides.thresholds.hostCeilings, { fixture: 0.5 });
   assert.deepEqual(overrides.thresholds.hostPriority, []);
 
-  json(axstackFleet, { ...fleet, localOnlyOrigins: ['unknown'] });
-  json(join(axstack, 'fleet-routing.json'), { pool: [] });
+  writeJson(axstackFleet, { ...fleet, localOnlyOrigins: ['unknown'] });
+  writeJson(join(axstack, 'fleet-routing.json'), { pool: [] });
   const invalid = run();
   assert.equal(invalid.status, 1);
   assert.match(invalid.stderr, /localOnlyOrigins/);
   assert.equal(report('--fleet', legacyFleet, '--routing', legacyRouting).recommendation.host, 'fixture');
+});
+
+test('fleet load CLI accepts manifest symlinks only with an explicit fleet path', (t) => {
+  const { home, run } = fleetCli(t);
+  const manifest = join(home, 'manifest.json');
+  const routing = join(home, 'routing.json');
+  writeJson(manifest, { hosts: [{ hostname: 'fixture' }] });
+  writeJson(routing, { pool: ['fixture'] });
+
+  for (const owner of ['axstack', 'haoshoku']) {
+    const config = join(home, '.config', owner);
+    mkdirSync(config, { recursive: true });
+    const link = join(config, 'fleet.json');
+    symlinkSync(manifest, link);
+    const implicit = run('--routing', routing);
+    assert.equal(implicit.status, 1, `${owner}: ${implicit.stderr}`);
+    assert.match(implicit.stderr, /fleet manifest.*unsafe file.*--fleet/);
+    const explicit = run('--routing', routing, '--fleet', link);
+    assert.equal(explicit.status, 0, explicit.stderr);
+    assert.equal(JSON.parse(explicit.stdout).recommendation.host, 'fixture');
+    rmSync(link);
+  }
+});
+
+test('fleet load CLI refuses a dangling Axstack directory link before legacy fallback', (t) => {
+  const { home, run } = fleetCli(t);
+  const config = join(home, '.config');
+  const legacy = join(config, 'haoshoku');
+  const routing = join(home, 'routing.json');
+  mkdirSync(legacy, { recursive: true });
+  writeJson(join(legacy, 'fleet.json'), { hosts: [{ hostname: 'fixture' }] });
+  writeJson(routing, { pool: ['fixture'] });
+  symlinkSync(join(home, 'absent'), join(config, 'axstack'));
+
+  const result = run('--routing', routing);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /fleet manifest.*axstack.*unsafe directory.*--fleet/);
+});
+
+test('fleet load CLI rejects a percentage entered as a per-CPU load cap', (t) => {
+  const { home, run } = fleetCli(t);
+  const manifest = join(home, 'manifest.json');
+  const routing = join(home, 'routing.json');
+  const fleet = { hosts: [{ hostname: 'fixture' }] };
+  writeJson(routing, { pool: ['fixture'] });
+  writeJson(manifest, { ...fleet, loadCaps: { fixture: 75 } });
+  const result = run('--fleet', manifest, '--routing', routing);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /loadCaps.*max 10\)/);
+
+  writeJson(manifest, { ...fleet, loadCaps: { fixture: 10 } });
+  const valid = run('--fleet', manifest, '--routing', routing);
+  assert.equal(valid.status, 0, valid.stderr);
+  assert.deepEqual(JSON.parse(valid.stdout).thresholds.loadCaps, { fixture: 10 });
 });
 
 test('placement checks configured origin and closed-lid rules and holds unconfigured peers', async () => {
@@ -197,6 +259,154 @@ test('live unattended checks require observed closed-lid facts for configured ho
   assert.deepEqual(check('closed', undefined), ['unattended placement requires configured fleet policy']);
   assert.deepEqual(check('open', policy), ['unattended fixture requires observed closed lid, AC, SSH and T3']);
   assert.deepEqual(check('closed', policy), []);
+});
+
+function livePlacementFixture(now) {
+  const active = ['preparing', 'queued', 'starting', 'running', 'waiting'];
+  const hosts = ['fixture', 'compute'];
+  const policy = { hosts, localOnlyOrigins: [], closedLidHosts: [] };
+  const iso = (offset) => new Date(now + offset).toISOString();
+  const identity = (host) => ({
+    host, environmentId: `${host}-env`, projectId: `${host}-project`,
+  });
+  const local = { ...identity('fixture'), checkoutPath: '/scratch/fixture' };
+  const peer = identity('compute');
+  const provider = { providerInstanceId: 'fixture-codex', lab: 'openai', quotaPoolId: 'openai' };
+  const target = { role: 'axstack-scout', model: 'gpt-6.3-astra', options: {}, runtimeMode: 'full-access' };
+  const driver = {
+    environmentId: local.environmentId, projectId: local.projectId,
+    threadId: 'driver', runId: 'driver-run', batch: 'fixture-batch',
+  };
+  const scope = {
+    parentThreadId: driver.threadId, grantId: 'fixture-grant', briefDigest: 'a'.repeat(64),
+    repo: 'github.com/example/project', base: 'b'.repeat(40), requiredHead: 'b'.repeat(40),
+    ref: 'refs/heads/main', dependencies: [], paths: [],
+  };
+  const owner = {
+    ...driver, originHost: local.host, base: scope.base, grantId: scope.grantId,
+    parentEnvironmentId: local.environmentId, parentThreadId: 'owner',
+    approvalMessageId: 'fixture-approval', remoteWriters: false,
+    maxPlacementWorkersPerHost: 1, maxPlacementWorkersFleet: 2,
+    maxTotalActiveRunsPerLab: 4, maxTotalActiveRunsPerSharedPool: 4,
+  };
+  const thread = {
+    threadId: driver.threadId, projectId: driver.projectId, latestRunId: driver.runId,
+    status: 'running', model: target.model, providerInstanceId: provider.providerInstanceId,
+  };
+  const project = ({ projectId, checkoutPath }) => ({ id: projectId, repo: scope.repo, checkoutPath });
+  const origin = {
+    environmentId: local.environmentId, sentAt: now - 60, receivedAt: now - 59,
+    thread: {
+      ...thread, activeRunId: driver.runId, archived: false, parentThreadId: owner.parentThreadId,
+      relationshipToParent: 'subagent', createdBy: 'agent', creationSource: 'mcp',
+    },
+    run: {
+      runId: driver.runId, model: target.model, providerInstanceId: provider.providerInstanceId,
+      status: 'running', requestedAt: iso(-300), startedAt: iso(-250), completedAt: null,
+    },
+    project: project(local),
+    grant: {
+      itemId: scope.grantId, runId: driver.runId, sourceThreadId: driver.threadId,
+      senderThreadId: owner.parentThreadId, createdBy: 'agent', creationSource: 'mcp',
+      visibility: 'local', type: 'user_message', status: 'completed',
+      textTruncated: false, updatedAt: iso(-200),
+    },
+  };
+  const inventory = hosts.map((host) => {
+    const { environmentId } = identity(host);
+    const threads = host === local.host ? [thread] : [];
+    const snapshot = (sentAt) => ({
+      request: { allProjects: true, includeSubagents: true, statuses: active,
+        limit: 100, cursor: 0, environmentId },
+      result: { threads, total: threads.length, nextCursor: null, projectId: null },
+      sentAt, receivedAt: sentAt + 1,
+    });
+    return { host, environmentId, providers: [provider], scans: [
+      [snapshot(now - 50)], [snapshot(now - 40)],
+    ] };
+  });
+  const quota = {
+    host: local.host, sentAt: now - 30, receivedAt: now - 20,
+    status: {
+      action: 'status', now: iso(-25), source: 'hub', sources: { hub: 'live' }, holds: {},
+      pools: { openai: {
+        lab: 'openai', driver: 'codex', knownAccounts: 1, viableAccounts: 1,
+        degradedAccounts: 0, partial: false, hold: null, stale: false,
+        quotaPressure: 0.5, remaining: 90, state: 'ok', oldestCheckedAt: iso(-25),
+      } },
+    },
+  };
+  const binding = { ...target, ...provider, environmentId: peer.environmentId,
+    projectId: peer.projectId, isolation: 'shared' };
+  const stamp = { clock: 'peer', observedAt: now - 100, expiresAt: now + 60_000 };
+  const checkoutPath = '/scratch/compute';
+  const route = {
+    ...peer, binding,
+    clockBrackets: [now - 150, now - 10].map(at => ({ sentAt: at, receivedAt: at, peerAt: at })),
+    fleet: {
+      ...stamp, policy: { state: 'observed', accepts: [], denies: [] },
+      projects: [{ cursor: null, nextCursor: null, entries: [project({ ...peer, checkoutPath })] }],
+      access: { parentEnvironmentId: local.environmentId, tailnet: true, delegate: true, parentRead: true },
+      inputs: { scope, checkoutPath, immutable: true, basePublished: true, headPublished: true, stacked: false },
+    },
+    dispatch: { ...stamp, source: 'axstack-dispatch', binding },
+  };
+  const evidence = {
+    schemaVersion: 2, local, routes: [route],
+    work: { actor: 'driver', grantVerified: true, remoteAllowed: true, scope, target,
+      runtime: 'standard', heavyCpu: false, unattended: false, additionalClasses: [], writerLabs: [] },
+    live: { owner, driver, origin, hosts: inventory, quota, nonRepositories: [], charges: [], credit: null },
+  };
+  return { evidence, policy };
+}
+
+test('live capacity requires a valid policy and complete custom-fleet inventory', async () => {
+  const { accountLiveCapacity } = await import('../runtime/fleet/placement-capacity.mjs');
+  const now = 100_000;
+  const { evidence, policy } = livePlacementFixture(now);
+  const held = (hold) => ({ hold, slots: [], pools: [], fleet: null });
+  for (const invalid of [undefined, { ...policy, closedLidHosts: ['unknown'] }]) {
+    assert.deepEqual(accountLiveCapacity(evidence, now, invalid), held('fleet placement policy unverified'));
+  }
+  const incomplete = { ...evidence, live: { ...evidence.live, hosts: evidence.live.hosts.slice(0, 1) } };
+  assert.deepEqual(accountLiveCapacity(incomplete, now, policy),
+    held('complete, stable configured fleet T3 demand unverified'));
+
+  const result = accountLiveCapacity(evidence, now, policy);
+  assert.equal(result.hold, null);
+  assert.deepEqual(result.slots.map(({ host, free }) => [host, free]), [['fixture', 1], ['compute', 1]]);
+  assert.equal(result.routeBindings.get('compute'), true);
+});
+
+test('placement evidence CLI holds missing and partial policies and enforces a valid policy', (t) => {
+  const { home, run } = fleetCli(t);
+  const { evidence, policy } = livePlacementFixture(Date.now());
+  const manifest = join(home, 'manifest.json');
+  const routing = join(home, 'routing.json');
+  const evidencePath = join(home, 'evidence.json');
+  const fleet = { hosts: policy.hosts.map(hostname => ({ hostname })) };
+  writeJson(routing, { pool: policy.hosts });
+  writeJson(evidencePath, evidence);
+
+  function report(config, status) {
+    writeJson(manifest, { ...fleet, ...config });
+    const result = run('--fleet', manifest, '--routing', routing, '--placement-evidence', evidencePath);
+    assert.equal(result.status, status, result.stderr || result.stdout);
+    return JSON.parse(result.stdout);
+  }
+  function assertHeld(config, reason) {
+    const result = report(config, 2);
+    assert.equal(result.recommendation, null);
+    const peer = result.placement.excluded.find(({ host }) => host === 'compute');
+    assert.ok(peer?.reasons.includes(reason), JSON.stringify(peer));
+  }
+
+  assertHeld({}, 'fleet placement policy unverified');
+  assertHeld({ localOnlyOrigins: [] }, 'fleet placement policy unverified');
+  assertHeld({ localOnlyOrigins: ['fixture'], closedLidHosts: [] }, 'this host may originate work only locally');
+  const allowed = report({ localOnlyOrigins: [], closedLidHosts: [] }, 0);
+  assert.equal(allowed.recommendation.host, 'compute');
+  assert.deepEqual(allowed.placement.routes[0].reasons, []);
 });
 
 test('PR gate reads CODEOWNERS at the base of a real Git comparison', async (t) => {
