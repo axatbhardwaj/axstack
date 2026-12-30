@@ -184,6 +184,39 @@ test('a gitlink change is checked even when the submodule is configured to be ig
   assert.deepEqual(rejected.result.outOfSlice, [{ id: 'other', paths: ['nested'] }]);
 });
 
+test('multi-dependency history rejects a non-mechanical intermediate merge', (t) => {
+  const { repo, git, verify } = fixture(t);
+  git('commit', '--allow-empty', '-qm', 'base');
+  const base = git('rev-parse', 'HEAD');
+  const roots = ['left', 'middle', 'right'].map(id => {
+    git('checkout', '--quiet', '--detach', base);
+    writeFileSync(join(repo, `${id}.txt`), `${id}\n`);
+    git('add', '--', `${id}.txt`);
+    git('commit', '-qm', `add ${id}`);
+    return { ...slice(id, [`${id}.txt`]), start: base, tip: git('rev-parse', 'HEAD') };
+  });
+  const [left, middle, right] = roots;
+  git('checkout', '--quiet', '--detach', left.tip);
+  git('merge', '--quiet', '--no-edit', middle.tip);
+  git('merge', '--quiet', '--no-edit', right.tip);
+  const tree = git('rev-parse', 'HEAD^{tree}');
+
+  git('checkout', '--quiet', '--detach', left.tip);
+  git('merge', '--quiet', '--no-edit', '-s', 'ours', middle.tip);
+  const edited = git('rev-parse', 'HEAD');
+  git('merge', '--quiet', '--no-commit', right.tip);
+  git('checkout', middle.tip, '--', 'middle.txt');
+  git('commit', '-qm', 'restore missing dependency file');
+  const start = git('rev-parse', 'HEAD');
+  assert.equal(git('rev-parse', 'HEAD^{tree}'), tree);
+  const work = { ...slice('work', ['work.txt'], roots.map(root => root.id)), start, tip: start };
+  const rejected = verify(map([...roots, work], base));
+  assert.equal(rejected.code, 2, JSON.stringify(rejected.result));
+  assert.equal(rejected.result.status, 'fail');
+  assert.match(rejected.result.reason, /start.*non-mechanical/);
+  assert.ok(rejected.result.reason.includes(edited));
+});
+
 for (const kind of ['shallow', 'grafts', 'replace']) {
   test(`diff proof rejects ${kind} history`, (t) => {
     const { repo, git, verify } = fixture(t);
