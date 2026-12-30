@@ -18,8 +18,8 @@ design to Decide. Keep unrelated work moving.
 ## Deliver and prove
 
 Choose workers by capability and quota. Keep one writing family per PR
-so both outside families can review. Even without tickets, the Commander
-splits multi-file work into disjoint file sets. Workers from that family
+so both outside families can review. For delegated multi-file PRs or
+tickets, the Commander assigns disjoint file sets. Workers from that family
 implement independent slices in parallel in isolated worktrees. Preserve
 existing work, notices and controls.
 
