@@ -221,28 +221,31 @@ export function parseContinuity(file) {
   if (file.error) return { result: unknown(file.error, evidence) };
   const headings = ['## Lane state', '## Open holds', '## Watermarks', '## Last pass'];
   const fields = new Map(), holds = [];
-  const laneLine = /^\s*-\s*Lane\s*:/;
+  const declaration = /^\s*-\s*(Lane|Vice Captain)\s*:/;
   let section = -1;
   for (const line of file.text.split(/\r?\n/)) {
     if (!line.trim()) continue;
+    const coordinator = declaration.exec(line)?.[1];
     if (section === 3) {
       // Only a level-two heading ends the prose. Keep unique lane evidence
       // available for reconciliation, but reject a second declaration.
       if (/^##(?:\s|$)/.test(line)) errors.add('unexpected heading');
-      if (errors.has('unexpected heading') && laneLine.test(line)) errors.add('Lane');
+      if (errors.has('unexpected heading') && coordinator) errors.add(coordinator);
       continue;
     }
     if (/^\s*#{1,6}(?:\s|$)/.test(line)) {
       if (line !== headings[++section]) return { result: unknown('unexpected or out-of-order heading', evidence) };
       continue;
     }
-    // A second lane declaration cannot supply authority, even when misplaced.
-    if (laneLine.test(line) && (section !== 0 || !line.startsWith('- Lane: '))) errors.add('Lane');
-    if (section === 1) { holds.push(line); continue; }
+    if (section === 1) {
+      if (coordinator) errors.add(coordinator);
+      holds.push(line);
+      continue;
+    }
     const schema = section === 0 ? laneFields : section === 2 ? watermarkFields : {};
     const match = /^- ([^:]+): (.+)$/.exec(line);
     if (!match || !Object.hasOwn(schema, match[1])) {
-      errors.add('unrecognized line');
+      errors.add(coordinator ?? 'unrecognized line');
       continue;
     }
     const [, name, payload] = match;
@@ -280,7 +283,7 @@ export function parseContinuity(file) {
   const result = errors.size ? unknown('invalid continuity', { ...evidence, errors: [...errors] }) : pass(evidence);
   return { result, lane: errors.has('Lane') ? undefined : lane,
     checkpoint: errors.has('Pass checkpoint') ? undefined : checkpoint,
-    vice: conflicts.length ? undefined : vice, commanders,
+    vice: conflicts.length || errors.has('Vice Captain') ? undefined : vice, commanders,
     jobs, writes: errors.has('Pending writes') ? undefined : writes, merges, holds: open,
     gate: fields.get('Quiet gate'), full: fields.get('Last full pass') };
 }
@@ -315,7 +318,7 @@ function inventory(snapshot, thread) {
       return { error: 'current thread inventory contradicts an active invocation' };
     }
     byId.set(id, { threadId: id, projectId, parentThreadId: row.parentThreadId ?? null,
-      status: row.status, archived: row.archived });
+      status: row.status, archived: row.archived, archivedAt: row.archivedAt });
   }
   const current = byId.get(value.currentThreadId);
   if (!current) return { error: 'current thread absent from inventory' };
@@ -379,6 +382,12 @@ function ownership(record, graph, active) {
   return { violations, strict, draining: commanders.filter(c => c.state === 'draining').length };
 }
 
+function archiveConflict(existing, parent) {
+  if (parent.archived === undefined) return false;
+  return (existing.archived !== undefined && existing.archived !== parent.archived) ||
+    (existing.archivedAt !== undefined && (existing.archivedAt !== null) !== parent.archived);
+}
+
 function membership(list, ancestors, record) {
   const { lane, vice, commanders, jobs } = record;
   if (list.error) return { error: list.error };
@@ -387,23 +396,24 @@ function membership(list, ancestors, record) {
     ...commanders.filter(c => c.state !== 'closed').map(c => c.threadId), ...jobs.map(j => j.threadId)]);
   required.delete(lane.captain);
   const roots = new Set([lane.captain, ...required, ...commanders.map(c => c.threadId)]);
-  const graph = new Map(list.byId);
+  const graph = new Map(list.byId), archivedReads = new Set();
   const missing = [...required].filter(id => !Object.hasOwn(ancestors, id));
   for (const [id, raw] of Object.entries(ancestors)) {
     const parent = nativeValue(raw)?.thread;
-    const accepted = !required.has(id) || readback({ thread: parent }, id, lane.project);
-    if (!accepted) missing.push(id);
+    if (required.has(id)) {
+      if (!readback({ thread: parent }, id, lane.project)) missing.push(id);
+      else if (parent.archived) archivedReads.add(id);
+    }
     const existing = graph.get(id);
     if (!usable(parent) || !nonempty(id) || parent.threadId !== id || !nonempty(parent.projectId) ||
         (!list.global && parent.projectId !== list.current.projectId) ||
         (parent.parentThreadId != null && !nonempty(parent.parentThreadId)) ||
         (existing && (!compatibleStatus(existing.status, parent.status) || existing.projectId !== parent.projectId ||
-          existing.parentThreadId !== (parent.parentThreadId ?? null) ||
-          (existing.archived !== undefined && parent.archived !== undefined && existing.archived !== parent.archived)))) {
+          existing.parentThreadId !== (parent.parentThreadId ?? null) || archiveConflict(existing, parent)))) {
       return { error: 'missing or conflicting ancestor readback', threadId: id };
     }
     // A busy observation at either instant precludes quiet, even if the other has already settled.
-    graph.set(id, { ...parent, archived: existing?.archived ?? (accepted ? parent.archived : undefined),
+    graph.set(id, { ...parent,
       status: existing && !busy.has(parent.status) ? existing.status : parent.status });
   }
   // Walk each path once, including above recorded roots. A registered owner
@@ -437,7 +447,7 @@ function membership(list, ancestors, record) {
     else if (!terminal.has(status) && status !== 'idle') uncertain.push(id);
   }
   const replaceable = [vice.threadId, ...commanders.filter(c => c.state === 'idle').map(c => c.threadId)];
-  const archived = replaceable.filter(id => graph.get(id)?.archived === true);
+  const archived = replaceable.filter(id => archivedReads.has(id));
   const evidence = { total: list.byId.size, members: [...members] };
   if (missing.length) return { error: 'missing or invalid required readback', missing, active, archived };
   return { active, uncertain, archived, evidence: { ...evidence, ...ownership(record, graph, active) } };
