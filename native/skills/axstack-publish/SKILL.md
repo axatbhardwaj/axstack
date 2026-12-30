@@ -37,16 +37,16 @@ with `audiences` entries containing `name`, `title`, `reader`, `folder`,
 If the command is absent, ask nothing. Report other errors. Separately
 authorized publication can proceed.
 Unreadable, ambiguous or pending status blocks questions and sharing.
-Require complete entries with `disabled: false` and `pending: null`.
+Offer or accept only complete entries with `disabled: false` and `pending: null`.
 Unshared means `private: null` if new, otherwise both `private.audience` and
 `private.share` explicitly null.
 
 Accept a named audience only if exactly one eligible entry matches. For an
 unshared slug with eligible entries and no valid choice, ask once. Offer
-eligible titles and “none”. Warn that sharing exposes earlier versions.
-If any exist, wait for confirmation before sending, even for a named audience.
-New documents skip this pause. End the turn when asking. Send nothing until
-answered. “None” counts. Only explicit choice authorizes that slug and audience.
+eligible titles and “none”. If sharing exposes earlier versions, warn and wait
+for confirmation before sending, even for a named audience. Skip this pause for
+new documents or updates without sharing. End the turn when asking. Send nothing
+until answered. “None” counts. Only explicit choice authorizes that slug and audience.
 Never infer membership. Silence grants nothing. Declining revokes nothing.
 
 ## Check the final article
@@ -68,8 +68,8 @@ text contrast and 12px labels at the narrowest fit. Test controls, keyboard,
 scrolling, zoom and fallback. Check all images load and decode, including
 lazy, CSS and dynamic images. Reject outside loads and console errors.
 Save PNGs and results with hashes. The owning thread must open the saved
-browser results itself. Stop before sending if they are missing or do not
-match the final SHA-256. A reviewer's verdict cannot replace them.
+browser results itself. Stop before sending if they are missing, show a failed
+check or do not match the final SHA-256. A reviewer's verdict cannot replace them.
 
 Recheck reviewer eligibility. Give two fresh high-effort blind reviewers from
 distinct labs outside all writing labs the same round, brief, bytes, path, size,
@@ -89,9 +89,9 @@ labels and edit only those locations. Recheck and get fresh approvals on changes
 
 ## Publish and verify
 
-Use the validated host, literal mode and approved slug. Recompute SHA-256
-just before sending. Stop if it differs from either approved digest.
-
+Use the validated host, literal mode and approved slug. Just before sending,
+recheck the size and recompute SHA-256. Stop if the file exceeds 5,000,000
+bytes or the digest differs from either approval.
 ```sh
 ssh -T "$HOST" notes publish --mode "$MODE" --slug "$SLUG" < final.html
 ```
