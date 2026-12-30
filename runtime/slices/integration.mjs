@@ -1,6 +1,7 @@
 import { labOf } from '../review/labs.mjs';
 import {
-  checkSlices, gitText, isAncestor, mechanicalMerge, parseOptions, readSliceMap, requireWholeHistory, resolveCommit,
+  checkSlices, gitText, isAncestor, mechanicalMerge, parseOptions, readSliceMap,
+  requireMechanicalHistory, requireWholeHistory, resolveCommit,
 } from './check.mjs';
 
 const HELP = `Usage: node integration.mjs [--repo <path>] --base <ref> --head <ref>
@@ -9,6 +10,7 @@ const HELP = `Usage: node integration.mjs [--repo <path>] --base <ref> --head <r
 
 --map checks slice starts and changed paths before merging in topological wave order.
 --tips checks tree equality and commit ancestry for the supplied tips.
+Head may add only mechanical merge commits beyond base and the supplied tips.
 The map must name the same base commit. The resulting tree must equal head's tree.
 Leads to same-family Integrator dispatch when the mechanical merge conflicts.`;
 
@@ -28,15 +30,16 @@ function uniqueLabs(authors) {
   return labs;
 }
 
-export function integrationVerdict(expectedTree, actualTree, authorLabs, commanderLab) {
+export function integrationVerdict(expectedTree, actualTree, authorLabs, commanderLab, historyFailure) {
   const commander = labOf(commanderLab);
   const labs = uniqueLabs(authorLabs);
-  if (expectedTree === actualTree) {
+  if (expectedTree === actualTree && historyFailure === undefined) {
     return { status: 'pass', editFree: true, expectedTree, actualTree, authorLabs: [...labs.values()] };
   }
   if (!labs.has(commander)) labs.set(commander, commander);
   return {
-    status: 'fail', editFree: false, expectedTree, actualTree, authorLabs: [...labs.values()], reason: MISMATCH,
+    status: 'fail', editFree: false, expectedTree, actualTree, authorLabs: [...labs.values()],
+    reason: historyFailure ?? MISMATCH,
   };
 }
 
@@ -70,7 +73,15 @@ function verify(options, proof) {
     if (!isAncestor(repo, tip, head)) throw Error(`tip ${tip} is not an ancestor of head`);
   }
   const actualTree = gitText(repo, 'rev-parse', '--verify', `${head}^{tree}`).trim();
-  return integrationVerdict(result.tree, actualTree, authorLabs.values(), commanderLab);
+  let historyFailure;
+  if (actualTree === result.tree) {
+    try {
+      requireMechanicalHistory(repo, head, [base, ...tips]);
+    } catch (error) {
+      historyFailure = `integrated head: ${error.message}`;
+    }
+  }
+  return integrationVerdict(result.tree, actualTree, authorLabs.values(), commanderLab, historyFailure);
 }
 
 function main(args) {
@@ -86,7 +97,7 @@ function main(args) {
     json = options.json;
     result = verify(options, proof);
   } catch (error) {
-    result = { status: 'fail', reason: error.message, ...error };
+    result = { ...error, status: 'fail', reason: error.message };
   }
   if (json || result.status === 'conflict' || result.editFree !== undefined) {
     console.log(JSON.stringify({ ...result, ...proof }));
