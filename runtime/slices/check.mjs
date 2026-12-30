@@ -1,6 +1,9 @@
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { runGit } from '../review/git-argv.mjs';
+import { gitArgv, gitEnv, runGit } from '../review/git-argv.mjs';
 import { compileGlob } from '../review/glob.mjs';
 import { labOf } from '../review/labs.mjs';
 import { decodeUtf8 } from '../review/strict-input.mjs';
@@ -12,7 +15,7 @@ Validate an axstack-slices/1 map and print its topological waves.
 A trailing slash gives a directory prefix. Ambiguous glob overlap fails closed.
 --check-diff checks both ends of a rename against the assigned paths.
 --export-isolation emits an isolation roster for the parallel waves.
-Git checks use the current repository by default and require full start and tip SHAs.`;
+Git checks require full history and bind starts to the base or dependency tips.`;
 
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 export const isSha = value => typeof value === 'string'
@@ -20,8 +23,8 @@ export const isSha = value => typeof value === 'string'
 const isId = value => typeof value === 'string'
   && /^[a-z0-9]/i.test(value) && !/[^a-z0-9._-]/i.test(value);
 const isPath = value => typeof value === 'string' && value.isWellFormed()
-  && !/^[a-z]:/i.test(value) && !/[\\\0]/.test(value) && !value.includes('..')
-  && value.replace(/\/$/, '').split('/').every(part => part && part !== '.');
+  && !/^[a-z]:/i.test(value) && !/[\\\0]/.test(value)
+  && value.replace(/\/$/, '').split('/').every(part => part && part !== '.' && part !== '..');
 const asGlob = path => path.endsWith('/') ? path + '**' : path;
 
 const ANY = Symbol('any character');
@@ -66,6 +69,11 @@ function pathLanguage(glob) {
       step(char === '?' ? NON_SLASH : char);
     }
   }
+  // A file claim also conflicts with any path that needs it as a directory.
+  const exact = state;
+  step('/');
+  step(ANY, true);
+  edges[exact].push([state, null]);
   return edges;
 }
 
@@ -191,16 +199,116 @@ export function resolveCommit(repo, ref, { full = false } = {}) {
   return sha;
 }
 
-function checkCommits(repo, { id, start, tip }) {
-  resolveCommit(repo, start, { full: true });
-  resolveCommit(repo, tip, { full: true });
-  if (runGit(repo, 'merge-base', '--is-ancestor', start, tip).status !== 0) {
+export function requireWholeHistory(repo) {
+  if (gitText(repo, 'rev-parse', '--is-shallow-repository').trim() !== 'false') {
+    throw Error('cannot verify slice history in a shallow repository');
+  }
+  const grafts = gitText(repo, 'rev-parse', '--path-format=absolute', '--git-path', 'info/grafts').replace(/\n$/, '');
+  if (lstatSync(grafts, { throwIfNoEntry: false })) throw Error('cannot verify slice history with Git grafts');
+  if (gitText(repo, 'replace', '--list').trim()) throw Error('cannot verify slice history with replace refs');
+}
+
+export function isAncestor(repo, ancestor, descendant) {
+  const { status } = runGit(repo, 'merge-base', '--is-ancestor', ancestor, descendant);
+  if (status !== 0 && status !== 1) throw Error('Git could not verify commit ancestry');
+  return status === 0;
+}
+
+function sourceObjects(repo) {
+  const objects = gitText(repo, 'rev-parse', '--path-format=absolute', '--git-path', 'objects')
+    .replace(/\n$/, '');
+  if (!isAbsolute(objects) || /[\0\r\n]/.test(objects)) throw Error('cannot resolve source Git object directory');
+  const format = gitText(repo, 'rev-parse', '--show-object-format').trim();
+  if (format !== 'sha1' && format !== 'sha256') throw Error('unsupported Git object format');
+  return { objects, format };
+}
+
+function isolatedGit(temp) {
+  // Keep the source repository's objects, with no source config, refs,
+  // attributes, merge drivers, replace refs, or inherited Git overrides.
+  const env = {
+    ...gitEnv(), HOME: temp, XDG_CONFIG_HOME: temp,
+    GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1',
+    GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1',
+    GIT_AUTHOR_NAME: 'Axstack', GIT_AUTHOR_EMAIL: 'merge@example.invalid',
+    GIT_COMMITTER_NAME: 'Axstack', GIT_COMMITTER_EMAIL: 'merge@example.invalid',
+    GIT_AUTHOR_DATE: '@0 +0000', GIT_COMMITTER_DATE: '@0 +0000',
+  };
+  const run = (...args) => {
+    const [command, ...argv] = gitArgv('-c', 'core.attributesFile=/dev/null', ...args);
+    return spawnSync(command, argv, {
+      cwd: temp, env, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: Infinity,
+    });
+  };
+  const read = (...args) => {
+    const result = run(...args);
+    if (result.status !== 0 || result.error) throw Error(`isolated Git ${args[0]} failed`);
+    return result.stdout.toString('utf8').trim();
+  };
+  return { run, read };
+}
+
+export function mechanicalMerge(repo, base, tips) {
+  const { objects, format } = sourceObjects(repo);
+  const temp = mkdtempSync(join(tmpdir(), 'axstack-slices-merge-'));
+  try {
+    const { run, read } = isolatedGit(temp);
+    read('init', '--quiet', '--bare', '--template=', `--object-format=${format}`);
+    writeFileSync(join(temp, 'objects', 'info', 'alternates'), objects + '\n');
+    let current = base;
+    for (const tip of tips) {
+      const fastForward = run('merge-base', '--is-ancestor', current, tip);
+      if (!fastForward.error && fastForward.status === 0) {
+        current = tip;
+        continue;
+      }
+      if (fastForward.error || fastForward.status !== 1) throw Error('isolated Git could not check merge ancestry');
+      const merged = run('merge-tree', '--write-tree', '--no-messages', current, tip);
+      if (!merged.error && merged.status === 1) {
+        return { status: 'conflict', action: 'dispatch-same-family-integrator', conflictingTip: tip };
+      }
+      if (merged.error || merged.status !== 0) throw Error('isolated Git merge-tree failed');
+      const tree = merged.stdout.toString('utf8').trim();
+      if (!isSha(tree)) throw Error('isolated Git did not return a merge tree SHA');
+      // Both parents are needed so later tips can find their real merge bases.
+      current = read('commit-tree', tree, '-p', current, '-p', tip, '-m', 'Axstack mechanical merge');
+    }
+    return { tree: read('rev-parse', '--verify', `${current}^{tree}`) };
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+}
+
+function checkCommits(repo, base, slice, dependencies, ordered) {
+  const { id } = slice;
+  const start = resolveCommit(repo, slice.start, { full: true });
+  const tip = resolveCommit(repo, slice.tip, { full: true });
+  if (tip !== base && isAncestor(repo, tip, base)) throw Error(`map base already contains slice ${id} tip`);
+  if (!isAncestor(repo, start, tip)) {
     throw Error(`slice ${id} start is not a verified ancestor of its tip`);
+  }
+  if (!dependencies.length && start !== base) throw Error(`slice ${id} start must equal the map base`);
+  if (dependencies.length === 1 && start !== dependencies[0].tip.toLowerCase()) {
+    throw Error(`slice ${id} start must equal its dependency tip`);
+  }
+  if (dependencies.length < 2) return;
+  if (!isAncestor(repo, base, start) || dependencies.some(dep => !isAncestor(repo, dep.tip, start))) {
+    throw Error(`slice ${id} start must descend from the map base and every dependency tip`);
+  }
+  const required = new Set(dependencies.map(dep => dep.id));
+  // Reverse wave order visits a slice before any of its dependencies.
+  for (const dep of ordered.toReversed()) {
+    if (required.has(dep.id)) for (const parent of dep.dependsOn) required.add(parent);
+  }
+  const tips = ordered.filter(dep => required.has(dep.id)).map(dep => dep.tip.toLowerCase());
+  const { tree } = mechanicalMerge(repo, base, tips);
+  if (!tree || tree !== gitText(repo, 'rev-parse', '--verify', `${start}^{tree}`).trim()) {
+    throw Error(`slice ${id} start does not match the mechanical merge of its dependencies`);
   }
 }
 
 function diffPaths(repo, { start, tip }) {
-  const diff = ['diff-tree', '--no-renames', '--no-commit-id', '-r', '--name-only', '-z'];
+  const diff = ['diff-tree', '--no-renames', '--no-commit-id', '--ignore-submodules=none', '-r', '--name-only', '-z'];
   const paths = new Set(gitText(repo, ...diff, start, tip).split('\0').filter(Boolean));
   // Include reverted edits and compare merges against their in-range parents.
   const history = gitText(repo, 'rev-list', '--reverse', '--topo-order', '--parents', `${start}..${tip}`).trim();
@@ -217,6 +325,26 @@ function diffPaths(repo, { start, tip }) {
     }
   }
   return [...paths].sort();
+}
+
+export function checkSlices(repo, map, { checkDiff = false } = {}) {
+  const base = resolveCommit(repo, map.base, { full: true });
+  const byId = new Map(map.slices.map(slice => [slice.id, slice]));
+  const ordered = map.waves.flat().map(id => byId.get(id));
+  for (const slice of ordered) {
+    checkCommits(repo, base, slice, slice.dependsOn.map(id => byId.get(id)), ordered);
+  }
+  if (!checkDiff) return;
+  const outOfSlice = [];
+  for (const slice of map.slices) {
+    const allowed = slice.paths.map(path => {
+      const matches = compileGlob(asGlob(path));
+      return changed => changed === path || matches(changed);
+    });
+    const paths = diffPaths(repo, slice).filter(path => !allowed.some(matches => matches(path)));
+    if (paths.length) outOfSlice.push({ id: slice.id, paths });
+  }
+  if (outOfSlice.length) throw Object.assign(Error('changed paths fall outside their slices'), { outOfSlice });
 }
 
 export function parseOptions(args, strings, switches = []) {
@@ -245,16 +373,9 @@ function main(args) {
     const useGit = check || exportRoster;
     const map = readSliceMap(options.map, { requireStart: useGit, requireTip: useGit });
     if (useGit) {
-      resolveCommit(repo, map.base, { full: true });
-      for (const slice of map.slices) checkCommits(repo, slice);
+      requireWholeHistory(repo);
+      checkSlices(repo, map, { checkDiff: check });
     }
-    const outOfSlice = [];
-    if (check) for (const slice of map.slices) {
-      const allowed = slice.paths.map(path => compileGlob(asGlob(path)));
-      const paths = diffPaths(repo, slice).filter(path => !allowed.some(matches => matches(path)));
-      if (paths.length) outOfSlice.push({ id: slice.id, paths });
-    }
-    if (outOfSlice.length) throw Object.assign(Error('changed paths fall outside their slices'), { outOfSlice });
     const result = { status: 'pass', waves: map.waves };
     if (exportRoster) result.isolation = exportIsolation(map);
     if (json) console.log(JSON.stringify(result));
