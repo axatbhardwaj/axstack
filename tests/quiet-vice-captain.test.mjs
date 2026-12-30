@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -380,4 +381,278 @@ test('previous checker holds a version 4 record', {
   skip: !process.env.QUIET_PREVIOUS_CHECKER && 'Set QUIET_PREVIOUS_CHECKER to the previous checker path',
 }, t => {
   assert.ok(check(t, fixture(), mixed, process.env.QUIET_PREVIOUS_CHECKER).continuity.errors.includes('Lane'));
+});
+
+function migrate(args, refusal) {
+  const result = spawnSync(process.execPath, ['runtime/quiet/migrate.mjs', ...args], { encoding: 'utf8' });
+  assert.equal(result.status, refusal ? 2 : 0, result.stderr);
+  if (refusal) {
+    assert.match(result.stderr, refusal);
+    assert.equal(result.stdout, '');
+    return;
+  }
+  assert.equal(result.stderr, '');
+  return JSON.parse(result.stdout);
+}
+
+function transfer(t, direction, text, source, refusal) {
+  const file = files(t);
+  const input = file('before', text), output = file('after'), receipt = file('receipt');
+  const arg = direction === 'forward' ? source : file('reads', source);
+  const result = migrate([direction, input, arg, output, receipt], refusal);
+  assert.equal(readFileSync(input, 'utf8'), text);
+  if (refusal) {
+    for (const path of [output, receipt]) assert.equal(existsSync(path), false);
+    return;
+  }
+  const after = readFileSync(output, 'utf8'), proof = JSON.parse(readFileSync(receipt, 'utf8'));
+  assert.equal(result.inputSha256, digest(text));
+  assert.equal(result.outputSha256, digest(after));
+  assert.deepEqual(migrate(['verify', input, output, receipt]), result);
+  return { after, proof };
+}
+
+const digest = text => createHash('sha256').update(text).digest('hex');
+const rows = text => JSON.parse(/^- Commanders: (.+)$/m.exec(text)[1]);
+const hold = '- review: check the latest head; resume: recheck';
+const closed = { pr: 'example/project#2', threadId: 'old', taskId: 'old-task', head, base: 'main', round: 5, state: 'closed' };
+
+test('byte identical round trip preserves closed rows, holds, CRLF and no final newline', t => {
+  const f = fixture(3);
+  f.fields.Commanders.push(closed);
+  const original = f.record().replace('- none', hold).replaceAll('\n', '\r\n');
+  const { after, proof } = transfer(t, 'forward', original, 'vice');
+  assert.deepEqual(proof.manifest, ['command', 'old']);
+  assert.deepEqual(rows(after), [{ ...f.commander, state: 'draining', parent: 'captain' }, { ...closed, parent: 'captain' }]);
+  assert.equal(after.slice(after.indexOf('## Open holds')), original.slice(original.indexOf('## Open holds')));
+  assert.match(after, /- Lane: .*\r\n- Vice Captain: {"threadId":"vice","order":null,"state":"idle"}\r\n/);
+  const old = native('old', 'captain');
+  old.thread.archived = true;
+  const back = transfer(t, 'reverse', after, { command: native('command', 'captain'), old });
+  assert.equal(back.after, original);
+  assert.deepEqual(back.proof.history, []);
+});
+
+function mixedRecord() {
+  const f = fixture();
+  f.commander.base = 'odd; resume: user decision only\nnext/line';
+  f.fields.Commanders.push({ ...closed, parent: 'captain' });
+  for (const id of [3, 4, 5]) {
+    f.fields.Commanders.push({ ...f.commander, threadId: 'child' + id, pr: 'example/project#' + id,
+      taskId: 'task' + id, parent: 'captain', state: 'draining', round: id });
+  }
+  f.ancestors.child3 = native('child3', 'captain');
+  f.ancestors.child4 = native('child4', 'captain');
+  f.ancestors.child4.thread.archived = true;
+  f.fields['INCOMPLETE merge'].push({ pr, head, owner: 'command' });
+  return f;
+}
+
+test('reverse accounts once for later work, archived and unobserved Commanders', t => {
+  const f = mixedRecord();
+  const { after, proof } = transfer(t, 'reverse', f.record().replace('- none', hold), f.ancestors);
+  const [later, , kept, archived, absent] = f.fields.Commanders;
+  const { parent, ...old } = kept;
+  assert.deepEqual(rows(after), [closed, { ...old, state: 'idle' }]);
+  assert.deepEqual(proof.history, [later, archived, absent]);
+  const carries = after.split('\n').filter(line => line.startsWith('- carryover: '));
+  assert.equal(carries.length, 3);
+  for (const [i, row] of proof.history.entries()) {
+    assert.equal(carries[i], '- carryover: pr=' + encodeURIComponent(row.pr) + ' round=' + row.round +
+      ' head=' + row.head + ' base=' + encodeURIComponent(row.base) + ' threadId=' + row.threadId +
+      '; resume: start replacement Commander');
+  }
+  assert.ok(after.includes(hold));
+  assert.equal(after.split('## Watermarks')[1], f.record().split('## Watermarks')[1]);
+  if (process.env.QUIET_PREVIOUS_CHECKER) {
+    const report = check(t, { ...f, record: () => after }, pending, process.env.QUIET_PREVIOUS_CHECKER);
+    assert.equal(report['pending-work'].actionableHolds, 4);
+  }
+});
+
+test('reverse replaces the empty holds marker and refuses a duplicate carryover', t => {
+  const f = fixture();
+  const { after } = transfer(t, 'reverse', f.record(), f.ancestors);
+  assert.ok(!after.includes('- none'));
+  const line = /^- carryover:.+$/m.exec(after)[0];
+  transfer(t, 'reverse', f.record().replace('- none', line), f.ancestors, /duplicate carryover/);
+});
+
+for (const direction of ['forward', 'reverse']) {
+  for (const state of direction === 'forward' ? ['launching', 'running', 'returned', 'draining'] : ['running', 'returned']) {
+    test(direction + ' refuses ' + state + ' Commander', t => {
+      const f = fixture(direction === 'forward' ? 3 : 4);
+      f.commander.state = state;
+      transfer(t, direction, f.record(), direction === 'forward' ? 'vice' : {}, /Commander state/);
+    });
+  }
+  for (const [name, edit, reason] of [
+    ['active job', f => job(f), /active job/],
+    ['pending write', f => f.fields['Pending writes'].push({
+      kind: 'merge', pr, head, disposition: 'open', intentAt: now, receipt: null,
+    }), /pending write/],
+    ['noncompact Lane', f => changeRecord(f, s => s.replace('Lane: ', 'Lane:  ')), /compact Lane/],
+    ['noncompact Commanders', f => changeRecord(f, s => s.replace('Commanders: ', 'Commanders:  ')), /compact Commanders/],
+    ['malformed record', f => delete f.fields['Pass checkpoint'], /invalid continuity/],
+    ['wrong version', f => f.fields.Lane.v = 7, /version/],
+  ]) {
+    test(direction + ' refuses ' + name, t => {
+      const f = fixture(direction === 'forward' ? 3 : 4);
+      edit(f);
+      transfer(t, direction, f.record(), direction === 'forward' ? 'vice' : {}, reason);
+    });
+  }
+}
+
+for (const id of ['captain', 'command', ' ']) {
+  test('forward refuses invalid Vice Captain ' + JSON.stringify(id), t => {
+    transfer(t, 'forward', fixture(3).record(), id, /Captain|coordinator/);
+  });
+}
+
+test('forward refuses a preexisting parent', t => {
+  const f = fixture(3);
+  f.commander.parent = 'other';
+  transfer(t, 'forward', f.record(), 'vice', /parent/);
+});
+
+for (const state of ['running', 'returned']) {
+  test('reverse refuses an open ' + state + ' order', t => {
+    const f = fixture();
+    Object.assign(f.vice, { state, order: order() });
+    transfer(t, 'reverse', f.record(), {}, /open order/);
+  });
+}
+
+for (const [name, changes] of [
+  ['wrong thread', { threadId: 'other' }], ['wrong project', { projectId: 'other' }],
+  ['wrong parent', { parentThreadId: 'captain' }], ['missing archive', { archived: undefined }],
+  ['unknown status', { status: 'other' }],
+]) {
+  test('reverse refuses readback with ' + name, t => {
+    const f = fixture();
+    Object.assign(f.ancestors.command.thread, changes);
+    transfer(t, 'reverse', f.record(), f.ancestors, /readback/);
+  });
+}
+
+test('reverse refuses malformed readback collection', t => {
+  transfer(t, 'reverse', fixture().record(), [], /readbacks/);
+});
+
+test('forward refuses oversize output', t => {
+  const before = fixture(3).record().padEnd(262144);
+  transfer(t, 'forward', before, 'vice', /262144/);
+});
+
+test('migration never overwrites and cleans up when receipt creation fails', t => {
+  const file = files(t), before = file('before', fixture(3).record()), after = file('after');
+  const existing = file('existing', 'keep');
+  migrate(['forward', before, 'vice', existing, after], /EEXIST/);
+  assert.equal(existsSync(after), false);
+  migrate(['forward', before, 'vice', after, existing], /EEXIST/);
+  assert.equal(existsSync(after), false);
+  assert.equal(readFileSync(existing, 'utf8'), 'keep');
+});
+
+test('migration needs explicit input and output paths', () => {
+  for (const args of [[], ['forward'], ['reverse'], ['verify'], ['other']]) {
+    assert.equal(spawnSync(process.execPath, ['runtime/quiet/migrate.mjs', ...args]).status, 1);
+  }
+});
+
+for (const [name, edit] of [
+  ['lost row', text => text.replace(/^- Commanders:.+$/m, '- Commanders: []')],
+  ['duplicate row', text => text.replace(/^- Commanders:.+$/m, '- Commanders: ' + JSON.stringify([...rows(text), rows(text)[0]]))],
+  ['task ID', text => text.replace('"old-task"', '"other-task"')],
+  ['round', text => text.replace('"round":5', '"round":6')],
+  ['hold', text => text.replace('check the latest head', 'wait')],
+  ['carryover', text => text.replace('round=2', 'round=7')],
+  ['watermark', text => text.replace('Quiet gate: []', 'Quiet gate: ' + JSON.stringify([[pr, head, prior]]))],
+  ['checkpoint', text => text.replace('"runId":"prior"', '"runId":"altered"')],
+  ['verified pass', text => text.replace('"runId":"first"', '"runId":"altered"')],
+  ['incomplete merge', text => text.replace('"owner":"command"', '"owner":"changed"')],
+  ['prose', text => text.replace('Saved summary.', 'Another summary.')],
+  ['history entry', (text, proof) => { proof.history[0].round++; return text; }],
+  ['duplicated history', (text, proof) => { proof.history.push(proof.history[0]); return text; }],
+]) {
+  test('verify refuses changed ' + name + ' even with matching digests', t => {
+    const f = mixedRecord(), file = files(t), before = f.record().replace('- none', hold);
+    const { after, proof } = transfer(t, 'reverse', before, f.ancestors);
+    const altered = edit(after, proof);
+    proof.outputSha256 = digest(altered);
+    migrate(['verify', file('input', before), file('output', altered), file('proof', proof)], /mismatch|invalid|duplicate/);
+  });
+}
+
+test('verify refuses a changed manifest and a changed forward parent', t => {
+  const before = fixture(3).record(), file = files(t);
+  const { after, proof } = transfer(t, 'forward', before, 'vice');
+  const input = file('input', before);
+  migrate(['verify', input, file('output', after), file('proof', { ...proof, manifest: [] })], /manifest/);
+  const altered = after.replace('"parent":"captain"', '"parent":"other"');
+  proof.outputSha256 = digest(altered);
+  migrate(['verify', input, file('output', altered), file('proof', proof)], /mismatch/);
+});
+
+test('forward preserves a byte order mark and mixed line endings', t => {
+  const before = '\uFEFF' + fixture(3).record().replace('## Lane state\n', '## Lane state\r\n\n') + '\r\n';
+  const { after } = transfer(t, 'forward', before, 'vice');
+  assert.equal(transfer(t, 'reverse', after, { command: native('command', 'captain') }).after, before);
+});
+
+test('reverse refuses a misplaced Vice Captain line', t => {
+  const before = fixture().record().replace('- Vice Captain:', '\n- Vice Captain:');
+  transfer(t, 'reverse', before, {}, /after Lane/);
+});
+
+test('reverse refuses a contradictory coordinator readback', t => {
+  const f = fixture();
+  f.ancestors.vice.thread.parentThreadId = 'stranger';
+  transfer(t, 'reverse', f.record(), f.ancestors, /readback/);
+});
+
+test('reverse refuses a non-idle Vice Captain without an order', t => {
+  const f = fixture();
+  f.vice.state = 'returned';
+  transfer(t, 'reverse', f.record(), {}, /Vice Captain/);
+});
+
+test('reverse refuses duplicate readback keys', t => {
+  const read = JSON.stringify(native('command', 'vice'));
+  transfer(t, 'reverse', fixture().record(), '{"command":' + read + ',"command":' + read + '}', /duplicate JSON key/);
+});
+
+test('reverse refuses an existing carryover for the same pull request', t => {
+  const f = fixture();
+  const { after } = transfer(t, 'reverse', f.record(), {});
+  const carryover = /^- carryover:.+$/m.exec(after)[0].replace('round=2', 'round=1');
+  transfer(t, 'reverse', f.record().replace('- none', carryover), {}, /duplicate carryover/);
+});
+
+test('reverse refuses oversize output after escaping a base name', t => {
+  const f = fixture();
+  f.commander.base = '/'.repeat(100000);
+  transfer(t, 'reverse', f.record(), {}, /262144/);
+});
+
+test('migration refuses oversized input, invalid UTF-8 and missing paths', t => {
+  const file = files(t);
+  const input = file('input'), output = file('output'), receipt = file('receipt');
+  const args = ['forward', input, 'vice', output, receipt];
+  migrate(args, /unreadable/);
+  writeFileSync(input, Buffer.from([255]));
+  migrate(args, /UTF-8/);
+  writeFileSync(input, fixture(3).record().padEnd(262145));
+  migrate(args, /262144/);
+  assert.equal(existsSync(output) || existsSync(receipt), false);
+});
+
+test('verify refuses changed digests, direction and extra receipt fields', t => {
+  const before = fixture(3).record(), file = files(t);
+  const { after, proof } = transfer(t, 'forward', before, 'vice');
+  const args = ['verify', file('input', before), file('output', after)];
+  for (const key of ['inputSha256', 'outputSha256', 'direction', 'extra']) {
+    migrate([...args, file('receipt', { ...proof, [key]: 'other' })], /mismatch|invalid/);
+  }
 });
