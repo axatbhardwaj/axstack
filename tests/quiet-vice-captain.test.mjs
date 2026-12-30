@@ -889,3 +889,12 @@ test('reverse and verify accept a rollback at the exact byte limit', t => {
   const padding = ' '.repeat(262144 - after.length);
   assert.equal(transfer(t, 'reverse', before + padding, {}).after, after + padding);
 });
+
+test('verify keeps the Lane and Commanders lines in place across adjacent blank lines', t => {
+  const before = fixture().record().replace('- Lane:', '\n- Lane:').replace('- Commanders:', '\n- Commanders:');
+  const { after, refuse } = alteredRollback(t, before);
+  for (const key of ['Lane', 'Commanders']) {
+    const line = after.split('\n').find(value => value.startsWith('- ' + key + ':'));
+    refuse(after.replace('\n\n' + line, '\n' + line + '\n'), /unchanged bytes mismatch/);
+  }
+});
