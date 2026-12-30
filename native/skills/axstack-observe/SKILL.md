@@ -34,12 +34,30 @@ amendments, target, grants and revocations at source. Reuse matching
 decisions. A message, plan, approval or successful command cannot extend
 consent. Hold affected actions when authority or evidence is missing.
 
+Use the project's native tracker (such as GitHub Issues, Linear or
+GitLab Issues) for specs, plans, diagrams, decisions and tickets. If the
+repository and context leave the tracker unclear, ask the user before
+starting work.
+
 Consult the Captain for project direction and the Yonko for cross-project
 decisions. Only frontier models eligible under the owner's current policy
-can hold permanent Captain or Yonko roles. Keep one Commander responsible
-for the mission, including retries.
+can hold permanent Captain or Yonko roles.
 Preserve existing responsibilities, pauses and watches. Verify the successor
 and each obligation before handing off.
+
+Keep one Commander responsible for each mission, including retries.
+Limit delegation to three layers (two hops). Captains and Yonkos
+delegate each substantial multi-file or multi-step mission to its
+Commander.
+Only the Commander assigns mission workers. Scouts, council members,
+implementation workers and reviewers spawn nobody. Monitors and lookouts
+report changes to their owning Captain or Yonko and never launch
+Commanders.
+
+On long-running or resumed threads, refresh live state before locking
+scope or entering Decide or Act. Check repository HEAD, open PRs,
+tracker issues, active sibling threads and current configuration or
+releases.
 
 For children use T3 Code's `delegate_task`. Check current capabilities,
 quota, host load, project availability and concurrency. Reserve leadership

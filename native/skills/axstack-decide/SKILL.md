@@ -27,7 +27,8 @@ unproven. A prototype cannot establish shipped behavior.
 
 For a small change, state the chosen approach, trade-off and observable check.
 For substantial work, invite both outside families to challenge the design.
-Use one reviewable packet for the spec and plan when both are requested.
+Use the project's native tracker for specs and plans, asking the user if
+unclear. Use one reviewable packet when both spec and plan are requested.
 
 - **Spec.** Lead with a worked example. Define the outcome, boundaries,
   alternatives, failure and recovery behavior, and observable acceptance.
@@ -41,11 +42,15 @@ Use one reviewable packet for the spec and plan when both are requested.
   (showing entities, keys and cardinalities). Omit ERD silently when
   unchanged (no `N/A` lines) and require no separate architecture,
   flowchart or DFD views. Stop for a spec-only request.
-- **Plan.** Use the project's tracker. Split independent outcomes into parallel
-  tickets. Draw the ticket dependency graph, including where parallel work
+- **Plan.** Split independent outcomes into parallel tickets.
+  Draw the ticket dependency graph, including where parallel work
   joins. Give each ticket a design diagram, owner, dependencies,
   exclusions, acceptance criteria, proof per requirement and rollback.
   Link shared decisions and the source of scope approval.
+  If parallel slices share a new or changed interface, make the
+  interface and its contract tests a prerequisite slice. Commit that
+  slice to the integration branch and verify it before branching
+  dependent work from it.
 
 Have both outside families check the spec against the original request,
 amendments, research and approved scope, then check the plan against that

@@ -11,6 +11,11 @@ what happens today and what would count as success. Link the user's own
 words and amendments to the intended outcome. Give an example that could pass the
 plan yet fail the user, so reviewers can test the direction itself.
 
+Confirm the project's native tracker. Ask the user if it's unclear.
+Before locking scope on long-running or resumed threads, recheck HEAD,
+open PRs, tracker issues, active sibling threads and live configuration
+or releases.
+
 ## Grill me
 
 1. Check what already works. Resolve factual questions through Observe before
