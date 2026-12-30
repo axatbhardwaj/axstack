@@ -1,0 +1,8 @@
+{
+  "security": "Where do inputs cross trust boundaries? Check security, permissions and exposure of sensitive data.",
+  "correctness": "What breaks for 0/None/negative values, NaN, case variants, equal deadlines, non-2xx reads, backward clocks or restart with changed config?",
+  "integration": "What is the integration blast radius? Trace default construction through callers and verify the actual entrypoint.",
+  "requirements": "Which evidence proves each requirement? Name a plausible false success and the check that rules it out.",
+  "solid": "Would a simpler design better follow SOLID? Look for concentrated responsibilities around 400-500 lines, private cross-module access and duplicated state machines or regexes.",
+  "simplicity": "Apply KISS/YAGNI. Which code or configuration is dead, unwired or speculative?"
+}
