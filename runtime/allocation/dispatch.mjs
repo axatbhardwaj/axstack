@@ -110,7 +110,7 @@ Reviewer: supply every --author-lab as a lab or complete writer model ID; provid
 Output: every pick names a sanitized reason (preference, pacing, pin or incumbent).
   delegateArgs intentionally omits runtimeMode so delegate_task inherits the parent's authorized mode.
   Read-only children must inherit or match it. Never substitute approval-required for read-only
-  unless Axat explicitly asks for a supervised child.
+  unless the owner explicitly asks for a supervised child.
   Owner and driver Opus targets use medium, including a driver pin. --security keeps these targets at high.
   Reviewer --round counts all attempts. Cap 2, or 3 for --security (including sensitive paths).
   --after-council requires --round and owner verification of three proposals and three judgments against T3 history.
