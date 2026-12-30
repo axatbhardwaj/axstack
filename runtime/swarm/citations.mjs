@@ -13,7 +13,7 @@ export function validateCitation(entry, allowedRoots, { pinned = false } = {}) {
   const { path, startLine, endLine, quote } = entry ?? {};
   if (typeof path !== 'string' || !isAbsolute(path) || !path.isWellFormed()) return fail('absolute file path required');
   if (!Number.isSafeInteger(startLine) || !Number.isSafeInteger(endLine)
-      || startLine < 1 || startLine > endLine || endLine - startLine > 60) return fail('invalid citation range');
+      || startLine < 1 || startLine > endLine || endLine - startLine >= 60) return fail('invalid citation range');
   if (typeof quote !== 'string' || quote.length > 200 || !normalizeQuote(quote)) return fail('invalid citation quote');
   try {
     const resolvedPath = fs.realpathSync(path);
