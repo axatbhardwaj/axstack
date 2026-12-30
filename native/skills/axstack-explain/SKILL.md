@@ -51,6 +51,9 @@ as verified.
 
 Where the diagram type supports ELK, set `layout: elk` under `config` in
 the diagram's YAML frontmatter. Keep the sequence diagram's own layout.
+Keep labels short and omit semicolons because Mermaid breaks lines there.
+Before sharing, check that the rendered image shows exactly the verified
+nodes and full labels. If no renderer is available, say it was not rendered.
 
 Build HTML as one self-contained page with no outside loads. Override the
 embed's base background so `html`, `body` and the outer wrapper stay
