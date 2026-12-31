@@ -344,6 +344,15 @@ test('one late renewal after a failed probe cannot supply a pool warning', async
   assert.ok(!('quotaWarnings' in result));
 });
 
+test('a late expired timestamp inside the series still identifies a crossed reset', async (t) => {
+  const { pool } = fixture(t);
+  await pool(0, 60, [null, 600]);
+  await pool(60, 55, [null, 600]);
+  unknown(await pool(121, 54, [120, 600]));
+  unknown(await pool(181, 50, [120, 600]));
+  assert.equal((await pool(241, 44, [120, 600])).burnRatePerHour, 5);
+});
+
 test('first known window must start at least an hour before the first sample', async (t) => {
   for (const [start, rate] of [[-59.99, null], [-60, 10], [-60.01, 10], [-3000, 10]]) {
     const { read } = fixture(t);
