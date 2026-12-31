@@ -200,9 +200,10 @@ priv fn check_no_host(label: str, raw: str) fails { InputError } {
     }
 }
 
-priv fn script_json<T: std.Json>(
+priv fn script_output(
     paths: Locations, flag: str, script: str, args: Vec<str>,
-) -> T needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InputError } {
+) -> (std.sys.BytesOutput, str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InputError } {
     let node = paths.node.clone()
     require_path("--node", node, paths.config)?
     require_path(flag, script, paths.config)?
@@ -232,6 +233,13 @@ priv fn script_json<T: std.Json>(
     }
     if output.timed_out { fail InputError { message: "$flag timed out" } }
     if output.truncated { fail InputError { message: "$flag output exceeded the 1 MiB limit" } }
+    (output, home)
+}
+
+priv fn script_json<T: std.Json>(
+    paths: Locations, flag: str, script: str, args: Vec<str>,
+) -> T needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InputError } {
+    let (output, home) = script_output(paths, flag, script, args)?
     let no_host = flag == "--load-script" && output.status == (std.sys.Exit.Code { code: 2 })
     if !no_host && output.status != (std.sys.Exit.Code { code: 0 }) {
         fail InputError { message: script_failure(flag, home, output.stderr) }
@@ -264,4 +272,107 @@ pub fn quota_report(paths: Locations, path: str) -> QuotaReport needs { std.sys.
 
 pub fn live_hosts(paths: Locations) -> LoadReport needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InputError } {
     script_json<LoadReport>(paths, "--load-script", paths.load_script, ["--json"])?
+}
+
+priv fn exact_stderr(stderr: [u8], expected: str) -> bool {
+    stderr.len() == expected.len()
+        && std.bytes.common_prefix_len(stderr, expected) == expected.len()
+}
+
+// Only fixed diagnostics emitted by load.mjs and its hold reader are shown.
+priv fn unknown_holds(stderr: [u8]) -> FleetHoldCheck {
+    for reason in [
+        "the name of this machine is unavailable",
+        "home folder is not a real path",
+        "context sync time is invalid",
+        "hold record is unsafe or unreadable",
+        "hold record is missing",
+        "context digest file is invalid",
+        "hold record is not in the last context sync",
+        "hold record differs from the digest of the last context sync",
+        "context sync time belongs to another commit",
+        "context sync time is in the future",
+        "the last context sync is over 2 hours old",
+        "hold record has invalid front matter",
+        "hold record is not one valid version 1 record",
+        "hold record has an entry without one clear host",
+    ] {
+        if exact_stderr(stderr, "Warning: hold state unknown: $reason\n") {
+            return FleetHoldCheck { reason: "Fleet hold state unknown: $reason." }
+        }
+    }
+    FleetHoldCheck {}
+}
+
+priv fn lowercase_hex(byte: u8) -> bool {
+    (byte >= 48 && byte <= 57) || (byte >= 97 && byte <= 102)
+}
+
+// The reader emits confirmed short names, never addresses or SSH aliases.
+priv fn short_host(name: str) -> bool {
+    if name.is_empty() || name.len() > 63
+        || name.starts_with("-") || name.ends_with("-") { return false }
+    let numeric = true
+    let hex = name.starts_with("0x")
+    for i in 0..name.len() {
+        let byte = name.byte(i)
+        let digit = byte >= 48 && byte <= 57
+        if !digit && !(byte >= 97 && byte <= 122) && byte != 45 { return false }
+        numeric = numeric && digit
+        if i >= 2 { hex = hex && lowercase_hex(byte) }
+    }
+    !numeric && !hex
+}
+
+priv fn valid_holds(report: FleetHolds) -> bool {
+    if report.schemaVersion != 1 || report.state != "valid" { return false }
+    let .Some(digest) = report.record else { return false }
+    let .Some(synced) = report.syncedAt else { return false }
+    if digest.len() != 64 || !synced.ends_with("Z")
+        || !valid_iso_timestamp(synced) { return false }
+    for i in 0..digest.len() {
+        if !lowercase_hex(digest.byte(i)) { return false }
+    }
+    let seen = Map.new<str, bool>()
+    for hold in report.hosts {
+        if !short_host(hold.host) || seen.contains(hold.host)
+            || (hold.kind != "full" && hold.kind != "light")
+            || hold.reason.trim().is_empty() || hold.source.trim().is_empty() {
+            return false
+        }
+        seen.insert(hold.host.clone(), true)
+    }
+    for host in report.offerable {
+        if !short_host(host) || seen.contains(host) { return false }
+        seen.insert(host.clone(), true)
+    }
+    true
+}
+
+pub fn host_holds(paths: Locations) -> FleetHoldCheck
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InputError } {
+    let flag = "--load-script"
+    let (output, home) = script_output(paths, flag, paths.load_script, ["--holds", "--json"])?
+    let status = output.status
+    if status != (std.sys.Exit.Code { code: 0 }) {
+        // Exit 2 is never a successful holds read or a load report here.
+        if status == (std.sys.Exit.Code { code: 2 }) {
+            return unknown_holds(output.stderr)
+        }
+        if status == (std.sys.Exit.Code { code: 1 })
+            && exact_stderr(output.stderr, "axnet-load: unknown option --holds\n") {
+            return FleetHoldCheck {
+                reason: "Fleet hold state unknown: load.mjs does not support --holds.",
+            }
+        }
+        fail InputError { message: script_failure(flag, home, output.stderr) }
+    }
+    let raw = try { output.stdout.to_str()? } catch {
+        std.Malformed { .. } => return FleetHoldCheck {}
+    }
+    let report = try { std.json.decode<FleetHolds>(raw)? } catch {
+        std.json.Bad { .. } => return FleetHoldCheck {}
+    }
+    if !valid_holds(report) { return FleetHoldCheck {} }
+    FleetHoldCheck { report: .Some(report) }
 }

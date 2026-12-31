@@ -85,6 +85,29 @@ pub struct LoadReport {
     hosts: Vec<HostLoad>
 }
 
+@derive(std.Json)
+pub struct HeldHost {
+    host: str
+    kind: str
+    reason: str
+    source: str
+}
+
+@derive(std.Json)
+pub struct FleetHolds {
+    schemaVersion: i64
+    state: str
+    record: Option<str>
+    syncedAt: Option<str>
+    hosts: Vec<HeldHost>
+    offerable: Vec<str>
+}
+
+pub struct FleetHoldCheck {
+    report: Option<FleetHolds> = .None
+    reason: str = "Fleet hold state unknown."
+}
+
 pub const HARD_MIN_REMAINING_PCT: f64 = 5.0
 
 pub fn pool_for_lab(report: QuotaReport, lab: str) -> Option<view PoolState> {

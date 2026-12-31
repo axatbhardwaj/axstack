@@ -18,12 +18,12 @@ priv fn route_usage() -> str {
     s.push("  --owner LABEL              Optional direct owner label (default: unknown)\n")
     s.push("  --router-json FILE         Router prediction JSON (or '-' for stdin)\n")
     s.push(location_usage())
-    s.push("  --load-script FILE         Absolute load.mjs path for --live-load\n")
+    s.push("  --load-script FILE         Absolute load.mjs path for holds and live load\n")
     s.push("Routing options:\n")
     s.push("  --cards FILE               Model cards (required by flag or config)\n")
     s.push("  --quota-json FILE          Optional quota.mjs status JSON (default: runs live quota.mjs status --json --no-cache)\n")
     s.push("  --load-json FILE           Optional load.mjs --json file (default: runs live load.mjs --json when --live-load)\n")
-    s.push("  --live-load                Probe live fleet load via load.mjs --json\n")
+    s.push("  --live-load                Probe fleet load after checking current holds\n")
     s.push("  --aliases FILE             Optional local_aliases.json mapping real host names to neutral aliases\n")
     s.push("  --role ROLE                owner|driver|author|reviewer|scout|verifier|sweeper (default: driver)\n")
     s.push("  --mode MODE                Verifier only: browser|device|video (default: browser; video pins Astra high, browser/device pins Opus medium)\n")
@@ -317,15 +317,6 @@ priv fn run_route(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Env, st
         fail InputError { message: "--cards requires nonempty source and snapshot_date" }
     }
     let quota = quota_report(paths, quota_path)?
-    let load_opt: Option<LoadReport> = if !load_path.is_empty() {
-        let lr = read_input("--load-json", load_path)?
-        .Some(parse_input<LoadReport>("--load-json $load_path", lr)?)
-    } else if live_load {
-        .Some(live_hosts(paths)?)
-    } else {
-        .None
-    }
-
     let aliases = if !aliases_path.is_empty() {
         let af_raw = read_input("--aliases", aliases_path)?
         let af = parse_input<AliasFile>("--aliases $aliases_path", af_raw)?
@@ -334,12 +325,32 @@ priv fn run_route(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Env, st
         Map.new<str, str>()
     }
 
+    let probe_load = live_load && load_path.is_empty()
+    let holds = if probe_load {
+        host_holds(paths)?
+    } else {
+        try { host_holds(paths)? } catch { InputError { .. } => FleetHoldCheck {} }
+    }
+    let load_opt: Option<LoadReport> = if !load_path.is_empty() {
+        let lr = read_input("--load-json", load_path)?
+        .Some(parse_input<LoadReport>("--load-json $load_path", lr)?)
+    } else if probe_load && holds.report.is_some() {
+        .Some(live_hosts(paths)?)
+    } else {
+        .None
+    }
+
+    // Load can outlive a change to the synced holds. Recheck before offering.
+    if holds.report.is_some() {
+        holds = try { host_holds(paths)? } catch { InputError { .. } => FleetHoldCheck {} }
+    }
     let decision = select_route(
         pred,
         cards,
         quota,
         load_opt,
         aliases,
+        holds,
         SwitchPolicy {
             role,
             verifier_mode,
