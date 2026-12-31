@@ -468,6 +468,10 @@ class CliTests(unittest.TestCase):
                 ranked = [(m["model_id"], m["driver"], {m["effort_option"]: m["effort"]})
                           for m in chosen["ranked_candidates"]]
                 self.assertEqual(ranked, expected)
+                labs = {"codex": "openai", "claudeAgent": "claude", "antigravity": "google"}
+                self.assertEqual([m["lab"] for m in chosen["ranked_candidates"]],
+                                 [labs[m["provider"]] for m in allowed])
+                self.assertEqual(chosen["selected_lab"], labs[expected[0][1]] if allowed else None)
                 if allowed:
                     options = {chosen["selected_effort_option"]: chosen["selected_effort"]}
                     self.assertEqual((chosen["selected_model"], chosen["selected_driver"], options), expected[0])
@@ -533,6 +537,23 @@ class CliTests(unittest.TestCase):
                     expected = ids if first == "gpt-6.3-astra" or costs[0] == 1 else ids[::-1]
                     self.assertEqual(result["selected_model"], expected[0])
                     self.assertEqual([c["model_id"] for c in result["ranked_candidates"]], expected)
+
+    def test_role_card_identity(self):
+        for damage, flags in [
+            (dict(lab="google", driver="antigravity", effort_option="thought_level"),
+             ["--role", "reviewer", "--author-lab", "openai"]),
+            (dict(lab="google"), ["--lab", "google"]),
+            (dict(driver="antigravity"), ["--role", "verifier", "--mode", "video"]),
+            (dict(effort_option="effort"), ["--role", "author", "--purpose", "complex"]),
+        ]:
+            with self.subTest(damage=damage):
+                cards = json.loads(CARDS.read_text())
+                astra = "gpt-6.3-astra"
+                cards["models"] = {astra: cards["models"][astra] | damage}
+                result = json.loads(self.cli("route", "--cards", self.write("cards", cards),
+                                             "--quota-json", self.quota, *flags, code=2))
+                self.assertEqual(result["ranked_candidates"], [])
+                self.assertIsNone(result["selected_model"])
 
     def test_role_preference_before_score(self):
         cards = json.loads(CARDS.read_text())
