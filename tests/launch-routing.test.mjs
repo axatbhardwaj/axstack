@@ -159,6 +159,16 @@ test('retries fill gaps at the earliest position and conflicts count once across
   assert.equal(data.reasons['records conflict'], 4);
 });
 
+test('a later started record confirms an unclear child at its original position', (t) => {
+  const { report } = fixture(t);
+  const data = report(source([dispatch(2)], [
+    launch(1, { outcome: 'unclear' }), launch(3, { child: launch(1).child }),
+  ]));
+  assert.equal(data.repeats, 1);
+  assert.equal(data.launches, 1);
+  assert.equal(data.reasons[noRun], 1);
+});
+
 test('unconfirmed launches, missing settings and unclear roles cannot match', (t) => {
   const { report } = fixture(t);
   const data = report(source([dispatch(1)], [
@@ -180,9 +190,37 @@ test('a cut before the launch hides a possible run, a later cut does not', (t) =
   }
 });
 
+test('a newer pick or hold supersedes a failed dispatcher run', (t) => {
+  const { report } = fixture(t);
+  const data = report(source([
+    dispatch(1, { result: 'error', picks: [] }), dispatch(2), dispatch(4, { result: 'held', picks: [] }),
+  ], [launch(3, { requested: { ...target, model: 'different' } }), launch(5)]));
+  assert.equal(data.differences.model, 1);
+  assert.equal(data.differences['launched despite a hold'], 1);
+});
+
+test('the newest dispatcher error blocks departures but preserves earlier exact picks', (t) => {
+  const { report } = fixture(t);
+  const data = report(source([dispatch(1), dispatch(2, { result: 'error', picks: [] })], [
+    launch(3, { requested: { ...target, model: 'different' } }), launch(4), launch(5, { stated: 'brief' }),
+  ]));
+  assert.equal(data.reasons['dispatcher run failed'], 2);
+  assert.equal(data.followed, 1);
+});
+
+test('missing commands, cut results and hidden roles outweigh the newest dispatcher error', (t) => {
+  const { report } = fixture(t);
+  for (const extra of [null, { result: 'cut', picks: [] }, { role: null }]) {
+    const runs = [dispatch(2, { result: 'error', picks: [] })];
+    if (extra) runs.push(dispatch(1, extra));
+    const data = report(source(runs, [launch(3)], { read: { ...read, cut: extra ? [] : [1] } }));
+    assert.equal(data.reasons['record incomplete'], 1);
+  }
+});
+
 test('incomplete history outranks overrides and bypasses but still permits exact matches', (t) => {
   const { report } = fixture(t);
-  for (const extra of [{ role: null }, { result: 'error', picks: [] }, { result: 'cut', picks: [] }, null]) {
+  for (const extra of [{ role: null }, { result: 'cut', picks: [] }, null]) {
     const runs = extra ? [dispatch(1, extra), dispatch(2)] : [dispatch(2)];
     const data = report(source(runs, [
       launch(3, { requested: { ...target, model: 'new' } }), launch(4), launch(5, { stated: 'brief' }),
@@ -253,7 +291,12 @@ test('bad files and malformed records disclose only input number and fixed field
 });
 
 test('usage rejects unknown flags, missing files and repeated switches', () => {
-  assert.match(run(['--help']), /--input FILE.*--json/);
+  const help = run(['--help']);
+  assert.match(help, /--input FILE.*--json/);
+  assert.match(help, /axstack-launch-routing\/1/);
+  assert.match(help, /read\.cut.*shell command/i);
+  assert.match(help, /30 minutes/);
+  assert.match(help, /prints no input values/i);
   for (const args of [[], ['--input'], [marker], ['--json', '--json']]) {
     assert.match(run(args, 1), /usage/i);
   }
