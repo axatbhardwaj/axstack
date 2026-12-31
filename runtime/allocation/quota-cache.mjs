@@ -1,5 +1,8 @@
 // Adapted from Axstack 12.0.0, skills/axstack/scripts/quota-cache.js. Copyright (c) 2026 Axat Bhardwaj (MIT, see LICENSE).
 // Private read-through quota cache, probe provenance and manual holds. Account identities are hashed.
+import { duplicateKeys } from './lib/duplicate-keys.mjs';
+import { instantOf } from './lib/instant.mjs';
+import { decodeUtf8 } from './lib/strict-input.mjs';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
@@ -69,37 +72,67 @@ function refuseLinks(path) {
   }
 }
 
-export function readCacheState(path) {
-  refuseLinks(path);
-  let raw;
-  try { raw = fs.readFileSync(path, 'utf8'); }
-  catch (error) {
-    return {
-      ok: false,
-      missing: error?.code === 'ENOENT',
-      ioError: error?.code !== 'ENOENT',
-      error: error?.message || 'quota cache unreadable',
-      cache: empty(),
-    };
+function extensions(data) {
+  const known = ['version', 'fetchedAt', 'accounts', 'inventory', 'cohorts', 'history', 'series', 'holds', 'rebalance'];
+  return Object.fromEntries(Object.entries(data ?? {}).filter(([key]) => !known.includes(key)));
+}
+
+export function checkEarlyHold(flags) {
+  const path = flags['--cache-file'] ?? (flags['--usage-file'] ? null : defaultCachePath());
+  if (path) readCacheState(path);
+}
+
+export class CacheDamage extends Error {}
+const validTime = value => instantOf(value) && Number.isFinite(Date.parse(value));
+const validHold = ([name, end]) => LABS.includes(name) && validTime(end);
+const validSwitch = ([id, at]) => id.trim() && validTime(at);
+const warning = 'Deleting the cache loses all holds. A missing file counts as first use.';
+const decision = 'Only a person may decide to release an unproven hold. The tool cannot verify who decides.';
+const unsafe = 'Ask the host administrator to find out who put it there, note the holds, restore a safe regular file and set the holds again immediately.';
+const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
+const command = path => `node ${quote(import.meta.dirname)}/quota.mjs repair --cache-file ${quote(path)}`;
+function damage(path, reason, extra = '') {
+  return new CacheDamage(`holds unknown, repair needed.\n${reason}.${extra ? ' ' + extra : ''}\nRun ${command(path)} to inspect holds without writing. ${decision} ${warning}`);
+}
+
+function inspect(path) {
+  let info;
+  let bytes;
+  try {
+    refuseLinks(path);
+    info = fs.lstatSync(path);
+    if (!info.isFile()) throw Error('not a regular file');
+    bytes = fs.readFileSync(path, { flag: fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK });
+  } catch (error) {
+    if (!info && error.code === 'ENOENT') return { missing: true };
+    throw damage(path, error.code ? 'Unreadable cache (' + error.code + ')' : 'Link or non-regular cache path', unsafe);
   }
+  const raw = decodeUtf8(bytes);
+  if (!bytes.length) return { bytes, reason: 'Empty cache' };
+  if (raw === null) return { bytes, reason: 'Invalid UTF-8' };
   let data;
   try { data = JSON.parse(raw); }
-  catch {
-    return { ok: false, missing: false, ioError: false, error: 'quota cache invalid', cache: empty() };
+  catch { return { bytes, reason: 'Invalid JSON' }; }
+  if (duplicateKeys(raw)) return { bytes, reason: 'Repeated JSON key' };
+  if (!plainObj(data)) return { bytes, reason: 'Cache must be an object' };
+  const faults = [];
+  if (data.version !== 1) faults.push('Expected version 1');
+  if (!plainObj(data.holds)) faults.push('Missing or invalid holds');
+  else if (!Object.entries(data.holds).every(validHold)) faults.push('Unknown lab or invalid hold time');
+  if (!plainObj(data.accounts)) faults.push('Missing or invalid accounts');
+  if ('rebalance' in data && (!plainObj(data.rebalance) || !Object.entries(data.rebalance).every(validSwitch))) {
+    faults.push('Invalid rebalance records');
   }
-  if (!plainObj(data) || data.version !== 1) {
-    return { ok: false, missing: false, ioError: false, error: 'quota cache invalid', cache: empty() };
+  return { bytes, data, reason: faults.join('. ') };
+}
+
+export function readCacheState(path, required = false) {
+  const { missing, data, reason } = inspect(path);
+  if (reason) throw damage(path, reason);
+  if (missing) {
+    if (required) throw damage(path, 'Cache disappeared', unsafe);
+    return { ok: false, missing: true, cache: empty() };
   }
-  const hasValidHolds = plainObj(data.holds);
-  const hasValidAccounts = plainObj(data.accounts);
-  const hasValidRebalance = plainObj(data.rebalance);
-  if (!hasValidHolds || !hasValidAccounts) {
-    const recovered = empty();
-    if (hasValidHolds) recovered.holds = data.holds;
-    if (hasValidRebalance) recovered.rebalance = data.rebalance;
-    return { ok: false, missing: false, ioError: false, error: 'quota cache invalid', cache: recovered };
-  }
-  if (!hasValidRebalance) delete data.rebalance;
   if (data.cohorts !== undefined && !plainObj(data.cohorts)) {
     delete data.cohorts;
   }
@@ -121,26 +154,29 @@ export function readCache(path) {
   return readCacheState(path).cache;
 }
 
-export function writeCache(path, cache) {
+function atomicWrite(path, bytes, publish) {
   const dir = nodePath.dirname(nodePath.resolve(path));
-  refuseLinks(path);
-  // New directories are created 0700; an existing directory keeps its mode.
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  refuseLinks(path);
+  try { refuseLinks(path); } catch { throw damage(path, 'Unsafe cache path', unsafe); }
   const info = fs.lstatSync(dir);
   if (!info.isDirectory()) throw Error('quota cache directory invalid');
   const temp = `${dir}/.quota-${crypto.randomUUID()}.tmp`;
-  let fd;
+  let fd = fs.openSync(temp, 'wx', 0o600);
   try {
-    fd = fs.openSync(temp, 'wx', 0o600);
-    fs.writeFileSync(fd, `${JSON.stringify(cache)}\n`);
+    fs.writeFileSync(fd, bytes);
     fs.fsyncSync(fd);
     fs.closeSync(fd); fd = undefined;
-    fs.renameSync(temp, path);
+    publish(temp);
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
     fs.rmSync(temp, { force: true });
   }
+}
+
+function replace(path, cache, check) {
+  atomicWrite(path, `${JSON.stringify(cache)}\n`, temp => {
+    check();
+    fs.renameSync(temp, path);
+  });
 }
 
 function lock(path) {
@@ -161,20 +197,80 @@ function lock(path) {
   }
 }
 
-// Read-modify-write under a sibling lock, so that a concurrent hold is merged rather than overwritten.
-export function updateCache(path, change, { requireValid = false } = {}) {
+function locked(path, run) {
   const dir = nodePath.dirname(nodePath.resolve(path));
-  refuseLinks(path);
+  try { refuseLinks(path); } catch { throw damage(path, 'Unsafe cache path', unsafe); }
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   refuseLinks(`${path}.lock`);
   lock(`${path}.lock`);
-  try {
-    const state = readCacheState(path);
-    if (!state.ok && (!state.missing || requireValid)) throw Error(state.error);
+  try { return run(); } finally { fs.rmdirSync(`${path}.lock`); }
+}
+
+// Re-read under the lock to include concurrent holds. Check again immediately before rename.
+export function updateCache(path, change, { requireValid = false } = {}) {
+  const wasPresent = requireValid || !readCacheState(path).missing;
+  return locked(path, () => {
+    const state = readCacheState(path, wasPresent);
     const next = change(state.cache);
-    writeCache(path, next);
+    replace(path, next, () => readCacheState(path, !state.missing));
     return next;
-  } finally { fs.rmdirSync(`${path}.lock`); }
+  });
+}
+
+function recovery(path, state) {
+  const { data, reason, missing } = state;
+  if (!reason) throw Error(missing ? 'Cache missing. ' + warning : 'Cache is healthy. No repair needed.');
+  const entries = plainObj(data?.holds) ? Object.entries(data.holds) : [];
+  const holds = Object.fromEntries(entries.filter(validHold));
+  const unclear = entries.filter(entry => !validHold(entry));
+  const needed = !plainObj(data?.holds) || unclear.length ? LABS.filter(name => !(name in holds)) : [];
+  const records = plainObj(data?.rebalance) ? Object.entries(data.rebalance) : [];
+  const rebalance = Object.fromEntries(records.filter(validSwitch));
+  const lost = records.filter(entry => !validSwitch(entry)).map(([id]) => id);
+  const evidence = plainObj(data?.holds) ? Object.fromEntries(unclear) : data?.holds;
+  const unknown = !data || ('rebalance' in data && !plainObj(data.rebalance));
+  const preview = [
+    reason, 'Proven holds: ' + JSON.stringify(holds), 'Unclear holds: ' + (JSON.stringify(evidence) ?? 'unreadable'),
+    'Switches kept: ' + JSON.stringify(rebalance), 'Switches lost: ' + (unknown ? 'unknown' : JSON.stringify(lost)),
+    'Answers needed: ' + (needed.join(', ') || 'none'), decision, warning,
+    'Use a future date-time with a zone for each TIME, or replace --hold LAB=TIME with --release LAB.',
+    command(path) + ' --apply' + needed.map(name => ` --hold ${name}=TIME`).join(''),
+  ].join('\n');
+  return { preview, holds, needed, rebalance };
+}
+
+export function repairCache(path, apply, additions, releases) {
+  const first = inspect(path);
+  if (!apply || !first.reason) return recovery(path, first).preview;
+  return locked(path, () => {
+    const unchanged = () => {
+      const current = inspect(path);
+      if (!current.bytes?.equals(first.bytes)) {
+        const status = current.reason ? recovery(path, current).preview : current.missing ? 'Cache missing' : 'Cache healthy';
+        throw damage(path, 'Cache changed during repair', status);
+      }
+      return current;
+    };
+    const state = unchanged();
+    const { holds, needed, rebalance, preview } = recovery(path, state);
+    const pending = new Set(needed);
+    const invalid = () => damage(path, 'Give exactly one answer per unproven lab and none for proven holds', preview);
+    for (const name of releases) if (!pending.delete(name)) throw invalid();
+    for (const answer of additions) {
+      const [name, end, extra] = answer.split('=');
+      if (extra !== undefined || !pending.delete(name) || !validTime(end) || Date.parse(end) <= Date.now()) throw invalid();
+      holds[name] = end;
+    }
+    if (pending.size) throw invalid();
+    const backup = path + '.original-' + crypto.randomUUID();
+    // Publish only the complete private copy. linkSync fails if the name already exists.
+    atomicWrite(path, state.bytes, temp => fs.linkSync(temp, backup));
+    const next = { ...extensions(state.data), ...empty(), holds, rebalance };
+    replace(path, next, unchanged);
+    const saved = inspect(path);
+    if (saved.reason || JSON.stringify(saved.data) !== JSON.stringify(next)) throw damage(path, 'Repair readback mismatch');
+    return 'Repaired. Holds: ' + JSON.stringify(holds) + '\nPrivate original: ' + backup;
+  });
 }
 
 const age = (entry, now) => now - Date.parse(entry?.checkedAt);
@@ -721,6 +817,7 @@ export function mergeCache(cache, accounts, now, { refreshed = [], inventoryUpda
     : (prevFetchedValid ? cache.fetchedAt : null);
 
   return {
+    ...extensions(cache),
     version: 1,
     fetchedAt,
     accounts: nextAccounts,
@@ -1056,7 +1153,7 @@ export function activeHolds(cache, now) {
 
 export function setHold(cache, name, until, now) {
   const at = typeof until === 'string' ? Date.parse(until) : Number.NaN;
-  if (!Number.isFinite(at) || at <= now) throw Error('hold --until must be a future ISO time');
+  if (!Number.isFinite(at) || !validTime(iso(at)) || at <= now) throw Error('hold --until must be a future ISO time');
   return { ...cache, holds: { ...activeHolds(cache, now), [lab(name)]: iso(at) } };
 }
 
