@@ -143,9 +143,9 @@ async function named(request, ordinary, query, fixed, pin) {
   const outside = reviewer && !REVIEWER_MODELS.includes(model);
   if (outside && flags['--security']) return { hold: 'security requires a qualifying outside reviewer' };
   const answer = await query.ask(lab, true);
-  if (answer.action !== 'pick') return { hold: fixed ? 'fixed role requirement: ' + refusal(answer, lab) : refusal(answer, lab) };
+  if (answer.action !== 'pick') return { hold: (fixed ? `Model fixed by ${fixed}. ` : '') + refusal(answer, lab) };
   const unusual = answer.target.model !== model;
-  if (fixed && unusual) return { hold: 'conflicts with the fixed role model' };
+  if (fixed && unusual) return { hold: `The requested model conflicts with the model fixed by ${fixed}.` };
   // The automatic pacing limit does not apply to a model the user requested.
   const fable = model.startsWith('claude-fable-');
   if (fable && answer.pools.claude.fable?.councilOk === false) {
@@ -192,7 +192,8 @@ async function decide(request, data) {
   if (writer && (new Set(writers).size > 1 || (flags['--lab'] && flags['--lab'] !== writer))) {
     return hold('conflicting writing labs');
   }
-  const fixed = role === 'axstack-verifier' || purpose === 'complex' || purpose === 'maintenance';
+  const fixed = role === 'axstack-verifier' ? `the ${role} role`
+    : purpose === 'complex' || purpose === 'maintenance' ? `the ${purpose} purpose` : null;
   let answer = ordinary;
   let rule = fixed ? 'fixed' : writer ? 'writer' : pin ? 'lab' : flags['--security'] ? 'security' : 'role';
   let reason;
@@ -205,7 +206,7 @@ async function decide(request, data) {
     reason = 'The user chose this model. The dispatcher sets the effort for this role' + (purpose ? ' and purpose.' : '.');
     if (choice.unknownAllowance) reason += " Fable's allowance reading is unknown.";
   } else if (ordinary.action !== 'pick') {
-    const why = fixed && writer ? `fixed role requirement in writing lab ${writer}: ` : '';
+    const why = fixed && writer ? `The model fixed by ${fixed} is unavailable in writing lab ${writer}. ` : '';
     return hold(why + ordinary.reason, ordinary.replay);
   } else if (!driver) {
     reason = 'Task type is not used for this role. The dispatcher chooses the model and effort.';
