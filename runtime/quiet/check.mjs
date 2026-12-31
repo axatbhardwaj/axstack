@@ -392,26 +392,29 @@ function archiveConflict(existing, parent) {
 function membership(list, { ancestors, self }, record) {
   const { lane, vice, commanders, jobs } = record;
   if (list.error) return { error: list.error };
-  if (!lane || !vice || !commanders || !jobs || !object(ancestors)) return { error: 'missing structural ownership evidence' };
+  if (!lane || !vice || !commanders || !jobs) return { error: 'missing structural ownership evidence' };
+  const reads = object(ancestors) ? ancestors : {};
   const jobPRs = new Set(jobs.map(j => j.pr));
   const required = new Set([lane.captain, vice.threadId, ...commanders.map(c => c.parent),
     ...commanders.filter(c => c.state !== 'closed' || jobPRs.has(c.pr)).map(c => c.threadId), ...jobs.map(j => j.threadId)]);
   const roots = new Set([...required, ...commanders.map(c => c.threadId)]);
   const graph = new Map(list.byId), archivedReads = new Set(), missing = new Set();
   let conflict;
-  for (const id of required) {
-    if (id !== lane.captain && !Object.hasOwn(ancestors, id)) {
+  for (const id of roots) {
+    if (id === lane.captain || Object.hasOwn(reads, id)) continue;
+    const listed = graph.get(id);
+    if (listed && listed.projectId !== lane.project) {
+      graph.delete(id);
       missing.add(id);
-      if (graph.get(id)?.projectId !== lane.project) graph.delete(id);
-    }
+    } else if (required.has(id)) missing.add(id);
   }
-  for (const [id, raw] of [[lane.captain, self], ...Object.entries(ancestors)]) {
+  for (const [id, raw] of [[lane.captain, self], ...Object.entries(reads)]) {
     // Only unrecorded ancestors in a global inventory may belong to another project.
     const project = list.global && !roots.has(id) ? null : lane.project;
     const parent = readback(raw, id, project);
     const existing = graph.get(id);
     if (!parent || (existing && (!compatibleStatus(existing.status, parent.status) || existing.projectId !== parent.projectId ||
-        existing.parentThreadId !== (parent.parentThreadId ?? null) || archiveConflict(existing, parent)))) {
+        (existing.parentThreadId ?? null) !== (parent.parentThreadId ?? null) || archiveConflict(existing, parent)))) {
       if (existing) conflict ??= id;
       missing.add(id);
       graph.delete(id);
@@ -441,6 +444,7 @@ function membership(list, { ancestors, self }, record) {
       resolved.add(child);
     }
   }
+  if (!object(ancestors)) return { error: 'missing structural ownership evidence', missing: [...missing] };
   const active = [], uncertain = [];
   for (const id of members) {
     if (id === list.current.threadId) continue;
