@@ -400,19 +400,21 @@ priv fn state_exists(path: str) -> bool needs { std.sys.Fs } fails { InputError 
     }
 }
 
+priv fn check_history_key(key: str) fails { InputError } {
+    let parts = try { std.text.split_once(key, "::")? } catch {
+        std.NotFound { .. } => fail InputError { message: "Expected --state key environment::thread" }
+    }
+    if parts.before.is_empty() || parts.after.is_empty()
+        || parts.before != parts.before.trim() || parts.after != parts.after.trim() {
+        fail InputError { message: "Expected --state key environment::thread" }
+    }
+}
+
 priv fn decode_state_strict(raw: str) -> Option<CandidateState> fails { std.json.Bad, InputError } {
     let env = std.json.decode<CandidateStateEnvelope>(raw)?
     let .Some(hist) = env.history else { return .None }
     let keys = hist.keys_view()
-    for i in 0..keys.len() {
-        let parts = try { std.text.split_once(keys[i], "::")? } catch {
-            std.NotFound { .. } => fail InputError { message: "Expected --state key environment::thread" }
-        }
-        if parts.before.is_empty() || parts.after.is_empty()
-            || parts.before != parts.before.trim() || parts.after != parts.after.trim() {
-            fail InputError { message: "Expected --state key environment::thread" }
-        }
-    }
+    for i in 0..keys.len() { check_history_key(keys[i])? }
     .Some(CandidateState { history: hist })
 }
 
@@ -504,6 +506,7 @@ priv fn run_candidates_record(args: Vec<str>, start_idx: u64) -> i32 needs { std
         return 1
     }
 
+    check_history_key("$env_id::$thread_id")?
     check_record_path(state_path)?
     // Kernel flock around read-modify-write so concurrent `record` calls never lose updates.
     // Linear `lock_fd` is closed on both success and error paths.
