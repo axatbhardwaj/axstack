@@ -24,7 +24,7 @@ const source = (dispatches = [], launches = [], overrides) => ({
   id: marker, read, dispatches, launches, ...overrides,
 });
 const sample = (...coordinators) => ({ format: 'axstack-launch-routing/1', coordinators });
-const noRun = 'complete record, no dispatcher run found for that role';
+const noRun = 'no run for this role and no model source';
 
 function run(args, status = 0, flags = [], timeout) {
   const result = spawnSync(process.execPath, [...flags, script, ...args], {
@@ -55,16 +55,23 @@ function fixture(t) {
 
 function check(output) {
   const data = JSON.parse(output);
-  const { launches, followed, bypassed, overridden, unknown, reasons, stated, differences } = data;
+  const {
+    launchCount, followed, bypassed, overridden, unknown,
+    unknownCauses, sources, changes,
+  } = data;
   const total = (counts) => Object.values(counts).reduce((a, b) => a + b, 0);
-  assert.equal(launches, followed + bypassed + overridden + unknown);
-  assert.equal(unknown, total(reasons));
-  assert.equal(overridden, total(differences));
-  assert.equal(bypassed, total(stated.bypassed));
-  assert.equal(overridden, total(stated.overridden));
-  assert.match(data.note, /chosen sample.*these coordinators only.*unknown is not evidence of a bypass/i);
-  assert.equal(data.headlines['Departures with no stated purpose'], bypassed + overridden
-    - stated.bypassed['on purpose'] - stated.overridden['on purpose']);
+  assert.equal(launchCount, followed + bypassed + overridden + unknown);
+  assert.equal(unknown, total(unknownCauses));
+  assert.equal(overridden, total(changes));
+  assert.equal(bypassed, total(sources.bypassed));
+  assert.equal(overridden, total(sources.overridden));
+  assert.match(data.caveat, /only the selected threads/i);
+  assert.match(data.caveat, /unknown does not establish a bypass/i);
+  assert.equal(
+    data.summary['Overrides and bypasses without stated instructions'],
+    bypassed + overridden - sources.bypassed['by instruction']
+      - sources.overridden['by instruction'],
+  );
   return data;
 }
 
@@ -74,25 +81,25 @@ const x = { ...target, provider: 'new' };
 const cut = { result: 'cut', picks: [] };
 const held = { result: 'held', picks: [] };
 const error = { result: 'error', picks: [] };
-const older = 'differs from every visible pick, earlier record incomplete';
-const outside = "outside the dispatcher's roles";
-const age = 'Compared with a call over 30 minutes old';
+const older = 'no visible match and gaps in prior history';
+const outside = 'no dispatcher role for this work';
+const timing = 'Old or inconsistent timestamps';
 const timeAt = (minutes) => new Date(Date.parse(at) + minutes * 60000).toISOString();
 const pick = (position, ...picks) => dispatch(position, { picks });
 const start = (position, requested, overrides) => launch(position, { requested, ...overrides });
 
-test('headlines distinguish missing records, absent runs and holds from minimum departures', (t) => {
+test('separate confirmed departures from unknowns', (t) => {
   const data = fixture(t).report(source([dispatch(4, held), dispatch(6, cut), dispatch(8)], [
     launch(1), launch(2, { stated: 'brief' }), launch(3, { stated: 'own-choice' }),
     launch(5), launch(7), start(9, b),
   ]));
-  assert.match(data.note, /departures are a minimum count/i);
-  assert.deepEqual(data.headlines, {
-    'Departures with no stated purpose': 1,
-    'Latest call held': 1,
-    'Differs from every visible pick, earlier record incomplete': 1,
-    'Complete record, no dispatcher run found for that role': 1,
-    'Record incomplete': 1,
+  assert.match(data.caveat, /minimum count/i);
+  assert.deepEqual(data.summary, {
+    'Overrides and bypasses without stated instructions': 1,
+    'Dispatcher asked to wait': 1,
+    'No visible match with earlier gaps': 1,
+    'No run or source': 1,
+    'Gap may hide the latest decision': 1,
   });
 });
 
@@ -103,10 +110,10 @@ test('retries use the earliest nonfailed position and fill missing information',
     start(2, { ...target, effort: null }, { child: 'retry', outcome: 'unclear', role: null }),
     start(5, { ...target, effort: null }, { returned: target }),
   ]));
-  assert.equal(data.repeats, 1);
-  assert.equal(data.failed, 1);
-  assert.equal(data.launches, 2);
-  assert.equal(data.stated.bypassed['on purpose'], 1);
+  assert.equal(data.duplicates, 1);
+  assert.equal(data.failedAttempts, 1);
+  assert.equal(data.launchCount, 2);
+  assert.equal(data.sources.bypassed['by instruction'], 1);
   assert.equal(data.followed, 1);
 });
 
@@ -117,9 +124,9 @@ test('conflicts within requests, retries and across coordinators count once per 
     launch(4), start(5, c, { child: launch(4).child }), launch(6, { stated: 'brief' }),
     launch(7, { child: launch(6).child, stated: 'role-rule' }), launch(8),
   ]), source([], [launch(8)], { id: 'second' }));
-  assert.equal(data.launches, 5);
-  assert.equal(data.repeats, 4);
-  assert.equal(data.reasons['records conflict'], 5);
+  assert.equal(data.launchCount, 5);
+  assert.equal(data.duplicates, 4);
+  assert.equal(data.unknownCauses['contradictory evidence'], 5);
 });
 
 test('launch evidence takes priority over an unsupported role', (t) => {
@@ -128,17 +135,17 @@ test('launch evidence takes priority over an unsupported role', (t) => {
     launch(3, { role: 'other', outcome: 'unclear' }), launch(4, { role: null }),
     start(5, { ...target, effort: null }, { role: 'lane-vote' }), launch(6, { returned: b, role: 'other' }),
   ]));
-  assert.equal(data.reasons['launch not confirmed'], 3);
-  assert.equal(data.reasons['settings missing'], 1);
-  assert.equal(data.reasons['role unclear'], 1);
-  assert.equal(data.reasons['records conflict'], 1);
+  assert.equal(data.unknownCauses['unverified start'], 3);
+  assert.equal(data.unknownCauses['incomplete model settings'], 1);
+  assert.equal(data.unknownCauses['unidentified role'], 1);
+  assert.equal(data.unknownCauses['contradictory evidence'], 1);
 });
 
 test('roles outside dispatch stay unknown even with hidden history or stated sources', (t) => {
   const data = fixture(t).report(source([], [
     launch(1, { role: 'lane-vote', stated: 'review-rule' }), launch(3, { role: 'other', stated: 'brief' }),
   ], { read: { ...read, cut: [2] } }));
-  assert.equal(data.reasons[outside], 2);
+  assert.equal(data.unknownCauses[outside], 2);
 });
 
 test('hidden evidence after the last call blocks matches, departures and absent-call labels', (t) => {
@@ -146,11 +153,13 @@ test('hidden evidence after the last call blocks matches, departures and absent-
   for (const extra of [[], [dispatch(1)]]) {
     const data = report(source(extra, [launch(3), start(4, b, { stated: 'brief' })],
       { read: { ...read, cut: [2] } }));
-    assert.equal(data.reasons['record incomplete'], 2);
+    assert.equal(data.unknownCauses['latest decision uncertain'], 2);
   }
   assert.equal(report(source([dispatch(1), dispatch(2, { role: null })], [launch(3)]))
-    .reasons['record incomplete'], 1);
-  assert.equal(report(source([], [launch(2)], { read: { ...read, from: 1 } })).reasons['record incomplete'], 1);
+    .unknownCauses['latest decision uncertain'], 1);
+  const partial = { read: { ...read, from: 1 } };
+  const data = report(source([], [launch(2)], partial));
+  assert.equal(data.unknownCauses['latest decision uncertain'], 1);
 });
 
 test('a cut result for another role leaves this role’s history visible', (t) => {
@@ -165,15 +174,20 @@ test('only a stated source and complete history allow a bypass with no call', (t
   const data = fixture(t).report(source([dispatch(1, { role: 'axstack-driver' }), dispatch(5)], [
     launch(2, { stated: 'own-choice' }), launch(3, { stated: 'role-rule' }), launch(4),
   ], { read: { ...read, cut: [5] } }));
-  assert.equal(data.reasons[noRun], 1);
-  assert.deepEqual(data.stated.bypassed, { 'on purpose': 1, 'own choice': 1, 'none given': 0 });
-  assert.equal(data.headlines['Departures with no stated purpose'], 1);
+  assert.equal(data.unknownCauses[noRun], 1);
+  assert.deepEqual(data.sources.bypassed, {
+    'by instruction': 1, 'by thread': 1, 'source absent': 0,
+  });
+  assert.equal(
+    data.summary['Overrides and bypasses without stated instructions'],
+    1,
+  );
 });
 
-test('every identical launch can follow one pick, except a conflicting own choice', (t) => {
+test('an independent choice conflicts with a match', (t) => {
   const data = fixture(t).report(source([dispatch(1)], [launch(2), launch(3), launch(4, { stated: 'own-choice' })]));
   assert.equal(data.followed, 2);
-  assert.equal(data.reasons['records conflict'], 1);
+  assert.equal(data.unknownCauses['contradictory evidence'], 1);
 });
 
 test('all picks of a call match in any order even beside a hold or failure', (t) => {
@@ -191,7 +205,7 @@ test('a same-call cut obscures a mismatch but preserves a visible match', (t) =>
     if (extra) runs.push(dispatch(10, { order: 1, ...extra }));
     const data = report(source(runs, [launch(11), start(12, b)], { read: { ...read, cut: extra ? [] : [10] } }));
     assert.equal(data.followed, 1);
-    assert.equal(data.reasons['record incomplete'], 1);
+    assert.equal(data.unknownCauses['latest decision uncertain'], 1);
   }
 });
 
@@ -199,7 +213,7 @@ test('a cut outranks a hold or error, even hours later', (t) => {
   const { report } = fixture(t);
   for (const extra of [[], [dispatch(1, { order: 1, ...held }), dispatch(1, { order: 2, ...error })]]) {
     const data = report(source([dispatch(1, cut), ...extra], [launch(2, { at: timeAt(240) })]));
-    assert.equal(data.reasons['record incomplete'], 1);
+    assert.equal(data.unknownCauses['latest decision uncertain'], 1);
   }
 });
 
@@ -207,15 +221,15 @@ test('a hold outranks failure and both outrank an earlier match', (t) => {
   const data = fixture(t).report(source([
     dispatch(1), dispatch(2, error), dispatch(4, { order: 1, ...error }), dispatch(4, held),
   ], [launch(3), launch(5)]));
-  assert.equal(data.reasons['dispatcher run failed'], 1);
-  assert.equal(data.reasons['latest call held'], 1);
-  assert.equal(data.headlines['Latest call held'], 1);
+  assert.equal(data.unknownCauses['dispatcher failed'], 1);
+  assert.equal(data.unknownCauses['dispatcher advised waiting'], 1);
+  assert.equal(data.summary['Dispatcher asked to wait'], 1);
 });
 
 test('a held call does not affect a later call or its departures', (t) => {
   const data = fixture(t).report(source([dispatch(1), dispatch(2, held), pick(4, c)],
     [launch(3), start(5, c), start(6, x)]));
-  assert.equal(data.reasons['latest call held'], 1);
+  assert.equal(data.unknownCauses['dispatcher advised waiting'], 1);
   assert.equal(data.followed, 1);
   assert.equal(data.overridden, 1);
 });
@@ -224,7 +238,7 @@ test('matching an earlier call only takes priority over missing older history', 
   const { report } = fixture(t);
   for (const from of [0, 1]) {
     const data = report(source([pick(2, b), dispatch(1)], [launch(3)], { read: { ...read, from } }));
-    assert.equal(data.reasons['matches an earlier pick only'], 1);
+    assert.equal(data.unknownCauses['only an older pick matches'], 1);
   }
 });
 
@@ -233,7 +247,7 @@ test('an older gap prevents an override but permits an exact latest match', (t) 
   for (const extra of [null, cut, { role: null }]) {
     const runs = extra ? [dispatch(1, extra), dispatch(2)] : [dispatch(2)];
     const data = report(source(runs, [start(3, b), launch(4)], { read: { ...read, cut: extra ? [] : [1] } }));
-    assert.equal(data.reasons[older], 1);
+    assert.equal(data.unknownCauses[older], 1);
     assert.equal(data.followed, 1);
   }
 });
@@ -243,36 +257,41 @@ test('a departure compares with the closest settings from the entire latest pane
     start(2, { ...b, effort: 'low' }), launch(3), start(4, c),
   ]));
   assert.equal(data.followed, 2);
-  assert.deepEqual(data.differences, { effort: 1, model: 0, lab: 0 });
+  assert.deepEqual(data.changes, {
+    'different effort': 1, 'different model': 0, 'different lab': 0,
+  });
 });
 
 test('a brief explains a model override and an unclear child cannot change another label', (t) => {
   const data = fixture(t).report(source([dispatch(1), pick(4, c)], [
     start(2, b, { stated: 'brief' }), launch(3, { child: null }), start(5, x),
   ]));
-  assert.equal(data.differences.model, 1);
-  assert.equal(data.differences.lab, 1);
-  assert.equal(data.stated.overridden['on purpose'], 1);
-  assert.equal(data.headlines['Departures with no stated purpose'], 1);
+  assert.equal(data.changes['different model'], 1);
+  assert.equal(data.changes['different lab'], 1);
+  assert.equal(data.sources.overridden['by instruction'], 1);
+  assert.equal(
+    data.summary['Overrides and bypasses without stated instructions'],
+    1,
+  );
 });
 
-test('the age counter flags old, future and inconsistent times once per comparison', (t) => {
+test('count each timing anomaly once per comparison', (t) => {
   const data = fixture(t).report(source([
     dispatch(1), dispatch(4, { at: timeAt(5) }), dispatch(6), dispatch(6, { order: 1, at: timeAt(1) }),
   ], [
     launch(2, { at: timeAt(30) }), start(3, b, { at: timeAt(31) }), launch(5), launch(7),
     launch(8, { at: timeAt(90) }), launch(9, { child: null, at: timeAt(90) }),
   ]));
-  assert.equal(data[age], 4);
+  assert.equal(data[timing], 4);
   assert.equal(data.followed, 4);
   assert.equal(data.overridden, 1);
 });
 
 function checkShared(data, beyond, most, within) {
-  assert.deepEqual(data.shared, {
-    'Launches beyond the first per pick, at least': beyond,
-    'Most launches from one pick, at least': most,
-    'Most launches from one pick within 10 minutes, at least': within,
+  assert.deepEqual(data.reuseMinimums, {
+    'additional launches after first use': beyond,
+    'peak launches per pick': most,
+    'peak per pick in ten minutes': within,
   });
 }
 
@@ -322,8 +341,8 @@ test('empty samples and dispatcher runs alone measure nothing', (t) => {
     const file = write(data);
     for (const flags of [[], ['--json']]) {
       const out = run(['--input', file, ...flags]);
-      if (flags.length) assert.equal(check(out).launches, 0);
-      assert.match(out, /nothing was measured/i);
+      if (flags.length) assert.equal(check(out).launchCount, 0);
+      assert.match(out, /no launches to count/i);
       assert.doesNotMatch(out, /%|NaN|Infinity/);
     }
   }
@@ -409,11 +428,11 @@ test('text and JSON report the same totals under read-only permissions', (t) => 
   const flags = ['--permission', '--allow-fs-read=' + runtime, '--allow-fs-read=' + file];
   const data = check(run(['--input', file, '--json'], 0, flags));
   assert.equal(data.followed, 2);
-  assert.equal(data.reasons[outside], 1);
-  assert.equal(data.differences.model, 2);
+  assert.equal(data.unknownCauses[outside], 1);
+  assert.equal(data.changes['different model'], 2);
   const text = run(['--input', file], 0, flags);
-  assert.ok(text.includes(data.note));
-  assert.match(text, /Departures with no stated purpose.*Complete record, no dispatcher run found for that role.*Record incomplete/);
+  assert.ok(text.includes(data.caveat));
+  assert.match(text, /Overrides and bypasses.*No run or source.*Gap/);
   const rows = text.trim().split('\n').map((line) => line.split(' | '));
   function counts(cells) {
     return Object.fromEntries(cells.map((cell) => {
@@ -421,27 +440,39 @@ test('text and JSON report the same totals under read-only permissions', (t) => 
       return [name, Number(value)];
     }));
   }
-  const { coordinators, launches, followed, bypassed, overridden, unknown, failed, repeats } = data;
-  assert.deepEqual(counts(rows[0]), data.headlines);
+  const {
+    threadCount, launchCount, followed, bypassed, overridden, unknown,
+    failedAttempts, duplicates,
+  } = data;
+  assert.deepEqual(counts(rows[0]), data.summary);
   assert.deepEqual(counts(rows[1]), {
-    coordinators, 'distinct launches': launches, followed, bypassed, overridden, unknown,
+    'threads counted': threadCount, 'launches counted': launchCount,
+    followed, bypassed, overridden, unknown,
   });
-  assert.deepEqual(counts(rows[2]), { 'failed launches': failed, 'repeats folded in': repeats, [age]: data[age] });
+  assert.deepEqual(counts(rows[2]), {
+    'failed attempts': failedAttempts, 'duplicate entries': duplicates,
+    [timing]: data[timing],
+  });
   const groups = Object.fromEntries(rows.slice(3, -1).map(([name, ...cells]) => [name, counts(cells)]));
   assert.deepEqual(groups, {
-    'Shared picks': data.shared, 'Unknown reasons': data.reasons, 'Bypassed, stated': data.stated.bypassed,
-    'Overridden, stated': data.stated.overridden, Differences: data.differences,
+    'Minimum pick reuse': data.reuseMinimums,
+    'Why unknown': data.unknownCauses,
+    'Model source for bypassed': data.sources.bypassed,
+    'Model source for overridden': data.sources.overridden,
+    'First change': data.changes,
   });
 });
 
 test('rejects a reversed read interval even with no events', (t) => {
   const file = fixture(t).write(sample(source([], [], { read: { ...read, from: 101 } })));
-  assert.equal(run(['--input', file], 1), '--input 1: coordinators[].read.to\n');
+  assert.equal(run(['--input', file], 1),
+    'Invalid input 1 at coordinators[].read.to\n');
 });
 
 test('rejects a launch above the read interval', (t) => {
   const file = fixture(t).write(sample(source([], [launch(101)])));
-  assert.equal(run(['--input', file], 1), '--input 1: coordinators[].launches[].position\n');
+  assert.equal(run(['--input', file], 1),
+    'Invalid input 1 at coordinators[].launches[].position\n');
 });
 
 test('rejects two launches at one position in either file order', (t) => {
@@ -449,7 +480,8 @@ test('rejects two launches at one position in either file order', (t) => {
   const launches = [launch(1), launch(1, { child: 'another' })];
   for (const order of [launches, launches.toReversed()]) {
     const file = write(sample(source([], order)));
-    assert.equal(run(['--input', file], 1), '--input 1: coordinators[].launches[].position\n');
+    assert.equal(run(['--input', file], 1),
+      'Invalid input 1 at coordinators[].launches[].position\n');
   }
 });
 
@@ -458,14 +490,16 @@ test('rejects launches at dispatcher or cut command positions even when the laun
   for (const row of [launch(3), launch(3, { outcome: 'failed', child: null })]) {
     for (const data of [source([dispatch(3)], [row]), source([], [row], { read: { ...read, cut: [3] } })]) {
       const file = write(sample(data));
-      assert.equal(run(['--input', file], 1), '--input 1: coordinators[].launches[].position\n');
+      assert.equal(run(['--input', file], 1),
+        'Invalid input 1 at coordinators[].launches[].position\n');
     }
   }
 });
 
 test('rejects a cut command below the start of the read interval', (t) => {
   const file = fixture(t).write(sample(source([], [], { read: { ...read, from: 2, cut: [1] } })));
-  assert.equal(run(['--input', file], 1), '--input 1: coordinators[].read.cut[]\n');
+  assert.equal(run(['--input', file], 1),
+    'Invalid input 1 at coordinators[].read.cut[]\n');
 });
 
 test('rejects dispatches and launches below the read interval', (t) => {
@@ -473,8 +507,10 @@ test('rejects dispatches and launches below the read interval', (t) => {
   const bounds = { read: { ...read, from: 2 } };
   const runFile = write(sample(source([dispatch(1)], [], bounds)));
   const launchFile = write(sample(source([], [launch(1)], bounds)));
-  assert.equal(run(['--input', runFile], 1), '--input 1: coordinators[].dispatches[].position\n');
-  assert.equal(run(['--input', launchFile], 1), '--input 1: coordinators[].launches[].position\n');
+  assert.equal(run(['--input', runFile], 1),
+    'Invalid input 1 at coordinators[].dispatches[].position\n');
+  assert.equal(run(['--input', launchFile], 1),
+    'Invalid input 1 at coordinators[].launches[].position\n');
 });
 
 test('rejects a named pipe without waiting for a writer', (t) => {
@@ -483,20 +519,23 @@ test('rejects a named pipe without waiting for a writer', (t) => {
   if (result.error?.code === 'ENOENT') return t.skip('mkfifo unavailable');
   assert.ifError(result.error);
   assert.equal(result.status, 0);
-  assert.equal(run(['--input', pipe], 1, [], 3000), '--input 1: file\n');
+  assert.equal(run(['--input', pipe], 1, [], 3000),
+    'Invalid input 1 at document\n');
 });
 
 test('refuses a symlink to a valid input', (t) => {
   const { dir, write } = fixture(t);
   const link = join(dir, 'link');
   symlinkSync(write(sample()), link);
-  assert.equal(run(['--input', link], 1), '--input 1: file\n');
+  assert.equal(run(['--input', link], 1),
+    'Invalid input 1 at document\n');
 });
 
 test('without read permission the input stays private', (t) => {
   const file = fixture(t).write(sample());
   const flags = ['--permission', '--allow-fs-read=' + runtime];
-  assert.equal(run(['--input', file], 1, flags), '--input 1: file\n');
+  assert.equal(run(['--input', file], 1, flags),
+    'Invalid input 1 at document\n');
 });
 
 test('bad files and malformed records disclose only input number and fixed field paths', (t) => {
@@ -530,25 +569,28 @@ test('bad files and malformed records disclose only input number and fixed field
   for (const key of strings) invalid.push(JSON.parse(JSON.stringify(valid, (k, v) => k === key ? marker : v)));
   for (const file of [dir, join(dir, marker), ...invalid.map(write)]) {
     const error = run(['--input', first, '--input', file], 1);
-    assert.match(error, /^--input 2: (file|coordinators[.a-z\[\]]*|format)\n$/);
+    assert.match(error,
+      /^Invalid input 2 at (document|coordinators[.a-z[\]]*|format)\n$/,
+    );
   }
   const badTime = write(sample(source([], [launch(1, { at: marker })])));
-  assert.equal(run(['--input', badTime], 1), '--input 1: coordinators[].launches[].at\n');
+  assert.equal(run(['--input', badTime], 1),
+    'Invalid input 1 at coordinators[].launches[].at\n');
 });
 
 test('usage rejects unknown flags, missing files and repeated switches', () => {
   const help = run(['--help']);
-  assert.match(help, /--input FILE.*--json/);
+  assert.match(help, /--input PATH.*--json/);
   assert.match(help, /axstack-launch-routing\/1/);
-  assert.match(help, /read\.cut.*shell command/i);
+  assert.match(help, /read\.cut.*shell/i);
   assert.match(help, /providerInstanceId/);
   assert.match(help, /--evidence.*--classify/);
   assert.match(help, /30 minutes/);
   assert.ok(help.trim().split('\n').length < 50);
-  assert.ok(help.includes(older));
-  assert.match(help, /prints no input values/i);
+  assert.match(help, /earlier gaps/i);
+  assert.match(help, /no raw values/i);
   for (const args of [[], ['--input'], [marker], ['--json', '--json']]) {
-    assert.match(run(args, 1), /usage/i);
+    assert.match(run(args, 1), /run node/i);
   }
 });
 
@@ -575,18 +617,18 @@ test('a provider match takes priority over a model match', (t) => {
   const data = fixture(t).report(
     source([pick(1, modelOnly, providerOnly)], [launch(2)]),
   );
-  assert.equal(data.differences.model, 1);
+  assert.equal(data.changes['different model'], 1);
 });
 
 test('rejects a fractional launch position', (t) => {
   const file = fixture(t).write(sample(source([], [launch(1.5)])));
   assert.equal(run(['--input', file], 1),
-    '--input 1: coordinators[].launches[].position\n');
+    'Invalid input 1 at coordinators[].launches[].position\n');
 });
 
 test('rejects a negative order in a command', (t) => {
   const runs = [dispatch(1, { order: -1 })];
   const file = fixture(t).write(sample(source(runs)));
   assert.equal(run(['--input', file], 1),
-    '--input 1: coordinators[].dispatches[].order\n');
+    'Invalid input 1 at coordinators[].dispatches[].order\n');
 });
