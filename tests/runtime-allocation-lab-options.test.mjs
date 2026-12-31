@@ -139,7 +139,7 @@ for (const security of [[], ['--security']]) {
     assert.equal(effort(run('owner', pin, 'claude')),
       security.length ? 'high' : 'medium');
     run('owner', pin, held(/below 0\.60x/), { used: [75] });
-    run('owner', pin, held(/pool reserve/), { used: [95] });
+    run('owner', pin, held(/pool exhausted/), { used: [100] });
     const manual = { holds: { claude: until } };
     run('owner', pin, held(/manual hold/), manual);
   });
@@ -153,7 +153,7 @@ for (const command of ['dispatch', 'quota']) {
     run('reviewer', pin, 'claude');
     run('reviewer', [...pin, '--exclude', 'claude-opus-5-6'],
       invalid(/--exclude/));
-    run('reviewer', pin, held(/pool reserve/), { used: [95] });
+    run('reviewer', pin, held(/pool exhausted/), { used: [100] });
     const manual = { holds: { claude: until } };
     run('reviewer', pin, held(/manual hold/), manual);
   });
@@ -170,8 +170,8 @@ for (const command of ['dispatch', 'quota']) {
         if (lab === named) {
           const picked = run('verifier', pin, lab);
           assert.deepEqual(picked.target, ordinary.target);
-          run('verifier', pin, held(/pool reserve/),
-            { used: mode === 'video' ? [20, 95] : [95] });
+          run('verifier', pin, held(/pool exhausted/),
+            { used: mode === 'video' ? [20, 100] : [100] });
         } else {
           run('verifier', pin, invalid(new RegExp(lab)));
         }
@@ -179,13 +179,13 @@ for (const command of ['dispatch', 'quota']) {
     });
   }
 
-  test(`${command} sweeper keeps collection and maintenance labs`, t => {
+  test(`${command} sweeper collection and maintenance labs`, (t) => {
     const run = fixture(t, command);
     const withLab = (lab) => ['--lab', lab];
     for (const [used, lab] of [
       [[20, 20, 20], 'google'],
-      [[20, 20, 95], 'claude'],
-      [[95, 20, 95], 'openai'],
+      [[20, 20, 100], 'claude'],
+      [[100, 20, 100], 'openai'],
       [[65, 66, null], 'google'],
       [[65, 66, 67], 'claude'],
     ]) {
@@ -196,9 +196,9 @@ for (const command of ['dispatch', 'quota']) {
       const other = lab === 'google' ? 'claude' : 'google';
       run('sweeper', withLab(other), held(/would pick/), input);
     }
-    const blocked = { used: [95, 95, 95] };
+    const blocked = { used: [100, 100, 100] };
     run('sweeper', [], held(/no eligible target/), blocked);
-    run('sweeper', withLab('google'), held(/pool reserve/), blocked);
+    run('sweeper', withLab('google'), held(/pool exhausted/), blocked);
 
     const flags = ['--purpose', 'maintenance', '--tokens', '80000'];
     const ordinary = run('sweeper', flags, 'claude');
@@ -208,7 +208,7 @@ for (const command of ['dispatch', 'quota']) {
     for (const lab of ['openai', 'google']) {
       run('sweeper', [...flags, ...withLab(lab)], invalid(/claude/));
     }
-    run('sweeper', pin, held(/pool reserve/), blocked);
+    run('sweeper', pin, held(/pool exhausted/), blocked);
     const overLimit = ['--purpose', 'maintenance', '--tokens', '80001'];
     run('sweeper', [...overLimit, ...withLab('claude')],
       held(/above 80k/));
