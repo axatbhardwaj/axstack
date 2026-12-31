@@ -615,8 +615,12 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
                 "--quota-json", self.quota, "--state", self.state, "--max-moves", "1"]
         row = dict(SAFE, threadId="chat", environmentId="env-1", status="idle", latestRunId="run-1",
                    model="gemini-4-neon", updatedAt="2026-01-01T04:00:00Z")
-        for emergency, before, boundary in [(False, "02:00:01", "02:00:00"),
-                                            (True, "04:30:01", "04:30:00")]:
+        for emergency, before, boundary in [
+            (False, "02:00:01", "02:00:00"),
+            (True, "04:30:01", "04:30:00"),
+            (False, "02:00:00.001", "02:00:00.000"),
+            (True, "04:30:00.001", "04:30:00.000"),
+        ]:
             data = quota("google")
             if emergency:
                 data["pools"]["google"]["state"] = "exhausted"
@@ -641,13 +645,52 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
         self.write("threads.json", [dict(row, updatedAt="2026-01-01T04:00:01Z")])
         self.assertEqual(json.loads(self.cli(*args))["skipped"][0]["reason"], "warm-cache-dwell")
 
-    def plan(self, rows, *flags, data=None, opt_in=True):
+    def plan(self, rows, *flags, data=None, opt_in=True, now=NOW):
         args = ["candidates", "--threads", self.write("rows", rows),
                 "--quota-json", self.write("pools", data or quota("google")),
-                "--now", NOW, *flags]
+                "--now", now, *flags]
         if opt_in:
             args.append("--include-ordinary-chats")
         return json.loads(self.cli(*args))
+
+    def test_fractional_idle_time(self):
+        for updated, now, reason in [
+            ("04:00:00.900Z", "05:00:00Z", "warm-cache-dwell"),
+            ("05:00:00.001Z", "05:00:00Z", "future-timestamp"),
+            ("04:00:00.9Z", "05:00:00.900Z", None),
+            ("05:00:00.1209+01:00", "05:00:00.12Z", None),
+        ]:
+            with self.subTest(updated=updated):
+                row = dict(CHAT | SAFE, updatedAt="2026-01-01T" + updated)
+                result = self.plan([row], now="2026-01-01T" + now)
+                self.assertEqual(len(result["moves"]), int(reason is None))
+                self.assertEqual([s["reason"] for s in result["skipped"]],
+                                 [reason] if reason else [])
+
+    def test_record_fractional_order(self):
+        later = "2026-01-01T05:00:00.120Z"
+        self.cli(*self.record, "--now", later)
+        self.cli(*self.record[:-4], "--from", "claude", "--to", "google",
+                 "--now", "2026-01-01T05:00:00.119Z")
+        entry = json.loads(self.state.read_text())["history"]["env-1::chat"]
+        self.assertEqual(entry["lastSwitchedAt"], later)
+        self.assertEqual(entry["lastFromLab"], "google")
+        self.assertEqual(entry["lastToLab"], "claude")
+
+    def test_record_refuses_symlink(self):
+        target = self.tmp / "target"
+        for exists in (False, True):
+            with self.subTest(exists=exists):
+                self.state.unlink(missing_ok=True)
+                self.state.symlink_to(target)
+                if exists:
+                    target.write_bytes(b'{"history":{}}')
+                self.cli(*self.record, "--now", NOW, code=1, error="symlink")
+                self.assertEqual(self.state.readlink(), target)
+                self.assertFalse((self.tmp / "state.json.lock").exists())
+                self.assertEqual(target.exists(), exists)
+                if exists:
+                    self.assertEqual(target.read_bytes(), b'{"history":{}}')
 
     def test_protected_ids(self):
         row = dict(CHAT | SAFE, threadId=" chat ",
@@ -818,12 +861,13 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
         for opt_in in (False, True):
             with self.subTest(opt_in=opt_in):
                 rows = [dict(CHAT | SAFE, role=role, threadId=str(i)) for i, role in
-                        enumerate((" AxStack-Owner ", " AxStack-DRIVER "))]
+                        enumerate((" AxStack-Owner ", " AxStack-DRIVER ",
+                                   "owner", "driver"))]
                 result = self.plan(rows + [CHAT | SAFE], opt_in=opt_in)
                 self.assertEqual([m["threadId"] for m in result["moves"]],
                                  ["chat"] if opt_in else [])
                 self.assertEqual([s["reason"] for s in result["skipped"]],
-                                 ["protected"] * 2 + ([] if opt_in else ["ordinary-chat-opt-in-required"]))
+                                 ["protected"] * len(rows) + ([] if opt_in else ["ordinary-chat-opt-in-required"]))
         rows = [dict(CHAT | SAFE, title=title, threadId=str(i)) for i, title in
                 enumerate(("[cpt] Notes", "  [dVr] Notes", "Notes [CPT]"))]
         result = self.plan(rows)
