@@ -7,7 +7,10 @@ import { commit } from './default-settings.mjs';
 import { activeHolds, checkEarlyHold, clearHold, defaultCachePath, readCacheState, repairCache, setHold, updateCache } from './quota-cache.mjs';
 import { outlookHelp } from './quota-series.mjs';
 import { LABS } from './quota-pace.mjs';
-import { checkRequest, labOf, PHASES, pick, provenanceGap, ROLES } from './quota-pick.mjs';
+import {
+  checkRequest, LAB_OPTIONS_HELP, labOf, PHASES, pick,
+  provenanceGap, ROLES,
+} from './quota-pick.mjs';
 import { planRebalance } from './quota-rebalance.mjs';
 import { finalizeQuota, gather, loadCatalogs, loadSettings, mergeProbeIntoDisk, probeQuota } from './quota-sources.mjs';
 
@@ -44,8 +47,7 @@ Flags:
   --budget            Budget research proposals with --phase research
   --author-lab LAB    Repeatable lab or complete writer model ID; reviewer never shares an author lab; providers,
                       lists and proxies exit 1; a reviewer without one holds before probing unless --purpose peer
-  --exclude LAB       Repeatable lab or complete model ID; reviewer exclusion
-  --lab LAB           Driver/author pin (holds rather than substitute); hold/clear-hold lab
+  --lab LAB           Lab for pick, hold or clear-hold
   --tokens N          Context size for maintenance sweeps and Haiku Council seats (scout and budget research);
                       above 80000 holds; axstack-scout is the scouting panel
   --mode M            Verifier: browser | device | video; holds on exhausted, throttled or reserve pools
@@ -62,6 +64,7 @@ Flags:
                       (rebalance is read-only by default; --usage-file needs --cache-file to record)
   --apply | --dry-run Default or repair; dry-run is the default
   --until ISO         Hold expiry
+${LAB_OPTIONS_HELP}
 Labs: ${LABS.join('|')}. Effort ceiling high; low and Ultrafast are banned. Sol, Sonnet, Haiku, Terra and
 Helium serve only their scoped roles, Swarm seats or Council proposal seats. Hydrogen remains valid for existing pins.
 Exit: 0 ok, 1 error, 2 hold (no eligible target, or default kept).
