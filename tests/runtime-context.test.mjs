@@ -89,17 +89,60 @@ test('global context budget accepts short text and reports the token ceiling', a
   assert.match(providerGaps[0], /^example\.md global: \d+ \(limit 1 tokens\)$/);
 });
 
-test('module metadata controls runtime indexing and rejects invalid fields', async () => {
+test('ordinary modules keep when and inline, but reject unknown or retired keys', async () => {
   const { indexedCore, parseModule } = await import('../runtime/context/src/context-modules.js');
-  const text = '---\nwhen: Running tests\ninline: Use fixtures\nruntimes: codex, claude\n---\nBody\n';
+  const text = '---\nwhen: Running tests\ninline: Use fixtures\n---\nBody\n';
   const entry = parseModule('testing.md', text);
-  assert.deepEqual(entry.targets, ['codex', 'claude']);
   assert.equal(entry.line, '- Running tests → `~/.config/axstack/context/modules/testing.md` — Use fixtures');
   const profile = { core: 'Core instructions', modules: [entry] };
-  assert.ok(indexedCore(profile, '.codex/AGENTS.md').includes(entry.line));
-  assert.equal(indexedCore(profile, '.gemini/GEMINI.md'), profile.core);
-  assert.throws(() => parseModule('testing.md', text.replace('inline:', 'unknown:')), /unsafe context input/);
-  assert.throws(() => parseModule('testing.md', text.replace('codex, claude', 'codex, codex')), /unsafe context input/);
+  for (const path of ['.codex/AGENTS.md', '.gemini/GEMINI.md']) {
+    assert.ok(indexedCore(profile, path).includes(entry.line));
+  }
+  for (const key of ['unknown: value', 'index: false', 'when: repeated', 'runtimes: codex, claude']) {
+    assert.throws(() => parseModule('testing.md', text.replace('inline: Use fixtures', key)),
+      /unsafe context input/, key);
+  }
+});
+
+test('both role directories stay validated but add zero bytes to the global index', async () => {
+  const { indexedCore, parseModule } = await import('../runtime/context/src/context-modules.js');
+  const text = '---\nwhen: Handling a role\n---\nBody\n';
+  const modules = ['captains', 'yonkos'].map(dir => {
+    const name = `${dir}/role.md`;
+    assert.throws(() => parseModule(name, text.replace('when:', 'inline:')), /unsafe context input/);
+    const entry = parseModule(name, text);
+    assert.equal(entry.hash, createHash('sha256').update(text).digest('hex'));
+    return entry;
+  });
+  assert.equal(indexedCore({ core: 'Core', modules }, '.codex/AGENTS.md'), 'Core');
+});
+
+test('host pointers replace all declared details and keep live placement guidance', async () => {
+  const { parseHostCard, withHosts } = await import('../runtime/context/src/context-hosts.js');
+  const text = '---\nhost: station\nrole: worker\nsummary: Sample\naccepts: gpu\n---\nLocal notes\n';
+  const local = parseHostCard('station.md', text);
+  const remote = parseHostCard('other.md', text.replace('station', 'other'));
+  assert.throws(() => parseHostCard('other.md', text), /unsafe context input/);
+  assert.throws(() => parseHostCard('station.md', text.replace('gpu', 'gpu\ndenies: gpu')));
+  const rendered = withHosts('Core', { hosts: [local, remote], hostname: 'station' });
+  assert.ok(rendered.includes('~/.config/axstack/context/hosts/station.md'));
+  assert.ok(rendered.includes('~/.config/axstack/context/modules/fleet.md'));
+  assert.match(rendered, /verify live placement/i);
+  assert.doesNotMatch(rendered, /other|Sample|Local notes|gpu|worker|Fleet hosts/);
+});
+
+test('missing and unsafe hostnames warn without inventing a host pointer', async () => {
+  const { parseHostname, withHosts } = await import('../runtime/context/src/context-hosts.js');
+  assert.equal(parseHostname('station\n'), 'station');
+  assert.equal(parseHostname('station \n'), null);
+  assert.equal(withHosts('Core', { hosts: null }), 'Core');
+  const hosts = [{ host: 'station', body: 'Notes', accepts: [], denies: [] }];
+  assert.match(withHosts('Core', { hosts, hostname: 'unknown' }), /no hosts\/unknown\.md/);
+  for (const hostname of [null, '../station', 'station\n', 'x'.repeat(64)]) {
+    const rendered = withHosts('Core', { hosts, hostname });
+    assert.match(rendered, /hostname is not a valid card name/);
+    if (hostname) assert.ok(!rendered.includes(hostname));
+  }
 });
 
 test('sync CLI rejects an unknown argument without touching HOME', t => {
