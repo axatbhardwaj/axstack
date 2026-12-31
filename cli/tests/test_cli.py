@@ -888,6 +888,10 @@ console.log(JSON.stringify({hosts: []}));
 """)
         cfg = self.write("home/paths.json", dict(node=str(self.node), quota_script=str(script),
                                                  load_script=str(load), cards=str(CARDS)))
+        for path in [home / ".config/paths.json", home / ".config/axstack/paths.json",
+                     self.tmp / "paths.json"]:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(cfg, path)
         for flag, args in [
             ("--node", ["status"]),
             ("--quota-script", ["status", "--node", self.node]),
@@ -899,6 +903,7 @@ console.log(JSON.stringify({hosts: []}));
                 result = subprocess.run([self.binary, *args], cwd=self.tmp, env=self.env,
                                         capture_output=True, text=True)
                 self.assertFalse(trace.exists())
+                self.assertNotIn(str(home), result.stderr)
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(flag, result.stderr)
                 self.assertIn("no settings file", result.stderr.lower())
@@ -943,6 +948,133 @@ console.log(JSON.stringify({hosts: []}));
         self.cli(*self.record, "--now", NOW, code=1, error="--state")
         self.assertEqual(self.state.read_text(), "{")
 
+    def script_args(self, flag, script):
+        args = (["status"] if flag == "--quota-script" else
+                ["route", "--cards", CARDS, "--quota-json", self.quota, "--live-load"])
+        return [*args, "--node", self.node, flag, script]
+
+    def assert_failure(self, args, message):
+        result = subprocess.run([self.binary, *args], cwd=self.tmp, env=self.env,
+                                capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, b"")
+        self.assertEqual(result.stderr, (message + "\n").encode())
+
+    def test_quota_cache_conflict(self):
+        cache = self.tmp / ".cache/axstack/quota.json"
+        settings = self.tmp / ".t3/userdata/settings.json"
+        cache.parent.mkdir(parents=True)
+        settings.parent.mkdir(parents=True)
+        os.link(self.write(settings, {}), cache)
+        script = ROOT.parent / "runtime/allocation/quota.mjs"
+        self.assert_failure(self.script_args("--quota-script", script),
+                            "--quota-script: keep the quota cache separate from other inputs")
+
+    def test_load_config_errors(self):
+        args = self.script_args("--load-script", ROOT.parent / "runtime/fleet/load.mjs")
+        config = self.tmp / ".config/axstack"
+        config.mkdir(parents=True)
+        fleet = config / "fleet.json"
+        routing = config / "fleet-routing.json"
+        for path, label in [(fleet, "fleet manifest"), (routing, "routing pool")]:
+            with self.subTest(file=label):
+                self.assert_failure(args, f"--load-script: missing {label}")
+                path.mkdir()
+                self.assert_failure(args, f"--load-script: cannot safely read {label}")
+                path.rmdir()
+                self.write(path, "{")
+                self.assert_failure(args, f"--load-script: invalid {label}")
+                self.write(path, {"hosts": []} if path == fleet else {"pool": []})
+        self.write(fleet, {"hosts": [], "hostPriority": ["unknown"]})
+        self.assert_failure(args, "--load-script: invalid fleet manifest")
+        self.write(fleet, {"hosts": []})
+        self.write(routing, {})
+        self.assert_failure(args, "--load-script: invalid routing pool")
+
+    def test_private_script_errors(self):
+        for flag, known in [
+            ("--quota-script", "axstack-quota: --cache-file must differ from --settings, "
+             "--usage-file, --threads and T3 Antigravity cache\n"),
+            ("--load-script", f"axnet-load: cannot read fleet manifest {self.tmp}"
+             "/.config/haoshoku/fleet.json: ENOENT\n"),
+        ]:
+            private = "/private/example token=fictional"
+            for message in ["unknown", "x" * 8192, "one\ntwo", "bad\x1b[31m", private,
+                            known.replace(" ", private, 1), known + private,
+                            private + known, known.rstrip() + private + "\n",
+                            known + "\n", known.rstrip(), known + "\0"]:
+                with self.subTest(flag=flag, message=message[:20]):
+                    script = self.write("failure.mjs", f"""
+process.stdout.write({json.dumps(message)});
+process.stderr.write({json.dumps(message)});
+process.exitCode = 1;
+""")
+                    self.assert_failure(self.script_args(flag, script),
+                                        f"{flag} did not exit successfully")
+            script = self.write("stdout.mjs", f"process.stdout.write({json.dumps(known)}); "
+                                "process.exitCode = 1")
+            self.assert_failure(self.script_args(flag, script), f"{flag} did not exit successfully")
+
+    def test_script_output_limit(self):
+        limit = 1 << 20
+        for flag, data in [("--quota-script", quota("google")), ("--load-script", {"hosts": []})]:
+            for out, err in [(limit + 1, 0), (limit - 1, 0), (limit, 0),
+                             (0, limit - 1), (0, limit), (0, limit + 1), (limit, limit)]:
+                with self.subTest(flag=flag, out=out, err=err):
+                    # The first MiB remains valid JSON even when truncated.
+                    script = self.write("large.mjs", f"""
+process.stdout.write(JSON.stringify({json.dumps(data)}).padEnd({out}));
+process.stderr.write("x".repeat({err}));
+""")
+                    args = self.script_args(flag, script)
+                    if max(out, err) > limit:
+                        message = f"{flag} output exceeded the 1 MiB limit"
+                        self.assert_failure(args, message)
+                        if flag == "--quota-script":
+                            for mode in [["--pressure-only", "--gate"],
+                                         ["--threads", self.write("rows", [CHAT | SAFE]),
+                                          "--include-ordinary-chats"]]:
+                                self.assert_failure(["candidates", *mode, *args[1:]], message)
+                    else:
+                        self.assertEqual(json.loads(self.cli(*args))["status"], "ok")
+
+    def test_pool_lab_matches_key(self):
+        for command in [["status"], ["candidates", "--threads", self.threads],
+                        ["candidates", "--pressure-only", "--gate"], ["route", "--cards", CARDS]]:
+            args = [*command, "--quota-json", self.quota]
+            data = quota("google")
+            self.write("quota.json", data)
+            self.cli(*args)
+            data["pools"]["extra"] = {"lab": "other"}
+            self.write("quota.json", data)
+            self.cli(*args)
+            for key, name in [("google", "unknown"), ("openai", "claude"),
+                              ("claude", ""), ("claude", "google")]:
+                with self.subTest(command=command, key=key, name=name):
+                    data = quota("google")
+                    if name == "google":
+                        data["pools"]["google"], data["pools"]["claude"] = (
+                            data["pools"]["claude"], data["pools"]["google"])
+                    else:
+                        data["pools"][key]["lab"] = name
+                    self.write("quota.json", data)
+                    self.assert_failure(args, f"Wrong lab for {key} pool")
+
+    def test_ended_hold(self):
+        for held in [False, True]:
+            with self.subTest(held=held):
+                data = quota()
+                del data["pools"]["openai"]
+                if held:
+                    data["pools"]["google"]["hold"] = "2026-01-01T04:00:00Z"
+                source = self.plan([CHAT | SAFE], data=data)
+                self.assertEqual([m["from_lab"] for m in source["moves"]], ["google"] if held else [])
+                self.assertEqual([h["emergency"] for h in source["hot"]], [True] if held else [])
+                data["pools"]["claude"]["sessionRemaining"] = 10
+                row = dict(CHAT | SAFE, providerInstanceId="claudeAgent", model="claude-opus-5.6")
+                dest = self.plan([row], data=data)
+                self.assertEqual([m["to_lab"] for m in dest["moves"]], [] if held else ["google"])
+
     def test_script_errors(self):
         for body, reason in [('console.log("{")', "JSON"), ("process.exit(7)", "exit")]:
             script = self.write("broken.mjs", body)
@@ -955,6 +1087,7 @@ console.log(JSON.stringify({hosts: []}));
                     self.assertEqual(proc.returncode, 1)
                     self.assertIn(flag, proc.stderr)
                     self.assertIn(reason, proc.stderr)
+                    self.assertNotIn(str(script), proc.stderr)
 
     def test_script_timeout(self):
         script = self.write("hang.mjs", """
@@ -1363,7 +1496,7 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
             if change == "clear":
                 self.assertEqual(len(moves), 1)
             elif change == "block":
-                self.assertEqual(code, 0)
+                self.assertEqual(code, 1 if field == "lab" else 0)
                 self.assertEqual(moves, [])
             elif moves:
                 losses.add(change)
