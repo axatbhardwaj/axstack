@@ -139,8 +139,8 @@ each. Consult Axstack's installed or context-approved
 checkouts. Without it, choose by capability and capacity. Describe
 complexity and risk. Supply role, task type, applicable purpose, all lab
 constraints and user-named models (see `--help`). Missing or stale capacity
-holds affected assignments. Quota follows `launch.mjs` if available,
-otherwise this rule. Name unknown pools. On refusal, start nothing. Follow
+holds the affected assignment. When using `launch.mjs`, follow its quota
+decision. On refusal, start nothing. Follow
 prescribed steps. Otherwise report why. Retry only for invalid or missing
 inputs or changed facts. Never rephrase to influence selection. Never
 silently substitute. Bind host, project,
