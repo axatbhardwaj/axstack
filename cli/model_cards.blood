@@ -1,0 +1,121 @@
+namespace axstack
+
+@derive(std.Json, Copy)
+pub struct DomainStrengths {
+    coding_bugfix: f64 = 0.0
+    agentic_terminal: f64 = 0.0
+    frontend_ui_design: f64 = 0.0
+    deep_reasoning_math: f64 = 0.0
+    long_context: f64 = 0.0
+    research_factuality: f64 = 0.0
+    writing_comms: f64 = 0.0
+}
+
+@derive(std.Json)
+pub struct ModelVariant {
+    variant_id: str
+    effort: str
+    aa_index_v5_1_1: Option<f64> = .None
+    t3_min_per_turn: Option<f64> = .None
+    t3_cost_per_turn_usd: Option<f64> = .None
+    aa_cost_per_task_usd: Option<f64> = .None
+    output_tps: Option<f64> = .None
+}
+
+@derive(std.Json)
+pub struct ModelEntry {
+    name: str
+    dispatch_model_id: str
+    lab: str
+    driver: str = ""
+    effort_option: str = ""
+    domain_strengths_0_100: DomainStrengths
+    variants: Vec<ModelVariant>
+}
+
+@derive(std.Json)
+pub struct ModelCards {
+    source: str = ""
+    snapshot_date: str = ""
+    generated_at: str = ""
+    models: Map<str, ModelEntry>
+}
+
+pub fn canonical_lab(raw: str) -> str {
+    let lower = std.text.ascii_lower_str(raw)
+    if lower == "anthropic" || lower == "claude" { return "claude" }
+    if lower == "openai" || lower == "codex" { return "openai" }
+    if lower == "google" || lower == "gemini" || lower == "antigravity" { return "google" }
+    lower
+}
+
+/// Strictly resolve a lab name or exact known model ID (matching quota-pick.mjs) to a canonical lab.
+/// Rejects invented model IDs like `claude-bogus` so CLI validation fails closed.
+pub fn resolve_lab_or_model(raw: str) -> Option<str> {
+    let lower = std.text.ascii_lower_str(raw.trim())
+    if lower == "claude" || lower == "anthropic"
+        || lower == "claude-opus-5-6" || lower == "claude-opus-5.6" || lower == "claude-opus-5-5"
+        || lower == "claude-fable-5-2" || lower == "claude-fable-5.2"
+        || lower == "claude-sonnet-5-6" || lower == "claude-sonnet-5.6"
+        || lower == "claude-haiku-5-5" || lower == "claude-haiku-5.5"
+    {
+        return .Some("claude")
+    }
+    if lower == "openai" || lower == "codex"
+        || lower == "gpt-6.3-astra"
+        || lower == "gpt-6.2-sol"
+        || lower == "gpt-6.1-terra"
+        || lower == "gpt-6-luna"
+    {
+        return .Some("openai")
+    }
+    if lower == "google" || lower == "gemini" || lower == "antigravity"
+        || lower == "gemini-4-neon"
+        || lower == "gemini-helium" || lower == "gemini-4-helium"
+        || lower == "gemini-hydrogen" || lower == "gemini-4-hydrogen"
+    {
+        return .Some("google")
+    }
+    .None
+}
+
+pub fn normalize_role(raw: str) -> Option<str> {
+    let lower = std.text.ascii_lower_str(raw.trim())
+    let stripped = if lower.starts_with("axstack-") {
+        lower[8..lower.len()].clone()
+    } else {
+        lower
+    }
+    if stripped == "owner"
+        || stripped == "driver"
+        || stripped == "author"
+        || stripped == "reviewer"
+        || stripped == "scout"
+        || stripped == "verifier"
+        || stripped == "sweeper"
+    {
+        return .Some(stripped)
+    }
+    .None
+}
+
+pub fn is_allowed_lab(lab: str) -> bool {
+    let c = canonical_lab(lab)
+    c == "claude" || c == "openai" || c == "google"
+}
+
+pub fn provider_driver_for_lab(lab: str) -> str {
+    let c = canonical_lab(lab)
+    if c == "claude" { return "claudeAgent" }
+    if c == "openai" { return "codex" }
+    if c == "google" { return "antigravity" }
+    "unknown"
+}
+
+pub fn effort_option_for_lab(lab: str) -> str {
+    let c = canonical_lab(lab)
+    if c == "claude" { return "effort" }
+    if c == "openai" { return "reasoningEffort" }
+    if c == "google" { return "thought_level" }
+    "effort"
+}
