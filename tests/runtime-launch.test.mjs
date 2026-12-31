@@ -486,6 +486,30 @@ describe('launch helper', { concurrency: 2 }, () => {
     await run([...role('sweeper'), '--purpose', 'maintenance', '--tokens', '90000'], 2);
   });
 
+  test('explicit cards must be usable even for a role that never ranks models', async t => {
+    const { run, save, scores } = fixture(t);
+    for (const [name, extra] of [['author', []], ['reviewer', writer], ['sweeper', []], ['verifier', ['--mode', 'video']]]) {
+      const flags = [...role(name), ...extra];
+      const query = [...flags, ...task('coding_bugfix')];
+      const explicit = [...query, '--cards', scores];
+      rmSync(scores, { force: true });
+      const usual = await run(query);
+      assert.match(await run(explicit, 1), /--cards/);
+      writeFileSync(scores, '{');
+      assert.match(await run(explicit, 1), /--cards/);
+      save(scores, { ...cards(), snapshot_date: '2021-03-01' });
+      assert.match(await run(explicit, 1), /--cards/);
+      save(scores, cards());
+      const valid = await run(explicit);
+      assert.deepEqual(valid.delegateArgs, usual.delegateArgs);
+      assert.equal(valid.reason, usual.reason);
+      assert.equal(valid.taskUsed, false);
+      assert.match(valid.reason, /role.*task|task.*role/i);
+      await run([...flags, ...task('unknown')], 2);
+    }
+    await run([...role('driver'), ...task('unknown')], 2);
+  });
+
   test('unusable default cards fall back, malformed explicit files stop as input errors', async t => {
     const { run, dir, scores, save } = fixture(t);
     const explicit = [...driver, '--cards', scores];
