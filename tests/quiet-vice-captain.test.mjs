@@ -940,9 +940,118 @@ test('reverse inserts holds after leading blanks and preserves existing holds', 
   assert.match(after, /## Open holds\n\n- carryover: .*\n- review:/);
 });
 
-test('an optional ancestor does not require an archive readback', t => {
+test('a supplied ancestor requires an archive flag', t => {
   const f = fixture();
   f.ancestors.helper = native('helper', 'command');
   delete f.ancestors.helper.thread.archived;
-  check(t, f, {});
+  assert.deepEqual(check(t, f, missing).ownership.missing, ['helper']);
+});
+
+function nativeFixture(draining = false) {
+  const f = fixture();
+  const { self, inventory: list, schedules } = f.input;
+  self.thread = { ...self.thread, latestRunId: 'current', runCount: 2, title: 'Review', link: 'thread' };
+  self.recentRuns = self.recentRuns.map(run => ({ threadId: 'captain', startedAt: prior, completedAt: null, ...run }));
+  Object.assign(list.value.threads[0], { archivedAt: null, settledAt: null });
+  Object.assign(list.args, { cursor: 0, limit: 50, allProjects: false });
+  Object.assign(schedules, { total: 1, hasMore: false, nextCursor: null });
+  if (draining) {
+    Object.assign(f.commander, { state: 'draining', parent: 'captain' });
+    f.ancestors.command = native('command', 'captain');
+  }
+  return f;
+}
+
+function allProjects(f) {
+  f.input.inventory.args = { allProjects: true, includeSubagents: true };
+  delete f.input.inventory.value.projectId;
+}
+
+for (const draining of [false, true]) {
+  test('Captain status is required ' + (draining ? 'with' : 'without') + ' a draining row', t => {
+    const f = nativeFixture(draining);
+    delete f.input.self.thread.status;
+    assert.deepEqual(check(t, f, missing).ownership.missing, ['captain']);
+  });
+}
+
+test('a job requires the closed Commander of its pull request', t => {
+  const f = nativeFixture();
+  f.commander.state = 'closed';
+  job(f, { threadId: 'worker', taskId: 'task' });
+  f.ancestors.worker = native('worker', 'command');
+  delete f.ancestors.command;
+  assert.deepEqual(check(t, f, { ...missing, ...pending }).ownership.missing, ['command']);
+});
+
+for (const parent of [null, 'vice']) {
+  for (const listed of [false, true]) {
+    test('rejected busy Commander under ' + parent + (listed ? ' in inventory' : ' in readback'), t => {
+      const f = nativeFixture();
+      allProjects(f);
+      const thread = f.ancestors.command.thread;
+      Object.assign(thread, { projectId: 'other', parentThreadId: parent, status: 'running', settled: false });
+      if (listed) inventory(f, { ...thread });
+      assert.deepEqual(check(t, f, missing).ownership.missing, ['command']);
+      inventory(f, { ...native('new', 'vice').thread, status: 'running' });
+      const result = check(t, f, { ownership: 'unknown', 'lane-idle': 'fail' });
+      assert.deepEqual(result['lane-idle'].active, ['new']);
+    });
+  }
+}
+
+function parentChain(f, id) {
+  allProjects(f);
+  if (id === 'captain') {
+    f.input.self.thread.parentThreadId = 'parent';
+    f.input.inventory.value.threads[0].parentThreadId = 'parent';
+  } else {
+    inventory(f, { ...native(id, 'parent').thread, projectId: 'other', status: 'running' });
+  }
+  f.ancestors.parent = native('parent', 'root');
+  f.ancestors.root = native('root', null);
+  for (const key of ['parent', 'root']) f.ancestors[key].thread.projectId = 'other';
+}
+
+for (const child of ['captain', 'unrelated']) {
+  for (const id of ['parent', 'root']) {
+    for (const field of ['status', 'archived']) {
+      test(child + ' requires ' + id + ' readback with ' + field, t => {
+        const f = nativeFixture();
+        parentChain(f, child);
+        check(t, f, {});
+        delete f.ancestors[id].thread[field];
+        assert.deepEqual(check(t, f, missing).ownership.missing, [id]);
+      });
+    }
+  }
+}
+
+test('a busy read without archive state cannot join the graph', t => {
+  const f = nativeFixture();
+  f.ancestors.command.thread.status = 'waiting';
+  delete f.ancestors.command.thread.archived;
+  assert.deepEqual(check(t, f, missing).ownership.missing, ['command']);
+});
+
+test('a foreign inventory row cannot replace a missing Commander', t => {
+  const f = nativeFixture();
+  allProjects(f);
+  inventory(f, { ...f.ancestors.command.thread, projectId: 'other', status: 'running' });
+  delete f.ancestors.command;
+  check(t, f, missing);
+});
+
+test('rejected parent evidence cannot attach an unrelated busy thread', t => {
+  const f = nativeFixture();
+  f.ancestors.helper = native('helper', 'vice');
+  delete f.ancestors.helper.thread.archived;
+  inventory(f, { ...native('child', 'helper').thread, status: 'waiting' });
+  check(t, f, missing);
+});
+
+test('unread parent of a settled inventory thread holds ownership', t => {
+  const f = nativeFixture();
+  inventory(f, native('helper', 'unread').thread);
+  check(t, f, missing);
 });
