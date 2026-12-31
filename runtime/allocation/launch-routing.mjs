@@ -6,6 +6,37 @@ import { ROLES } from './quota-pick.mjs';
 const MAX_BYTES = 1024 * 1024;
 const WINDOW_MS = 30 * 60 * 1000;
 const USAGE = 'Usage: node launch-routing.mjs --input FILE [--input FILE]... [--json]';
+const HELP = `${USAGE}
+Report launch counts as text or, with --json, as JSON. Example input file:
+{"format":"axstack-launch-routing/1","coordinators":[{
+  "id":"c1","read":{"from":0,"to":10,"cut":[]},
+  "dispatches":[{"position":1,"order":0,"at":"2026-01-01T00:00:00.000Z",
+    "role":"axstack-author","result":"pick",
+    "picks":[{"provider":"codex","model":"gpt-6.3-astra","effort":"high"}]}],
+  "launches":[{"position":2,"at":"2026-01-01T00:01:00.000Z","child":"w1",
+    "outcome":"started","role":"axstack-author","stated":null,
+    "requested":{"provider":"codex","model":"gpt-6.3-astra","effort":"high"},"returned":null}]
+}]}
+Use regular UTF-8 JSON files up to 1 MiB each. Include every field shown and no others.
+Coordinator id and child match ^[a-z0-9-]{1,40}$. Coordinator ids must be unique across files.
+Use UTC times with milliseconds as shown. Positions and order are nonnegative integers.
+Keep positions within from through to inclusive. Each dispatch position/order pair is unique per coordinator.
+Collectors must list in read.cut the position of every shell command they could not read in full.
+Dispatch role is null or ${ROLES.join('|')}.
+result is pick|held|error|cut. Use "cut" when the dispatcher result was not fully visible.
+For pick, include at least one entry in picks, one per seat, with nonblank strings. Otherwise use [].
+Launch role also allows lane-vote|other. child may be null. outcome is started|failed|unclear.
+stated is null or brief|role-rule|review-rule|own-choice. returned is null or shaped like requested.
+Both use the pick fields, each a nonblank string or null. Returned settings fill missing requests.
+
+Count each child once at its first position. Exclude failed launches and report them separately.
+Use earlier picks for the same coordinator and role once each, up to 30 minutes old.
+Followed    An unused pick matched provider, model and effort.
+Overridden  The launch differed from an open pick or went ahead despite a hold.
+Bypassed    The record is complete with a stated choice and no applicable dispatcher decision.
+Unknown     Evidence is missing or conflicting, or the latest run failed and no pick matched.
+Reads only the named input files, writes nothing and prints no input values.
+Exit 0 for a report or help, 1 for invalid usage or input.`;
 const NOTE = 'This is a chosen sample, it describes these coordinators only, and unknown is not evidence of a bypass.';
 const NO_RUN = 'complete record, no dispatcher run found';
 const FIELDS = ['provider', 'model', 'effort'];
@@ -126,6 +157,7 @@ function distinct(coordinators, counts) {
       if (record) {
         counts.repeats++;
         if (record.coordinator !== c) record.conflict = true;
+        if (launch.outcome === 'started') record.outcome = 'started';
         fill(record, 'role', launch.role);
       } else {
         record = { ...launch, coordinator: c };
@@ -157,7 +189,7 @@ function classify(launch) {
       if (run.role === launch.role && run.picks.length) old = true;
       continue;
     }
-    if (!run.role || run.result === 'cut' || run.result === 'error' || run.time > time) {
+    if (!run.role || run.result === 'cut' || run.time > time) {
       incomplete = true;
       continue;
     }
@@ -171,6 +203,7 @@ function classify(launch) {
     open ??= run;
   }
   if (incomplete) return ['unknown', 'record incomplete'];
+  if (newest?.result === 'error') return ['unknown', 'dispatcher run failed'];
   if (open) {
     const pick = open.picks.shift();
     const key = FIELDS.find((key) => pick[key] !== launch[key]);
@@ -189,7 +222,7 @@ function measure(coordinators) {
     headlines: {}, failed: 0, repeats: 0,
     reasons: {
       'records conflict': 0, 'settings missing': 0, 'launch not confirmed': 0, 'role unclear': 0,
-      'record incomplete': 0, 'pick too old': 0, [NO_RUN]: 0,
+      'record incomplete': 0, 'dispatcher run failed': 0, 'pick too old': 0, [NO_RUN]: 0,
     },
     stated: { bypassed: stated(), overridden: stated() },
     differences: { lab: 0, model: 0, effort: 0, 'launched despite a hold': 0 },
@@ -236,7 +269,7 @@ function render(data) {
 }
 
 function main(args) {
-  if (args.length === 1 && args[0] === '--help') return console.log(USAGE);
+  if (args.length === 1 && args[0] === '--help') return console.log(HELP);
   const files = [];
   let json = false;
   for (let i = 0; i < args.length; i++) {
