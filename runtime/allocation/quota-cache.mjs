@@ -223,12 +223,21 @@ const display = value => bounded(JSON.stringify(value).replace(/[^\x20-\x7e]/g,
   c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')));
 
 // Keep a one-to-one mapping to bytes even for invalid UTF-8. These excerpts are display only.
-function rawHolds(bytes) {
+function rawHolds(bytes, path) {
   const raw = bytes.toString('latin1');
   const excerpts = [];
-  for (const match of raw.matchAll(/"(?:[holds]|\\u00[\da-fA-F]{2}){5}"(?=[ \t\r\n]*:)/g)) {
-    if (JSON.parse(match[0]) !== 'holds') continue;
-    if (excerpts.length === 4) { excerpts.push('[further occurrences omitted]'); break; }
+  let covered = 0;
+  let keys = 0;
+  let labs = 0;
+  for (const match of raw.matchAll(/"(?:[a-z]|\\u00[\da-fA-F]{2}){5,6}"(?=[ \t\r\n]*:)|claude|openai|google/g)) {
+    const name = match[0].startsWith('"') ? JSON.parse(match[0]) : match[0];
+    if (name === 'holds') {
+      if (++keys > 4) continue;
+    } else {
+      // Broken braces can strand a second lab outside an otherwise plausible holds object.
+      if (!LABS.includes(name) || match.index < covered) continue;
+      if (++labs > 4) continue;
+    }
     // Stop at the next sibling, respecting strings and nested objects in the value.
     let depth = 0;
     let quoted = false;
@@ -242,10 +251,14 @@ function rawHolds(bytes) {
       if ('[{'.includes(c)) depth++;
       if (']}'.includes(c)) depth--;
     }
-    excerpts.push(bounded(raw.slice(match.index, end).replace(/[^\x20-\x7e]/g,
-      c => '\\x' + c.charCodeAt(0).toString(16).padStart(2, '0'))));
+    const text = raw.slice(match.index, end).replace(/[^\x20-\x7e]/g,
+      c => '\\x' + c.charCodeAt(0).toString(16).padStart(2, '0'));
+    if (text.length <= 512) covered = end;
+    excerpts.push(bounded(text));
   }
-  return excerpts.length ? 'Unproven excerpts:\n' + excerpts.join('\n') : 'No holds key found.';
+  if (keys > 4 || labs > 4) excerpts.push('[further occurrences omitted]');
+  return 'Unproven excerpts can miss holds. A person must read the whole file ' + JSON.stringify(path)
+    + ' before releasing any lab.\n' + (excerpts.join('\n') || 'No recognizable holds key or lab name found.');
 }
 
 function recovery(path, state) {
@@ -254,15 +267,15 @@ function recovery(path, state) {
   const entries = plainObj(data?.holds) ? Object.entries(data.holds) : [];
   const holds = Object.fromEntries(entries.filter(validHold));
   const unclear = entries.filter(entry => !validHold(entry));
-  const needed = !plainObj(data?.holds) || unclear.length ? LABS.filter(name => !(name in holds)) : [];
+  const needed = LABS.filter(name => !(name in holds));
   const records = plainObj(data?.rebalance) ? Object.entries(data.rebalance) : [];
   const rebalance = Object.fromEntries(records.filter(validSwitch));
   const lost = records.filter(entry => !validSwitch(entry)).map(([id]) => id);
-  const evidence = plainObj(data?.holds) ? Object.fromEntries(unclear) : data?.holds;
+  const evidence = plainObj(data?.holds) ? display(Object.fromEntries(unclear)) : rawHolds(state.bytes, path);
   const unknown = !data || ('rebalance' in data && !plainObj(data.rebalance));
   const preview = [
     reason, 'Proven holds: ' + JSON.stringify(holds),
-    'Unclear holds: ' + (evidence === undefined ? rawHolds(state.bytes) : display(evidence)),
+    'Unclear holds: ' + evidence,
     'Switches kept: ' + display(rebalance), 'Switches lost: ' + (unknown ? 'unknown' : display(lost)),
     'Answers needed: ' + (needed.join(', ') || 'none'), decision, warning,
     'Use a future date-time with a zone for each TIME, or replace --hold LAB=TIME with --release LAB.',
@@ -279,7 +292,8 @@ export function repairCache(path, apply, additions, releases) {
     const unchanged = () => {
       const current = inspect(path);
       if (!current.bytes?.equals(first.bytes)) {
-        const status = current.reason ? recovery(path, current).preview : current.missing ? 'Cache missing' : 'Cache healthy';
+        if (current.data && !current.reason) throw Error('Cache changed during repair and is healthy now. These answers were not applied.');
+        const status = current.missing ? 'Cache missing' : recovery(path, current).preview;
         throw damage(path, 'Cache changed during repair', status);
       }
       return current;
@@ -291,8 +305,9 @@ export function repairCache(path, apply, additions, releases) {
     for (const name of releases) if (!pending.delete(name)) throw invalid();
     for (const answer of additions) {
       const [name, end, extra] = answer.split('=');
-      if (extra !== undefined || !pending.delete(name) || !validTime(end) || Date.parse(end) <= Date.now()) throw invalid();
-      holds[name] = end;
+      const utc = validTime(end) && futureHoldTime(end, Date.now());
+      if (extra !== undefined || !pending.delete(name) || !utc) throw invalid();
+      holds[name] = utc;
     }
     if (pending.size) throw invalid();
     const backup = path + '.original-' + crypto.randomUUID();
@@ -1184,10 +1199,15 @@ export function activeHolds(cache, now) {
   return Object.fromEntries(Object.entries(cache.holds ?? {}).filter(([k, v]) => LABS.includes(k) && Date.parse(v) > now));
 }
 
-export function setHold(cache, name, until, now) {
+function futureHoldTime(until, now) {
   const at = typeof until === 'string' ? Date.parse(until) : Number.NaN;
-  if (!Number.isFinite(at) || !validTime(iso(at)) || at <= now) throw Error('hold --until must be a future ISO time');
-  return { ...cache, holds: { ...activeHolds(cache, now), [lab(name)]: iso(at) } };
+  return Number.isFinite(at) && validTime(iso(at)) && at > now ? iso(at) : null;
+}
+
+export function setHold(cache, name, until, now) {
+  const utc = futureHoldTime(until, now);
+  if (!utc) throw Error('hold --until must be a future ISO time');
+  return { ...cache, holds: { ...activeHolds(cache, now), [lab(name)]: utc } };
 }
 
 export function clearHold(cache, name) {
