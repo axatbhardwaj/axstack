@@ -42,20 +42,23 @@ export const STATEFUL_PLACEMENT_LIMITS = Object.freeze({
   maxTotalActiveRunsPerSharedPool: 4,
 });
 
-export const record = (v) => v != null && typeof v === 'object'
+export const record = (v) => v != null && typeof v === 'object' && !Array.isArray(v)
   && [Object.prototype, null].includes(Object.getPrototypeOf(v));
 export const own = (object, key) => (record(object) && Object.hasOwn(object, key) ? object[key] : undefined);
-export const exact = (v, keys) => record(v) && Object.keys(v).length === keys.length
+export const exact = (v, keys) => record(v) && Reflect.ownKeys(v).length === keys.length
   && keys.every((key) => Object.hasOwn(v, key));
 export const bounded = (v, max) => Array.isArray(v) && v.length <= max;
 
 export const validPlacementHost = (name) => typeof name === 'string'
   && /^[a-z0-9][a-z0-9-]{0,62}(?![\s\S])/.test(name);
 
-// Array.from visits the holes of a sparse array, which every() alone would skip.
+// Every index must be an own element, because a hole reads through to the array's prototype.
 export function uniqueHosts(names, test) {
-  return bounded(names, MAX_PLACEMENT_HOSTS)
-    && Array.from(names).every(test) && new Set(names).size === names.length;
+  if (!bounded(names, MAX_PLACEMENT_HOSTS)) return false;
+  for (let index = 0; index < names.length; index += 1) {
+    if (!Object.hasOwn(names, index) || !test(names[index])) return false;
+  }
+  return new Set(names).size === names.length;
 }
 
 // The caller supplies policy independently of the placement evidence.
