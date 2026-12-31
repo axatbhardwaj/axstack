@@ -89,6 +89,7 @@ const validSwitch = ([id, at]) => id.trim() && validTime(at);
 const warning = 'Deleting the cache loses all holds. A missing file counts as first use.';
 const decision = 'Only a person may decide to release an unproven hold. The tool cannot verify who decides.';
 const unsafe = 'Ask the host administrator to find out who put it there, note the holds, restore a safe regular file and set the holds again immediately.';
+const privateNotice = path => `Private file: ${nodePath.resolve(path)}\nA person must open and read this file on this host before releasing any lab.`;
 const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
 const command = path => `node ${quote(import.meta.dirname)}/quota.mjs repair --cache-file ${quote(path)}`;
 function damage(path, reason, extra = '') {
@@ -105,7 +106,7 @@ function inspect(path) {
     bytes = fs.readFileSync(path, { flag: fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK });
   } catch (error) {
     if (!info && error.code === 'ENOENT') return { missing: true };
-    throw damage(path, error.code ? 'Unreadable cache (' + error.code + ')' : 'Link or non-regular cache path', unsafe);
+    throw damage(path, error.code ? 'Unreadable cache (' + error.code + ')' : 'Link or non-regular cache path', unsafe + '\n' + privateNotice(path));
   }
   const raw = decodeUtf8(bytes);
   if (!bytes.length) return { bytes, reason: 'Empty cache' };
@@ -218,51 +219,22 @@ export function updateCache(path, change, { requireValid = false } = {}) {
 }
 
 const healthyMessage = 'Cache is healthy. No repair needed.';
-const bounded = text => text.length > 512 ? text.slice(0, 512) + ' [rest omitted]' : text;
-const display = value => bounded(JSON.stringify(value).replace(/[^\x20-\x7e]/g,
-  c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')));
-
-// Keep a one-to-one mapping to bytes even for invalid UTF-8. These excerpts are display only.
-function rawHolds(bytes, path) {
-  const raw = bytes.toString('latin1');
-  const excerpts = [];
-  const counts = new Map();
-  let covered = 0;
-  for (const match of raw.matchAll(/"(?:[a-z]|\\u00[\da-fA-F]{2}){5,6}"(?=[ \t\r\n]*:)|\b(?:claude|openai|google)\b/g)) {
-    const name = match[0].startsWith('"') ? JSON.parse(match[0]) : match[0];
-    if (name !== 'holds' && !LABS.includes(name)) continue;
-    // Broken delimiters cannot tell us where an object ends. Limit each window and stop before adjacent fields.
-    const window = raw.slice(match.index, match.index + 513).split(name === 'holds' ? /(?<=})\s*,/ : /,/, 1)[0];
-    const end = match.index + window.length;
-    if (name !== 'holds' && end <= covered) continue;
-    counts.set(name, (counts.get(name) ?? 0) + 1);
-    if (counts.get(name) > 4) continue;
-    const text = window.replace(/[^\x20-\x7e]/g, c => '\\x' + c.charCodeAt(0).toString(16).padStart(2, '0'));
-    if (text.length <= 512) covered = end;
-    excerpts.push(bounded(text));
-  }
-  if (!counts.has('holds')) excerpts.unshift('Could not identify the holds key. Holds may still be present.');
-  if ([...counts.values()].some(n => n > 4)) excerpts.push('[further occurrences omitted]');
-  return 'Unproven excerpts can miss holds. A person must read the whole file ' + JSON.stringify(path)
-    + ' before releasing any lab.\n' + excerpts.join('\n');
-}
-
 function recovery(path, state) {
   const { data, reason, missing } = state;
   if (!reason) throw Error(missing ? 'Cache missing. ' + warning : healthyMessage);
-  const entries = plainObj(data?.holds) ? Object.entries(data.holds) : [];
+  const known = plainObj(data?.holds);
+  const entries = known ? Object.entries(data.holds) : [];
   const holds = Object.fromEntries(entries.filter(validHold));
-  const unclear = entries.filter(entry => !validHold(entry));
   const needed = LABS.filter(name => !(name in holds));
   const records = plainObj(data?.rebalance) ? Object.entries(data.rebalance) : [];
   const rebalance = Object.fromEntries(records.filter(validSwitch));
-  const lost = records.filter(entry => !validSwitch(entry)).map(([id]) => id);
-  const evidence = plainObj(data?.holds) ? display(Object.fromEntries(unclear)) : rawHolds(state.bytes, path);
   const unknown = !data || ('rebalance' in data && !plainObj(data.rebalance));
+  const kept = Object.keys(rebalance).length;
   const preview = [
-    reason, 'Proven holds: ' + JSON.stringify(holds),
-    'Unclear holds: ' + evidence,
-    'Switches kept: ' + display(rebalance), 'Switches lost: ' + (unknown ? 'unknown' : display(lost)),
+    reason, privateNotice(path),
+    known ? 'Proven holds: ' + JSON.stringify(holds) : 'The tool does not know which labs are on hold.',
+    ...(entries.length > Object.keys(holds).length ? ['The file has unclear hold entries.'] : []),
+    'Switches kept: ' + (unknown ? 'unknown' : kept), 'Switches lost: ' + (unknown ? 'unknown' : records.length - kept),
     'Answers needed: ' + (needed.join(', ') || 'none'), decision, warning,
     'Use a future date-time with a zone for each TIME, or replace --hold LAB=TIME with --release LAB.',
     command(path) + ' --apply' + needed.map(name => ` --hold ${name}=TIME`).join(''),
