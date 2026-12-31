@@ -14,7 +14,11 @@ pub struct RawThreadRow {
     status: str = ""
     role: str = ""
     model: str = ""
-    providerInstanceId: str = ""
+    providerInstanceId: std.json.Value = .Null
+    delegatedFrom: std.json.Value = .Null
+    movedTo: std.json.Value = .Null
+    readOnly: std.json.Value = .Bool { value: false }
+    waitingForInput: std.json.Value = .Bool { value: false }
     latestRunId: Option<str> = .None
     // Distinguish omission (empty source) from a confirmed JSON null.
     @std.Json(raw)
@@ -36,7 +40,12 @@ pub struct RawThreadRow {
     pendingRequestCount: std.json.Value = .Null
     queuedRunCount: std.json.Value = .Null
     pendingBackgroundTasks: std.json.Value = .List { items: std.buf.new<std.json.Value>() }
-    pullRequests: std.json.Value = .List { items: std.buf.new<std.json.Value>() }
+    @std.Json(raw)
+    pullRequests: str = ""
+    @std.Json(raw)
+    pullRequestCount: str = ""
+    @std.Json(raw)
+    openPullRequestCount: str = "0"
     seenLabs: Vec<str> = []
 }
 
@@ -303,30 +312,19 @@ priv fn is_default_rebalance_model(model: str) -> Option<str> {
 }
 
 priv fn is_unreadable_or_historical_pool(pool: PoolState) -> bool {
-    let st = std.text.ascii_lower_str(pool.state.trim())
-    st.is_empty() || st == "unknown" || pool.stale || pool.historicalBlock
+    unreadable_pool(pool) || pool.stale || pool.historicalBlock
 }
 
 priv fn is_blocked_state(pool: PoolState) -> bool {
-    if is_unreadable_or_historical_pool(pool) {
-        return false
-    }
-    if pool.hold is .Some(_) {
-        return true
-    }
-    if pool.viableAccounts <= 0 {
-        return true
-    }
-    let st = std.text.ascii_lower_str(pool.state.trim())
-    st == "exhausted" || st == "blocked" || st == "hold" || st == "unavailable" || st == "reserve" || st == "throttled"
+    if is_unreadable_or_historical_pool(pool) { return false }
+    pool.hold.is_some() || pool.state == "exhausted" || pool.state == "reserve" || pool.state == "throttled"
 }
 
 priv fn is_healthy_destination(pool: PoolState, session_hot_pct: f64) -> bool {
     if is_unreadable_or_historical_pool(pool) || pool.hold is .Some(_) || pool.degraded || pool.viableAccounts <= 0 {
         return false
     }
-    let st = std.text.ascii_lower_str(pool.state.trim())
-    if st != "ok" {
+    if pool.state != "ok" {
         return false
     }
     let .Some(p) = pool.quotaPressure else { return false }
@@ -432,7 +430,11 @@ pub fn detect_hot_pools(
         }
         let (allowed, excluded) = allowed_destinations(quota, lab, policy, required)
         if required.is_some() && allowed.is_empty() && !excluded { continue }
-        let unavailable: Option<str> = if !allowed.is_empty() {
+        let unavailable: Option<str> = if p.degraded {
+            allowed = []
+            emergency = false
+            .Some("source-partly-unread")
+        } else if !allowed.is_empty() {
             .None
         } else if excluded {
             .Some("all-destinations-excluded")
@@ -506,9 +508,16 @@ priv fn has_protected_title_prefix(title: str) -> bool {
 }
 
 // Any true watch wins, including alongside malformed entries.
-priv fn watch_status(requests: std.json.Value) -> Option<bool> {
+priv fn watch_status(t: RawThreadRow) -> Option<bool> {
+    let open = std.json.decode<u64>(t.openPullRequestCount) ?? std.u64.MAX
+    let total = std.json.decode<u64>(t.pullRequestCount) ?? std.u64.MAX
+    if t.pullRequests.is_empty() {
+        if open == 0 && (t.pullRequestCount.is_empty() || total == 0) { return .Some(false) }
+        return .None
+    }
+    let requests = std.json.decode<std.json.Value>(t.pullRequests) ?? std.json.Value.Null
     if !requests.is_array() { return .None }
-    let result: Option<bool> = .Some(false)
+    let result: Option<bool> = if total == requests.len() && open <= total { .Some(false) } else { .None }
     for i in 0..requests.len() {
         let .Some(entry) = requests.at_view(i) else { return .None }
         let .Some(watching) = entry.get_view("watching") else {
@@ -532,6 +541,8 @@ priv fn missing_safety_fields(t: RawThreadRow, watched: Option<bool>) -> Vec<str
     if !t.blockedOnThreadWait.is_bool() { fields.push("blockedOnThreadWait") }
     if !t.pinnedModel.is_bool() { fields.push("pinnedModel") }
     if !t.archivedAt.is_str() { fields.push("archivedAt") }
+    if !t.readOnly.is_bool() { fields.push("readOnly") }
+    if !t.waitingForInput.is_bool() { fields.push("waitingForInput") }
     if !watched.is_some() { fields.push("pullRequests") }
     fields
 }
@@ -614,7 +625,9 @@ pub fn plan_candidates(
             skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "duplicate-thread" })
             continue
         }
-        if t.settled
+        if !t.movedTo.is_null()
+            || t.readOnly.as_bool() is .Some(true)
+            || t.settled
             || t.archived
             || t.snoozed
             || opt_str_non_empty(t.settledAt)
@@ -624,7 +637,7 @@ pub fn plan_candidates(
             skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "inactive" })
             continue
         }
-        if t.parentThreadId.is_some() || t.relationshipToParent.is_some() || (tid.starts_with("thread:") && tid[7..tid.len()].starts_with("delegated-task:")) {
+        if !t.delegatedFrom.is_null() || t.parentThreadId.is_some() || t.relationshipToParent.is_some() || (tid.starts_with("thread:") && tid[7..tid.len()].starts_with("delegated-task:")) {
             skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "subagent-or-child" })
             continue
         }
@@ -640,8 +653,9 @@ pub fn plan_candidates(
             skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "pinned" })
             continue
         }
-        let watched = watch_status(t.pullRequests)
+        let watched = watch_status(t)
         if (st_low != "idle" && st_low != "completed")
+            || t.waitingForInput.as_bool() is .Some(true)
             || t.activeRunId.starts_with("\"")
             || t.queuedRunCount.as_u64().unwrap_or(0) > 0
             || t.blockedOnThreadWait.as_bool() is .Some(true)
@@ -660,6 +674,11 @@ pub fn plan_candidates(
 
         let .Some(cur_lab) = is_default_rebalance_model(t.model) else {
             skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "explicit-model-pinned" })
+            continue
+        }
+
+        if t.providerInstanceId.as_str().unwrap_or("") != provider_driver_for_lab(cur_lab) {
+            skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "unknown-current-lab" })
             continue
         }
 
@@ -886,6 +905,7 @@ priv fn fixture_chat(updated: str) -> RawThreadRow {
         environmentId: "env-1",
         status: "idle",
         model: "gemini-4-neon",
+        providerInstanceId: .Str { value: "antigravity" },
         updatedAt: .Str { value: updated.clone() },
         scheduled: .Bool { value: false },
         activeRunId: "null",
@@ -1066,7 +1086,7 @@ test "candidates blocks degraded destination and emergency cooldown prevents fla
 }
 
 test "unreadable sources never trigger emergency moves" {
-    let stale = PoolState { lab: "google", state: "blocked", stale: true }
+    let stale = PoolState { lab: "google", state: "exhausted", stale: true }
     assert !is_blocked_state(stale)
 }
 
