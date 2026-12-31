@@ -227,14 +227,16 @@ test('disappearance and damage between reads stop readers, writers and the timer
 });
 
 test('repair detects changed evidence under lock and checks replacement before unlocking', t => {
-  const { seed, cache, call } = fixture(t);
+  const { seed, cache, call, dir } = fixture(t);
   seed('{');
+  const before = fs.readdirSync(dir);
   const changed = call(apply + answers, { hook: after('mkdirSync', "args[0].endsWith('.lock')",
     'fs.writeFileSync("cache",' + json(json({ ...healthy, accounts: null })) + ')') });
   assert.equal(changed.status, 1);
   assert.match(changed.stderr, /changed/i);
   assert.ok(changed.stderr.includes(until));
   assert.equal(JSON.parse(bytes(cache)).accounts, null);
+  assert.deepEqual(fs.readdirSync(dir), before);
   const r = call(apply, { hook: after('renameSync', "fs.existsSync('cache.lock')", "fs.writeFileSync('cache','{')") });
   stopped(r);
 });
