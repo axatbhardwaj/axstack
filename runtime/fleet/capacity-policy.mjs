@@ -69,6 +69,6 @@ export function uniqueHosts(names, test) {
 export function validPlacementPolicy(policy) {
   if (!exact(policy, ['hosts', 'localOnlyOrigins', 'closedLidHosts'])
     || !uniqueHosts(policy.hosts, validPlacementHost) || policy.hosts.length === 0) return false;
-  const member = (host) => policy.hosts.includes(host);
+  const member = (host) => Array.prototype.includes.call(policy.hosts, host);
   return uniqueHosts(policy.localOnlyOrigins, member) && uniqueHosts(policy.closedLidHosts, member);
 }
