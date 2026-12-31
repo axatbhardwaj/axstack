@@ -37,6 +37,15 @@ priv fn route_usage() -> str {
     s
 }
 
+priv fn outlook_usage() -> str {
+    let s = "quota_outlook shows reset time, hourly burn, projected exhaustion and pressure estimates per pool.\n"
+    s.push("runs_out_before_reset is true (runs-out-before-reset), false or null. Unknown does not mean safe.\n")
+    s.push("Warnings are informational. Estimated pressure leads cannot wake or move chats.\n")
+    s.push("Live reads use --no-cache and store no readings. Run quota.mjs status --json to keep history.\n")
+    s.push("Pass its saved output with --quota-json FILE.\n")
+    s
+}
+
 priv fn candidates_usage() -> str {
     let s = "Usage:\n"
     s.push("  axstack candidates --pressure-only [--gate] [--quota-json FILE] [--now ISO]\n")
@@ -59,7 +68,7 @@ priv fn candidates_usage() -> str {
     s.push("  --threshold D              Minimum relative quotaPressure lead, decimal 0.00..9.99 (default: 0.40)\n")
     s.push("  --include-ordinary-chats   Explicit opt-in to consider unpinned ordinary user chats on default models\n")
     s.push("  --help                     Show this help text\n")
-    s.push("\nNote: burn-rate projection is not yet emitted by live quota.mjs and is not claimed here.\n")
+    s.push(outlook_usage())
     s.push("Exit codes: 0 plan/status ok, 1 validation/parse/clock error, 2 hold (all quota pools unknown), 3 quiet (--gate only).\n")
     s
 }
@@ -800,7 +809,7 @@ priv fn run_status(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Env, s
             i += 1
             set_location(mut flags, a, args[i])?
         } else if a == "--help" || a == "-h" {
-            std.sys.Stdio.write_out("Usage: axstack status [--quota-json FILE] [--json]\nExit codes: 0 ok, 1 error, 2 unknown.\n")?
+            std.sys.Stdio.write_out("Usage: axstack status [--quota-json FILE] [--json]\n${outlook_usage()}Exit codes: 0 ok, 1 error, 2 unknown.\n")?
             std.sys.Stdio.write_out(location_usage())?
             return 0
         } else if a == "--quota-json" && i + 1 < args.len() {
@@ -836,6 +845,7 @@ priv fn run_status(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Env, s
     let is_hold = all_pools_unknown(quota)
     let plan = CandidatesPlan {
         status: if is_hold { "hold_unknown_quota" } else { "ok" },
+        quota_outlook: quota_outlook(quota),
         now: quota.now.clone(),
         should_wake: should_wake(hot),
         hot,
