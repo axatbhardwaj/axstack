@@ -64,7 +64,7 @@ function fixture(t) {
 }
 
 function stopped(r, label = '') {
-  if (/quota |default --apply/.test(label)) assert.match(r.stderr, /^axstack-quota: holds unknown, repair needed\./);
+  if (/quota |default --apply/.test(label)) assert.match(r.stderr, /^axstack-quota: holds unknown, repair needed\.\n/);
   assert.equal(r.status, 1, label + ' ' + r.stderr);
   assert.equal(r.stdout, '');
   assert.match(r.stderr, /holds unknown.+quota\.mjs repair/s, label + ' ' + r.stderr);
@@ -267,11 +267,16 @@ test('repair competing with timer, repair or hold preserves every committed hold
 test('killing repair at each write boundary never exposes an empty cache to dispatch', t => {
   const raw = json({ ...healthy, accounts: null });
   for (const [method, condition] of [['mkdirSync', "args[0].endsWith('.lock')"], ['fsyncSync', 'true'],
-    ['fsyncSync', "fs.readdirSync('.').some(p=>p.endsWith('.tmp'))"], ['renameSync', "args[1].endsWith('/cache')"]]) {
-    const { call, cache, seed, disk } = fixture(t);
+    ['linkSync', 'true'], ['writeFileSync', "fs.readdirSync('.').some(p=>p.startsWith('cache.original-'))"],
+    ['fsyncSync', "fs.readdirSync('.').some(p=>p.startsWith('cache.original-'))"], ['renameSync', "args[1].endsWith('/cache')"]]) {
+    const { call, cache, seed, disk, dir } = fixture(t);
     seed(raw);
     const r = call(apply, { hook: after(method, condition, "process.kill(process.pid,'SIGKILL')") });
     assert.equal(r.signal, 'SIGKILL', method);
+    const backup = fs.readdirSync(dir).find(name => name.startsWith('cache.original-'));
+    if (method === 'linkSync' || method === 'renameSync' || condition.includes('cache.original-')) {
+      assert.equal(bytes(join(dir, backup)), raw);
+    }
     if (method === 'renameSync') {
       assert.deepEqual(disk().holds, holds);
       assert.equal(call(dispatch).status, 2);
