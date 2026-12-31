@@ -83,6 +83,9 @@ function plainElements(list) {
   return elements;
 }
 
+// Whether a field is absent or stored data. One that is present but unreadable could hide a contradiction.
+const readable = (object, key) => !Object.hasOwn(object, key) || dataDescriptor(object, key) !== null;
+
 export const own = (object, key) => (record(object) && typeof key === 'string'
   ? dataDescriptor(object, key)?.value : undefined);
 export function exact(v, keys) {
@@ -160,14 +163,13 @@ export const POOL_FIELDS = {
   knownAccounts: count, viableAccounts: count, stale: (v) => typeof v === 'boolean',
   hold: (v) => v === null || isTime(v), remaining: (v) => v === null || (amount(v) && v <= 100),
   oldestCheckedAt: (v) => v == null || instant(v) >= 0 };
-export const isPoolReading = (pool, lab) => own(pool, 'lab') === lab && pool.viableAccounts <= pool.knownAccounts
-  && Object.entries(POOL_FIELDS).every(([key, check]) => check(pool[key]));
+// Check each field before comparing two of them, because comparing a plain object with a number throws.
+export const isPoolReading = (pool, lab) => own(pool, 'lab') === lab
+  && Object.entries(POOL_FIELDS).every(([key, check]) => check(pool[key])) && pool.viableAccounts <= pool.knownAccounts;
 
 /** Own-PR reviewers stay local, so axstack-reviewer needs a peer marker, and no marker may contradict another. */
 export function isReadOnlyRole(role, given = {}) {
-  // A marker that is present but not stored data could hide a contradiction, so it counts as invalid.
-  const readable = (key) => !Object.hasOwn(given, key) || dataDescriptor(given, key) !== null;
-  if (!record(given) || !readable('peerReview') || !readable('purpose')) return false;
+  if (!record(given) || !readable(given, 'peerReview') || !readable(given, 'purpose')) return false;
   const [peerReview, purpose] = [own(given, 'peerReview'), own(given, 'purpose')];
   const known = [undefined, 'peer', 'research', 'investigation'].includes(purpose);
   if (!known || ![undefined, true, false].includes(peerReview)) return false;
@@ -184,7 +186,7 @@ export function poolConcurrencyCeiling(pool, overrideCap) {
     .map((key) => own(pool, key));
   if (own(pool, 'hold') !== null || own(pool, 'stale') !== false || !['ok', 'behind'].includes(state)) return 0;
   if (!positive(remaining) || remaining > 100) return 0;
-  if (!count(viable) || viable < 1 || !count(known) || known < viable) return 0;
+  if (!count(viable) || !count(known) || viable < 1 || known < viable) return 0;
   const perAccount = state === 'behind' ? limits.behindRunsPerViableAccount : limits.runsPerViableAccount;
   const cap = viable === 1 ? limits.singleAccountPoolCap : limits.maxPoolCeiling;
   const calculated = Math.min(cap, viable * perAccount);
@@ -192,18 +194,26 @@ export function poolConcurrencyCeiling(pool, overrideCap) {
   return count(overrideCap) && overrideCap > 0 ? Math.min(calculated, overrideCap) : 0;
 }
 
+/** Whether a host takes workers at all. The ranker's recommendation and the scheduler's own choice both need this. */
+export const isOpenHost = (row) => ['reachable', 'inPool', 'eligible', 'headroom']
+  .every((key) => own(row, key) === true) && readable(row, 'hold') && !own(row, 'hold');
 /** Returns the host after one more worker, or undefined if that worker would exceed a limit. */
-export function addWorker(host, { workerLoadCost, workerMemGib }, rounding = 1e-9) {
+export function addWorker(host, { workerLoadCost, workerMemGib }) {
+  const rounding = 1e-9; // A share of each limit, because a fixed amount could exceed a tiny limit many times over.
   const next = { ...host, runs: host.runs + 1, load: host.load + workerLoadCost / host.cores,
     memGib: host.memGib - workerMemGib };
   const room = host.runs < host.cap && host.load < host.loadCap && host.memGib > host.minMemGib;
-  return room && next.load <= host.loadCap + rounding && next.memGib >= host.minMemGib - rounding ? next : undefined;
+  return room && next.load <= host.loadCap * (1 + rounding) && next.memGib >= host.minMemGib * (1 - rounding)
+    ? next : undefined;
 }
 /** Overflow hosts come last. Then configured priority, projected utilization, free memory and name decide. */
 export const preferHost = (a, b) => a.overflow - b.overflow || a.rank - b.rank
   || a.load / a.loadCap - b.load / b.loadCap || b.memGib - a.memGib || (a.host < b.host ? -1 : a.host > b.host ? 1 : 0);
 /** Whether other users cannot replace an entry of theirs in it. The sticky bit, as on /tmp, also prevents that. */
 export const isGuardedMode = (mode) => (mode & 0o022) === 0 || (mode & 0o1000) !== 0;
+/** A directory's owner can always replace its entries, so only root or this user may own one on the way to a lock. */
+export const isSafeDirectory = (stat, isPrivate, uid = process.getuid()) => stat.isDirectory() && (isPrivate
+  ? stat.uid === uid && (stat.mode & 0o077) === 0 : [0, uid].includes(stat.uid) && isGuardedMode(stat.mode));
 /** Whether every own key is a stored, visible value with a listed name. Nothing that this refuses is skipped later. */
 export function hasOnly(value, names) {
   const keys = record(value) ? Reflect.ownKeys(value) : [null];
@@ -211,18 +221,20 @@ export function hasOnly(value, names) {
 }
 /** The ranker names one open host, or states why none is open. Any other answer contradicts its own rows. */
 export function isConsistentRanking({ recommendation, noHeadroom, hosts }) {
-  const open = hosts.filter((row) => ['eligible', 'reachable', 'headroom'].every((key) => own(row, key) === true));
+  const open = hosts.filter(isOpenHost);
   if (noHeadroom !== null) return isText(noHeadroom) && recommendation === null && open.length === 0;
   return open.some(({ host }) => host === own(recommendation, 'host')) && isText(own(recommendation, 'reason'));
 }
 const RUN_STATUSES = [undefined, ...ACTIVE_PLACEMENT_STATUSES, ...TERMINAL_PLACEMENT_STATUSES];
 /** Checks an active run scan. An unknown field could mark a partial scan, so it is refused as well. */
 export function isCompleteScan(scan, isHost) {
-  const isRun = (run) => isHost(own(run, 'host')) && isLab(run.lab) && RUN_STATUSES.includes(run.status);
+  const isRun = (run) => isHost(own(run, 'host')) && isLab(own(run, 'lab'))
+    && readable(run, 'status') && RUN_STATUSES.includes(own(run, 'status'));
   const fields = { runs: (v) => bounded(v, READ_ONLY_SPREAD_POLICY.maxActiveRuns) && v.every(isRun),
     observedAt: (v) => instant(v) >= 0, nextCursor: (v) => v === null, complete: (v) => v === true,
     truncated: (v) => v === false, hasMore: (v) => v === false };
-  return own(scan, 'runs') !== undefined && invalidField(scan, fields) === undefined;
+  return hasOnly(scan, Object.keys(fields)) && ['runs', 'observedAt'].every((key) => own(scan, key) !== undefined)
+    && invalidField(scan, fields) === undefined;
 }
 export const NEW_LEDGER = { activeFloor: 0, fleetFloor: 0, quotaFloor: 0, quotaFloors: {}, admissions: [] };
 const isAdmission = (v, isHost) => exact(v, ['host', 'lab', 'loadCost', 'memCost', 'expiresAt']) && isHost(v.host)
@@ -234,6 +246,18 @@ export function isLedger(v, isHost) {
   return exact(v, Object.keys(NEW_LEDGER))
     && [v.activeFloor, v.fleetFloor, v.quotaFloor].every(isMs) && mapOf(isLab, isFloors)(v.quotaFloors)
     && bounded(v.admissions, maxRows) && v.admissions.every((row) => isAdmission(row, isHost));
+}
+export const floorsOf = (quotaFloors, lab) => quotaFloors[lab]
+  ?? Array(READ_ONLY_SPREAD_POLICY.maxPoolCeiling + 1).fill(0);
+/** Raises the floors of each pool. A replay may add only the ones that restrict later capacity. */
+export function raiseFloors(quotaFloors, { statusAt, pools }, replayed) {
+  const raised = pools.map(({ lab, ceiling, checkedAt }) => {
+    const [floors, top] = [[...floorsOf(quotaFloors, lab)], READ_ONLY_SPREAD_POLICY.maxPoolCeiling];
+    if (ceiling < top) floors[ceiling] = Math.max(floors[ceiling], statusAt);
+    if (!replayed) floors[top] = Math.max(floors[top], checkedAt);
+    return [lab, floors];
+  });
+  return { ...quotaFloors, ...Object.fromEntries(raised.filter(([, floors]) => floors.some(Boolean))) };
 }
 /** Every plan has this shape. It never grants authority, and only a recorded admission sets `admitted`. */
 export const spreadPlan = (action, workers, fields) => ({ action, admitted: false, grantsAuthority: false,
