@@ -63,7 +63,6 @@ export async function plan(argv) {
   const { f, slices, tokens } = parse(argv);
   const { g: { pools, warnings }, loaded, catalogs } = await readInputs(f);
   if (warnings?.length) {
-    if (warnings.some(w => /quota cache invalid/i.test(w))) return held('quota cache invalid');
     if (warnings.some(w => /symlink/i.test(w))) return held('quota cache symlink refused');
     return held('quota cache unavailable');
   }
