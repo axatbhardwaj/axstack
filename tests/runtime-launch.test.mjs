@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -137,8 +137,12 @@ test('each role and task replays against dispatch across five quota states', asy
         if (code === 2) { noSettings(result); continue; }
         assert.deepEqual(result.delegateArgs, replay.result.delegateArgs);
         assert.equal(result.role, 'axstack-' + name);
-        if (purposes.includes(type)) assert.equal(replay.result.purpose, type);
-        if (state !== 'ok') assert.equal(result.taskUsed, false);
+        if (state !== 'ok') assert.notEqual(result.rule, 'strength');
+        if (purposes.includes(type)) {
+          assert.equal(replay.result.purpose, type);
+          const without = await dispatch(parseArgs([...args.slice(0, -2), ...role(name), ...extra]));
+          assert.equal(result.taskUsed, result.delegateArgs.target.model !== without.result.target.model);
+        } else if (state !== 'ok') assert.equal(result.taskUsed, false);
         if (state === 'unknown') assert.deepEqual(result.unknownPools.sort(), ['claude', 'google', 'openai']);
       }
     }
@@ -192,7 +196,13 @@ test('scores cannot displace the user, a fixed requirement, security or writing 
   const author = [...role('author'), ...task('other'), ...writer];
   run([...author, '--author-lab', 'claude'], 2);
   run([...author, '--lab', 'claude'], 2);
-  run([...author, '--purpose', 'complex'], 2);
+  assert.match(run([...author, '--purpose', 'complex'], 2).reason, /fixed/);
+  const peer = run([...role('reviewer'), '--purpose', 'peer']);
+  assert.equal(peer.taskUsed, true);
+  assert.equal(run([...driver, '--security', '--lab', 'claude']).delegateArgs.target.options.effort, 'high');
+  const second = run([...role('author'), ...task('coding_bugfix'), '--author-lab', opus]);
+  assert.equal(second.delegateArgs.target.model, opus);
+  assert.equal(second.rule, 'writer');
 });
 
 test('unhealthy or uncertain pools cannot win on scores, including an uncertain usual pick', t => {
@@ -249,6 +259,11 @@ test('unusual choices take effort from the role even when its usual model is abs
     else assert.equal(picked.warning, undefined);
   }
   const caps = capabilities();
+  const added = 'future-variant';
+  caps.providers[0].models.push({ id: added, options: [{ id: 'reasoningEffort', values: ['high'] }] });
+  save(live, caps);
+  assert.equal(run([...ordinary, ...user(added), '--capabilities', live]).delegateArgs.target.model, added);
+  run([...role('reviewer'), ...task('other'), '--author-lab', 'openai', ...user(added), '--capabilities', live], 2);
   caps.providers[1].models = caps.providers[1].models.filter(m => m.id === sonnet);
   save(live, caps);
   assert.equal(run([...ordinary, ...user(sonnet), '--capabilities', live]).delegateArgs.target.model, sonnet);
@@ -266,6 +281,9 @@ test('a refused choice names its own cause and cannot supply a substitute', t =>
     refuse(driver, astra, new RegExp(state));
   }
   save(events, usage());
+  save(events, usage('ok', 'exhausted'));
+  refuse([...driver, '--capabilities', live], sonnet, /exhausted/);
+  save(events, usage());
   const cache = save(join(dir, 'cache'), { version: 1, accounts: {}, holds: { openai: reset } });
   refuse([...driver, '--cache-file', cache], astra, /manual/);
   refuse(reviewer, neon, /writer/);
@@ -281,6 +299,11 @@ test('a refused choice names its own cause and cannot supply a substitute', t =>
   refuse(driver, sonnet, /--capabilities/);
   const query = [...driver, '--capabilities', live];
   refuse(query, 'gpt-71-astra', /lacks model/);
+  const external = capabilities();
+  external.providers[0].driverKind = 'other';
+  external.providers[0].models = [{ id: 'unmapped-model' }];
+  save(live, external);
+  refuse(query, 'unmapped-model', /quota.*independen/);
   const caps = capabilities();
   caps.providers[0].models = [];
   save(live, caps);
@@ -292,6 +315,14 @@ test('a refused choice names its own cause and cannot supply a substitute', t =>
   caps.providers[1].models.find(m => m.id === sonnet).options[0].values = ['high'];
   save(live, caps);
   refuse(query, sonnet, /effort=medium/);
+  save(live, capabilities());
+  refuse([...query, '--catalog-dir', dir], sonnet, /catalog/);
+  const custom = capabilities();
+  custom.providers[1].providerInstanceId = 'custom';
+  save(live, custom);
+  const settings = save(join(dir, 'settings'), { providerInstances: { custom: { driver: 'claudeAgent', enabled: true } } });
+  const result = run([...query, '--settings', settings, ...user(sonnet), '--launch', 'thread']);
+  assert.deepEqual(result.modelSelection, { instanceId: 'custom', model: sonnet, options: { effort: 'medium' } });
   refuse([...reviewer, '--exclude', 'openai', '--exclude', 'claude'], astra, /excluded/);
 });
 
@@ -331,6 +362,10 @@ test('unusable default cards fall back, malformed explicit files stop as input e
   symlinkSync(save(join(dir, 'source'), cards()), scores);
   fallback();
   rmSync(scores);
+  save(scores, cards());
+  chmodSync(scores, 0);
+  fallback();
+  chmodSync(scores, 0o600);
   for (const data of ['{', Buffer.from([255]), 'null', '[]', '{}', '"text"']) {
     writeFileSync(scores, data);
     fallback();
@@ -352,6 +387,14 @@ test('unusable default cards fall back, malformed explicit files stop as input e
   const empty = cards();
   empty.models[astra].domain_strengths_0_100.coding_bugfix = 0;
   save(scores, empty);
+  assert.equal(run(explicit).rule, 'role');
+  const absent = cards();
+  delete absent.models[astra];
+  save(scores, absent);
+  assert.equal(run(explicit).rule, 'role');
+  const tied = cards();
+  tied.models[neon].domain_strengths_0_100.coding_bugfix = 89;
+  save(scores, tied);
   assert.equal(run(explicit).rule, 'role');
 });
 
