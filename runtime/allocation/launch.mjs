@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { capabilityMismatch, dispatch, instantOf, parseArgs, readInputs } from './dispatch.mjs';
 import { DRIVERS, LABS } from './quota-pace.mjs';
 import { catalogReason, labOf, preferredLab, PURPOSES, REVIEWER_MODELS } from './quota-pick.mjs';
-import { compare, hasHealthyPool, readScores, scorePolicy, strengths } from './task-strength.mjs';
+import { compare, hasHealthyPool, poolCondition, readScores, scorePolicy, strengths } from './task-strength.mjs';
 
 const roles = ['axstack-driver', 'axstack-author', 'axstack-reviewer', 'axstack-verifier', 'axstack-sweeper'];
 const redirect = 'Use dispatch.mjs for owners, scouts, Councils, races and classification.';
@@ -18,6 +18,10 @@ Use --task other when no strength fits. Give --author-lab for every writer
 when requesting an independent reviewer or continuing an author's work.
 Use --user-model only when the user explicitly named that exact model.
 Supply a current T3 list with --capabilities FILE, required for unusual choices.
+Only drivers use task scores. Other roles still need a task and keep the
+dispatcher purposes. Scores use each model's best result at any effort on
+each benchmark. A role may run it at lower effort. The long_context score
+rests on a single benchmark.
 Use --cards to require a valid model_cards.json. Without it, unusable cards
 in the Axstack config directory leave the usual role choice in place.
 ${scorePolicy}
@@ -186,8 +190,11 @@ export async function planLaunch(argv) {
   } else if (ordinary.action !== 'pick') {
     const why = fixed && writer ? `fixed role requirement in writing lab ${writer}: ` : '';
     return hold(why + ordinary.reason);
+  } else if (role !== 'axstack-driver') {
+    reason = `The dispatcher decides for ${role}. This role does not use task scores.`;
+    if (purpose) reason += ` Dispatcher purpose: ${purpose}.`;
   } else if (!healthyChoice) {
-    reason = 'No healthy eligible pool remained for task scoring. Keeping the dispatcher choice.';
+    reason = poolCondition(ordinary);
   } else if (rule !== 'role') {
     reason = `${rule} requirement takes precedence over scores (${ordinary.reason})`;
   } else if (strengths.includes(task)) {
@@ -195,12 +202,13 @@ export async function planLaunch(argv) {
     if (compared.answer) { answer = compared.answer; rule = 'strength'; }
     reason = compared.reason;
   } else {
-    reason = purpose ? `dispatcher purpose ${purpose}` : 'no matching strength requested';
+    reason = purpose ? `Dispatcher purpose: ${purpose}.` : 'No matching strength requested.';
   }
   if (answer.action !== 'pick') return hold(refusal(answer, answer.replay.onlyLab));
+  if (!model && !healthyChoice) reason += ' No healthy eligible pool remained for task scoring.';
   // A mandatory purpose can still set the dispatch binding when scoring is unavailable.
   const purposeChanged = task === purpose && !model ? await query.purposeChanged(answer) : undefined;
-  if (healthyChoice && purposeChanged === false) reason += '. The same role binding wins without the purpose.';
+  if (healthyChoice && purposeChanged === false) reason += ' The same role binding wins without the purpose.';
   const taskUsed = rule === 'strength' || (healthyChoice && purposeChanged === true);
   const result = { ...base, action: 'pick', rule, reason, taskUsed, purposeChanged,
     dispatchReason: answer.reason, replay: answer.replay, usualModel: choice?.usualModel, warning: choice?.warning };
