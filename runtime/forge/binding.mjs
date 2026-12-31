@@ -1,6 +1,9 @@
 // binding.mjs
 import { readFile } from "node:fs/promises";
 import * as nodePath3 from "node:path";
+import {
+  CacheDamage, defaultCachePath, readCacheState
+} from "../allocation/quota-cache.mjs";
 
 // agy-usage.js
 import * as fs from "node:fs";
@@ -375,100 +378,12 @@ function readPublishedAntigravity(t3BaseDir, instanceId, now = Date.now()) {
 }
 
 // quota-cache.js
-import * as fs2 from "node:fs";
-import * as nodePath2 from "node:path";
 var MAX_FUTURE_SKEW_MS = 5 * 6e4;
 var ALL_DRIVERS = Object.values(DRIVERS);
 var HUB_DRIVERS = ["claudeAgent", "codex"];
 var iso = (ms) => new Date(ms).toISOString();
-var empty = () => ({ version: 1, fetchedAt: null, accounts: {}, inventory: {}, holds: {} });
 var plainObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 var canonical = (v) => typeof v === "string" && Number.isFinite(Date.parse(v)) && iso(Date.parse(v)) === v;
-function sanitizeHistoryOnRead(raw) {
-  if (!plainObj(raw)) return void 0;
-  const out = {};
-  for (const d of HUB_DRIVERS) {
-    const h = raw[d];
-    if (!plainObj(h)) continue;
-    const next = {};
-    if (canonical(h.listedAt)) next.listedAt = h.listedAt;
-    if (canonical(h.measuredAt)) next.measuredAt = h.measuredAt;
-    for (const field of ["goodAt", "absentAt"]) {
-      if (!plainObj(h[field])) continue;
-      const map = {};
-      for (const [k, v] of Object.entries(h[field])) {
-        if (typeof k === "string" && k && canonical(v)) map[k] = v;
-      }
-      if (Object.keys(map).length) next[field] = map;
-    }
-    if (Object.keys(next).length) out[d] = next;
-  }
-  return Object.keys(out).length ? out : void 0;
-}
-function defaultCachePath(env = process.env) {
-  return `${env.XDG_CACHE_HOME ?? `${env.HOME}/.cache`}/axstack/quota.json`;
-}
-function refuseLink(path) {
-  try {
-    if (fs2.lstatSync(path).isSymbolicLink()) throw Error(`quota cache symlink refused: ${path}`);
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-  }
-}
-function refuseLinks(path) {
-  const raw = nodePath2.isAbsolute(path) ? path : `${process.cwd()}/${path}`;
-  for (const full of [raw, nodePath2.resolve(path)]) {
-    let at = "";
-    for (const part of full.split("/").filter(Boolean)) {
-      at = `${at}/${part}`;
-      refuseLink(at);
-    }
-  }
-}
-function readCacheState(path) {
-  refuseLinks(path);
-  let raw;
-  try {
-    raw = fs2.readFileSync(path, "utf8");
-  } catch (error) {
-    return {
-      ok: false,
-      missing: error?.code === "ENOENT",
-      ioError: error?.code !== "ENOENT",
-      error: error?.message || "quota cache unreadable",
-      cache: empty()
-    };
-  }
-  let data;
-  try {
-    data = JSON.parse(raw);
-  } catch {
-    return { ok: false, missing: false, ioError: false, error: "quota cache invalid", cache: empty() };
-  }
-  if (!plainObj(data) || data.version !== 1) {
-    return { ok: false, missing: false, ioError: false, error: "quota cache invalid", cache: empty() };
-  }
-  const hasValidHolds = plainObj(data.holds);
-  const hasValidAccounts = plainObj(data.accounts);
-  const hasValidRebalance = plainObj(data.rebalance);
-  if (!hasValidHolds || !hasValidAccounts) {
-    const recovered = empty();
-    if (hasValidHolds) recovered.holds = data.holds;
-    if (hasValidRebalance) recovered.rebalance = data.rebalance;
-    return { ok: false, missing: false, ioError: false, error: "quota cache invalid", cache: recovered };
-  }
-  if (!hasValidRebalance) delete data.rebalance;
-  if (data.cohorts !== void 0 && !plainObj(data.cohorts)) {
-    delete data.cohorts;
-  }
-  if (data.history !== void 0) {
-    const cleanHistory = sanitizeHistoryOnRead(data.history);
-    if (cleanHistory) data.history = cleanHistory;
-    else delete data.history;
-  }
-  if (!plainObj(data.inventory)) data.inventory = {};
-  return { ok: true, missing: false, ioError: false, error: null, cache: { ...empty(), ...data } };
-}
 var age = (entry, now) => now - Date.parse(entry?.checkedAt);
 var within = (entry, now) => age(entry, now) >= 0 && age(entry, now) <= STALE_TTL;
 var validAt = (ts, now) => canonical(ts) && now - Date.parse(ts) >= 0 && now - Date.parse(ts) <= STALE_TTL;
@@ -1355,9 +1270,7 @@ function workflowInputs(snapshot, providers, role, cachePath, t3BaseDir = void 0
   }
   const providerInstances = Object.fromEntries(providers.map((p) => [p.instanceId, p]));
   const now = Date.now();
-  const cacheState = readCacheState(cachePath);
-  if (!cacheState.ok && !cacheState.missing) return null;
-  const rawCache = cacheState.cache;
+  const rawCache = readCacheState(cachePath).cache;
   const cache = restorableCache(rawCache, now);
   const holds = activeHolds(cache, now);
   const inventory = { ...cache.inventory ?? {} };
@@ -1470,7 +1383,10 @@ Exit 0 for an observed binding, 2 for incomplete evidence, 1 for invalid argumen
     console.error("Expected three absolute file paths and an optional thread ID. See --help.");
     process.exitCode = 1;
   } else {
-    const result = await readBinding(args[0], args[1], args[2], args[3]).catch(() => unknown("report binding evidence is unreadable"));
+    const result = await readBinding(...args).catch((error) =>
+      unknown(error instanceof CacheDamage
+        ? error.message
+        : "report binding evidence is unreadable"));
     console.log(JSON.stringify(result));
     if (result.status === "unknown") process.exitCode = 2;
   }
