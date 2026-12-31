@@ -853,9 +853,12 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
                             elif change == "typo":
                                 target[field + "x"] = target.pop(field)
                             elif change != "clear":
-                                target[field] = {"null": None, "type": [False], "garble": garbled}[change]
+                                wrong_type = {} if isinstance(value, list) else [False]
+                                target[field] = {"null": None, "type": wrong_type, "garble": garbled}[change]
                             if kind == "HistoryKey":
-                                state = {"history": {str(key.get(field, "")): entry}}
+                                # JSON object names are always strings.
+                                name = "env-1:chat" if change == "typo" else str(key.get(field, ""))
+                                state = {"history": {name: entry}}
                             self.write("quota.json", data)
                             code, plan = run("--include-ordinary-chats", "--threads", self.write("rows", [row]),
                                              "--protected", self.write("refs", [ref]),
@@ -932,6 +935,10 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
                     before = self.state.read_bytes()
                     self.cli(*action, code=1, error="--state")
                     self.assertEqual(self.state.read_bytes(), before)
+        self.write("state.json", {"history": {}})
+        before = self.state.read_bytes()
+        self.cli(*self.record[:5], "env ::alias", *self.record[6:], "--now", NOW, code=1, error="--state")
+        self.assertEqual(self.state.read_bytes(), before)
         self.write("state.json", {"history": {"env-1::chat::more": {"lastSwitchedAt": NOW}}})
         skip, = self.plan([dict(CHAT | SAFE, threadId="chat::more")], "--state", self.state)["skipped"]
         self.assertEqual(skip["reason"], "cooldown")
@@ -983,6 +990,7 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
             {"pullRequestCount": 2, "pullRequests": [clear]},
             {"pullRequestCount": 1, "pullRequests": [{}]},
             {"pullRequestCount": 0, "openPullRequestCount": 1},
+            {"pullRequestCount": 1, "openPullRequestCount": 2, "pullRequests": [clear]},
             {"openPullRequestCount": 1},
             *[{field: bad} for field in ("pullRequestCount", "openPullRequestCount")
               for bad in (None, False, -1, 0.5, "0", {})],
@@ -1037,6 +1045,12 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
                 path = self.write("q", data)
                 self.cli("candidates", "--pressure-only", "--gate", "--quota-json", path, code=2)
                 self.cli("route", "--cards", CARDS, "--quota-json", path, code=2)
+        for state in ("exhausted", "reserve", "throttled", "unknown", "behind", "ok"):
+            with self.subTest(state=state):
+                pool = dict(quota()["pools"]["google"], state=state)
+                path = self.write("q", {"now": NOW, "pools": {"google": pool}})
+                self.cli("route", "--cards", CARDS, "--quota-json", path,
+                         code=0 if state in ("behind", "ok") else 2)
         for count in (0, None):
             data = quota()
             pool = data["pools"]["google"]
