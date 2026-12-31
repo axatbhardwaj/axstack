@@ -3,7 +3,6 @@
 import json
 import os
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -457,21 +456,20 @@ writeFileSync('pids', JSON.stringify([process.pid, child.pid]));
 setTimeout(()=>{}, 70000);
 """)
         start = time.monotonic()
-        try:
-            self.cli("candidates", "--pressure-only", "--gate", "--node", self.node,
-                     "--quota-script", script, code=1, error="timed out", timeout=55)
-            self.assertTrue(44 <= time.monotonic() - start < 55)
-            direct, descendant = json.loads((self.tmp / "pids").read_text())
-            with self.assertRaises(ProcessLookupError):
-                os.kill(direct, 0)
-        finally:
-            # Clean up only the fixture processes if the runtime leaves one behind.
-            if (self.tmp / "pids").exists():
-                for pid in json.loads((self.tmp / "pids").read_text()):
-                    try:
-                        os.kill(pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
+        self.cli("candidates", "--pressure-only", "--gate", "--node", self.node,
+                 "--quota-script", script, code=1, error="timed out", timeout=55)
+        self.assertTrue(44 <= time.monotonic() - start < 55)
+        direct, descendant = json.loads((self.tmp / "pids").read_text())
+        for pid in (direct, descendant):
+            # A killed grandchild may briefly wait for its new parent to reap it.
+            for _ in range(100):
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.01)
+            else:
+                self.fail(f"fixture process {pid} survived the timeout")
 
     def test_builder(self):
         import build_model_cards as builder
@@ -548,3 +546,42 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
         self.cli("candidates", "--pressure-only", *args)
         self.cli("candidates", "--pressure-only", "--gate", *args)
         self.cli(*self.record, "--now", NOW)
+
+    def test_gate_cannot_succeed_on_help_or_as_an_option_value(self):
+        for args in (["--gate", "--help"], ["--help", "--gate"],
+                     ["--pressure-only", "--gate", "-h"],
+                     ["--pressure-only", "--default-environment", "--gate"]):
+            with self.subTest(args=args):
+                self.cli("candidates", *args, "--quota-json", self.quota,
+                         code=1, shell=True, error="--gate")
+
+    def test_planner_boundaries_and_preconditions(self):
+        args = ["candidates", "--include-ordinary-chats", "--threads", self.threads,
+                "--quota-json", self.quota, "--state", self.state, "--max-moves", "1"]
+        row = dict(threadId="chat", environmentId="env-1", status="idle", latestRunId="run-1",
+                   model="gemini-4-neon", updatedAt="2026-01-01T04:00:00Z")
+        for emergency, before, boundary in [(False, "02:00:01", "02:00:00"),
+                                            (True, "04:30:01", "04:30:00")]:
+            data = quota("google")
+            if emergency:
+                data["pools"]["google"]["state"] = "exhausted"
+            self.write("quota.json", data)
+            for clock in (before, boundary):
+                with self.subTest(emergency=emergency, last=clock):
+                    history = {"env-1::chat": {"lastSwitchedAt": f"2026-01-01T{clock}Z"}}
+                    self.write("state.json", {"history": history})
+                    self.write("threads.json", [row, dict(row, threadId="second")])
+                    result = json.loads(self.cli(*args))
+                    move, = result["moves"]
+                    skip, = result["skipped"]
+                    self.assertEqual(move["emergency"], emergency)
+                    self.assertEqual(move["expect"], {"latestRunId": "run-1",
+                                                      "model": row["model"], "lab": "google"})
+                    if clock == before:
+                        self.assertEqual((skip["threadId"], skip["reason"]), ("chat", "cooldown"))
+                    else:
+                        self.assertEqual(move["threadId"], "chat")
+                        self.assertEqual(skip["reason"], "max-moves-reached")
+        self.write("quota.json", quota("google"))
+        self.write("threads.json", [dict(row, updatedAt="2026-01-01T04:00:01Z")])
+        self.assertEqual(json.loads(self.cli(*args))["skipped"][0]["reason"], "warm-cache-dwell")
