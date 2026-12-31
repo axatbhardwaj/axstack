@@ -3,8 +3,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import { capabilityMismatch, dispatch, instantOf, parseArgs, readInputs } from './dispatch.mjs';
 import { DRIVERS, LABS } from './quota-pace.mjs';
-import { catalogReason, labOf, preferredLab, PURPOSES, REVIEWER_MODELS } from './quota-pick.mjs';
-import { driverChoice, readScores, scorePolicy, strengths } from './task-strength.mjs';
+import { catalogReason, labOf, pick, preferredLab, PURPOSES, REVIEWER_MODELS } from './quota-pick.mjs';
+import { driverChoice, poolCondition, readScores, scorePolicy, strengths } from './task-strength.mjs';
 
 const roles = ['axstack-driver', 'axstack-author', 'axstack-reviewer', 'axstack-verifier', 'axstack-sweeper'];
 const tasks = [...strengths, 'other'];
@@ -69,21 +69,21 @@ function parse(argv) {
   const path = local['--cards'];
   const now = flags['--now'] ? instantOf(flags['--now']).s * 1000 : Date.now();
   const cards = path ? readScores(path, task, now) : null;
+  const author = role === 'axstack-author';
+  const reviewer = role === 'axstack-reviewer';
+  for (const [option, applies] of [
+    ['--lab', author || role === 'axstack-driver'], ['--author-lab', author || reviewer],
+    ['--exclude', reviewer], ['--round', reviewer], ['--mode', role === 'axstack-verifier'],
+  ]) {
+    if (args.includes(option) && !applies) throw Error(`${option} has no effect on this request`);
+  }
   if (!tasks.includes(task) || (purpose && !purposes.includes(purpose))) {
     return { hold: { role, task, purpose, requestedModel: local['--user-model'],
       acceptedTasks: [...tasks], acceptedPurposes: purposes, capabilitiesChecked: Boolean(flags['--capabilities']),
       reason: !tasks.includes(task) ? 'Unknown task type. Give a dispatcher purpose separately with --purpose.'
         : purposes.length ? `Unsupported purpose for ${role}` : `${role} accepts no purposes.` } };
   }
-  const author = role === 'axstack-author';
-  const reviewer = role === 'axstack-reviewer';
-  for (const [option, applies] of [
-    ['--lab', author || role === 'axstack-driver'], ['--author-lab', author || reviewer],
-    ['--exclude', reviewer], ['--round', reviewer], ['--mode', role === 'axstack-verifier'],
-    ['--tokens', flags['--purpose'] === 'maintenance'],
-  ]) {
-    if (args.includes(option) && !applies) throw Error(`${option} has no effect on this request`);
-  }
+  if (args.includes('--tokens') && purpose !== 'maintenance') throw Error('--tokens has no effect on this request');
   return { flags, args, author, reviewer, launch, task,
     model: local['--user-model'], cards, now };
 }
@@ -134,18 +134,29 @@ function namedLab({ flags, model, reviewer }, capabilities, pin) {
   return { lab };
 }
 
+// Ask policy without quota, catalogs or size limits. Real dispatch still checks every limit.
+function requiredBinding(flags) {
+  const { role, '--purpose': purpose } = flags;
+  const request = { role, mode: flags['--mode'], authorLabs: flags['--author-lab'], exclude: flags['--exclude'],
+    security: flags['--security'], tokens: 0 };
+  const binding = pick({ ...request, purpose });
+  if (binding.reason !== 'pin: required binding') return null;
+  const by = purpose && pick(request).reason !== binding.reason ? `the ${purpose} purpose` : `the ${role} role`;
+  return { by, model: binding.target.model, lab: binding.lab };
+}
+
 // This is the only exception to using a dispatcher target verbatim.
 async function named(request, ordinary, query, fixed, pin) {
   const { flags, model, reviewer } = request;
   const { capabilities, dirCatalogs } = query.inputs();
   const { lab, hold } = namedLab(request, capabilities, pin);
   if (hold) return { hold };
+  if (fixed && model !== fixed.model) return { hold: `The requested model conflicts with the model fixed by ${fixed.by}.` };
   const outside = reviewer && !REVIEWER_MODELS.includes(model);
   if (outside && flags['--security']) return { hold: 'security requires a qualifying outside reviewer' };
   const answer = await query.ask(lab, true);
-  if (answer.action !== 'pick') return { hold: (fixed ? `Model fixed by ${fixed}. ` : '') + refusal(answer, lab) };
+  if (answer.action !== 'pick') return { hold: refusal(answer, lab) };
   const unusual = answer.target.model !== model;
-  if (fixed && unusual) return { hold: `The requested model conflicts with the model fixed by ${fixed}.` };
   // The automatic pacing limit does not apply to a model the user requested.
   const fable = model.startsWith('claude-fable-');
   if (fable && answer.pools.claude.fable?.councilOk === false) {
@@ -166,8 +177,8 @@ async function named(request, ordinary, query, fixed, pin) {
 }
 
 function summary(pools = {}) {
-  const states = Object.entries(pools).map(([lab, { state, stale, pressureEstimated, degraded, hold }]) =>
-    [lab, { state, stale, pressureEstimated, degraded, manualHold: Boolean(hold) }]);
+  const states = Object.entries(pools).map(([lab, { state, stale, pressureEstimated, partial, degraded, hold }]) =>
+    [lab, { state, stale, pressureEstimated, partial, degraded, manualHold: Boolean(hold) }]);
   return { pools: Object.fromEntries(states), unknownPools: states.filter(([, p]) => p.state === 'unknown').map(([lab]) => lab) };
 }
 
@@ -192,10 +203,11 @@ async function decide(request, data) {
   if (writer && (new Set(writers).size > 1 || (flags['--lab'] && flags['--lab'] !== writer))) {
     return hold('conflicting writing labs');
   }
-  const fixed = role === 'axstack-verifier' ? `the ${role} role`
-    : purpose === 'complex' || purpose === 'maintenance' ? `the ${purpose} purpose` : null;
+  const fixed = requiredBinding(flags);
+  if (fixed && writer && fixed.lab !== writer) return hold(`The model fixed by ${fixed.by} conflicts with writing lab ${writer}.`);
+  const security = flags['--security'];
   let answer = ordinary;
-  let rule = fixed ? 'fixed' : writer ? 'writer' : pin ? 'lab' : flags['--security'] ? 'security' : 'role';
+  let rule = fixed ? 'fixed' : writer ? 'writer' : pin ? 'lab' : security && request.reviewer ? 'security' : 'role';
   let reason;
   let choice;
   if (model) {
@@ -205,17 +217,19 @@ async function decide(request, data) {
     rule = 'user';
     reason = 'The user chose this model. The dispatcher sets the effort for this role' + (purpose ? ' and purpose.' : '.');
     if (choice.unknownAllowance) reason += " Fable's allowance reading is unknown.";
+    if (driver && ordinary.action === 'pick') reason += poolCondition(ordinary);
   } else if (ordinary.action !== 'pick') {
-    const why = fixed && writer ? `The model fixed by ${fixed} is unavailable in writing lab ${writer}. ` : '';
-    return hold(why + ordinary.reason, ordinary.replay);
+    return hold(ordinary.reason, ordinary.replay);
   } else if (!driver) {
     reason = 'Task type is not used for this role. The dispatcher chooses the model and effort.';
-    if (fixed && purpose) reason += ' The purpose fixes the model.';
+    if (fixed) reason += ` The model is fixed by ${fixed.by}.`;
   } else {
     const readCards = () => data.cards ??= readScores(null, task, now);
-    ({ answer, rule, reason } = await driverChoice(ordinary, { rule, task, ask: query.ask, readCards }));
+    ({ answer, rule, reason } = await driverChoice(ordinary, { rule, task, ask: query.ask, readCards, security, fixed }));
   }
   if (answer.action !== 'pick') return hold(refusal(answer, answer.replay.onlyLab));
+  if (security && driver) reason += ' Task scores are not applied with --security.';
+  if (security && request.reviewer) reason += ' This pick meets the security requirement for reviewers.';
   const taskUsed = rule === 'strength';
   if (!taskUsed && (driver || model)) reason += ' Task type had no influence.';
   const result = { ...base, action: 'pick', rule, reason, taskUsed,
@@ -245,7 +259,8 @@ function explainPurpose(answer, plain) {
   else if (!isDeepStrictEqual(answer.ordinary, plain.ordinary)) {
     effect = 'changed the ordinary decision but had no effect on the final settings';
   } else effect = 'had no effect on the ordinary or final settings';
-  return { purposeChanged: changed, purposeReason: `Dispatcher purpose ${result.purpose} ${effect}.` };
+  const note = result.purpose === 'maintenance' ? ' The comparison runs without --purpose and --tokens.' : '';
+  return { purposeChanged: changed, purposeReason: `Dispatcher purpose ${result.purpose} ${effect}.${note}` };
 }
 
 export async function planLaunch(argv) {
