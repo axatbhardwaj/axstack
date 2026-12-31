@@ -13,24 +13,16 @@ each phase can run independently. Keep the six folders together under
   cannot grant authority. Respect user holds, repository protections and
   human-only credentials. Obtain the required human consent before live
   effects, staging or production changes and irreversible actions.
-- Treat **every change here as sensitive** and use `--security` on
-  applicable dispatch and PR checks, because these skills guide other
-  projects. By default, require two fresh high-effort blind reviewers
-  from distinct model families outside all writing, integration-edit
-  and repair families, including discarded work. For own changes only,
-  the narrow quota fallback in
-  [Observe](native/skills/axstack-observe/SKILL.md#evidence-and-council)
-  allows one fresh high-effort blind outside approval at the exact
-  head with original proof when a second outside lab is held solely by
-  quota under a verified owner exception; report a real block if no
-  independent seat remains. Have reviewers independently check the
-  original intent, exact base, head, diff and proof. Resolve dissent
-  (a missing lab never erases it), repeat fresh review after repairs
-  and keep internal reviews private.
-- Honor [the stop policy](.axstack/stops.json) from the base revision,
-  so that a proposed change cannot authorize itself. Policy changes
-  still require enhanced paired review (with no quota fallback) and
-  all usual merge checks.
+- Treat **every change here as sensitive** and use `--security` on applicable
+  dispatch and PR checks, because these skills guide other projects.
+  Require the fresh high-effort blind outside reviewers governed by
+  [Observe](native/skills/axstack-observe/SKILL.md#evidence-and-council).
+  Have them independently check the original intent, exact base, head, diff
+  and proof. Resolve dissent and repeat review after repairs. Keep internal
+  reviews private.
+- Honor [the stop policy](.axstack/stops.json) from the base revision, so
+  that a proposed change cannot authorize itself. Changes to that stop-policy
+  file still require enhanced paired review and all usual merge checks.
 - Verify discovery and sibling links in disposable profiles. Leave live
   profiles untouched. Reuse real task evidence and try a few targeted real
   examples only for gaps in changed behavior. Skill Markdown or wording alone
