@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -43,7 +43,8 @@ function fixture(t) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'quota-')));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const cachePath = join(dir, 'cache');
-  const config = join(dir, 'settings');
+  mkdirSync(join(dir, 'userdata'));
+  const config = join(dir, 'userdata', 'settings');
   write(config, settings);
   const bytes = () => readFileSync(cachePath, 'utf8');
   const disk = () => JSON.parse(bytes());
@@ -250,6 +251,20 @@ test('legacy caches and null series preserve picks, holds and exit codes', async
       assert.deepEqual(disk().holds, holds);
     }
   }
+});
+
+test('pick, default and recorded rebalance build history without changing their pool output', async (t) => {
+  const { run, disk, cachePath } = fixture(t);
+  const threads = cachePath + '-threads';
+  write(threads, []);
+  const rebalance = ['rebalance', '--threads', threads, '--json'];
+  for (const [minute, args, code] of [[0, pick, 0], [60, ['default', '--json'], 2], [120, [...rebalance, '--record'], 0]]) {
+    const { pools } = await run(args, minute, hub(minute, 70 - minute / 6), code);
+    assert.doesNotMatch(JSON.stringify(pools), /burnRate|projectedExhaustion|weeklyReset|pressureEstimated|runsOut/);
+  }
+  await run(rebalance, 160, hub(160, 45));
+  assert.equal(disk().series.codex.samples.length, 3);
+  assert.equal((await run(status, 120, hub(120, 50))).pools.openai.burnRatePerHour, 10);
 });
 
 test('holds survive valid, old, damaged and huge series across all cache writers', async (t) => {
