@@ -269,6 +269,55 @@ test('keep first known resets through gaps and restart on drift from a late firs
   unknown(await pool(180, 40, [661, 700]));
 });
 
+for (const second of [617, 1740]) {
+  test(`one failed account hides the reset until recovery (${second - 600} minutes apart)`, async (t) => {
+    const { pool, run } = fixture(t);
+    const pair = [600, second];
+    const expected = second === 617 ? iso(600) : null;
+    assert.equal((await pool(0, 80, pair)).weeklyResetAt, expected);
+    await pool(60, 70, pair);
+    const failed = hub(120, 60, pair);
+    failed[0].accounts[1].usageLimits = { checkedAt: iso(120), windows: [], unavailable: { reason: 'probeFailed' } };
+    const p = (await run(status, 120, failed)).pools.openai;
+    assert.equal(p.weeklyResetAt, null);
+    assert.equal(p.pressureEstimated, false);
+    unknown(p);
+    assert.match(await run(['status'], 120, failed), /openai.*reset unknown.*before reset unknown/);
+    const recovered = await pool(150, 55, pair);
+    assert.equal(recovered.weeklyResetAt, expected);
+    assert.equal(recovered.runsOutBeforeReset, true);
+  });
+}
+
+for (const [reset, flat, risk] of [[300, false, null], [420, false, true], [545, false, true],
+  [null, false, null], [-1, false, null], [300, true, false], [null, true, null]]) {
+  test(`exhausted account affects renewal but not burn (reset ${reset}, flat ${flat})`, async (t) => {
+    const { read, run, disk } = fixture(t);
+    // The viable account alone would run out at minute 360 unless usage is flat.
+    const usage = (minute) => {
+      const snapshot = hub(minute, flat ? 40 : 60 - minute / 6, [600, reset]);
+      snapshot[0].accounts[1].usageLimits.windows[0].usedPercent = 100;
+      return snapshot;
+    };
+    await read(0, usage(0));
+    await read(60, usage(60));
+    const decision = await run(dispatch, 120, usage(120));
+    const report = await run(status, 120, usage(120));
+    for (const p of [decision.pools.openai, report.pools.openai]) {
+      assert.equal(p.remaining, 40);
+      assert.equal(p.pressureEstimated, false);
+      assert.equal(p.burnRatePerHour, flat ? 0 : 10);
+      assert.equal(p.projectedExhaustionAt, flat ? null : iso(360));
+      assert.equal(p.runsOutBeforeReset, risk);
+      assert.equal(p.weeklyResetAt, reset === 545 ? iso(545) : null);
+    }
+    assert.deepEqual(disk().series.codex.resets, [iso(600)]);
+    if (risk) assert.deepEqual(decision.quotaWarnings, [{ lab: 'openai', reason: 'runs-out-before-reset',
+      projectedExhaustionAt: iso(360), weeklyResetAt: report.pools.openai.weeklyResetAt }]);
+    else assert.ok(!('quotaWarnings' in decision));
+  });
+}
+
 test('failed members preserve history, swaps, additions and removals start over', async (t) => {
   const { pool, read, disk } = fixture(t);
   const pair = [600, 1740];
