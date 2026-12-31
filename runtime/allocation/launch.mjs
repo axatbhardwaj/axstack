@@ -8,7 +8,7 @@ import { catalogReason, labOf, MAINTENANCE_TOKENS, pick, preferredLab, PURPOSES,
 import { driverChoice, poolCondition, readScores, scorePolicy, strengths } from './task-strength.mjs';
 
 const roleHelp = {
-  'axstack-driver': 'Coordinate the work and delegate tasks.',
+  'axstack-driver': 'Own an assigned workstream. Delegate only with permission.',
   'axstack-author': 'Implement a change.',
   'axstack-reviewer': 'Review a change independently.',
   'axstack-verifier': 'Test the result.',
@@ -327,6 +327,7 @@ export async function planLaunch(argv) {
     const { changed, effect } = explainEffect(answer, plain);
     if (changed) {
       if (answer.target && !request.model) result.rule = 'security';
+      if (!/[.!?]$/.test(result.reason)) result.reason += '.';
       result.reason += ` --security ${effect}.`;
     }
   }
