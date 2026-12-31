@@ -507,6 +507,23 @@ priv fn has_protected_title_prefix(title: str) -> bool {
         || t.starts_with("[AUD]")
 }
 
+priv struct PullRequestId {
+    host: str
+    repository: str
+    number: u64
+}
+
+priv fn pull_request_id(entry: std.json.Value) -> Option<PullRequestId> {
+    let .Some(raw_host) = entry.get_view("host") else { return .None }
+    let .Some(raw_repo) = entry.get_view("repository") else { return .None }
+    let .Some(raw_number) = entry.get_view("number") else { return .None }
+    let host = raw_host.as_str().unwrap_or("").trim()
+    let repository = raw_repo.as_str().unwrap_or("").trim()
+    let number = raw_number.as_u64().unwrap_or(0)
+    if host.is_empty() || repository.is_empty() || number == 0 { return .None }
+    .Some(PullRequestId { host, repository, number })
+}
+
 // Any true watch wins, including alongside malformed entries.
 priv fn watch_status(t: RawThreadRow) -> Option<bool> {
     let open = std.json.decode<u64>(t.openPullRequestCount) ?? std.u64.MAX
@@ -518,6 +535,7 @@ priv fn watch_status(t: RawThreadRow) -> Option<bool> {
     let requests = std.json.decode<std.json.Value>(t.pullRequests) ?? std.json.Value.Null
     if !requests.is_array() { return .None }
     let result: Option<bool> = if total == requests.len() && open <= total { .Some(false) } else { .None }
+    let seen: Vec<PullRequestId> = []
     for i in 0..requests.len() {
         let .Some(entry) = requests.at_view(i) else { return .None }
         let .Some(watching) = entry.get_view("watching") else {
@@ -526,6 +544,19 @@ priv fn watch_status(t: RawThreadRow) -> Option<bool> {
         }
         if watching.as_bool() is .Some(true) { return .Some(true) }
         if !watching.is_bool() { result = .None }
+        if result.is_none() { continue }
+        let .Some(id) = pull_request_id(entry) else {
+            result = .None
+            continue
+        }
+        for prior in seen {
+            if prior.number == id.number && std.text.eq_fold(prior.host, id.host)
+                && std.text.eq_fold(prior.repository, id.repository) {
+                result = .None
+                break
+            }
+        }
+        seen.push(id)
     }
     result
 }
