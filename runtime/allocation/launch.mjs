@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { capabilityMismatch, dispatch, instantOf, parseArgs, readInputs } from './dispatch.mjs';
 import { DRIVERS, LABS } from './quota-pace.mjs';
 import { catalogReason, labOf, preferredLab, PURPOSES, REVIEWER_MODELS } from './quota-pick.mjs';
-import { compare, hasHealthyPool, readScores, scorePolicy, strengths } from './task-strength.mjs';
+import { driverChoice, readScores, scorePolicy, strengths } from './task-strength.mjs';
 
 const roles = ['axstack-driver', 'axstack-author', 'axstack-reviewer', 'axstack-verifier', 'axstack-sweeper'];
 const tasks = [...strengths, 'other'];
@@ -16,15 +16,16 @@ Roles: ${roles.join(', ')}. ${redirect}
 Every role requires --task (${tasks.join(', ')}).
 Use --task other when no strength fits. Separately, --purpose can request
 a dispatcher rule for a supported role (${PURPOSES.join(', ')}).
-The result reports the effect of each input on the final settings.
-Give --author-lab for every writer
-when requesting an independent reviewer or continuing an author's work.
+Use --tokens with maintenance. Each pick reports whether the settings
+differ with --task other and, for a purpose, without --purpose.
+Give --author-lab for every writer when requesting an independent reviewer
+or continuing an author's work.
 Use --user-model only when the user explicitly named that exact model.
 Supply a current T3 list with --capabilities FILE, required for unusual choices.
 Only drivers use task scores, after the dispatcher applies its rules.
-Scores use each model's best result at any effort on
-each benchmark. A role may run it at lower effort. The long_context score
-rests on a single benchmark.
+Scores use each model's best result at any effort on each benchmark.
+A role may run it at lower effort. The long_context score rests on a
+single benchmark.
 Use --cards to require a valid model_cards.json. Without it, unusable cards
 in the Axstack config directory leave the usual role choice in place.
 ${scorePolicy}
@@ -70,9 +71,9 @@ function parse(argv) {
   const cards = path ? readScores(path, task, now) : null;
   if (!tasks.includes(task) || (purpose && !purposes.includes(purpose))) {
     return { hold: { role, task, purpose, requestedModel: local['--user-model'],
-      acceptedTasks: tasks, acceptedPurposes: purposes, capabilitiesChecked: Boolean(flags['--capabilities']),
+      acceptedTasks: [...tasks], acceptedPurposes: purposes, capabilitiesChecked: Boolean(flags['--capabilities']),
       reason: !tasks.includes(task) ? 'Unknown task type. Give a dispatcher purpose separately with --purpose.'
-        : `Unsupported purpose for ${role}` } };
+        : purposes.length ? `Unsupported purpose for ${role}` : `${role} accepts no purposes.` } };
   }
   const author = role === 'axstack-author';
   const reviewer = role === 'axstack-reviewer';
@@ -192,7 +193,6 @@ async function decide(request, data) {
     return hold('conflicting writing labs');
   }
   const fixed = role === 'axstack-verifier' || purpose === 'complex' || purpose === 'maintenance';
-  const healthyChoice = driver && !model && ordinary.action === 'pick' && await hasHealthyPool(ordinary, query.ask, pin);
   let answer = ordinary;
   let rule = fixed ? 'fixed' : writer ? 'writer' : pin ? 'lab' : flags['--security'] ? 'security' : 'role';
   let reason;
@@ -202,7 +202,7 @@ async function decide(request, data) {
     if (choice.hold) return hold(choice.hold);
     answer = choice.answer;
     rule = 'user';
-    reason = 'The user chose this model. The role sets the effort.';
+    reason = 'The user chose this model. The dispatcher sets the effort for this role' + (purpose ? ' and purpose.' : '.');
     if (choice.unknownAllowance) reason += " Fable's allowance reading is unknown.";
   } else if (ordinary.action !== 'pick') {
     const why = fixed && writer ? `fixed role requirement in writing lab ${writer}: ` : '';
@@ -210,17 +210,9 @@ async function decide(request, data) {
   } else if (!driver) {
     reason = 'Task type is not used for this role. The dispatcher chooses the model and effort.';
     if (fixed && purpose) reason += ' The purpose fixes the model.';
-  } else if (!healthyChoice) {
-    reason = 'No healthy eligible pool remained.';
-  } else if (rule !== 'role') {
-    reason = `${rule} requirement takes precedence over scores (${ordinary.reason}).`;
-  } else if (strengths.includes(task)) {
-    data.cards ??= readScores(null, task, now);
-    const compared = await compare(ordinary, data.cards, query.ask);
-    if (compared.answer) { answer = compared.answer; rule = 'strength'; }
-    reason = compared.reason;
   } else {
-    reason = 'No matching strength requested.';
+    const readCards = () => data.cards ??= readScores(null, task, now);
+    ({ answer, rule, reason } = await driverChoice(ordinary, { rule, task, ask: query.ask, readCards }));
   }
   if (answer.action !== 'pick') return hold(refusal(answer, answer.replay.onlyLab));
   const taskUsed = rule === 'strength';
@@ -236,7 +228,23 @@ async function decide(request, data) {
       result.warning = 'A new thread uses the project root by default. Request a separate worktree.';
     }
   }
-  return { code: 0, result };
+  return { code: 0, result, target, ordinary: ordinary.action === 'pick' ? ordinary.target : undefined };
+}
+
+function explainPurpose(answer, plain) {
+  const { result, target: actual } = answer;
+  const without = plain.target;
+  const changed = !isDeepStrictEqual(actual, without);
+  let effect;
+  if (!actual) effect = without ? 'changed the result to a hold' : 'had no effect on whether the request stops';
+  else if (!without) effect = 'made this pick possible';
+  else if (actual.model !== without.model) effect = 'changed the final model';
+  else if (actual.providerInstanceId !== without.providerInstanceId) effect = 'changed the provider';
+  else if (changed) effect = 'changed the required effort';
+  else if (!isDeepStrictEqual(answer.ordinary, plain.ordinary)) {
+    effect = 'changed the ordinary decision but had no effect on the final settings';
+  } else effect = 'had no effect on the ordinary or final settings';
+  return { purposeChanged: changed, purposeReason: `Dispatcher purpose ${result.purpose} ${effect}.` };
 }
 
 export async function planLaunch(argv) {
@@ -244,19 +252,14 @@ export async function planLaunch(argv) {
   if (request.hold) return held(request.hold);
   const data = { cards: request.cards };
   const answer = await decide(request, data);
-  const { result } = answer;
+  const { code, result } = answer;
   if (result.purpose) {
     // Both decisions include ranking and named choices, with the same quota and scores.
     const flags = { ...request.flags, '--purpose': undefined, '--tokens': undefined };
     const plain = await decide({ ...request, flags }, data);
-    const binding = pick => pick.delegateArgs?.target ?? pick.modelSelection;
-    result.purposeChanged = !isDeepStrictEqual(binding(result), binding(plain.result));
-    if (result.action === 'pick') {
-      const effect = result.purposeChanged ? 'changed the launch settings' : 'had no effect on the launch settings';
-      result.reason += ` Dispatcher purpose ${result.purpose} ${effect}.`;
-    }
+    Object.assign(result, explainPurpose(answer, plain));
   }
-  return answer;
+  return { code, result };
 }
 
 if (import.meta.main) {
