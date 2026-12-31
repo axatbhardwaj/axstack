@@ -184,6 +184,47 @@ describe('launch helper', { concurrency: 2 }, () => {
     assert.equal((await run(driver)).delegateArgs.target.model, astra);
   });
 
+  test('performance sets the ordinary driver choice before ranking', async t => {
+    const { args, run, scores, save } = fixture(t);
+    const purpose = ['--purpose', 'performance'];
+    const ordinary = await dispatch(parseArgs([...args, ...role('driver'), ...purpose]));
+    const other = [...role('driver'), ...task('other')];
+    save(scores, cards());
+    assert.deepEqual((await run([...other, ...purpose])).delegateArgs, ordinary.result.delegateArgs);
+    const ranked = await run([...driver, ...purpose]);
+    assert.notEqual(ranked.delegateArgs.target.model, ordinary.result.target.model);
+    assert.deepEqual(ranked.delegateArgs, (await run(driver)).delegateArgs);
+    assert.equal(ranked.taskUsed, true);
+    assert.equal(ranked.purposeChanged, false);
+    assert.match(ranked.purposeReason, /ordinary.*no effect/i);
+  });
+
+  test('simulation of a driver purpose that fixes the model leaves no choice for scores', async t => {
+    const { driverChoice } = await import('../runtime/allocation/task-strength.mjs');
+    const { args } = fixture(t);
+    const { result } = await dispatch(parseArgs([...args, ...role('driver')]));
+    const scores = new Map([[astra, 20], [opus, 95]]);
+    const choice = await driverChoice(result, { rule: 'fixed', task: 'coding_bugfix', readCards: () => ({ scores }),
+      ask: async onlyLab => (await dispatch(parseArgs([...args, ...role('driver')]), { onlyLab })).result });
+    assert.equal(choice.answer.target.model, astra);
+    assert.match(choice.reason, /purpose.*no choice/i);
+  });
+
+  test('a driver distinguishes an unscored type from scores agreeing with the ordinary pick', async t => {
+    const { run, save, scores } = fixture(t);
+    const file = cards();
+    save(scores, file);
+    const unscored = await run([...role('driver'), ...task('other')]);
+    assert.match(unscored.reason, /other.*no score/i);
+    assert.equal(unscored.delegateArgs.target.model, astra);
+    file.models[astra].domain_strengths_0_100.coding_bugfix = 98;
+    save(scores, file);
+    const same = await run(driver);
+    assert.equal(same.taskUsed, false);
+    assert.deepEqual(same.delegateArgs, unscored.delegateArgs);
+    assert.match(same.reason, /agree/i);
+  });
+
   test('scores cannot displace the user, a fixed requirement, security or writing restrictions', async t => {
     const { run, scores, save } = fixture(t);
     save(scores, cards());
@@ -212,6 +253,7 @@ describe('launch helper', { concurrency: 2 }, () => {
     assert.match((await run([...author, '--purpose', 'complex'], 2)).reason, /fixed/);
     const peer = await run([...role('reviewer'), ...task('other'), '--purpose', 'peer']);
     assert.equal(peer.purposeChanged, true);
+    assert.match(peer.purposeReason, /made.*possible/i);
     assert.equal(peer.taskUsed, false);
     assert.match(peer.reason, unused);
     assert.equal((await run([...driver, '--security', '--lab', 'claude'])).delegateArgs.target.options.effort, 'high');
@@ -263,7 +305,7 @@ describe('launch helper', { concurrency: 2 }, () => {
     const file = cards();
     save(scores, file);
     for (const [flags, cause] of [[[...driver, '--security'], /security/],
-      [[...driver, '--lab', 'openai'], /lab/], [[...role('driver'), ...task('other')], /strength/]]) {
+      [[...driver, '--lab', 'openai'], /lab/], [[...role('driver'), ...task('other')], /no score/i]]) {
       const result = await run(flags);
       assert.equal(result.taskUsed, false);
       assert.match(result.reason, cause);
@@ -561,22 +603,28 @@ describe('launch helper', { concurrency: 2 }, () => {
     assert.deepEqual(fixed.modelSelection, { ...normal.modelSelection, options: { reasoningEffort: 'medium' } });
     assert.equal(fixed.taskUsed, false);
     assert.equal(fixed.purposeChanged, true);
+    assert.match(fixed.purposeReason, /effort/i);
   });
 
-  test('an unsuitable purpose holds with the valid choices for the role', async t => {
+  test('each role explains misplaced, unknown and unsupported purposes', async t => {
     const { run } = fixture(t);
-    for (const purpose of ['peer', 'unknown']) {
-      const held = await run([...role('author'), ...task('other'), '--purpose', purpose, ...user(astra)], 2);
-      assert.equal(held.role, 'axstack-author');
-      assert.equal(held.task, 'other');
-      assert.equal(held.purpose, purpose);
-      assert.deepEqual(held.acceptedPurposes.sort(), ['complex', 'investigation', 'performance']);
-      assert.deepEqual(held.acceptedTasks.sort(), [...strengths, 'other'].sort());
+    for (const [name, invalid, accepted] of [
+      ['driver', 'complex', ['investigation', 'performance']], ['author', 'peer', ['complex', 'investigation', 'performance']],
+      ['reviewer', 'performance', ['peer']], ['sweeper', 'peer', ['maintenance']], ['verifier', 'peer', []],
+    ]) {
+      const wrongTask = await run([...role(name), ...task(invalid)], 2);
+      assert.match(wrongTask.reason, /--purpose/);
+      assert.deepEqual(wrongTask.acceptedTasks.sort(), [...strengths, 'other'].sort());
+      for (const purpose of [invalid, 'unknown']) {
+        const held = await run([...role(name), ...task('coding_bugfix'), '--purpose', purpose, ...user(astra)], 2);
+        assert.equal(held.role, 'axstack-' + name);
+        assert.equal(held.task, 'coding_bugfix');
+        assert.equal(held.purpose, purpose);
+        assert.deepEqual(held.acceptedPurposes.sort(), accepted);
+        assert.deepEqual(held.acceptedTasks.sort(), [...strengths, 'other'].sort());
+        if (!accepted.length) assert.match(held.reason, /no purposes/i);
+      }
     }
-    const both = await run([...driver, '--purpose', 'complex'], 2);
-    assert.equal(both.task, 'coding_bugfix');
-    assert.equal(both.purpose, 'complex');
-    assert.ok(!both.acceptedPurposes.includes('complex'));
   });
 
   test('missing proof of a model, missing effort and an unsupported provider are distinct', async t => {
@@ -665,9 +713,10 @@ describe('launch helper', { concurrency: 2 }, () => {
     }
   });
 
-  test('an invalid named file takes precedence over an unknown task', async t => {
+  test('an invalid named file takes precedence over a task or purpose hold', async t => {
     const { run, scores } = fixture(t);
     assert.match(await run([...role('driver'), ...task('unknown'), '--cards', scores], 1), /missing/);
+    assert.match(await run([...driver, '--purpose', 'complex', '--cards', scores], 1), /missing/);
   });
 
   test('unusable default cards fall back, malformed explicit files stop as input errors', async t => {
@@ -794,7 +843,7 @@ test('task and purpose influence match the actual change in final launch setting
           const effect = !isDeepStrictEqual(target, plain.get(type));
           assert.equal(result.purposeChanged, effect);
           assert.equal(result.purpose, purpose);
-          assert.match(result.reason, effect ? /purpose.*changed/i : /purpose.*no effect/i);
+          assert.match(result.purposeReason, effect ? /changed/i : /no effect/i);
         }
         if (state !== 'ok' && !named) {
           assert.notEqual(result.rule, 'strength');
@@ -832,7 +881,7 @@ test('each role validates named files and only drivers use the usual scores', as
   for (const card of Object.values(file.models)) {
     for (const key of strengths) card.domain_strengths_0_100[key] = card.dispatch_model_id === opus ? 98 : 12;
   }
-  for (const [name, extra] of [['driver', []], ['author', []], ['reviewer', writer], ['sweeper', []],
+  for (const [name, extra] of [['driver', []], ['author', []], ['author', ['--purpose', 'complex']], ['reviewer', writer], ['sweeper', []],
     ['verifier', ['--mode', 'video']]]) {
     const flags = [...role(name), ...extra];
     const expected = (await dispatch(parseArgs([...local, ...flags]))).result;
@@ -872,6 +921,7 @@ test('each role validates named files and only drivers use the usual scores', as
         assert.equal(writing.taskUsed, false);
         continue;
       }
+      if (extra.includes('complex')) assert.equal(usual.purposeChanged, true);
       reason ??= usual.reason;
       assert.match(reason, unused);
       assert.doesNotMatch(reason, /scores/i);
