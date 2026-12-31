@@ -236,9 +236,9 @@ priv fn script_output(
     (output, home)
 }
 
-priv fn script_json<T: std.Json>(
+priv fn script_text(
     paths: Locations, flag: str, script: str, args: Vec<str>,
-) -> T needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InputError } {
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InputError } {
     let (output, home) = script_output(paths, flag, script, args)?
     let no_host = flag == "--load-script" && output.status == (std.sys.Exit.Code { code: 2 })
     if !no_host && output.status != (std.sys.Exit.Code { code: 0 }) {
@@ -248,7 +248,7 @@ priv fn script_json<T: std.Json>(
         std.Malformed { .. } => fail InputError { message: "Invalid UTF-8 in $flag output" }
     }
     if no_host { check_no_host(flag, raw)? }
-    parse_input<T>(flag, raw)?
+    raw
 }
 
 pub fn quota_flag(path: str) -> str {
@@ -259,6 +259,17 @@ pub fn quota_flag(path: str) -> str {
 pub enum QuotaInputLabel {
     WithPath,
     FlagOnly,
+    Route,
+}
+
+priv fn complete_unknown(data: std.json.Value, pool: PoolState) -> bool {
+    if pool.state != "unknown" { return true }
+    let .Some(pools) = data.get_view("pools") else { return false }
+    let .Some(row) = pools.get_view(pool.lab) else { return false }
+    for field in ["state", "knownAccounts", "viableAccounts", "quotaPressure", "remaining"] {
+        if row.get_view(field).is_none() { return false }
+    }
+    true
 }
 
 pub fn quota_report(
@@ -266,28 +277,44 @@ pub fn quota_report(
 ) -> QuotaReport
     needs { std.sys.Env, std.sys.Fs, std.sys.Process }
     fails { InputError } {
-    let report = if !path.is_empty() {
-        let label = if diagnostic is .WithPath {
-            "--quota-json $path"
-        } else {
-            "--quota-json"
-        }
-        let raw = read_input("--quota-json", path)?
-        parse_input<QuotaReport>(label, raw)?
+    let label = if path.is_empty() {
+        "--quota-script"
+    } else if diagnostic is .FlagOnly {
+        "--quota-json"
     } else {
-        script_json<QuotaReport>(paths, "--quota-script", paths.quota_script, ["status", "--json", "--no-cache"])?
+        "--quota-json $path"
     }
+    let raw = if !path.is_empty() {
+        read_input("--quota-json", path)?
+    } else {
+        script_text(paths, "--quota-script", paths.quota_script, ["status", "--json", "--no-cache"])?
+    }
+    let report = parse_input<QuotaReport>(label, raw)?
     for key in ["claude", "openai", "google"] {
         if pool_for_lab(report, key) is .Some(pool) && pool.lab != key {
             let flag = quota_flag(path)
             fail InputError { message: "Wrong lab for $key pool in $flag" }
         }
     }
+    if diagnostic is .Route {
+        // Only route can use an explicit unknown. Typed defaults alone cannot
+        // distinguish omitted fields from a genuine zero count or JSON null.
+        let pools = report.pools
+        if pools.claude is .Some(c) && c.state == "unknown"
+            || pools.openai is .Some(o) && o.state == "unknown"
+            || pools.google is .Some(g) && g.state == "unknown" {
+            let data = parse_input<std.json.Value>(label, raw)?
+            if report.pools.claude is .Some(c) && !complete_unknown(data, c) { report.pools.claude = .None }
+            if report.pools.openai is .Some(o) && !complete_unknown(data, o) { report.pools.openai = .None }
+            if report.pools.google is .Some(g) && !complete_unknown(data, g) { report.pools.google = .None }
+        }
+    }
     report
 }
 
 pub fn live_hosts(paths: Locations) -> LoadReport needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InputError } {
-    script_json<LoadReport>(paths, "--load-script", paths.load_script, ["--json"])?
+    let raw = script_text(paths, "--load-script", paths.load_script, ["--json"])?
+    parse_input<LoadReport>("--load-script", raw)?
 }
 
 priv fn exact_stderr(stderr: [u8], expected: str) -> bool {

@@ -436,7 +436,13 @@ class CliTests(unittest.TestCase):
                 else:
                     self.assertEqual(plan["moves"], [])
                     self.assertEqual(plan["skipped"][0]["reason"], "unknown-current-lab")
-        self.assertEqual(len(cases), 75)
+        # Neutral cards isolate role order from task-specific score differences.
+        cards = json.loads(CARDS.read_text())
+        for card in cards["models"].values():
+            card["domain_strengths_0_100"]["frontend_ui_design"] = 50
+            for v in card["variants"]:
+                v.update(aa_index_v5_1_1=50, aa_cost_per_task_usd=1)
+        neutral = self.write("neutral", cards)
         for case in cases:
             with self.subTest(case=case["name"]):
                 tier = case["tier"]
@@ -451,21 +457,28 @@ class CliTests(unittest.TestCase):
                 })
                 allowed = case["allowed"]
                 q = self.write("paced.json", case["quota"])
-                chosen = json.loads(self.cli("route", "--router-json", pred, "--cards", CARDS,
-                                             "--quota-json", q, "--node", self.node,
-                                             "--load-script", holds, *case["args"],
-                                             code=0 if allowed else 2))
-                if not allowed:
-                    self.assertIsNone(chosen["selected_model"])
+                args = ["route", "--router-json", pred, "--cards", neutral, "--quota-json", q,
+                        "--node", self.node, "--load-script", holds, *case["args"]]
+                if case["invalid"] or case.get("panelOnly"):
+                    self.cli(*args, code=1, error="--")
                     continue
-                def binding(model):
-                    return (model["model"], model["provider"], model["options"])
-                options = {chosen["selected_effort_option"]: chosen["selected_effort"]}
-                self.assertIn((chosen["selected_model"], chosen["selected_driver"], options),
-                              list(map(binding, allowed)))
-                for entry in chosen["ranked_candidates"]:
-                    self.assertIn((entry["model_id"], entry["driver"],
-                                   {entry["effort_option"]: entry["effort"]}), list(map(binding, allowed)))
+                chosen = json.loads(self.cli(*args, code=0 if allowed else 2))
+                self.assertEqual(chosen["status"], "ok" if allowed else "hold")
+                expected = [(m["model"], m["provider"], m["options"]) for m in allowed]
+                ranked = [(m["model_id"], m["driver"], {m["effort_option"]: m["effort"]})
+                          for m in chosen["ranked_candidates"]]
+                self.assertEqual(ranked, expected)
+                labs = {"codex": "openai", "claudeAgent": "claude", "antigravity": "google"}
+                self.assertEqual([m["lab"] for m in chosen["ranked_candidates"]],
+                                 [labs[m["provider"]] for m in allowed])
+                self.assertEqual(chosen["selected_lab"], labs[expected[0][1]] if allowed else None)
+                if allowed:
+                    options = {chosen["selected_effort_option"]: chosen["selected_effort"]}
+                    self.assertEqual((chosen["selected_model"], chosen["selected_driver"], options), expected[0])
+                else:
+                    self.assertIsNone(chosen["selected_model"])
+                if case["name"] == "verifier-unknown":
+                    self.check_unknown_verifier(case["quota"], chosen)
 
         for dest, source in zip(LABS, LABS[1:] + LABS[:1]):
             with self.subTest(destination=dest):
@@ -485,21 +498,98 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(move["to_lab"], dest)
                 self.assertEqual(move["modelSelection"], owner(dest))
 
-    def test_cost_decides_ranking(self):
+    def check_unknown_verifier(self, report, chosen):
+        self.assertIsNone(chosen["ranked_candidates"][0]["quota_pressure"])
+        self.assertIsNone(chosen["ranked_candidates"][0]["quota_remaining_pct"])
+        pool = report["pools"]["claude"]
+        self.assertEqual(pool["state"], "unknown")
+        for field in ("state", "knownAccounts", "viableAccounts", "degraded", "stale", "hold",
+                      "quotaPressure", "remaining", "sessionRemaining"):
+            with self.subTest(missing=field):
+                damaged = deepcopy(report)
+                del damaged["pools"]["claude"][field]
+                self.cli("route", "--role", "verifier", "--cards", CARDS,
+                         "--quota-json", self.write("bad", damaged), code=2)
+        for change in (dict(stale=True), dict(historicalBlock=True), dict(hold=NOW), dict(remaining=0),
+                       dict(sessionRemaining=0), dict(quotaPressure=0), dict(knownAccounts=1),
+                       dict(viableAccounts=1), dict(state="reserve"), dict(state="bad")):
+            with self.subTest(change=change):
+                damaged = deepcopy(report)
+                damaged["pools"]["claude"].update(change)
+                self.cli("route", "--role", "verifier", "--cards", CARDS,
+                         "--quota-json", self.write("bad", damaged), code=2)
+
+    def test_task_fit_inside_pacing_band(self):
         cards = json.loads(CARDS.read_text())
-        models = ["gpt-6.3-astra", "gemini-4-neon"]
-        cards["models"] = {name: cards["models"][name] for name in models}
-        for costs, expected in [((1, 2), models), ((2, 1), models[::-1])]:
-            with self.subTest(costs=costs):
-                for card, cost in zip(cards["models"].values(), costs):
-                    card["domain_strengths_0_100"]["coding_bugfix"] = 50
-                    for variant in card["variants"]:
-                        variant.update(aa_index_v5_1_1=50, aa_cost_per_task_usd=cost)
+        data = quota()
+        del data["pools"]["openai"]
+        data["pools"]["claude"].update(quotaPressure=2.2848, remaining=68)
+        data["pools"]["google"].update(quotaPressure=2.352, remaining=70)
+        for card in cards["models"].values():
+            card["domain_strengths_0_100"]["coding_bugfix"] = 30
+            for variant in card["variants"]:
+                variant.update(aa_index_v5_1_1=50, aa_cost_per_task_usd=1)
+        for strength, expected in [(30, ["claude", "google"]), (31, ["google", "claude"])]:
+            with self.subTest(strength=strength):
+                cards["models"]["gemini-4-neon"]["domain_strengths_0_100"]["coding_bugfix"] = strength
                 result = json.loads(self.cli("route", "--cards", self.write("cards", cards),
-                                             "--quota-json", self.quota, "--role", "driver",
+                                             "--quota-json", self.write("quota", data),
                                              "--strength", "coding_bugfix", "--tier", "standard"))
-                self.assertEqual(result["selected_model"], expected[0])
-                self.assertEqual([c["model_id"] for c in result["ranked_candidates"]], expected)
+                ranked = result["ranked_candidates"]
+                self.assertEqual([row["lab"] for row in ranked], expected)
+                self.assertEqual(result["selected_lab"], expected[0])
+                self.assertEqual(result["selected_score"], ranked[0]["score"])
+                # Reported scores retain their pressure bonus regardless of order.
+                self.assertAlmostEqual(ranked[0]["score"], 62.0784 if strength == 30 else 63.616)
+
+    def test_cost_decides_ranking(self):
+        for first in ("gpt-6.3-astra", "claude-opus-5.6"):
+            models = [first, "gemini-4-neon"]
+            cards = json.loads(CARDS.read_text())
+            cards["models"] = {name: cards["models"][name] for name in models}
+            ids = [card["dispatch_model_id"] for card in cards["models"].values()]
+            for costs in [(1, 2), (2, 1)]:
+                with self.subTest(first=first, costs=costs):
+                    for card, cost in zip(cards["models"].values(), costs):
+                        card["domain_strengths_0_100"]["coding_bugfix"] = 50
+                        for variant in card["variants"]:
+                            variant.update(aa_index_v5_1_1=50, aa_cost_per_task_usd=cost)
+                    result = json.loads(self.cli("route", "--cards", self.write("cards", cards),
+                                                 "--quota-json", self.quota, "--role", "driver",
+                                                 "--strength", "coding_bugfix", "--tier", "standard"))
+                    expected = ids if first == "gpt-6.3-astra" or costs[0] == 1 else ids[::-1]
+                    self.assertEqual(result["selected_model"], expected[0])
+                    self.assertEqual([c["model_id"] for c in result["ranked_candidates"]], expected)
+
+    def test_role_card_identity(self):
+        for damage, flags in [
+            (dict(lab="google", driver="antigravity", effort_option="thought_level"),
+             ["--role", "reviewer", "--author-lab", "openai"]),
+            (dict(lab="google"), ["--lab", "google"]),
+            (dict(driver="antigravity"), ["--role", "verifier", "--mode", "video"]),
+            (dict(effort_option="effort"), ["--role", "author", "--purpose", "complex"]),
+        ]:
+            with self.subTest(damage=damage):
+                cards = json.loads(CARDS.read_text())
+                astra = "gpt-6.3-astra"
+                cards["models"] = {astra: cards["models"][astra] | damage}
+                result = json.loads(self.cli("route", "--cards", self.write("cards", cards),
+                                             "--quota-json", self.quota, *flags, code=2))
+                self.assertEqual(result["ranked_candidates"], [])
+                self.assertIsNone(result["selected_model"])
+
+    def test_role_preference_before_score(self):
+        cards = json.loads(CARDS.read_text())
+        for card in cards["models"].values():
+            card["domain_strengths_0_100"]["coding_bugfix"] = 100 if card["lab"] == "claude" else 0
+        args = ["route", "--cards", self.write("cards", cards), "--quota-json", self.quota]
+        for flags, lab in [([], "openai"), (["--purpose", "performance"], "google"),
+                           (["--purpose", "investigation"], "google"), (["--role", "sweeper"], "google"),
+                           (["--role", "reviewer", "--exclude-lab", "openai"], "google")]:
+            with self.subTest(flags=flags):
+                result = json.loads(self.cli(*args, *flags))
+                self.assertEqual(result["selected_lab"], lab)
+                self.assertGreater(result["ranked_candidates"][1]["score"], result["selected_score"])
 
     def test_route_cards_and_direct_input(self):
         args = ["route", "--quota-json", self.quota]

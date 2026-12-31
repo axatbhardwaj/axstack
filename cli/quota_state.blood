@@ -176,3 +176,16 @@ pub fn quota_block_reason(pool: PoolState, dispatch_model_id: str) -> Option<str
     }
     .None
 }
+
+// A new role assignment can use an explicit unknown from pacePools.
+// It supplies no measured capacity and never authorizes an idle move.
+pub fn route_block_reason(pool: PoolState, model: str) -> Option<str> {
+    if pool.historicalBlock { return .Some("historical_block") }
+    if pool.state == "unknown" && pool.knownAccounts == 0 && pool.viableAccounts == 0
+        && pool.degraded.is_some() && pool.stale == .Some(false) && pool.hold.is_none()
+        && pool.remaining.is_none() && pool.sessionRemaining.is_none() && pool.quotaPressure.is_none()
+        && !model.starts_with("claude-fable") {
+        return .None
+    }
+    quota_block_reason(pool, model)
+}

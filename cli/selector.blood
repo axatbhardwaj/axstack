@@ -12,8 +12,8 @@ pub struct CandidateScore {
     strength_fit: f64
     aa_index: f64
     aa_cost_per_task_usd: f64
-    quota_pressure: f64
-    quota_remaining_pct: f64
+    quota_pressure: Option<f64>
+    quota_remaining_pct: Option<f64>
 }
 
 @derive(std.Json)
@@ -59,7 +59,10 @@ pub struct SwitchDecision {
 pub struct SwitchPolicy {
     role: str = "driver"
     verifier_mode: str = "browser"
-    purpose_peer: bool = false
+    purpose: str = ""
+    lab: str = ""
+    tokens: Option<i64> = .None
+    has_writer: bool = false
     security: bool = false
     allow_extended_effort: bool = false
     allow_expanded_models: bool = false
@@ -68,7 +71,7 @@ pub struct SwitchPolicy {
 
 pub const OWNER_MIN_QUOTA_PRESSURE: f64 = 0.60
 
-priv fn contains_str(list: Vec<str>, needle: str) -> bool {
+pub fn contains_str(list: Vec<str>, needle: str) -> bool {
     for item in list {
         if item == needle { return true }
     }
@@ -79,15 +82,7 @@ priv fn is_valid_tier(tier: str) -> bool {
     tier == "light" || tier == "standard" || tier == "frontier"
 }
 
-/// Exact Axstack roles.json / quota-pick.mjs binding table: checks whether `(dispatch_id, effort)`
-/// is a permitted binding for `norm_role` under `policy` and `tier`.
-/// - `owner`:    Neon high, Astra high, Opus (high if --security else medium); excludes pools < 0.60x pressure.
-/// - `driver`:   Astra high, Neon high, Opus (high if --security else medium).
-/// - `author`:   Sol high, Opus high, Neon high (no author purpose specified).
-/// - `reviewer`: Opus high, Astra high, Neon high (requires --exclude-lab unless --purpose peer).
-/// - `scout`:    Terra medium, Haiku medium, Helium medium ONLY (never high, even with --security/frontier).
-/// - `verifier`: Pinned by --mode: `video` -> Astra high ONLY; `browser`/`device` (default) -> Opus medium ONLY (never substitutes).
-/// - `sweeper`:  Neon medium, Opus medium, Astra medium ONLY.
+// Keep role-specific bindings ahead of any optional expansion.
 pub fn binding_allowed(
     dispatch_id: str,
     effort: str,
@@ -105,7 +100,7 @@ pub fn binding_allowed(
 
     // Scout & verifier bindings stay pinned even in expanded mode (never substitute or promote scout to high).
     if norm_role == "scout" {
-        return (dispatch_id == "gpt-6.1-terra"
+        return (policy.tokens ?? 0) <= 80000 && (dispatch_id == "gpt-6.1-terra"
             || dispatch_id == "claude-haiku-5-5"
             || dispatch_id == "gemini-helium")
             && effort == "medium"
@@ -118,7 +113,12 @@ pub fn binding_allowed(
     }
 
     // Strict mode (default): exact quota-pick.mjs (role, model, effort) table.
-    if !policy.allow_expanded_models {
+    if policy.purpose == "complex" { return dispatch_id == "gpt-6.3-astra" && effort == "medium" }
+    if policy.purpose == "maintenance" {
+        return dispatch_id == "claude-haiku-5-5" && effort == "medium" && (policy.tokens ?? 80001) <= 80000
+    }
+    if !policy.allow_expanded_models || !policy.lab.is_empty() || !policy.purpose.is_empty()
+        || norm_role == "sweeper" || norm_role == "reviewer" {
         let opus_coord_effort = if policy.security { "high" } else { "medium" }
         if norm_role == "owner" || norm_role == "driver" {
             if dispatch_id == "claude-opus-5-6" {
@@ -130,7 +130,8 @@ pub fn binding_allowed(
             return false
         }
         if norm_role == "author" {
-            if dispatch_id == "gpt-6.2-sol" || dispatch_id == "claude-opus-5-6" || dispatch_id == "gemini-4-neon" {
+            let writer = if policy.purpose.is_empty() { "gpt-6.2-sol" } else { "gpt-6.3-astra" }
+            if dispatch_id == writer || dispatch_id == "claude-opus-5-6" || dispatch_id == "gemini-4-neon" {
                 return effort == "high"
             }
             return false
@@ -156,16 +157,10 @@ pub fn binding_allowed(
     }
     // Scout-class models (Terra, Haiku, Helium) stay medium-only per quota-pick.mjs line 178.
     if dispatch_id == "gpt-6.1-terra" || dispatch_id == "claude-haiku-5-5" || dispatch_id == "gemini-helium" {
-        if norm_role == "reviewer" || policy.security || tier == "frontier" {
+        if policy.security || tier == "frontier" {
             return false
         }
         return effort == "medium"
-    }
-    if norm_role == "reviewer" {
-        return (dispatch_id == "claude-opus-5-6"
-            || dispatch_id == "gpt-6.3-astra"
-            || dispatch_id == "gemini-4-neon")
-            && effort == "high"
     }
     if policy.security || tier == "frontier" {
         let is_frontier = dispatch_id == "claude-opus-5-6"
@@ -365,7 +360,7 @@ pub fn select_route(
     }
     let effective_tier = if policy.security { "frontier" } else { raw_tier }
 
-    if norm_role == "reviewer" && policy.excluded_labs.is_empty() && !policy.purpose_peer {
+    if norm_role == "reviewer" && !policy.has_writer && policy.purpose != "peer" {
         return SwitchDecision {
             status: "hold",
             reason: "reviewer_requires_exclude_lab",
@@ -392,8 +387,6 @@ pub fn select_route(
     } else {
         0.35
     }
-    // Axstack quota-pace.mjs semantics: HIGHER quotaPressure = MORE spare capacity for remaining time!
-    let pressure_bonus_weight: f64 = 8.0
 
     let candidates: Vec<CandidateScore> = []
     let rejected: Vec<RejectedCandidate> = []
@@ -409,7 +402,15 @@ pub fn select_route(
             rejected.push(RejectedCandidate { model_id: dispatch_id, lab, reason: "disallowed_lab" })
             continue
         }
-        if contains_str(policy.excluded_labs, lab) {
+        // A mislabeled card must not bypass a writer exclusion or fixed lab.
+        if (writer_lab(dispatch_id) is .Some(expected) && expected != lab)
+            || (!entry.driver.is_empty() && entry.driver != provider_driver_for_lab(lab))
+            || (!entry.effort_option.is_empty() && entry.effort_option != effort_option_for_lab(lab)) {
+            rejected.push(RejectedCandidate { model_id: dispatch_id, lab, reason: "binding_mismatch" })
+            continue
+        }
+        if contains_str(policy.excluded_labs, lab)
+            || (norm_role != "sweeper" && !policy.lab.is_empty() && policy.lab != lab) {
             rejected.push(RejectedCandidate { model_id: dispatch_id, lab, reason: "excluded_lab" })
             continue
         }
@@ -418,22 +419,16 @@ pub fn select_route(
             rejected.push(RejectedCandidate { model_id: dispatch_id, lab, reason: "missing_quota_pool" })
             continue
         }
-        if quota_block_reason(pool, dispatch_id) is .Some(block_why) {
+        if route_block_reason(pool, dispatch_id) is .Some(block_why) {
             rejected.push(RejectedCandidate { model_id: dispatch_id, lab, reason: block_why })
             continue
         }
-        let .Some(pressure) = pool.quotaPressure else {
-            rejected.push(RejectedCandidate { model_id: dispatch_id, lab, reason: "quota_pressure_unknown" })
-            continue
-        }
-        // quota-pick.mjs ownerPick: exclude any measured pool below 0.60x quotaPressure for axstack-owner.
-        if norm_role == "owner" && pressure < OWNER_MIN_QUOTA_PRESSURE {
+        let pressure = pool.quotaPressure ?? 0.0
+        if norm_role == "owner" && pool.quotaPressure.is_some() && pressure < OWNER_MIN_QUOTA_PRESSURE - 0.000000001 {
             rejected.push(RejectedCandidate { model_id: dispatch_id, lab, reason: "owner_quota_pressure_below_0_60x" })
             continue
         }
 
-        let rem_pct = pool.remaining ?? 0.0
-        let capped_pressure = std.num.clamp(pressure, 0.0, 3.0)
         let strength_fit = weighted_strength_fit(entry.domain_strengths_0_100, pred.task_strength)
         let driver = if entry.driver.is_empty() { provider_driver_for_lab(lab) } else { entry.driver.clone() }
         let eff_opt = if entry.effort_option.is_empty() { effort_option_for_lab(lab) } else { entry.effort_option.clone() }
@@ -447,7 +442,6 @@ pub fn select_route(
             matched_any_variant = true
             let .Some(aa) = v.aa_index_v5_1_1 else { continue }
             let .Some(aa_cost) = v.aa_cost_per_task_usd else { continue }
-            let total = strength_fit + aa_weight * aa + pressure_bonus_weight * capped_pressure - cost_weight * aa_cost
             candidates.push(CandidateScore {
                 model_id: dispatch_id.clone(),
                 card_id: cid.clone(),
@@ -455,12 +449,14 @@ pub fn select_route(
                 effort_option: eff_opt.clone(),
                 lab: lab.clone(),
                 driver: driver.clone(),
-                score: total,
+                // Pressure sets the pacing band. Compare task fit directly
+                // inside it, without subtracting a rounded bonus.
+                score: strength_fit + aa_weight * aa - cost_weight * aa_cost,
                 strength_fit,
                 aa_index: aa,
                 aa_cost_per_task_usd: aa_cost,
-                quota_pressure: pressure,
-                quota_remaining_pct: rem_pct,
+                quota_pressure: pool.quotaPressure,
+                quota_remaining_pct: pool.remaining,
             })
         }
         if !matched_any_variant {
@@ -468,15 +464,15 @@ pub fn select_route(
         }
     }
 
-    candidates.sort_by(|a: CandidateScore, b: CandidateScore| {
-        if a.score > b.score { return .Less }
-        if a.score < b.score { return .Greater }
-        if a.model_id < b.model_id { return .Less }
-        if a.model_id > b.model_id { return .Greater }
-        if a.effort < b.effort { return .Less }
-        if a.effort > b.effort { return .Greater }
-        .Equal
-    })
+    rank_role(mut candidates, norm_role, policy, quota)
+    // A routine sweep checks the ordinary winner before applying the pin.
+    if norm_role == "sweeper" && !policy.lab.is_empty() && !candidates.is_empty() {
+        if candidates[0].lab == policy.lab {
+            candidates = [candidates[0].clone()]
+        } else {
+            candidates = []
+        }
+    }
 
     if candidates.is_empty() {
         return SwitchDecision {
@@ -490,6 +486,14 @@ pub fn select_route(
             ranked_candidates: candidates,
             rejected,
         }
+    }
+
+    // Keep the original reported score and its arithmetic order.
+    for i in 0..candidates.len() {
+        let row = candidates[i]
+        let pressure = std.num.clamp(row.quota_pressure ?? 0.0, 0.0, 3.0)
+        candidates[i].score = row.strength_fit + aa_weight * row.aa_index
+            + 8.0 * pressure - cost_weight * row.aa_cost_per_task_usd
     }
 
     let device_hold = device.status.starts_with("hold_")
@@ -506,7 +510,7 @@ pub fn select_route(
         reason: if device_hold {
             "Model passed quota gates, but device placement is on hold."
         } else {
-            "Selected highest strength-fit model passing hard live quota gates."
+            "Selected by role, quota and task fit."
         },
         owner: pred.owner.label.clone(),
         owner_fallback: pred.owner.fallback,
@@ -699,7 +703,8 @@ test "real quota.mjs JSON with null quotaPressure and null fable.used decodes cl
         SwitchPolicy { allow_expanded_models: true },
     )
     assert d_nf.status == "ok"
-    assert d_nf.selected_model == .Some("claude-opus-5-6")
+    assert d_nf.selected_model == .Some("gpt-6.3-astra")
+    for row in d_nf.ranked_candidates { assert row.model_id != "claude-fable-5-2" }
 }
 
 test "higher quotaPressure is rewarded (Axstack surplus semantics)" {
@@ -873,7 +878,7 @@ test "reviewer enforces exact model IDs, rejects invented IDs, and holds without
         .None,
         Map.new<str, str>(),
         fixture_holds(["host-worker-gpu", "host-worker-test"]),
-        SwitchPolicy { role: "Reviewer", excluded_labs: ["claude", "openai"] },
+        SwitchPolicy { role: "Reviewer", has_writer: true, excluded_labs: ["claude", "openai"] },
     )
     assert d_rev.status == "ok"
     assert d_rev.selected_model == .Some("gemini-4-neon")
