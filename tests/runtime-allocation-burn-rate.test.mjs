@@ -1,0 +1,311 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { readCache } from '../runtime/allocation/quota-cache.mjs';
+import { gather } from '../runtime/allocation/quota-sources.mjs';
+
+const runtime = process.env.QUOTA_TEST_RUNTIME ?? fileURLToPath(new URL('../runtime/', import.meta.url));
+const ms = (minute) => Date.UTC(2032, 0, 1) + minute * 60000;
+const iso = (minute) => new Date(ms(minute)).toISOString();
+const write = (file, value) => writeFileSync(file, JSON.stringify(value));
+const role = ['--role', 'axstack-driver', '--lab', 'openai'];
+const pick = ['pick', ...role, '--json'];
+const dispatch = [...role, '--json'];
+const status = ['status', '--json'];
+const hold = ['hold', '--lab', 'google', '--until', iso(900)];
+const clear = ['clear-hold', '--lab', 'google'];
+const settings = { providerInstances: { codex: { driver: 'codex', enabled: true } } };
+
+function hub(minute, remaining, resets = [600], ids = ['seat-a', 'seat-b'], driver = 'codex') {
+  const checkedAt = iso(minute);
+  const accounts = resets.map((reset, i) => {
+    const weekly = { kind: 'weekly', id: driver === 'codex' ? 'primary' : 'seven_day', windowDurationMins: 10080,
+      usedPercent: 100 - remaining, ...(reset === null ? {} : { resetsAt: iso(reset) }) };
+    const windows = driver === 'codex' ? [weekly]
+      : [{ ...weekly, id: 'seven_day_fable', resetsAt: iso(300), usedPercent: 80 }, weekly];
+    const session = driver === 'codex' ? 'verified Codex weekly-only response' : 'verified Claude weekly-only response';
+    return { driver, id: ids[i], usageLimits: { checkedAt, windows, notApplicable: { session } } };
+  });
+  return [{ kind: 'cliproxy', checkedAt, accounts }];
+}
+
+const google = (minute, fraction) => [{ kind: 'antigravity', checkedAt: iso(minute),
+  buckets: [{ id: 'gemini-weekly', window: 'weekly', remaining_fraction: fraction, reset_time: iso(600) }] }];
+
+function fixture(t) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'quota-')));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cachePath = join(dir, 'cache');
+  const config = join(dir, 'settings');
+  write(config, settings);
+  const bytes = () => readFileSync(cachePath, 'utf8');
+  const disk = () => JSON.parse(bytes());
+  const seed = (data) => write(cachePath, data);
+  let index = 0;
+  async function run(args, minute, usage, code = 0, preload = '') {
+    const script = args[0] === '--role' ? 'dispatch' : 'quota';
+    const flags = [...args, '--settings', config, '--cache-file', cachePath];
+    if (usage) {
+      const file = join(dir, 'usage-' + index++);
+      write(file, usage);
+      flags.push('--usage-file', file, '--now', iso(minute));
+    }
+    const init = 'Date.now = () => ' + ms(minute) + ';' + preload;
+    const command = ['--import', 'data:text/javascript,' + encodeURIComponent(init),
+      join(runtime, 'allocation', script + '.mjs'), ...flags];
+    const result = await promisify(execFile)(process.execPath, command, { env: { HOME: dir, TMPDIR: dir } })
+      .catch((error) => { if (error.signal) throw error; return error; });
+    assert.equal(result.code ?? 0, code, result.stderr || result.stdout);
+    assert.doesNotMatch(result.stdout, /seat-|[a-f0-9]{64}/);
+    return args.includes('--json') ? JSON.parse(result.stdout) : result.stdout;
+  }
+  const read = async (minute, usage) => (await gather({ now: ms(minute), cachePath, usage, outlook: true })).pools;
+  const pool = async (minute, remaining, ...rest) => (await read(minute, hub(minute, remaining, ...rest))).openai;
+  return { cachePath, config, disk, bytes, seed, run, read, pool };
+}
+
+function unknown(pool) {
+  assert.equal(pool.burnRatePerHour, null);
+  assert.equal(pool.projectedExhaustionAt, null);
+  assert.equal(pool.runsOutBeforeReset, null);
+}
+
+test('weekly reset uses the earliest common unscoped window, even when exhausted', async (t) => {
+  const { run } = fixture(t);
+  for (const [second, expected] of [[600, iso(600)], [617, iso(600)], [660, iso(600)], [1740, null], [null, null], [0, null]]) {
+    const p = (await run(status, 0, hub(0, 70, [second, 600], undefined, 'claudeAgent'))).pools.claude;
+    assert.equal(p.weeklyResetAt, expected);
+  }
+  const p = (await run(status, 10, hub(10, 0))).pools.openai;
+  assert.equal(p.weeklyResetAt, iso(600));
+  assert.equal(p.pressureEstimated, null);
+  unknown(p);
+});
+
+test('one untimed member marks estimated pressure in status JSON and text', async (t) => {
+  const { run } = fixture(t);
+  const usage = hub(0, 60, [600, null]);
+  const p = (await run(status, 0, usage)).pools.openai;
+  assert.equal(p.pressureEstimated, true);
+  assert.match(await run(['status'], 0, usage), /openai.*estimated.*reset unknown.*burn unknown.*run-out unknown/i);
+  unknown(p);
+});
+
+test('rate and projection use distinct probe times, not calls, and expose only pool data', async (t) => {
+  const { pool, run, disk } = fixture(t);
+  unknown(await pool(0, 72));
+  for (const minute of [0, 0.5, 1]) unknown((await run(status, minute, hub(0, 72))).pools.openai);
+  assert.equal(disk().series.codex.samples.length, 1);
+  unknown(await pool(43, 61));
+  unknown(await pool(119, 49));
+  // 72 to 48 over 2.4 hours = 10 points/hour. 48 lasts 288 more minutes.
+  const p = (await run(status, 145, hub(144, 48))).pools.openai;
+  assert.equal(p.burnRatePerHour, 10);
+  assert.equal(p.projectedExhaustionAt, iso(432));
+  assert.equal(p.pressureEstimated, false);
+  assert.equal(JSON.stringify(p).match(/burnRatePerHour/g).length, 1);
+  assert.doesNotMatch(JSON.stringify(p), /samples|resets|members|accounts":\[/i);
+  const series = disk().series.codex;
+  assert.deepEqual(Object.keys(series).sort(), ['resets', 'samples', 'set']);
+  assert.match(series.set, /^[a-f0-9]{64}$/);
+  for (const key of Object.keys(disk().accounts)) assert.ok(!JSON.stringify(series).includes(key));
+});
+
+test('flat use and fractional noise give zero, with no exhaustion time', async (t) => {
+  const { read, run } = fixture(t);
+  for (const [minute, fraction] of [[0, 0.5], [65, 0.49], [120, 0.504]]) {
+    await read(minute, [...hub(minute, 40), ...google(minute, fraction)]);
+  }
+  const usage = [...hub(120, 40), ...google(120, 0.504)];
+  const { pools } = await run(status, 120, usage);
+  for (const p of [pools.openai, pools.google]) {
+    assert.equal(p.burnRatePerHour, 0);
+    assert.equal(p.projectedExhaustionAt, null);
+    assert.equal(p.runsOutBeforeReset, false);
+  }
+  assert.match(await run(['status'], 120, usage), /openai.*burn 0.*run-out unknown/i);
+  unknown((await read(127, google(120, 0.504))).google);
+});
+
+test('sparse, stale, invalid, held or superseded readings never warn', async (t) => {
+  const { pool, run, disk, seed } = fixture(t);
+  await pool(0, 80);
+  unknown(await pool(120, 50));
+  assert.equal((await pool(150, 40)).runsOutBeforeReset, true);
+  const before = disk();
+  for (const [minute, usage] of [[152, hub(150, 40)], [150, hub(150, 41)], [151, hub(151, -1)],
+    [151, [{ error: 'hub unavailable' }]], [149, hub(149, 40)], [151, hub(151, 40, [null])]]) {
+    const result = await run(dispatch, minute, usage);
+    unknown(result.pools.openai);
+    assert.ok(!('quotaWarnings' in result));
+  }
+  seed({ ...before, holds: { openai: iso(600) } });
+  unknown((await run(dispatch, 150, hub(150, 40), 2)).pools.openai);
+});
+
+test('reset drift is measured from the first reading and a new window must qualify again', async (t) => {
+  const { pool, run } = fixture(t);
+  await pool(0, 70, [155]);
+  await pool(60, 60, [190]);
+  assert.equal((await pool(120, 50, [215])).burnRatePerHour, 10);
+  unknown(await pool(130, 48, [216]));
+  const usage = hub(220, 95, [900]);
+  unknown((await run(status, 220, usage)).pools.openai);
+  assert.match(await run(['status'], 220, usage), /openai.*burn unknown.*run-out unknown/i);
+  unknown(await pool(300, 90, [900]));
+  assert.equal((await pool(340, 85, [900])).burnRatePerHour, 5);
+  unknown(await pool(350, 88, [900]));
+});
+
+test('failed members preserve history, swaps, additions and removals start over', async (t) => {
+  const { pool, read, disk } = fixture(t);
+  const pair = [600, 617];
+  await pool(0, 80, pair);
+  await pool(60, 70, pair);
+  const before = disk().series;
+  const failed = hub(120, 40, pair);
+  failed[0].accounts[1].usageLimits = { checkedAt: iso(120), windows: [], unavailable: { reason: 'probeFailed' } };
+  unknown((await read(120, failed)).openai);
+  assert.deepEqual(disk().series, before);
+  assert.equal((await pool(150, 55, [617, 600], ['seat-b', 'seat-a'])).burnRatePerHour, 10);
+  let minute = 150;
+  for (const ids of [['seat-a', 'seat-c'], ['seat-a'], ['seat-a', 'seat-b']]) {
+    minute += 10;
+    unknown(await pool(minute, 54, pair.slice(0, ids.length), ids));
+    assert.equal(disk().series.codex.samples.length, 1);
+  }
+});
+
+test('dispatch warns only before the earliest reset without changing picks or writing', async (t) => {
+  let decision;
+  for (const [resets, risk] of [[[361], true], [[360], false], [[359], false], [[361, 1501], true], [[359, 1499], null]]) {
+    const { pool, run, bytes } = fixture(t);
+    await pool(0, 60, resets);
+    await pool(37, 54, resets);
+    const before = bytes();
+    // 20 spent over 2 hours, 40 left: runs out at minute 360.
+    const usage = hub(120, 40, resets);
+    const result = await run(dispatch, 120, usage);
+    const p = result.pools.openai;
+    assert.equal(p.runsOutBeforeReset, risk);
+    assert.equal(p.projectedExhaustionAt, iso(360));
+    assert.deepEqual((await run([...status, '--no-cache'], 120, usage)).pools.openai.burnRatePerHour, 10);
+    assert.equal(bytes(), before);
+    assert.ok(!('warnings' in result));
+    if (risk) assert.deepEqual(result.quotaWarnings, [{ lab: 'openai', reason: 'runs-out-before-reset',
+      projectedExhaustionAt: iso(360), weeklyResetAt: resets.length === 1 ? iso(361) : null }]);
+    else assert.ok(!('quotaWarnings' in result));
+    const { action, target, reason } = result;
+    decision ??= { action, target, reason };
+    assert.deepEqual({ action, target, reason }, decision);
+  }
+});
+
+test('legacy caches and null series preserve picks, holds and exit codes', async (t) => {
+  const { seed, disk, run } = fixture(t);
+  for (const held of [false, true]) {
+    const holds = held ? { openai: iso(900) } : {};
+    const old = { version: 1, accounts: {}, holds };
+    let expected;
+    for (const series of [undefined, null, { codex: null }]) {
+      seed({ ...old, series });
+      const result = await run(pick, 0, hub(0, 40), held ? 2 : 0);
+      assert.equal(result.action, held ? 'held' : 'pick');
+      assert.ok(!('burnRatePerHour' in result.pools.openai));
+      expected ??= result;
+      assert.deepEqual(result, expected);
+      assert.deepEqual(disk().holds, holds);
+    }
+  }
+});
+
+test('holds survive valid, old, damaged and huge series across all cache writers', async (t) => {
+  const { seed, disk, run, read, cachePath } = fixture(t);
+  for (const minute of [0, 60, 120]) await read(minute, [...hub(minute, 60), ...google(minute, 0.6)]);
+  const base = disk();
+  const valid = base.series.codex;
+  const old = { ...valid, samples: [[iso(-400), 70]] };
+  const holds = { claude: iso(600) };
+  for (const codex of [valid, old, null, [], { ...valid, extra: true }, { ...valid, set: 1 },
+    { ...valid, resets: [null] }, { ...valid, samples: [...valid.samples].reverse() },
+    ...[[], [[iso(120), '60']], [[iso(120), 101]], [['2032-01-01', 60]], [[iso(0), 40], [iso(100), 80]],
+      [[iso(-400), 60], ...valid.samples], Array(30000).fill([iso(120), 60])].map((samples) => ({ ...valid, samples }))]) {
+    const original = { ...base, holds, series: { ...base.series, codex } };
+    seed(original);
+    const parsed = readCache(cachePath);
+    assert.deepEqual(parsed.series?.codex, codex === valid || codex === old ? codex : undefined);
+    for (const args of [status, pick, hold, clear]) {
+      seed(args === clear ? { ...original, holds: { ...holds, google: iso(900) } } : original);
+      await run(args, 120, hub(120, 60));
+      assert.deepEqual(disk().holds, args === hold ? { ...holds, google: iso(900) } : holds);
+      assert.deepEqual(disk().series.antigravity, base.series.antigravity);
+    }
+  }
+});
+
+test('competing writers and a crash before rename preserve both holds and history', async (t) => {
+  const { pool, run, disk, cachePath, bytes } = fixture(t);
+  await pool(0, 80);
+  await Promise.all([run(hold, 60, []), run(status, 60, hub(60, 70)), run(pick, 60, hub(60, 70))]);
+  assert.deepEqual(disk().holds, { google: iso(900) });
+  assert.equal(disk().series.codex.samples.length, 2);
+  const before = bytes();
+  await assert.rejects(run(status, 120, hub(120, 60), 0, `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    fs.renameSync = () => process.kill(process.pid, 'SIGKILL');
+    syncBuiltinESMExports();`), { signal: 'SIGKILL' });
+  assert.equal(bytes(), before);
+  utimesSync(cachePath + '.lock', 1, 1);
+  assert.equal((await pool(120, 60)).burnRatePerHour, 10);
+  assert.deepEqual(disk().holds, { google: iso(900) });
+});
+
+test('dense probes over days retain at most six hours and an extra close endpoint', async (t) => {
+  const { pool, disk } = fixture(t);
+  for (let minute = 0; minute <= 3000; minute += 2) await pool(minute, 60, [5000]);
+  const { samples } = disk().series.codex;
+  assert.ok(samples.length <= 80);
+  assert.ok(Date.parse(samples[0][0]) >= ms(2640));
+  assert.deepEqual(samples.at(-1), [iso(3000), 60]);
+  assert.ok(samples.slice(1, -1).every(([time], i) => Date.parse(time) - Date.parse(samples[i][0]) >= 300000));
+  assert.equal((await pool(3002, 60, [5000])).burnRatePerHour, 0);
+});
+
+test('future samples survive five minutes of skew but no more', async (t) => {
+  const { pool, disk } = fixture(t);
+  await pool(10, 40);
+  await pool(5, 50);
+  assert.deepEqual(disk().series.codex.samples, [[iso(10), 40]]);
+  await pool(4, 50);
+  assert.deepEqual(disk().series.codex.samples, [[iso(4), 50]]);
+});
+
+test('provider requests over fresh read, hit, no-cache, refresh and dispatch', async (t) => {
+  const { run, config, bytes } = fixture(t);
+  const calls = [];
+  const server = createServer((req, res) => {
+    calls.push(req.url.split('/').at(-1));
+    const primary_window = { used_percent: 30, limit_window_seconds: 604800, reset_at: ms(900) / 1000 };
+    res.end(JSON.stringify(req.method === 'GET' ? { files: [{ provider: 'codex', auth_index: 'demo', id: 'seat-a' }] }
+      : { status_code: 200, body: JSON.stringify({ rate_limit: { primary_window } }) }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const url = 'http://127.0.0.1:' + server.address().port;
+  write(config, { ...settings, usageLimitSources: { demo: { enabled: true, kind: 'cliproxy', url, managementKey: 'fixture' } } });
+  for (const [args, minute, expected] of [[status, 0, 1], [status, 1, 0], [[...status, '--no-cache'], 1, 1],
+    [status, 60, 1], [dispatch, 120, 1]]) {
+    const before = minute ? bytes() : null;
+    const result = await run(args, minute);
+    assert.equal(result.pools.openai.remaining, 70);
+    assert.deepEqual(calls.splice(0), expected ? ['auth-files', 'api-call'] : []);
+    if (args !== status) assert.equal(bytes(), before);
+  }
+});
