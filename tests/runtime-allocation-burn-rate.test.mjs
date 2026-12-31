@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { readCache } from '../runtime/allocation/quota-cache.mjs';
+import { accountKey, mergeCache, readCache, updateCache } from '../runtime/allocation/quota-cache.mjs';
 import { gather } from '../runtime/allocation/quota-sources.mjs';
 
 const runtime = process.env.QUOTA_TEST_RUNTIME ?? fileURLToPath(new URL('../runtime/', import.meta.url));
@@ -317,6 +317,87 @@ for (const [reset, flat, risk] of [[300, false, null], [420, false, true], [545,
     else assert.ok(!('quotaWarnings' in decision));
   });
 }
+
+for (const [kind, initial] of [['expired', 120], ['omitted', null]]) {
+  test(`late renewal after an ${kind} reset cannot turn new usage into zero burn`, async (t) => {
+    const { pool, disk } = fixture(t);
+    await pool(121, 40, [initial]);
+    await pool(185, 42, [10205]);
+    unknown(await pool(241, 40, [10205]));
+    assert.equal(disk().series.codex.samples[0][0], iso(185));
+    assert.equal((await pool(305, 32, [10205])).burnRatePerHour, 5);
+  });
+}
+
+test('one late renewal after a failed probe cannot supply a pool warning', async (t) => {
+  const { read, run } = fixture(t);
+  const pair = (minute, first, second, reset) => {
+    const usage = hub(minute, first, [reset, 6000]);
+    usage[0].accounts[1].usageLimits.windows[0].usedPercent = 100 - second;
+    return usage;
+  };
+  await read(121, pair(121, 98, 80, 120));
+  await read(150, [{ error: 'hub unavailable' }]);
+  await read(185, pair(185, 99, 70, 10205));
+  const result = await run(dispatch, 241, pair(241, 99, 60, 10205));
+  unknown(result.pools.openai);
+  assert.ok(!('quotaWarnings' in result));
+});
+
+test('first known window must start at least an hour before the first sample', async (t) => {
+  for (const [start, rate] of [[-59.99, null], [-60, 10], [-60.01, 10], [-3000, 10]]) {
+    const { read } = fixture(t);
+    for (const minute of [0, 60, 120]) {
+      const usage = hub(minute, 70 - minute / 6, [minute ? 7200 + start : null]);
+      usage[0].accounts[0].usageLimits.windows[0].windowDurationMins = 7200;
+      const p = (await read(minute, usage)).openai;
+      if (minute === 120) assert.equal(p.burnRatePerHour, rate, 'start ' + start);
+    }
+  }
+});
+
+test('very slow burn beyond year 9999 keeps the rate and warning without a timestamp', async (t) => {
+  const { read } = fixture(t);
+  await read(0, google(0, 0.6));
+  await read(60, google(60, 0.6));
+  const p = (await read(120, google(120, 0.59999999))).google;
+  assert.ok(p.burnRatePerHour > 0);
+  assert.equal(p.runsOutBeforeReset, false);
+  assert.equal(p.projectedExhaustionAt, null);
+});
+
+test('direct cache merges canonicalize second-precision resets before persisting', (t) => {
+  const { cachePath } = fixture(t);
+  const [account] = hub(0, 70)[0].accounts;
+  account.attempt = { ok: true, at: iso(0) };
+  account.usageLimits.windows[0].resetsAt = iso(600).replace('.000Z', 'Z');
+  updateCache(cachePath, (cache) => mergeCache(cache, [account], ms(0), {
+    refreshed: ['codex'], inventoryUpdate: { codex: account.attempt }, keyOf: accountKey,
+  }));
+  assert.deepEqual(readCache(cachePath).series?.codex.resets, [iso(600)]);
+});
+
+test('older reading with unchanged remaining cannot borrow the newest sample', async (t) => {
+  const { pool, read } = fixture(t);
+  await pool(0, 70);
+  await pool(60, 60);
+  assert.equal((await pool(120, 50)).burnRatePerHour, 10);
+  const older = (await read(120, hub(119, 50))).openai;
+  assert.equal(older.remaining, 50);
+  unknown(older);
+});
+
+test('a later inventory of the same reading suppresses the reconciled rate', async (t) => {
+  const { pool, read, run } = fixture(t);
+  await pool(0, 70);
+  await pool(60, 60);
+  const usage = hub(120, 50);
+  assert.equal((await read(121, usage)).openai.burnRatePerHour, 10);
+  const p = (await run(dispatch, 120, usage)).pools.openai;
+  assert.equal(p.remaining, 50);
+  assert.equal(p.degraded, false);
+  unknown(p);
+});
 
 test('failed members preserve history, swaps, additions and removals start over', async (t) => {
   const { pool, read, disk } = fixture(t);
