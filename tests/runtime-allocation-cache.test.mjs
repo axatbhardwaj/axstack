@@ -20,7 +20,8 @@ const answers = ' --hold openai=' + until + ' --release google --release claude'
 const hold = 'quota hold --lab google --until ' + until;
 const commands = [
   'quota status', 'quota status --no-cache', pick, pick + ' --security', 'quota default', 'quota default --apply',
-  timer, timer, hold, 'quota clear-hold --lab openai', 'quota rebalance --threads threads',
+  timer, timer, // Consecutive timer runs must leave the same evidence for the next attempt.
+  hold, 'quota clear-hold --lab openai', 'quota rebalance --threads threads',
   'quota rebalance --threads threads --record', dispatch, dispatch + ' --security', 'dispatch --council',
   'dispatch --race standard', 'dispatch --race budget', 'dispatch --classify facts',
   'launch --role axstack-driver --task other --user-model ' + MODEL_IDS.astra, 'plan --slices 15 --tokens 100',
@@ -326,4 +327,53 @@ test('a repair cannot mistake an incomplete private copy for a saved original', 
   assert.equal(bytes(cache), '{');
   assert.ok(!fs.readdirSync(dir).some(name => name.startsWith('cache.original-')));
   stopped(call(dispatch));
+});
+
+test('healthy repair preview succeeds without applying answers', t => {
+  const { call, cache, seed } = fixture(t);
+  seed(healthy);
+  const view = call(repair);
+  assert.equal(view.status, 0, view.stderr);
+  assert.equal(view.stdout, 'Cache is healthy. No repair needed.\n');
+  assert.equal(view.stderr, '');
+  assert.equal(call(apply).status, 1);
+  assert.equal(bytes(cache), json(healthy));
+});
+
+for (const [label, raw, expected] of [
+  ['cut inside holds', '{"holds":{"openai":"2099-03', ['2099-03']],
+  ['repeated holds', '{"holds":{"openai":"' + until + '"},"h\\u006flds":{"openai":"' + now + '"},"other":"private"}',
+    [until, now]],
+  ['invalid bytes', Buffer.concat([Buffer.from('{"holds":{"google":"bad'), Buffer.from([255, 27, 127, 155])]),
+    ['bad\\xff\\x1b\\x7f\\x9b']],
+  ['no key', '{"accounts":', ['No holds key found']],
+  ['bounded occurrences', '{"holds":{"a":"' + 'x'.repeat(5000) + '"},' + '"holds":{},'.repeat(10) + '"holds":{"last":1}}',
+    ['omitted']],
+]) test('repair evidence is unproven for ' + label, t => {
+  const { call, cache, seed } = fixture(t);
+  seed(raw);
+  const r = call(repair);
+  assert.equal(r.status, 0);
+  for (const part of expected) assert.ok(r.stdout.includes(part), part + ' missing from ' + r.stdout);
+  if (label !== 'no key') assert.match(r.stdout, /Unproven/);
+  assert.doesNotMatch(r.stdout, /unreadable|private|last|[\x00-\x09\x0b-\x1f\x7f-\x9f]/);
+  assert.ok(r.stdout.length < 3000);
+  assert.match(r.stdout, /Proven holds: \{\}/);
+  assert.match(r.stdout, /Answers needed: claude, openai, google/);
+  assert.equal(call(apply + ' --release claude --release google').status, 1);
+  assert.deepEqual(fs.readFileSync(cache), Buffer.from(raw));
+});
+
+test('repair evidence escapes and bounds parsed unclear holds and switch names', t => {
+  const { call, seed } = fixture(t);
+  const controls = '\x1b\x7f\x80\x9b\x9f' + 'z'.repeat(4000);
+  seed({ ...healthy, holds: { google: controls }, rebalance: { ['ok' + controls]: now, ['lost' + controls]: 1 } });
+  const r = call(repair);
+  assert.equal(r.status, 0);
+  assert.doesNotMatch(r.stdout, /[\x00-\x09\x0b-\x1f\x7f-\x9f]/);
+  for (const prefix of ['Unclear holds:', 'Switches kept:', 'Switches lost:']) {
+    const line = r.stdout.split('\n').find(s => s.startsWith(prefix));
+    assert.match(line, /\\u001b\\u007f\\u0080\\u009b\\u009f.*omitted/);
+    assert.ok(line.length < 600);
+  }
 });
