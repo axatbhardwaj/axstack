@@ -9,7 +9,7 @@ import { classificationTarget, completeFacts } from './classification.mjs';
 import { checkEvidence, seatRules } from './council-evidence.mjs';
 import { RACE_FORMAT, RACE_MODES, raceCapHold, raceEvidence, racePlan } from './race-dispatch.mjs';
 import { reviewBudget, reviewOverrun } from './review-budget.mjs';
-import { defaultCachePath } from './quota-cache.mjs';
+import { checkEarlyHold, defaultCachePath } from './quota-cache.mjs';
 import { DRIVERS, LABS } from './quota-pace.mjs';
 import { catalogReason, checkRequest, COUNCIL_PICK_REASON, councilPhase, labOf, modelSpec, PHASES, pick, planCouncil, provenanceGap,
   ROLES } from './quota-pick.mjs';
@@ -558,7 +558,13 @@ function restrictInstances(settings, onlyLab) {
   ) };
 }
 
-export async function dispatch(f, { read = readInputs, onlyLab } = {}) {
+export async function dispatch(f, options = {}) {
+  const answer = await decide(f, options);
+  if (answer.code === 2 && !f['--evidence']) checkEarlyHold(f);
+  return answer;
+}
+
+async function decide(f, { read = readInputs, onlyLab } = {}) {
   if (f['--classify']) return classify(f);
   if (f['--race'] !== undefined) return race(f);
   const { role } = f;
