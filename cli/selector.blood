@@ -270,7 +270,6 @@ pub fn pick_device(
     let best_idx: Option<u64> = .None
     let best_alias = ""
     let best_priority: i64 = 9999
-    let best_pressure: f64 = 999.0
 
     for j in 0..load_rep.hosts.len() {
         let h = load_rep.hosts[j]
@@ -292,14 +291,11 @@ pub fn pick_device(
         let .Some(alias_hit) = matched_alias else { continue }
 
         let (priority, _) = h.settings()
-        let better = best_idx.is_none()
-            || priority < best_priority
-            || (priority == best_priority && h.pressure < best_pressure)
-        if better {
+        // The fleet already ranks ties using CPU, disk and memory.
+        if best_idx.is_none() || priority < best_priority {
             best_idx = .Some(j)
             best_alias = alias_hit
             best_priority = priority
-            best_pressure = h.pressure
         }
     }
 
