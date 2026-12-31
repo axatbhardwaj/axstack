@@ -158,6 +158,7 @@ test('different strengths change a lower preference only with a clear advantage'
     assert.equal(result.rule, 'role');
     assert.equal(result.taskUsed, false);
     assert.match(result.reason, /missing/);
+    assert.doesNotMatch(result.reason, /points|cutoff|judgment/i);
     assert.equal(run([...query, ...user(opus)]).taskUsed, false);
   }
   const file = cards();
@@ -217,11 +218,16 @@ test('unhealthy or uncertain pools cannot win on scores, including an uncertain 
     if (state === 'estimated') assert.equal(pool.pressureEstimated, true);
     else if (state === 'stale') assert.equal(pool.stale, true);
     else assert.equal(pool.state, state);
+    assert.equal(pick.pools.openai.state, 'ok');
+    assert.equal(pick.pools.openai.pressureEstimated, false);
     assert.equal(pick.delegateArgs.target.model, astra);
     assert.equal(pick.taskUsed, false);
   }
   save(events, usage('estimated'));
-  assert.equal(run(driver).delegateArgs.target.model, astra);
+  const estimated = run(driver);
+  assert.equal(estimated.delegateArgs.target.model, astra);
+  assert.equal(estimated.taskUsed, false);
+  assert.doesNotMatch(estimated.reason, /no healthy|judgment/i);
   save(events, [{ error: 'hub unavailable' }, { kind: 'antigravity', error: 'unavailable' }]);
   assert.equal(run(driver).unknownPools.length, 3);
 });
@@ -231,10 +237,14 @@ test('user choices behind pace and with unknown quota follow the same lab as dis
   for (const state of ['behind', 'unknown']) {
     save(events, usage('ok', state));
     const query = [...driver, '--capabilities', live];
-    assert.notEqual(run(query).delegateArgs.target.model, opus);
+    const usual = run(query);
+    assert.notEqual(usual.delegateArgs.target.model, opus);
+    assert.equal(usual.pools.claude.state, state);
     const picked = run([...query, ...user(opus)]);
     const expected = await dispatch(parseArgs([...args, ...role('driver'), '--lab', 'claude', '--capabilities', live]));
     assert.deepEqual(picked.delegateArgs, expected.result.delegateArgs);
+    assert.equal(picked.usualModel, usual.delegateArgs.target.model);
+    assert.equal(picked.taskUsed, false);
     assert.equal(picked.pools.claude.state, state);
     assert.equal(picked.unknownPools.includes('claude'), state === 'unknown');
     assert.equal(picked.rule, 'user');
@@ -298,7 +308,7 @@ test('a refused choice names its own cause and cannot supply a substitute', t =>
   refuse(driver, 'unmapped-model', /quota.*independen/);
   refuse(driver, sonnet, /--capabilities/);
   const query = [...driver, '--capabilities', live];
-  refuse(query, 'gpt-71-astra', /lacks model/);
+  refuse(query, 'gpt-71-astra', /does not exist.*T3/i);
   const external = capabilities();
   external.providers[0].driverKind = 'other';
   external.providers[0].models = [{ id: 'unmapped-model' }];
@@ -307,7 +317,7 @@ test('a refused choice names its own cause and cannot supply a substitute', t =>
   const caps = capabilities();
   caps.providers[0].models = [];
   save(live, caps);
-  refuse(query, astra, /lacks model/);
+  refuse(query, astra, /does not exist.*T3/i);
   caps.providers[1].canRunChildTask = false;
   save(live, caps);
   refuse(query, sonnet, /canRunChildTask/);
@@ -326,10 +336,76 @@ test('a refused choice names its own cause and cannot supply a substitute', t =>
   refuse([...reviewer, '--exclude', 'openai', '--exclude', 'claude'], astra, /excluded/);
 });
 
+test('unknown tasks and unsuitable purposes hold with the valid choices for the role', t => {
+  const { run } = fixture(t);
+  for (const [option, value] of [['--task', 'unknown'], ['--task', 'peer'], ['--purpose', 'peer'],
+    ['--purpose', 'unknown']]) {
+    const held = run([...role('author'), option, value, ...user(astra)], 2);
+    assert.equal(held.role, 'axstack-author');
+    assert.equal(held.task, value);
+    assert.equal(held.requestedModel, astra);
+    assert.equal(held.taskUsed, false);
+    assert.deepEqual(held.acceptedPurposes.sort(), ['complex', 'investigation', 'performance']);
+    assert.deepEqual(held.acceptedTasks.sort(), [...strengths, 'other', ...held.acceptedPurposes].sort());
+  }
+  const both = run([...driver, '--purpose', 'complex'], 2);
+  assert.equal(both.task, 'coding_bugfix');
+  assert.equal(both.purpose, 'complex');
+  assert.ok(!both.acceptedPurposes.includes('complex'));
+});
+
+test('missing proof of a model, missing effort and an unsupported provider are distinct', t => {
+  const { run, live, save } = fixture(t);
+  const missing = run([...driver, ...user(sonnet)], 2);
+  assert.match(missing.reason, /--capabilities/);
+  assert.match(missing.reason, /verify|confirm|check/);
+  assert.match(missing.reason, /effort/);
+  const caps = capabilities();
+  caps.providers[1].models.find(m => m.id === sonnet).options[0].values = ['high'];
+  caps.providers.push({ ...caps.providers[0], driverKind: 'other', providerInstanceId: 'other',
+    models: [{ id: 'foreign-model' }] });
+  save(live, caps);
+  function reason(model) {
+    const result = run([...driver, ...user(model), '--capabilities', live], 2);
+    assert.equal(result.requestedModel, model);
+    return result.reason;
+  }
+  assert.match(reason('foreign-model'), /quota.*independen/);
+  const effort = reason(sonnet);
+  assert.match(effort, /effort=medium/);
+  assert.doesNotMatch(effort, /does not exist/);
+  for (const model of ['gpt-71-astra', 'absent-id']) assert.match(reason(model), /does not exist.*T3/i);
+});
+
+test('no healthy eligible pool preserves the dispatcher choice or its hold reason', async t => {
+  const { args, run, events, save, scores } = fixture(t);
+  save(scores, cards());
+  for (const [name, flags, readings] of [
+    ['driver', [], usage('behind', 'behind', 'behind')],
+    ['reviewer', writer, usage('behind', 'behind', 'ok')],
+    ['author', writer, usage('ok', 'ok', 'behind')],
+    ['driver', [], usage('unknown', 'unknown', 'unknown')],
+    ['driver', [], usage('exhausted', 'reserve', 'throttled')],
+  ]) {
+    save(events, readings);
+    const query = [...role(name), ...flags];
+    const expected = await dispatch(parseArgs([...args, ...query]), { onlyLab: name === 'author' ? 'google' : undefined });
+    const result = run([...query, ...task('coding_bugfix')], expected.code);
+    assert.equal(result.taskUsed, false);
+    if (expected.code === 2) {
+      assert.equal(result.reason, expected.result.reason);
+      continue;
+    }
+    assert.deepEqual(result.delegateArgs, expected.result.delegateArgs);
+    assert.match(result.reason, /no healthy/i);
+    assert.doesNotMatch(result.reason, /judgment/i);
+  }
+});
+
 test('invalid inputs and ignored dispatcher options never appear to succeed', t => {
   const { run, live, save } = fixture(t);
-  for (const bad of [role('driver'), [...role('author'), ...task('peer')],
-    [...role('author'), ...task('unknown')], [...driver, '--lab', 'claude', '--lab', 'openai'],
+  for (const bad of [role('driver'), [...role('author'), '--task'], [...role('author'), '--purpose'],
+    [...role('author'), '--purpose', '--security'], [...driver, '--purpose', 'peer', '--purpose', 'performance'], [...driver, '--lab', 'claude', '--lab', 'openai'],
     [...driver, ...writer], [...driver, '--round', '2'], [...driver, '--mode', 'browser'],
     [...driver, '--tokens', '13'], [...driver, '--exclude', 'openai'], [...reviewer, '--lab', 'openai'],
     [...role('sweeper'), ...task('other'), '--lab', 'google'], [...role('sweeper'), ...task('maintenance')],
