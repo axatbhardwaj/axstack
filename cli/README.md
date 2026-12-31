@@ -109,8 +109,13 @@ must have two nonempty parts without outer spaces, split at the first
 
 T3 omits `role`. Leave it out for ordinary chats. Any nonempty role
 protects the chat, including spaces and unexpected types. Only an
-absent role, null or the exact empty string passes this check. Without
-a role, use a protected title prefix or an entry in `--protected FILE`.
+absent role, null or the exact empty string passes this check.
+Use `--protected FILE` as the main guard by ID, even after a rename.
+
+A complete role tag such as `[CMD]` anywhere in the title also protects
+the chat, regardless of letter case. This intentionally skips ordinary
+chats that merely mention a tag. Damaged tags such as `[ CMD ]` or
+`[CMD` do not protect the chat.
 
 The file accepts an array of entries or `{"protected":[...]}`.
 Each entry needs a nonempty `threadId`. Omit `environmentId` to match

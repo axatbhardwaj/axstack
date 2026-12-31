@@ -545,28 +545,28 @@ priv fn hot_pool_for(hot: Vec<HotPoolInfo>, lab: str) -> Option<view HotPoolInfo
     .None
 }
 
-priv fn has_protected_title_prefix(title: str) -> bool {
-    let t = std.text.ascii_upper_str(title.trim())
-    t.starts_with("[CPT]")
-        || t.starts_with("[YK]")
-        || t.starts_with("[LKT]")
-        || t.starts_with("[VOA]")
-        || t.starts_with("[INS]")
-        || t.starts_with("[SCT]")
-        || t.starts_with("[ELD]")
-        || t.starts_with("[CRW]")
-        || t.starts_with("[CMD]")
-        || t.starts_with("[VCT]")
-        || t.starts_with("[DVR]")
-        || t.starts_with("[SQ]")
-        || t.starts_with("[REV]")
-        || t.starts_with("[RVW]")
-        || t.starts_with("[CNL]")
-        || t.starts_with("[JOB]")
-        || t.starts_with("[WRK]")
-        || t.starts_with("[RES]")
-        || t.starts_with("[SUB]")
-        || t.starts_with("[AUD]")
+priv fn has_protected_title_tag(title: str) -> bool {
+    let t = std.text.ascii_upper_str(title)
+    t.contains("[CPT]")
+        || t.contains("[YK]")
+        || t.contains("[LKT]")
+        || t.contains("[VOA]")
+        || t.contains("[INS]")
+        || t.contains("[SCT]")
+        || t.contains("[ELD]")
+        || t.contains("[CRW]")
+        || t.contains("[CMD]")
+        || t.contains("[VCT]")
+        || t.contains("[DVR]")
+        || t.contains("[SQ]")
+        || t.contains("[REV]")
+        || t.contains("[RVW]")
+        || t.contains("[CNL]")
+        || t.contains("[JOB]")
+        || t.contains("[WRK]")
+        || t.contains("[RES]")
+        || t.contains("[SUB]")
+        || t.contains("[AUD]")
 }
 
 priv struct PullRequestId {
@@ -743,7 +743,7 @@ pub fn plan_candidates(
             continue
         }
         let no_role = t.role.is_null() || t.role.as_str() is .Some("")
-        if is_protected(protected, env_id, tid) || has_protected_title_prefix(title)
+        if is_protected(protected, env_id, tid) || has_protected_title_tag(title)
             || !no_role
             || t.scheduled.as_bool() is .Some(true)
         {
