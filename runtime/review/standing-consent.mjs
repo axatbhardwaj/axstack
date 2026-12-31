@@ -27,11 +27,10 @@ function requireEvidence(ok) {
 function readPolicy(file) {
   const dir = dirname(file);
   requireEvidence(isAbsolute(file));
-  const folder = lstatSync(dir, { throwIfNoEntry: false });
-  if (!folder) return null;
-  requireEvidence(folder.isDirectory() && realpathSync(dir) === dir);
   const info = lstatSync(file, { throwIfNoEntry: false });
   if (!info) return null;
+  const folder = lstatSync(dir);
+  requireEvidence(folder.isDirectory() && realpathSync(dir) === dir);
   requireEvidence(info.isFile() && !(folder.mode & 0o022));
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
@@ -179,7 +178,7 @@ export function mergeEffect(context, { policyPath, readGithub = github, now = Da
     if (!data) return fallback;
     evidence.policySha256 = hash(data);
     const entries = grants(data);
-    if (!entries.length) return fallback;
+    if (!entries.length || pr === null) return fallback;
     check = 'PR identity';
     const target = githubPrUrl(pr?.url);
     requireEvidence(target);
