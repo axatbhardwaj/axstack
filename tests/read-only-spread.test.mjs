@@ -156,6 +156,20 @@ test('a placement policy needs exact keys and unique, known hosts', () => {
   }
 });
 
+test('a placement policy rejects holes filled by an array prototype', () => {
+  const inheritSecond = (names) => Object.setPrototypeOf(
+    names,
+    Object.assign(Object.create(Array.prototype), { 1: 'compute' }),
+  );
+  const complete = { hosts: ['fixture', 'compute'], localOnlyOrigins: [], closedLidHosts: [] };
+  assert.equal(policy.validPlacementPolicy(complete), true);
+  for (const field of Object.keys(complete)) {
+    const names = inheritSecond(['fixture', , ]);
+    assert.equal(names[1], 'compute');
+    assert.equal(policy.validPlacementPolicy({ ...complete, [field]: names }), false, field);
+  }
+});
+
 test('host names are short lowercase labels with no trailing newline', () => {
   for (const name of ['a', '0', 'worker-a', 'a'.repeat(63)]) {
     assert.equal(policy.validPlacementHost(name), true, name);
@@ -176,6 +190,7 @@ test('uniqueHosts rejects sparse holes, duplicates and oversized lists', () => {
   assert.equal(policy.uniqueHosts(['worker-a', 'worker-a'], accept), false);
   assert.equal(policy.uniqueHosts(['worker-a', , 'worker-b'], isString), false);
   assert.equal(policy.uniqueHosts(new Array(1), isString), false);
+  assert.equal(policy.uniqueHosts(new Array(1), accept), false);
   assert.equal(policy.uniqueHosts(new Set(['worker-a']), accept), false);
 });
 
@@ -204,6 +219,16 @@ test('record helpers read own properties of plain objects only', () => {
   assert.equal(policy.exact({ host: 'worker-a', lab: 'claude' }, ['host']), false);
   assert.equal(policy.exact({ host: 'worker-a' }, ['toString']), false);
   assert.equal(policy.exact(inherited, ['host']), false);
+});
+
+test('record rejects an array without a prototype', () => {
+  assert.equal(policy.record(Object.setPrototypeOf([], null)), false);
+});
+
+test('exact counts hidden and symbol keys as extra keys', () => {
+  const hidden = Object.defineProperty({ host: 'worker-a' }, 'lab', { value: 'claude' });
+  assert.equal(policy.exact(hidden, ['host']), false, 'non-enumerable key');
+  assert.equal(policy.exact({ host: 'worker-a', [Symbol('lab')]: 'claude' }, ['host']), false, 'symbol key');
 });
 
 test('bounded accepts only arrays up to the limit', () => {
