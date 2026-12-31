@@ -1,0 +1,91 @@
+// Model cards are optional local data. Only the dispatcher can supply a candidate.
+import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { decodeUtf8 } from './lib/strict-input.mjs';
+import { measuredPool } from './quota-pick.mjs';
+
+// The builder normalizes each strength to 0..100. Neither cutoff is measured.
+// Keep a small score fluctuation from overriding the role, and retire old snapshots.
+const margin = 10;
+const maxDays = 30;
+export const scorePolicy = `A lead of ${margin} points and a maximum age of ${maxDays} UTC days are judgments, not measured cutoffs.`;
+export const strengths = ['coding_bugfix', 'agentic_terminal', 'frontend_ui_design', 'deep_reasoning_math',
+  'long_context', 'research_factuality', 'writing_comms'];
+
+function readFile(path) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || !(stat.mode & 0o444)) throw Error('expected a readable regular file');
+    const text = decodeUtf8(readFileSync(fd));
+    if (text === null) throw Error('invalid UTF-8');
+    try { return JSON.parse(text); } catch { throw Error('invalid JSON'); }
+  } finally { closeSync(fd); }
+}
+
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+function scoresOf(cards, task, now) {
+  if (!object(cards) || !object(cards.models)) throw Error('missing models');
+  const date = cards.snapshot_date;
+  const stamp = Date.parse(date);
+  if (typeof date !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(date) || !Number.isFinite(stamp)
+      || new Date(stamp).toISOString().slice(0, 10) !== date) throw Error('invalid snapshot date');
+  if (stamp > now) throw Error('future snapshot');
+  if (Math.floor((now - stamp) / 86400000) > maxDays) throw Error('stale snapshot');
+  const scores = new Map();
+  for (const card of Object.values(cards.models)) {
+    const id = card?.dispatch_model_id;
+    const values = card?.domain_strengths_0_100;
+    if (typeof id !== 'string' || !id.trim() || !object(values)) throw Error('invalid model entry');
+    if (scores.has(id)) throw Error('duplicate dispatch model');
+    const required = strengths.includes(task) ? [task] : strengths;
+    if (required.some(key => !Number.isFinite(values[key]) || values[key] < 0 || values[key] > 100)) {
+      throw Error('missing or invalid strength');
+    }
+    scores.set(id, values[task]);
+  }
+  if (!scores.size) throw Error('empty model list');
+  return scores;
+}
+
+export function readScores(path, task, now) {
+  const config = process.env.XDG_CONFIG_HOME || join(homedir(), '.config');
+  try {
+    const cards = readFile(path ?? join(config, 'axstack', 'model_cards.json'));
+    return { scores: scoresOf(cards, task, now) };
+  } catch (error) {
+    const why = error.code === 'ENOENT' ? 'missing' : error.code ? 'unreadable' : error.message;
+    if (path) throw Error(`--cards: ${why}`);
+    return { reason: `default cards ${why}` };
+  }
+}
+
+function healthy(pool) {
+  return measuredPool(pool) && pool.state === 'ok' && !pool.stale && !pool.degraded && !pool.partial
+    && pool.pressureEstimated === false;
+}
+
+export async function compare(ordinary, cards, ask) {
+  const { lab, pools, target } = ordinary;
+  if (!healthy(pools[lab])) return { reason: 'usual pool lacks a fresh healthy measurement' };
+  const { scores } = cards;
+  if (!scores) return cards;
+  // Zero can mean no benchmark data. It cannot establish a lead in either direction.
+  const baseline = scores.get(target.model);
+  if (!baseline) return { reason: 'no usable strength for the usual model' };
+  const alternatives = [];
+  for (const [other, pool] of Object.entries(pools)) {
+    if (lab === other || !healthy(pool)) continue;
+    const answer = await ask(other);
+    if (answer.action !== 'pick') continue;
+    const score = scores.get(answer.target.model);
+    if (score && score >= baseline + margin) alternatives.push({ answer, score });
+  }
+  alternatives.sort((a, b) => b.score - a.score);
+  const [best, next] = alternatives;
+  if (!best) return { reason: 'no eligible strength clears the required lead' };
+  if (next?.score === best.score) return { reason: 'equal leading strengths' };
+  return { answer: best.answer, reason: `strength ${best.score} over ${baseline} for ${target.model}` };
+}
