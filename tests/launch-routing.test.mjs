@@ -153,6 +153,14 @@ test('hidden evidence after the last call blocks matches, departures and absent-
   assert.equal(report(source([], [launch(2)], { read: { ...read, from: 1 } })).reasons['record incomplete'], 1);
 });
 
+test('a cut result for another role leaves this role’s history visible', (t) => {
+  const data = fixture(t).report(source([
+    dispatch(1), dispatch(2, { role: 'axstack-driver', ...cut }),
+  ], [launch(3), start(4, b)]));
+  assert.equal(data.followed, 1);
+  assert.equal(data.overridden, 1);
+});
+
 test('only a stated source and complete history allow a bypass with no call', (t) => {
   const data = fixture(t).report(source([dispatch(1, { role: 'axstack-driver' }), dispatch(5)], [
     launch(2, { stated: 'own-choice' }), launch(3, { stated: 'role-rule' }), launch(4),
@@ -264,7 +272,7 @@ function checkShared(data, beyond, most, within) {
   assert.deepEqual(data.shared, {
     'Launches beyond the first per pick, at least': beyond,
     'Most launches from one pick, at least': most,
-    'Of those, started within 10 minutes, at least': within,
+    'Most launches from one pick within 10 minutes, at least': within,
   });
 }
 
@@ -274,6 +282,27 @@ test('sharing uses inclusive ten-minute spans and excludes mismatches', (t) => {
   checkShared(report(source([dispatch(1)], [...launches, start(6, b)])), 3, 4, 3);
   checkShared(report(source([pick(1, target, target)], [launch(2), launch(3)])), 0, 1, 1);
   checkShared(report(source([dispatch(1)], [start(2, b)])), 0, 0, 0);
+});
+
+function timedGroup(id, copies, minutes) {
+  const launches = minutes.map((minute, i) => launch(i + 2, { child: id + i, at: timeAt(minute) }));
+  return source([dispatch(1, { picks: Array(copies).fill(target) })], launches, { id });
+}
+
+test('equal picks divide both total launches and the ten-minute count, rounding up', (t) => {
+  const { report } = fixture(t);
+  checkShared(report(timedGroup('a', 2, [0, 1, 2, 20, 40, 60])), 4, 3, 2);
+  checkShared(report(timedGroup('b', 2, [0, 0, 0, 120, 300])), 3, 3, 2);
+});
+
+test('the ten-minute maximum can come from a group with fewer launches per pick', (t) => {
+  const { report } = fixture(t);
+  const dense = timedGroup('a', 1, [0, 1, 2, 3]);
+  const spread = timedGroup('b', 2, [0, 20, 40, 60, 80]);
+  checkShared(report(dense, spread), 6, 4, 4);
+  const larger = timedGroup('c', 1, [0, 20, 40, 60, 80]);
+  checkShared(report(larger, dense), 7, 5, 4);
+  checkShared(report(dense, larger), 7, 5, 4);
 });
 
 test('sharing separates calls, roles, coordinators and settings and resolves tied maxima', (t) => {
@@ -424,6 +453,21 @@ test('rejects two launches at one position in either file order', (t) => {
   }
 });
 
+test('rejects launches at dispatcher or cut command positions even when the launch failed', (t) => {
+  const { write } = fixture(t);
+  for (const row of [launch(3), launch(3, { outcome: 'failed', child: null })]) {
+    for (const data of [source([dispatch(3)], [row]), source([], [row], { read: { ...read, cut: [3] } })]) {
+      const file = write(sample(data));
+      assert.equal(run(['--input', file], 1), '--input 1: coordinators[].launches[].position\n');
+    }
+  }
+});
+
+test('rejects a cut command below the start of the read interval', (t) => {
+  const file = fixture(t).write(sample(source([], [], { read: { ...read, from: 2, cut: [1] } })));
+  assert.equal(run(['--input', file], 1), '--input 1: coordinators[].read.cut[]\n');
+});
+
 test('rejects dispatches and launches below the read interval', (t) => {
   const { write } = fixture(t);
   const bounds = { read: { ...read, from: 2 } };
@@ -497,6 +541,8 @@ test('usage rejects unknown flags, missing files and repeated switches', () => {
   assert.match(help, /--input FILE.*--json/);
   assert.match(help, /axstack-launch-routing\/1/);
   assert.match(help, /read\.cut.*shell command/i);
+  assert.match(help, /providerInstanceId/);
+  assert.match(help, /--evidence.*--classify/);
   assert.match(help, /30 minutes/);
   assert.ok(help.trim().split('\n').length < 50);
   assert.ok(help.includes(older));
