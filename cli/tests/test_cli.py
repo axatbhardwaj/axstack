@@ -611,8 +611,13 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
         complete = dict(CHAT | SAFE, parentThreadId=None, relationshipToParent=None,
                         settledAt=None, snoozedUntil=None)
         for field in [*SAFE, "pinned", "pendingBackgroundTasks", "blockedOnThreadWait",
-                      "pinnedModel"]:
-            for value in [False, {}, -1] if field == "activeRunId" else [None, "false", {}]:
+                      "pinnedModel", "archivedAt"]:
+            invalid = [None, {}, []] if field == "archivedAt" else [None, "false", {}]
+            if field == "activeRunId":
+                invalid = [False, {}, -1]
+            if field in ("queuedRunCount", "pendingRequestCount"):
+                invalid.extend([-1, False])
+            for value in invalid:
                 with self.subTest(field=field, value=value):
                     result = self.plan([dict(complete, **{field: value}),
                                         dict(complete, threadId="good")])
@@ -753,7 +758,8 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
                 if destinations:
                     self.assertIn(plan["moves"][0]["to_lab"], destinations)
                 else:
-                    self.assertEqual(hot["no_destination_reason"], "no-healthy-destination")
+                    reason = "all-destinations-excluded" if excluded else "no-healthy-destination"
+                    self.assertEqual(hot["no_destination_reason"], reason)
                     self.assertEqual(plan["skipped"][0]["reason"], "no-healthy-destination")
                 if not excluded:
                     status = json.loads(self.cli("status", "--quota-json", path))
