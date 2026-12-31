@@ -58,7 +58,7 @@ export function readScores(path, task, now) {
   } catch (error) {
     const why = error.code === 'ENOENT' ? 'missing' : error.code ? 'unreadable' : error.message;
     if (path) throw Error(`--cards: ${why}`);
-    return { reason: `default cards ${why}` };
+    return { reason: `Scores unavailable (default cards ${why}). Task type had no influence.` };
   }
 }
 
@@ -67,11 +67,11 @@ function healthy(pool) {
     && pool.pressureEstimated === false;
 }
 
-export function poolCondition({ lab, pools }) {
+function poolCondition({ lab, pools }) {
   const pool = pools[lab];
   const condition = pool.stale ? 'stale' : pool.state !== 'ok' ? pool.state
     : pool.pressureEstimated ? 'based on estimated pressure' : 'missing a reliable measurement';
-  return `The usual ${lab} pool is ${condition}.`;
+  return `The usual ${lab} pool is ${condition}. Task type had no influence.`;
 }
 
 // A fresh reading in a barred lab cannot establish that the role has a healthy choice.
