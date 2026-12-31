@@ -47,7 +47,8 @@ Use `--load-json FILE` for saved fleet data or `--live-load` to probe.
 ```sh
 build/axstack route --config paths.json --strength coding_bugfix --tier standard
 build/axstack status --config paths.json
-build/axstack candidates --config paths.json --threads threads.json --include-ordinary-chats
+build/axstack candidates --config paths.json --threads threads.json \
+  --state history.json --include-ordinary-chats
 build/axstack candidates --config paths.json --pressure-only --gate
 ```
 
@@ -76,6 +77,8 @@ build/axstack candidates record --config paths.json --state history.json \
 Every chat must be idle for at least 60 minutes, even in an emergency.
 Use `--min-idle-mins` to wait longer. The default cooldown after a switch
 is 180 minutes, or 30 minutes for a blocked pool.
+The cooldown applies only when `--state` names the history file
+written by `candidates record`.
 
 Supply `queuedRunCount` and `pendingRequestCount` as nonnegative integers,
 `scheduled` as a boolean and `activeRunId` as a string or explicit null
