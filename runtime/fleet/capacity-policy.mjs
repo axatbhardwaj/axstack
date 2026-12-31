@@ -44,31 +44,56 @@ export const STATEFUL_PLACEMENT_LIMITS = Object.freeze({
 
 export const record = (v) => v != null && typeof v === 'object' && !Array.isArray(v)
   && [Object.prototype, null].includes(Object.getPrototypeOf(v));
-export const own = (object, key) => (record(object) && Object.hasOwn(object, key) ? object[key] : undefined);
-export const exact = (v, keys) => record(v) && Reflect.ownKeys(v).length === keys.length
-  && keys.every((key) => Object.prototype.propertyIsEnumerable.call(v, key));
-export const bounded = (v, max) => Array.isArray(v) && v.length <= max;
+
+// Read a stored value through its descriptor, so that a getter is refused and never called.
+const dataDescriptor = (object, key) => {
+  const descriptor = Object.getOwnPropertyDescriptor(object, key);
+  return descriptor && descriptor.enumerable && Object.hasOwn(descriptor, 'value') ? descriptor : null;
+};
+
+// Return the elements of a plain array, or null. Its own keys must be the length and one stored value per index,
+// because a hole, an extra key or another prototype can change what a later method call on the array returns.
+function plainElements(list) {
+  if (!Array.isArray(list) || Object.getPrototypeOf(list) !== Array.prototype
+    || Reflect.ownKeys(list).length !== list.length + 1) return null;
+  const elements = [];
+  for (let index = 0; index < list.length; index += 1) {
+    const descriptor = dataDescriptor(list, index);
+    if (!descriptor) return null;
+    elements.push(descriptor.value);
+  }
+  return elements;
+}
+
+export const own = (object, key) => (record(object) && typeof key === 'string'
+  ? dataDescriptor(object, key)?.value : undefined);
+export function exact(v, keys) {
+  const names = plainElements(keys);
+  if (!record(v) || !names || !names.every((key) => typeof key === 'string')) return false;
+  const seen = new Set(names);
+  return seen.size === names.length && Reflect.ownKeys(v).length === seen.size
+    && names.every((key) => dataDescriptor(v, key) !== null);
+}
+export const bounded = (v, max) => Array.isArray(v) && Number.isSafeInteger(max) && max >= 0 && v.length <= max;
 
 export const validPlacementHost = (name) => typeof name === 'string'
   && /^[a-z0-9][a-z0-9-]{0,62}(?![\s\S])/.test(name);
 
-// Every index must be an own element, because a hole reads through to the array's prototype.
+// Accept only a plain array, because callers later call includes on it directly.
 export function uniqueHosts(names, test) {
-  if (!bounded(names, MAX_PLACEMENT_HOSTS)) return false;
-  const seen = new Set();
-  for (let index = 0; index < names.length; index += 1) {
-    if (!Object.hasOwn(names, index)) return false;
-    const name = names[index];
-    if (!test(name) || seen.has(name)) return false;
-    seen.add(name);
-  }
-  return true;
+  if (typeof test !== 'function' || !bounded(names, MAX_PLACEMENT_HOSTS)) return false;
+  const elements = plainElements(names);
+  return elements !== null && new Set(elements).size === elements.length && elements.every((name) => test(name));
 }
 
 // The caller supplies policy independently of the placement evidence.
 export function validPlacementPolicy(policy) {
-  if (!exact(policy, ['hosts', 'localOnlyOrigins', 'closedLidHosts'])
-    || !uniqueHosts(policy.hosts, validPlacementHost) || policy.hosts.length === 0) return false;
-  const member = (host) => Array.prototype.includes.call(policy.hosts, host);
-  return uniqueHosts(policy.localOnlyOrigins, member) && uniqueHosts(policy.closedLidHosts, member);
+  const fields = ['hosts', 'localOnlyOrigins', 'closedLidHosts'];
+  if (!exact(policy, fields)) return false;
+  const [hosts, localOnlyOrigins, closedLidHosts] = fields
+    .map((key) => Object.getOwnPropertyDescriptor(policy, key).value);
+  if (!uniqueHosts(hosts, validPlacementHost) || hosts.length === 0) return false;
+  const known = new Set(plainElements(hosts));
+  const member = (host) => known.has(host);
+  return uniqueHosts(localOnlyOrigins, member) && uniqueHosts(closedLidHosts, member);
 }
