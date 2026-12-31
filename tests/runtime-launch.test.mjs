@@ -176,11 +176,17 @@ describe('launch helper', { concurrency: 2 }, () => {
     for (const [query, model] of [[driver, opus], [writing, neon]]) {
       const result = await run(query);
       assert.equal(result.delegateArgs.target.model, model);
+      const thread = await run([...query, '--launch', 'thread']);
+      const { providerInstanceId, options } = result.delegateArgs.target;
+      assert.deepEqual(thread.modelSelection, { instanceId: providerInstanceId, model, options });
+      assert.equal(thread.taskUsed, true);
       assert.equal(result.taskUsed, true);
       assert.equal(result.rule, 'strength');
       assert.match(result.reason, /judg/i);
     }
-    assert.equal((await run([...role('sweeper'), ...task('coding_bugfix')])).delegateArgs.target.model, opus);
+    const sweep = await run([...role('sweeper'), ...task('coding_bugfix')]);
+    assert.equal(sweep.delegateArgs.target.model, neon);
+    assert.equal(sweep.taskUsed, false);
     file.models[astra].domain_strengths_0_100.coding_bugfix = 88;
     save(scores, file);
     assert.equal((await run(driver)).delegateArgs.target.model, astra);
@@ -203,7 +209,8 @@ describe('launch helper', { concurrency: 2 }, () => {
       assert.ok(result.reason);
     }
     const outside = await run([...role('reviewer'), ...task('coding_bugfix'), '--author-lab', opus]);
-    assert.equal(outside.delegateArgs.target.model, neon);
+    assert.equal(outside.delegateArgs.target.model, astra);
+    assert.equal(outside.taskUsed, false);
     const author = [...role('author'), ...task('other'), ...writer];
     await run([...author, '--author-lab', 'claude'], 2);
     await run([...author, '--lab', 'claude'], 2);
@@ -238,8 +245,57 @@ describe('launch helper', { concurrency: 2 }, () => {
     assert.equal(estimated.delegateArgs.target.model, astra);
     assert.equal(estimated.taskUsed, false);
     assert.doesNotMatch(estimated.reason, /no healthy|judgment/i);
+    assert.match(estimated.reason, /estimated/);
     save(events, [{ error: 'hub unavailable' }, { kind: 'antigravity', error: 'unavailable' }]);
     assert.equal((await run(driver)).unknownPools.length, 3);
+  });
+
+  test('a driver near the pace boundary keeps its behind pool despite a better healthy score', async t => {
+    const { run, events, scores, save } = fixture(t);
+    const readings = usage('ok', 'ok', 'exhausted');
+    // Within the preference band, the ordinary driver can be behind even with a healthy alternative.
+    readings[0].accounts[0].usageLimits.windows[0].usedPercent = 61;
+    readings[0].accounts[1].usageLimits.windows[0].usedPercent = 60;
+    save(events, readings);
+    save(scores, cards());
+    const pick = await run(driver);
+    assert.equal(pick.pools.openai.state, 'behind');
+    assert.equal(pick.pools.claude.state, 'ok');
+    assert.equal(pick.delegateArgs.target.model, astra);
+    assert.equal(pick.taskUsed, false);
+    assert.match(pick.reason, /behind/);
+  });
+
+  test('score comparison preserves even hypothetical stale or unknown driver picks', async () => {
+    const { compare } = await import('../runtime/allocation/task-strength.mjs');
+    const fresh = { state: 'ok', quotaPressure: 1, pressureEstimated: false };
+    const scores = new Map([[astra, 28], [opus, 95]]);
+    const ask = async () => ({ action: 'pick', target: { model: opus } });
+    // Dispatch normally prefers measured data over an unknown pool. Exercise that boundary directly.
+    for (const change of [{ stale: true }, { state: 'unknown', quotaPressure: null },
+      { state: 'behind' }, { pressureEstimated: true }]) {
+      const pools = { openai: { ...fresh, ...change }, claude: fresh };
+      const ordinary = { lab: 'openai', target: { model: astra }, pools };
+      const result = await compare(ordinary, { scores }, ask);
+      assert.equal(result.answer, undefined);
+      const condition = change.stale ? 'stale' : change.pressureEstimated ? 'estimated' : change.state;
+      assert.match(result.reason, new RegExp(condition));
+    }
+  });
+
+  test('every role honors an eligible user choice with the required effort', async t => {
+    const { run, live, save, scores } = fixture(t);
+    save(scores, cards());
+    for (const [name, extra, model, effort] of [
+      ['driver', [], neon, 'high'], ['author', [], sol, 'high'], ['reviewer', writer, fable, 'high'],
+      ['verifier', ['--mode', 'video'], astra, 'high'], ['sweeper', [], astra, 'medium'],
+    ]) {
+      const result = await run([...role(name), ...extra, ...task('coding_bugfix'), ...user(model), '--capabilities', live]);
+      assert.equal(result.rule, 'user');
+      assert.equal(result.taskUsed, false);
+      assert.equal(result.delegateArgs.target.model, model);
+      assert.deepEqual(Object.values(result.delegateArgs.target.options), [effort]);
+    }
   });
 
   test('user choices behind pace and with unknown quota follow the same lab as dispatch', async t => {
@@ -505,4 +561,52 @@ describe('launch helper', { concurrency: 2 }, () => {
       else assert.equal((await run(driver)).unknownPools.length, 3);
     }
   });
+});
+
+// Keep the temporary config root isolated from the concurrent commands above.
+test('unranked roles ignore every default strength and still validate explicit files', async t => {
+  const { planLaunch } = await import('../runtime/allocation/launch.mjs');
+  const { args, dir, scores, save } = fixture(t);
+  const previous = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = dir;
+  t.after(() => {
+    if (previous === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = previous;
+  });
+  const providerInstances = Object.fromEntries(capabilities().providers.map(({ driverKind }) =>
+    [driverKind, { driver: driverKind, enabled: true }]));
+  args.push('--settings', save(join(dir, 'settings'), { providerInstances }));
+  for (const [name, extra] of [['author', []], ['reviewer', writer], ['sweeper', []], ['verifier', ['--mode', 'video']]]) {
+    const flags = [...args, ...role(name), ...extra];
+    const expected = (await dispatch(parseArgs(flags))).result;
+    const { providerInstanceId, model, options } = expected.target;
+    const file = cards();
+    for (const card of Object.values(file.models)) {
+      for (const key of strengths) card.domain_strengths_0_100[key] = card.dispatch_model_id === opus ? 98 : 12;
+    }
+    assert.notEqual(model, opus);
+    for (const type of strengths) {
+      const query = [...flags, ...task(type)];
+      let reason;
+      for (const data of [file, null, '{']) {
+        if (data === null) rmSync(scores);
+        else if (typeof data === 'string') writeFileSync(scores, data);
+        else save(scores, data);
+        const { result } = await planLaunch(query);
+        const thread = await planLaunch([...query, '--launch', 'thread']);
+        assert.deepEqual(result.delegateArgs, expected.delegateArgs);
+        assert.deepEqual(thread.result.modelSelection, { instanceId: providerInstanceId, model, options });
+        assert.equal(result.taskUsed, false);
+        assert.match(result.reason, /role.*task|task.*role/i);
+        reason ??= result.reason;
+        assert.equal(result.reason, reason);
+        assert.equal(thread.result.reason, reason);
+      }
+      await assert.rejects(planLaunch([...query, '--cards', scores]), /--cards/);
+    }
+    await assert.rejects(planLaunch(flags), /--task/);
+    const invalid = await planLaunch([...flags, ...task('unsupported')]);
+    assert.equal(invalid.code, 2);
+    noSettings(invalid.result);
+  }
 });
