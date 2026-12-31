@@ -44,15 +44,31 @@ pub struct QuotaReport {
 pub struct HostLoad {
     host: str
     role: str = ""
-    priority: i64 = 99
+    priority: Option<i64> = .None
     inPool: bool = false
     eligible: bool = false
     reachable: bool = false
     headroom: bool = false
     pressure: f64 = 1.0
-    loadCap: f64 = 0.5
+    loadCap: Option<f64> = .None
     rank: Option<i64> = .None
     reason: str = ""
+}
+
+// Fleet reports use null for unset values. Saved reports may omit them.
+pub fn HostLoad.settings(host: HostLoad) -> (i64, f64) {
+    (host.priority.unwrap_or(99), host.loadCap.unwrap_or(0.5))
+}
+
+test "missing and null fleet settings share defaults" {
+    let rows = std.json.decode<Vec<HostLoad>>(r#"[
+        {"host":"first"},
+        {"host":"second","priority":null,"loadCap":null}
+    ]"#)?
+    for i in 0..rows.len() {
+        let (priority, cap) = rows[i].settings()
+        assert priority == 99 && cap == 0.5
+    }
 }
 
 @derive(std.Json)
