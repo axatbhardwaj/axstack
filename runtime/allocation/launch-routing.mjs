@@ -7,7 +7,7 @@ const MAX_BYTES = 1024 * 1024;
 const USAGE =
   'Run node launch-routing.mjs --input PATH [--input PATH]… [--json]';
 const HELP = `${USAGE}
-Text by default. Use regular UTF-8 JSON files up to 1 MiB, no links.
+Text by default. Regular UTF-8 JSON files up to 1 MiB, no BOM or links.
 Use exactly these fields. Replace private IDs with local aliases.
 {"format":"axstack-launch-routing/1","coordinators":[{
   "id":"a","read":{"from":0,"to":2,"cut":[]},
@@ -26,10 +26,9 @@ List every attempt and run from read.from through read.to inclusive.
 In read.cut list positions of shell commands you saw only in part.
 Within each thread, number runs at one position with distinct orders.
 Each launch needs its own position apart from runs and read.cut.
-List one run per role in a race. Skip nonexistent role refusals,
+List races once per role. Skip refusals for nonexistent roles,
 saved checks (--evidence) and classification (--classify).
-For dispatches use role null if unseen, otherwise one of
-${ROLES.join(', ')}.
+Dispatch role is null if unseen, else ${ROLES.join(', ')}.
 Set result to pick, held (wait), error or cut (incomplete reply).
 List all seats in picks for pick (one or more), otherwise use [].
 Each pick needs nonblank strings. provider is T3's providerInstanceId.
@@ -41,20 +40,21 @@ Set stated to brief, role-rule, review-rule or own-choice only for an
 explicit model source. A task goal alone leaves stated null.
 Count failed attempts separately. Merge retries at the first remaining
 position per child. Replies can fill blanks. Conflicts stay unknown.
-Compare confirmed workers with all runs in the last prior command
-for their role. Missing details or a possible later run block a match.
-followed    All settings match a pick there, even with earlier gaps.
+For a confirmed start use all runs in the last command for its role
+before launch. A possible newer run blocks a match. Time never decides.
+followed    Settings match a pick there, even with earlier gaps or
+            another run in that command marked held, error or cut.
 overridden  Only picks there, complete history and no match anywhere.
             Count the first change in lab (provider), model or effort.
 bypassed    Full history, no run for the role and an explicit source.
 unknown     Evidence falls short, including own-choice on a match.
-The summary counts overrides and bypasses with own-choice or null
-separately from uncertain routes. Reuse counts give minimums because
-identical or hidden picks could account for different launches.
-Flag comparisons over 30 minutes old or with inconsistent times,
-including future runs. Time never determines the route.
-Only supplied files are analyzed. No writes and no raw values shown.
-Exit 0 for help or results and 1 for argument or data errors.`;
+First count = own-choice bypasses plus own-choice or null overrides.
+Group followed launches by thread, role, settings and latest command.
+Sum launches beyond each group's first. Show the largest group and
+the most in one group in any ten minutes, both endpoints included.
+Only followed and overridden launches count toward timing flags for
+runs over 30 minutes old, in the future or at conflicting times.
+Inputs only. No writes, no raw values. Exit 0 on success, 1 on error.`;
 const CAVEAT =
   'These counts cover only the selected threads. ' +
   'The total for overrides and bypasses without stated instructions ' +
@@ -221,15 +221,11 @@ function classify(launch) {
   const call = runs.filter((r) => r.position === latest);
   const picks = call.flatMap((r) => r.picks);
   const matches = (p) => FIELDS.every((field) => p[field] === launch[field]);
-  const copies = picks.filter(matches).length;
-  if (copies) {
+  if (picks.some(matches)) {
     if (stated === 'own-choice') {
       return unknown('contradictory evidence');
     }
-    return {
-      label: 'followed', call,
-      copies: hidden === latest ? null : copies,
-    };
+    return { label: 'followed', call };
   }
   if (hidden === latest) return unknown('latest decision uncertain');
   if (call.some((r) => r.result === 'held')) {
@@ -257,37 +253,27 @@ export function labelLaunches(coordinator) {
   });
 }
 
-function sharedPicks(followed) {
+function countGroups(followed) {
   const groups = Map.groupBy(followed, ({ launch: l, position }) =>
     JSON.stringify([l.coordinator.id, l.role, position, l.provider, l.model, l.effort]));
-  let beyond = 0, most = 0, within = 0;
+  let most = 0, within = 0;
   for (const group of groups.values()) {
-    const { copies } = group[0];
-    // Unseen picks could account for every additional launch.
-    if (copies === null) {
-      most = Math.max(most, 1);
-      within = Math.max(within, 1);
-      continue;
-    }
     const times = group.map(({ launch }) => Date.parse(launch.at)).sort((a, b) => a - b);
-    beyond += Math.max(0, times.length - copies);
-    most = Math.max(most, Math.ceil(times.length / copies));
+    most = Math.max(most, times.length);
     for (let i = 0, j = 0; j < times.length; j++) {
       while (times[j] - times[i] > 10 * 60000) i++;
-      within = Math.max(within, Math.ceil((j - i + 1) / copies));
+      within = Math.max(within, j - i + 1);
     }
   }
   return {
-    'additional launches after first use': beyond,
-    'peak launches per pick': most,
-    'peak per pick in ten minutes': within,
+    'launches after the first in each group':
+      followed.length - groups.size,
+    'largest group': most,
+    'most in one group in ten minutes': within,
   };
 }
 
 function measure(coordinators) {
-  const bySource = () => ({
-    'by instruction': 0, 'by thread': 0, 'source absent': 0,
-  });
   const { records, failed, repeats } = distinct(coordinators.values());
   const counts = {
     threadCount: coordinators.size, launchCount: records.length,
@@ -301,7 +287,12 @@ function measure(coordinators) {
       'dispatcher advised waiting': 0, 'dispatcher failed': 0,
       'only an older pick matches': 0, [OLDER]: 0,
     },
-    sources: { bypassed: bySource(), overridden: bySource() },
+    sources: {
+      bypassed: { 'by instruction': 0, 'by thread': 0 },
+      overridden: {
+        'by instruction': 0, 'by thread': 0, 'source absent': 0,
+      },
+    },
     changes: {
       'different lab': 0, 'different model': 0, 'different effort': 0,
     },
@@ -309,11 +300,13 @@ function measure(coordinators) {
   };
   const matches = [];
   for (const launch of records) {
-    const { label, reason, call, copies } = classify(launch);
+    const { label, reason, call } = classify(launch);
     counts[label]++;
     if (label === 'unknown') counts.unknownCauses[reason]++;
     if (label === 'overridden') counts.changes[reason]++;
-    if (label === 'followed') matches.push({ launch, position: call[0].position, copies });
+    if (label === 'followed') {
+      matches.push({ launch, position: call[0].position });
+    }
     if (call) {
       const age = Date.parse(launch.at) - Date.parse(call[0].at);
       if (age < 0 || age > 30 * 60000 ||
@@ -328,7 +321,7 @@ function measure(coordinators) {
       counts.sources[label][source]++;
     }
   }
-  counts.reuseMinimums = sharedPicks(matches);
+  counts.followedGroups = countGroups(matches);
   const {
     followed, bypassed, overridden, unknown, unknownCauses,
   } = counts;
@@ -368,7 +361,8 @@ function render(data) {
       'duplicate entries': duplicates,
       [TIMING]: data[TIMING],
     }),
-    'Minimum pick reuse | ' + row(data.reuseMinimums),
+    'Followed launches by thread, role, settings and latest command | '
+      + row(data.followedGroups),
     'Why unknown | ' + row(data.unknownCauses),
     'Model source for bypassed | ' + row(data.sources.bypassed),
     'Model source for overridden | ' + row(data.sources.overridden),
