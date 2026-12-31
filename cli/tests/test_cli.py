@@ -357,8 +357,6 @@ class CliTests(unittest.TestCase):
                         cards[key] = bad
                     self.cli(*args, "--cards", self.write("bad.json", cards), code=1, error=key)
         self.cli(*args, "--cards", CARDS, "--role", "scout", "--mode", "video", code=1, error="--mode")
-        for flag in ("--bundle", "--prompt", "--eval-script", "--eval-python"):
-            self.cli(*args, "--cards", CARDS, flag, "unused", code=1, error=flag)
 
     def test_gate_in_minimal_shell(self):
         for name, data, code in [
@@ -371,7 +369,9 @@ class CliTests(unittest.TestCase):
                 args = ["candidates", "--pressure-only", "--quota-json", path]
                 gated = self.cli(*args, "--gate", shell=True, code=code,
                                  error="--quota-json" if code == 1 else None)
-                if code != 1:
+                if code == 1:
+                    self.cli(*args, shell=True, code=1, error="--quota-json")
+                else:
                     self.assertEqual(gated, self.cli(*args, code=2 if code == 2 else 0))
                     self.assertEqual(json.loads(gated)["should_wake"], code == 0)
         self.cli("candidates", "--gate", "--threads", self.threads, "--quota-json", self.quota,
@@ -495,4 +495,56 @@ setTimeout(()=>{}, 70000);
         self.assertEqual(cards["snapshot_date"], snapshot["date"])
         self.assertEqual(cards["generated_at"], NOW)
         self.assertEqual(cards["models"]["gpt-6.2-sol"]["variants"][0]["aa_index_v5_1_1"], 50)
-        self.cli("route", "--cards", out, "--quota-json", self.quota)
+        by_flag = self.cli("route", "--cards", out, "--quota-json", self.quota)
+        config = self.write("locations", {"cards": str(out)})
+        self.assertEqual(by_flag, self.cli("route", "--config", config, "--quota-json", self.quota))
+        self.assertEqual(json.loads(by_flag)["source"], cards["source"])
+        self.assertEqual(json.loads(by_flag)["snapshot_date"], cards["snapshot_date"])
+
+    def test_quota_script_is_read_only(self):
+        script = self.write("probe.mjs", """
+import {writeFileSync} from 'node:fs';
+writeFileSync("args", JSON.stringify(process.argv.slice(2)));
+console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
+""")
+        self.cli("status", "--node", self.node, "--quota-script", script, code=2)
+        self.assertEqual(json.loads((self.tmp / "args").read_text()), ["status", "--json", "--no-cache"])
+
+    def test_each_required_setting(self):
+        script = self.write("quota.mjs", f"console.log(JSON.stringify({json.dumps(quota())}))")
+        load = self.write("load.mjs", 'console.log(JSON.stringify({hosts: []}))')
+        full = dict(node=str(self.node), quota_script=str(script), load_script=str(load), cards=str(CARDS))
+        for missing in full:
+            settings = {k: v for k, v in full.items() if k != missing}
+            flags = [arg for k, v in settings.items() for arg in ("--" + k.replace("_", "-"), v)]
+            for args in [flags, ["--config", self.write("settings", settings)]]:
+                with self.subTest(missing=missing, args=args):
+                    self.cli("route", "--live-load", *args, code=1, error="--" + missing.replace("_", "-"))
+
+    def test_direct_and_router_inputs(self):
+        pred = self.write("prediction", {
+            "owner": {"label": "unknown", "prob": 1}, "workload_flags": {},
+            "task_strength": {"primary": "coding_bugfix", "probs": {"coding_bugfix": 1}},
+            "difficulty_tier": {"label": "standard", "effective": "standard"},
+            "host_placement": {"status": "withheld_uncertain"},
+        })
+        args = ["route", "--cards", CARDS, "--quota-json", self.quota]
+        direct = json.loads(self.cli(*args, "--strength", "coding_bugfix", "--tier", "standard"))
+        routed = json.loads(self.cli(*args, "--router-json", pred))
+        for key in ("selected_model", "selected_effort", "selected_lab"):
+            self.assertEqual(direct[key], routed[key])
+        self.cli(*args, "--router-json", pred, "--tier", "standard", code=1, error="--router-json")
+        for flag in ("--bundle", "--prompt", "--eval-script", "--eval-python"):
+            self.cli(*args, flag, "unused", code=1, error=flag)
+
+    def test_no_cards_or_home(self):
+        self.env = {"PATH": os.defpath}
+        q = self.write("hot", quota("google"))
+        args = ["--quota-json", q]
+        self.cli("route", *args, code=1, error="build_model_cards.py --fetch")
+        self.cli("status", *args)
+        plan = json.loads(self.cli("candidates", "--threads", self.threads, *args))
+        self.assertEqual(plan["moves"], [])
+        self.cli("candidates", "--pressure-only", *args)
+        self.cli("candidates", "--pressure-only", "--gate", *args)
+        self.cli(*self.record, "--now", NOW)
