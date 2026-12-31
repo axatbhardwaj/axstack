@@ -19,6 +19,7 @@ Report launch counts as text or, with --json, as JSON. Example input file:
 }]}
 Use regular UTF-8 JSON files up to 1 MiB each. Include every field shown and no others.
 Coordinator id and child match ^[a-z0-9-]{1,40}$. Coordinator ids must be unique across files.
+Give distinct children unique ids across all files. The same id always counts as one child.
 Use UTC times with milliseconds as shown. Positions and order are nonnegative integers.
 Keep positions within from through to inclusive. Each dispatch position/order pair is unique per coordinator.
 Collectors must list in read.cut the position of every shell command they could not read in full.
@@ -31,10 +32,14 @@ Both use the pick fields, each a nonblank string or null. Returned settings fill
 
 Count each child once at its first position. Exclude failed launches and report them separately.
 Use earlier picks for the same coordinator and role once each, up to 30 minutes old.
-Followed    An unused pick matched provider, model and effort.
-Overridden  The launch differed from an open pick or went ahead despite a hold.
-Bypassed    The record is complete with a stated choice and no applicable dispatcher decision.
-Unknown     Evidence is missing or conflicting, or the latest run failed and no pick matched.
+Followed    Exact provider, model and effort matches take priority over all departures.
+Overridden  A pick remained or the latest run held. Count only the first difference (lab, model, effort).
+Bypassed    The record is complete, the choice is stated and no earlier run exists for the role.
+Unknown     The record cannot establish a route. Reasons include
+  records conflict, launch not confirmed, settings missing or role unclear
+  record incomplete (missing history, hidden role, cut result or inconsistent time)
+  earlier launch unclear (it may have taken a pick), dispatcher run failed
+  picks already used, dispatcher run too old, or complete record, no dispatcher run found.
 Reads only the named input files, writes nothing and prints no input values.
 Exit 0 for a report or help, 1 for invalid usage or input.`;
 const NOTE = 'This is a chosen sample, it describes these coordinators only, and unknown is not evidence of a bypass.';
@@ -148,21 +153,32 @@ function distinct(coordinators, counts) {
   const children = new Map();
   const records = [];
   for (const c of coordinators.values()) {
+    const local = new Map();
+    c.history = [];
     for (const launch of c.launches) {
       if (launch.outcome === 'failed') {
         counts.failed++;
         continue;
       }
-      let record = children.get(launch.child);
+      let record = local.get(launch.child);
       if (record) {
         counts.repeats++;
-        if (record.coordinator !== c) record.conflict = true;
         if (launch.outcome === 'started') record.outcome = 'started';
+        if (record.role && launch.role && record.role !== launch.role) record.roleConflict = true;
         fill(record, 'role', launch.role);
+        fill(record, 'stated', launch.stated);
       } else {
         record = { ...launch, coordinator: c };
-        if (launch.child !== null) children.set(launch.child, record);
-        records.push(record);
+        c.history.push(record);
+        if (launch.child !== null) local.set(launch.child, record);
+        const prior = children.get(launch.child);
+        if (prior) {
+          counts.repeats++;
+          prior.conflict = record.conflict = true;
+        } else {
+          if (launch.child !== null) children.set(launch.child, record);
+          records.push(record);
+        }
       }
       for (const key of FIELDS) {
         fill(record, key, launch.requested[key]);
@@ -173,44 +189,55 @@ function distinct(coordinators, counts) {
   return records;
 }
 
-function classify(launch) {
-  if (launch.conflict) return ['unknown', 'records conflict'];
-  if (launch.outcome !== 'started' || !launch.child) return ['unknown', 'launch not confirmed'];
-  if (FIELDS.some((key) => !launch[key])) return ['unknown', 'settings missing'];
-  if (!launch.role) return ['unknown', 'role unclear'];
+function unresolved(launch) {
+  if (launch.conflict) return 'records conflict';
+  if (launch.outcome !== 'started' || !launch.child) return 'launch not confirmed';
+  if (FIELDS.some((key) => !launch[key])) return 'settings missing';
+  if (!launch.role) return 'role unclear';
+}
 
+function reserve(launch) {
+  const reason = unresolved(launch);
+  if (reason) return ['unknown', reason];
+  const { dispatches, unclear } = launch.coordinator;
+  const gap = unclear.findLast((other) => other.position < launch.position &&
+    (!other.role || other.roleConflict || other.role === launch.role));
+  launch.gap = gap?.position ?? -1;
+  const time = Date.parse(launch.at);
+  for (const run of dispatches) {
+    if (run.position >= launch.position || run.role !== launch.role) continue;
+    if (run.time > time || time - run.time > WINDOW_MS) continue;
+    const index = run.picks.findIndex((p) => FIELDS.every((key) => p[key] === launch[key]));
+    if (index < 0) continue;
+    if (launch.gap > run.position) return ['unknown', 'earlier launch unclear'];
+    run.picks.splice(index, 1);
+    return ['followed'];
+  }
+}
+
+function departure(launch) {
   const { read, dispatches } = launch.coordinator;
   const time = Date.parse(launch.at);
-  let incomplete = read.from > 0 || read.cut.some((position) => position < launch.position);
-  let newest, open, old = false;
-  for (const run of dispatches) {
-    if (run.position >= launch.position || (run.role !== null && run.role !== launch.role)) continue;
-    if (time - run.time > WINDOW_MS) {
-      if (run.role === launch.role && run.picks.length) old = true;
-      continue;
-    }
-    if (!run.role || run.result === 'cut' || run.time > time) {
-      incomplete = true;
-      continue;
-    }
-    newest ??= run;
-    if (!run.picks.length) continue;
-    const index = run.picks.findIndex((p) => FIELDS.every((key) => p[key] === launch[key]));
-    if (index >= 0) {
-      run.picks.splice(index, 1);
-      return ['followed'];
-    }
-    open ??= run;
-  }
-  if (incomplete) return ['unknown', 'record incomplete'];
-  if (newest?.result === 'error') return ['unknown', 'dispatcher run failed'];
+  const prior = dispatches.filter((r) => r.position < launch.position && (!r.role || r.role === launch.role));
+  const recent = prior.filter((r) => time - r.time <= WINDOW_MS);
+  if (read.from || read.cut.some((p) => p < launch.position) || prior.some((r) => !r.role || r.time > time)
+      || recent.some((r) => r.result === 'cut')) return ['unknown', 'record incomplete'];
+  if (recent.some((r) => r.picks.length && launch.gap > r.position)) return ['unknown', 'earlier launch unclear'];
+  const decision = prior.find((r) => r.result === 'pick' || r.result === 'held');
+  const error = recent.find((r) => r.result === 'error');
+  if (error && (!decision || decision.position <= error.position)) return ['unknown', 'dispatcher run failed'];
+  const open = recent.find((r) => r.picks.length);
   if (open) {
-    const pick = open.picks.shift();
+    const sameProvider = (p) => p.provider === launch.provider;
+    const pick = open.picks.find((p) => sameProvider(p) && p.model === launch.model)
+      ?? open.picks.find(sameProvider) ?? open.picks[0];
+    open.picks.splice(open.picks.indexOf(pick), 1);
     const key = FIELDS.find((key) => pick[key] !== launch[key]);
     return ['overridden', key === 'provider' ? 'lab' : key];
   }
-  if (newest?.result === 'held') return ['overridden', 'launched despite a hold'];
-  if (old) return ['unknown', 'pick too old'];
+  if (recent[0]?.result === 'held') return ['overridden', 'launched despite a hold'];
+  if (recent.length) return ['unknown', 'picks already used'];
+  if (prior.length) return ['unknown', 'dispatcher run too old'];
   if (launch.stated) return ['bypassed'];
   return ['unknown', NO_RUN];
 }
@@ -222,7 +249,8 @@ function measure(coordinators) {
     headlines: {}, failed: 0, repeats: 0,
     reasons: {
       'records conflict': 0, 'settings missing': 0, 'launch not confirmed': 0, 'role unclear': 0,
-      'record incomplete': 0, 'dispatcher run failed': 0, 'pick too old': 0, [NO_RUN]: 0,
+      'record incomplete': 0, 'earlier launch unclear': 0, 'dispatcher run failed': 0,
+      'picks already used': 0, 'dispatcher run too old': 0, [NO_RUN]: 0,
     },
     stated: { bypassed: stated(), overridden: stated() },
     differences: { lab: 0, model: 0, effort: 0, 'launched despite a hold': 0 },
@@ -230,8 +258,11 @@ function measure(coordinators) {
   };
   const records = distinct(coordinators, counts);
   counts.launches = records.length;
+  for (const c of coordinators.values()) c.unclear = c.history.filter(unresolved);
+  // Reserve every exact match before a departure can claim its seat.
+  for (const launch of records) launch.match = reserve(launch);
   for (const launch of records) {
-    const [label, reason] = classify(launch);
+    const [label, reason] = launch.match ?? departure(launch);
     counts[label]++;
     if (label === 'unknown') counts.reasons[reason]++;
     if (label === 'overridden') counts.differences[reason]++;
