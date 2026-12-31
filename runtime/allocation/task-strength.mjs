@@ -58,7 +58,7 @@ export function readScores(path, task, now) {
   } catch (error) {
     const why = error.code === 'ENOENT' ? 'missing' : error.code ? 'unreadable' : error.message;
     if (path) throw Error(`--cards: ${why}`);
-    return { reason: `Scores unavailable (default cards ${why}). Task type had no influence.` };
+    return { reason: `Scores unavailable (model_cards.json in the Axstack config directory, ${why}).` };
   }
 }
 
@@ -71,7 +71,7 @@ function poolCondition({ lab, pools }) {
   const pool = pools[lab];
   const condition = pool.stale ? 'stale' : pool.state !== 'ok' ? pool.state
     : pool.pressureEstimated ? 'based on estimated pressure' : 'missing a reliable measurement';
-  return `The usual ${lab} pool is ${condition}. Task type had no influence.`;
+  return `The usual ${lab} pool is ${condition}.`;
 }
 
 // A fresh reading in a barred lab cannot establish that the role has a healthy choice.
@@ -87,23 +87,22 @@ export async function hasHealthyPool({ pools, lab }, ask, pin) {
 export async function compare(ordinary, cards, ask) {
   const { lab, pools, target } = ordinary;
   if (!healthy(pools[lab])) return { reason: poolCondition(ordinary) };
-  const { scores } = cards;
-  if (!scores) return cards;
-  // Zero can mean no benchmark data. It cannot establish a lead in either direction.
-  const baseline = scores.get(target.model);
-  if (!baseline) return { reason: 'no usable strength for the usual model' };
   const alternatives = [];
   for (const [other, pool] of Object.entries(pools)) {
     if (lab === other || !healthy(pool)) continue;
     const answer = await ask(other);
-    if (answer.action !== 'pick') continue;
-    const score = scores.get(answer.target.model);
-    if (score) alternatives.push({ answer, score });
+    if (answer.action === 'pick') alternatives.push(answer);
   }
-  alternatives.sort((a, b) => b.score - a.score);
-  const [best, next] = alternatives;
-  if (!best) return { reason: 'no other eligible model has a usable strength' };
+  if (!alternatives.length) return { reason: 'No other allowed pool is healthy.' };
+  const { scores } = cards;
+  if (!scores) return cards;
+  // Zero can mean no benchmark data. It cannot establish a lead in either direction.
+  const baseline = scores.get(target.model);
+  if (!baseline) return { reason: 'No usable strength for the usual model.' };
+  const [best, next] = alternatives.map(answer => ({ answer, score: scores.get(answer.target.model) }))
+    .filter(entry => entry.score).sort((a, b) => b.score - a.score);
+  if (!best) return { reason: 'No other eligible model has a usable strength.' };
   if (best.score < baseline + margin) return { reason: `No strength clears the required lead. ${scorePolicy}` };
-  if (next?.score === best.score) return { reason: 'equal leading strengths' };
+  if (next?.score === best.score) return { reason: 'Equal leading strengths.' };
   return { answer: best.answer, reason: `Strength ${best.score} over ${baseline} for ${target.model}. ${scorePolicy}` };
 }
