@@ -52,13 +52,9 @@ unclear. Use one reviewable packet when both spec and plan are requested.
   slice to the integration branch and verify it before branching
   dependent work from it.
 
-Have the required outside reviewers (both outside families by default,
-or one under the quota fallback in
-[Observe](../axstack-observe/SKILL.md#evidence-and-council))
-check the spec against the original request, amendments, research and
-approved scope, then check the plan against that spec. Require both
-approvals by default, or one under the verified quota fallback (a
-missing lab never erases dissent), for each substantial deliverable. A
-sound plan can implement the wrong spec. Reopen the earliest mistaken
-decision and repeat affected checks. Verify authority separately before
-filing tickets or implementing.
+Have required outside reviewers check the spec against the original request,
+amendments, research and approved scope, then check the plan against that
+spec. Require approval per Observe for each substantial deliverable. A sound plan
+can implement the wrong spec. Reopen the earliest mistaken decision and
+repeat affected checks. Verify authority separately before filing tickets
+or implementing.
