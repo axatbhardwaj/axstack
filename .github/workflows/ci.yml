@@ -55,6 +55,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       runtime: ${{ steps.paths.outputs.runtime }}
+      cli: ${{ steps.paths.outputs.cli }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name == 'pull_request'
@@ -62,11 +63,12 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
-      - name: Check for runtime changes
+      - name: Check for changed paths
         id: paths
         shell: bash
         run: |
           runtime=false
+          cli=false
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             changed_paths="$RUNNER_TEMP/changed-paths"
             git diff --name-only --no-renames -z HEAD^1 HEAD > "$changed_paths"
@@ -74,14 +76,23 @@ jobs:
               case "$path" in
                 runtime/*|tests/*|scripts/*|.github/workflows/ci.yml)
                   runtime=true
-                  break
                   ;;
               esac
+              case "$path" in
+                cli/*|runtime/allocation/*|.github/workflows/ci.yml)
+                  cli=true
+                  ;;
+              esac
+              if [[ "$runtime" == true && "$cli" == true ]]; then
+                break
+              fi
             done < "$changed_paths"
           else
             runtime=true
+            cli=true
           fi
           echo "runtime=$runtime" >> "$GITHUB_OUTPUT"
+          echo "cli=$cli" >> "$GITHUB_OUTPUT"
 
   runtime-tests:
     needs: changes
@@ -96,3 +107,35 @@ jobs:
           node-version: '26'
       - run: node scripts/check-no-private-config.mjs
       - run: node --test tests
+
+  cli-tests:
+    needs: changes
+    if: needs.changes.outputs.cli == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+      - run: node scripts/check-no-private-config.mjs
+      - name: Install Blood 0.0.26
+        shell: bash
+        run: |
+          dir=$(mktemp -d "$RUNNER_TEMP/blood.XXXXXXXX")
+          curl --fail --silent --show-error --location --output "$dir/blood.tar.gz" \
+            https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-linux-x86_64.tar.gz
+          echo "48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6  $dir/blood.tar.gz" | sha256sum --check
+          tar -xzf "$dir/blood.tar.gz" -C "$dir"
+          echo "$dir" >> "$GITHUB_PATH"
+      - name: Check and test the CLI
+        working-directory: cli
+        shell: bash
+        run: |
+          blood check
+          # Blood exits successfully for advice-only findings.
+          blood lint --json | tee "$RUNNER_TEMP/blood-lint.json"
+          jq -e '.count == 0' "$RUNNER_TEMP/blood-lint.json"
+          BLOOD_NO_VERDICT_CACHE=1 blood test
+          python3 -m unittest discover -s tests -v
