@@ -1,0 +1,54 @@
+namespace axstack
+
+@derive(std.Json)
+pub struct OwnerPred {
+    label: str
+    prob: f64
+    margin: f64 = 0.0
+    fallback: bool = false
+}
+
+@derive(std.Json)
+pub struct WorkloadPred {
+    active: Vec<str> = []
+    uncertain: Vec<str> = []
+    fallback: bool = false
+}
+
+@derive(std.Json)
+pub struct StrengthPred {
+    primary: str
+    active: Vec<str> = []
+    fallback: bool = false
+    probs: Map<str, f64>
+}
+
+@derive(std.Json)
+pub struct TierPred {
+    label: str
+    effective: str
+    prob: f64 = 0.0
+    fallback: bool = false
+}
+
+@derive(std.Json)
+pub struct HostPlacementPred {
+    status: str
+    required_flags: Vec<str> = []
+    eligible_hosts: Option<Vec<str>> = .None
+    advisory_only: bool = true
+}
+
+@derive(std.Json)
+pub struct RouterPrediction {
+    owner: OwnerPred
+    workload_flags: WorkloadPred
+    task_strength: StrengthPred
+    difficulty_tier: TierPred
+    host_placement: HostPlacementPred
+}
+
+@derive(std.Json)
+pub struct AliasFile {
+    aliases: Map<str, str>
+}
