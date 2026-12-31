@@ -341,8 +341,16 @@ pub fn quota_outlook(quota: QuotaReport) -> Vec<QuotaOutlook> {
             continue
         }
         row.pressure_estimated = pool.pressureEstimated
+        if pool.degraded is .Some(true) {
+            rows.push(row)
+            continue
+        }
         if pool.weeklyResetAt is .Some(reset) && valid_iso_timestamp(reset) {
             row.weekly_reset_at = .Some(reset.clone())
+        }
+        if pool.hold.is_some() {
+            rows.push(row)
+            continue
         }
         if pool.burnRatePerHour is .Some(rate) && rate >= 0.0 {
             row.burn_rate_per_hour = .Some(rate)
@@ -350,7 +358,7 @@ pub fn quota_outlook(quota: QuotaReport) -> Vec<QuotaOutlook> {
                 row.projected_exhaustion_at = .Some(at.clone())
             }
         }
-        if pool.runsOutBeforeReset is .Some(false) {
+        if pool.runsOutBeforeReset is .Some(false) && row.burn_rate_per_hour.is_some() {
             row.runs_out_before_reset = .Some(false)
         } else if pool.runsOutBeforeReset is .Some(true) && row.projected_exhaustion_at.is_some() {
             row.runs_out_before_reset = .Some(true)
