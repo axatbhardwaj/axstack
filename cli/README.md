@@ -34,14 +34,18 @@ your checkout and omit entries you do not use.
 
 Flags `--node`, `--quota-script`, `--load-script` and `--cards` override
 the file. All config paths and Node and script flags must be absolute.
-The CLI has no default config or runtime paths. Each script has 45 seconds.
+The CLI has no default config or runtime paths. Each script has 45 seconds
+and can write up to 1 MiB each to standard output and standard error.
+The CLI reports only the kind of failure it recognises. Run the script
+directly to see its own message.
 
 Live reads run `quota.mjs status --json --no-cache` and never store a
 reading. The script needs `HOME` to find its settings. Without it,
 unknown pools give exit 2. Run `quota.mjs status --json` without
 `--no-cache` to keep the series of readings going. You can save the
 complete report, including nulls, and pass it to several commands with
-`--quota-json FILE`. It supplies its own clock. Never reuse it in a later
+`--quota-json FILE`. The CLI rejects a report if a pool’s lab differs from
+its key. The report supplies its own clock. Never reuse it in a later
 pass. A pool with an unread account starts no moves.
 Use `--load-json FILE` for saved fleet data or `--live-load` to probe.
 
