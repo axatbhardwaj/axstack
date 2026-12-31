@@ -47,8 +47,8 @@ CLEAR_NULL = ("null",)  # Explicit null confirms that the field is clear.
 NULLABLE = ABSENT + CLEAR_NULL
 # A different well-formed identity refers to another chat.
 OTHER_ID = ("changed", "added", "reversed")
-# A title is free text. Its prefix is only a second guard.
-FREE_TEXT = ("changed", "added", "reversed")
+# A title is free text. An intact role tag still protects after text is added.
+FREE_TEXT = ("changed", "reversed")
 RECENT = {"env-1::chat": {"lastSwitchedAt": NOW}}
 FIELDS = {
     "RawThreadRow": {
@@ -1610,8 +1610,6 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
 
     def test_planner_guards(self):
         row = CHAT | SAFE
-        prefixes = ("CPT YK LKT VOA INS SCT ELD CRW CMD VCT DVR SQ "
-                    "REV RVW CNL JOB WRK RES SUB AUD").split()
         child = "subagent-or-child"
         cases = [
             ([dict(row, threadId="")], "invalid-row"),
@@ -1628,8 +1626,6 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
              "duplicate-thread"),
             *[([row | {flag: True}], "inactive")
               for flag in ("settled", "archived", "snoozed")],
-            *[([dict(row, title=f"[{prefix}] Notes")], "protected")
-              for prefix in prefixes],
             ([row], "no-healthy-destination"),
         ]
         for rows, reason in cases:
@@ -1728,7 +1724,7 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
         skip, = self.plan([CHAT | SAFE], "--min-idle-mins", "61", data=data)["skipped"]
         self.assertEqual(skip["reason"], "warm-cache-dwell")
 
-    def test_managed_roles_and_prefixes(self):
+    def test_managed_roles(self):
         for opt_in in (False, True):
             for role in (" AxStack-Owner ", " AxStack-DRIVER ", "owner", "driver",
                          "commander", "owenr", "  ", 7, {}, False, []):
@@ -1742,11 +1738,40 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
         for role in (None, ""):
             with self.subTest(role=role):
                 self.assertEqual(len(self.plan([dict(CHAT | SAFE, role=role)])["moves"]), 1)
-        rows = [dict(CHAT | SAFE, title=title, threadId=str(i)) for i, title in
-                enumerate(("[cpt] Notes", "  [dVr] Notes", "Notes [CPT]"))]
-        result = self.plan(rows)
-        self.assertEqual([m["threadId"] for m in result["moves"]], ["2"])
-        self.assertEqual([s["reason"] for s in result["skipped"]], ["protected"] * 2)
+
+    def test_protected_title_tags(self):
+        tags = ("CPT YK LKT VOA INS SCT ELD CRW CMD VCT DVR SQ "
+                "REV RVW CNL JOB WRK RES SUB AUD").split()
+        for tag in tags:
+            for lead in ("", "Sketch "):
+                with self.subTest(tag=tag, lead=lead):
+                    row = dict(CHAT | SAFE, title=f"{lead}[{tag}] Notes")
+                    plan = self.plan([row])
+                    self.assertEqual(plan["moves"], [])
+                    self.assertEqual([s["reason"] for s in plan["skipped"]], ["protected"])
+
+    def test_title_tag_boundaries(self):
+        for title in ("[cpt] Notes", "  [dVr] Notes", "Notes [CPT]", "\t[CMD]",
+                      "🪁[cMd]Sketch", "\u00a0[CMD]", "\u3000[CMD]", "\u200b[CMD]",
+                      '"[CMD]"', "[[CMD]]", "Sketch[CMD]book", "What does [CMD] mean?"):
+            with self.subTest(title=title):
+                plan = self.plan([dict(CHAT | SAFE, title=title)])
+                self.assertEqual(plan["moves"], [])
+                self.assertEqual([s["reason"] for s in plan["skipped"]], ["protected"])
+        for title in ("Sketchbook", "[ CMD ]", "[CMD", "CMD:", "[C\u200bMD]"):
+            with self.subTest(title=title):
+                plan = self.plan([dict(CHAT | SAFE, title=title)])
+                self.assertEqual([m["threadId"] for m in plan["moves"]], ["chat"])
+                self.assertEqual(plan["skipped"], [])
+
+    def test_protected_id_survives_rename(self):
+        refs = self.write("refs", [{"threadId": "chat"}])
+        for title in ("Sketchbook", "Kite patterns"):
+            with self.subTest(title=title):
+                row = dict(CHAT | SAFE, title=title)
+                plan = self.plan([row], "--protected", refs)
+                self.assertEqual(plan["moves"], [])
+                self.assertEqual([s["reason"] for s in plan["skipped"]], ["protected"])
 
     def test_pull_request_identities(self):
         row = dict(CHAT | SAFE, pullRequestCount=2)
