@@ -980,8 +980,13 @@ test('a job requires the closed Commander of its pull request', t => {
   f.commander.state = 'closed';
   job(f, { threadId: 'worker', taskId: 'task' });
   f.ancestors.worker = native('worker', 'command');
+  const { thread } = f.ancestors.command;
   delete f.ancestors.command;
   assert.deepEqual(check(t, f, { ...missing, ...pending }).ownership.missing, ['command']);
+  inventory(f, thread);
+  assert.deepEqual(check(t, f, { ...missing, ...pending }).ownership.missing, ['command']);
+  f.ancestors.command = { thread };
+  check(t, f, pending);
 });
 
 for (const parent of [null, 'vice']) {
@@ -1091,8 +1096,12 @@ test('positional thread summaries cannot prove ownership', t => {
 test('native observations require each field that proves a quiet pass', async t => {
   const { quietFacts } = await import('../runtime/quiet/check.mjs');
   const file = files(t);
-  const measure = (input, record) => quietFacts({ '--now': now, '--input': file('input', input),
-    '--continuity': file('record', record) }).terms.filter(term => term.id !== 'pending-work' && term.status !== 'pass');
+  function measure(input, f) {
+    const report = quietFacts({ '--now': now, '--input': file('input', input), '--continuity': file('record', f.record()) });
+    const jobs = f.fields['Active PR jobs and descendants'];
+    assert.equal(report.terms.at(-1).status, jobs.length ? 'fail' : 'pass');
+    return report.terms.slice(0, -1).filter(term => term.status !== 'pass');
+  }
   const issues = [];
   let cases = 0;
   // Each exception lists the damage that preserves the observation and why.
@@ -1105,7 +1114,7 @@ test('native observations require each field that proves a quiet pass', async t 
         const row = prefix ? prefix.split('.').reduce((obj, key) => obj[key], input) : input;
         row[field] = value && (field === 'args' || row[field] && typeof row[field] === 'object' &&
           !Array.isArray(row[field])) ? [] : value;
-        const failed = measure(input, f.record());
+        const failed = measure(input, f);
         if (allowed.includes(value) !== (failed.length === 0)) {
           issues.push([prefix, field, String(value), reason, failed.map(term => term.id)]);
         }
@@ -1182,7 +1191,7 @@ test('native observations require each field that proves a quiet pass', async t 
     probe(f, path, 'complete', any, 'only explicit false marks incomplete data');
   }
   const recorded = recordedFixture();
-  assert.deepEqual(measure(recorded.input, recorded.record()), []);
+  assert.deepEqual(measure(recorded.input, recorded), []);
   for (const id of Object.keys(recorded.ancestors)) {
     markers(recorded, 'ancestors.' + id);
     markers(recorded, 'ancestors.' + id + '.thread');
