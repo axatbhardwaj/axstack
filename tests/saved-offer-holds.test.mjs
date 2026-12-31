@@ -112,6 +112,35 @@ for (const missing of [false, true]) {
   });
 }
 
+test('fleet view excludes a held SSH alias in a saved snapshot', (t) => {
+  const f = fixture(t);
+  const at = Date.now() - 3 * 60 * 60_000;
+  const alias = `fixture-user@${worker.toUpperCase()}.${tailnet}`;
+  const hosts = [snapshot(alias, at)];
+
+  f.holds(hold(worker));
+  for (const selected of [alias, undefined]) {
+    const { rows, status } = view(f, hosts, at, selected);
+    assert.equal(rows[0]?.state, 'excluded', JSON.stringify(rows));
+    assert.deepEqual(rows[0].hold, { kind: 'full', reason: 'Battery fault', source: 'device owner (device)' });
+    assert.equal(rows[0].host, alias);
+    assert.match(rows[0].reason, reason);
+    assert.equal(status, 0);
+  }
+
+  const malformed = `fixture user@${worker}.${tailnet}`;
+  const result = view(f, [snapshot(malformed, at)], at, malformed);
+  assert.deepEqual(result, { status: 2, rows: [
+    { host: malformed, task, state: 'unknown', reason: 'host identity not confirmed' },
+  ] });
+
+  f.holds();
+  assert.partialDeepStrictEqual(view(f, hosts, at, alias).rows[0], {
+    host: alias, state: 'unknown', reason: 'malformed host card',
+  });
+  assert.deepEqual(f.contacted(), []);
+});
+
 test('fleet view uses current sync time even when the saved snapshot clock would pass', (t) => {
   const f = fixture(t);
   const at = Date.now() - 3 * 60 * 60_000;
