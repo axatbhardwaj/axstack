@@ -1,0 +1,130 @@
+namespace axstack
+
+pub struct InputError {
+    message: str
+}
+
+pub struct Locations {
+    config: str = ""
+    node: str = ""
+    quota_script: str = ""
+    load_script: str = ""
+    cards: str = ""
+}
+
+pub fn location_usage() -> str {
+    let s = "Runtime locations (flags override --config FILE):\n"
+    s.push("  --config FILE              JSON with absolute paths: node, quota_script, load_script, cards\n")
+    s.push("  --node FILE                Absolute Node executable for live scripts\n")
+    s.push("  --quota-script FILE        Absolute quota.mjs path (unless using --quota-json or record --now)\n")
+    s
+}
+
+pub fn read_input(flag: str, path: str) -> str needs { std.sys.Fs } fails { InputError } {
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => fail InputError { message: "Cannot read $flag file: $path" }
+        std.Malformed { .. } => fail InputError { message: "Invalid UTF-8 in $flag file: $path" }
+    }
+}
+
+pub fn parse_input<T: std.Json>(label: str, raw: str) -> T fails { InputError } {
+    try { std.json.decode<T>(raw)? } catch {
+        std.json.Bad { at, .. } => fail InputError { message: "Invalid JSON for $label at byte $at" }
+    }
+}
+
+pub fn location_flag(flag: str) -> bool {
+    flag == "--config" || flag == "--node" || flag == "--quota-script"
+        || flag == "--load-script" || flag == "--cards"
+}
+
+pub fn set_location(mut paths: Locations, flag: str, value: str) fails { InputError } {
+    if value.trim().is_empty() {
+        fail InputError { message: "$flag requires a path" }
+    }
+    if flag == "--config" {
+        paths.config = value.clone()
+    } else if flag == "--cards" {
+        paths.cards = value.clone()
+    } else {
+        if !value.starts_with("/") {
+            fail InputError { message: "$flag requires an absolute path" }
+        }
+        if flag == "--node" { paths.node = value.clone() }
+        if flag == "--quota-script" { paths.quota_script = value.clone() }
+        if flag == "--load-script" { paths.load_script = value.clone() }
+    }
+}
+
+pub fn resolve_locations(move flags: Locations) -> Locations needs { std.sys.Fs } fails { InputError } {
+    if flags.config.is_empty() { return flags }
+    let file = flags.config.clone()
+    let raw = read_input("--config", file)?
+    let config = parse_input<Map<str, str>>("--config $file", raw)?
+    let keys = config.keys_view()
+    for i in 0..keys.len() {
+        let key = keys[i].clone()
+        let value = config.get(key) ?? ""
+        if !value.starts_with("/") {
+            fail InputError { message: "--config $file requires an absolute path for $key" }
+        }
+        if key == "node" {
+            if flags.node.is_empty() { flags.node = value }
+        } else if key == "quota_script" {
+            if flags.quota_script.is_empty() { flags.quota_script = value }
+        } else if key == "load_script" {
+            if flags.load_script.is_empty() { flags.load_script = value }
+        } else if key == "cards" {
+            if flags.cards.is_empty() { flags.cards = value }
+        } else {
+            fail InputError { message: "Unknown --config key: $key" }
+        }
+    }
+    flags
+}
+
+priv fn require_path(flag: str, path: str) needs { std.sys.Fs } fails { InputError } {
+    if path.is_empty() { fail InputError { message: "Provide $flag or set it in --config" } }
+    if !(std.sys.Fs.exists(path) ?? false) {
+        fail InputError { message: "Cannot find $flag path: $path" }
+    }
+}
+
+// Leave time for the scheduler to observe the exit status before its 60-second cutoff.
+priv const SCRIPT_TIMEOUT_NS: u64 = 45_000_000_000
+
+priv fn script_json<T: std.Json>(
+    node: str, flag: str, script: str, args: Vec<str>,
+) -> T needs { std.sys.Fs, std.sys.Process } fails { InputError } {
+    require_path("--node", node)?
+    require_path(flag, script)?
+    let cmd = std.sys.command(node)
+    cmd.timeout_ns = SCRIPT_TIMEOUT_NS
+    std.sys.arg(mut cmd, script)
+    for i in 0..args.len() { std.sys.arg(mut cmd, args[i].clone()) }
+    let label = "$flag $script"
+    let output = try { std.sys.run_bytes(cmd, 0)? } catch {
+        std.sys.IoError { kind: .TimedOut, .. } => fail InputError { message: "$label timed out" }
+        std.sys.IoError { .. } => fail InputError { message: "Cannot run --node $node with $label" }
+    }
+    if output.timed_out { fail InputError { message: "$label timed out" } }
+    if output.truncated { fail InputError { message: "$label output exceeded the capture limit" } }
+    if output.status != (std.sys.Exit.Code { code: 0 }) {
+        fail InputError { message: "$label did not exit successfully" }
+    }
+    let raw = try { output.stdout.to_str()? } catch {
+        std.Malformed { .. } => fail InputError { message: "Invalid UTF-8 in $label output" }
+    }
+    parse_input<T>(label, raw)?
+}
+
+pub fn quota_report(paths: Locations, path: str) -> QuotaReport needs { std.sys.Fs, std.sys.Process } fails { InputError } {
+    if !path.is_empty() {
+        return parse_input<QuotaReport>("--quota-json $path", read_input("--quota-json", path)?)?
+    }
+    script_json<QuotaReport>(paths.node, "--quota-script", paths.quota_script, ["status", "--json", "--no-cache"])?
+}
+
+pub fn live_hosts(paths: Locations) -> LoadReport needs { std.sys.Fs, std.sys.Process } fails { InputError } {
+    script_json<LoadReport>(paths.node, "--load-script", paths.load_script, ["--json"])?
+}

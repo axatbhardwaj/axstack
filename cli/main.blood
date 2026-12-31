@@ -1,0 +1,891 @@
+namespace axstack
+
+priv fn top_usage() -> str {
+    let s = "Usage: axstack <command> [options]\n\n"
+    s.push("Commands:\n")
+    s.push("  route        Quota + model strength + live fleet host selector\n")
+    s.push("  candidates   Deterministic mid-thread rebalance planner (read-only; 'candidates record' persists)\n")
+    s.push("  status       Live quota pool summary & hot-pool check\n\n")
+    s.push("Run `axstack <command> --help` for subcommand options.\n")
+    s
+}
+
+priv fn route_usage() -> str {
+    let s = "Usage: axstack route [options]\n\n"
+    s.push("Input (choose ONE: direct --strength/--tier, OR --router-json FILE):\n")
+    s.push("  --strength DOMAIN          coding_bugfix|agentic_terminal|frontend_ui_design|deep_reasoning_math|long_context|research_factuality|writing_comms\n")
+    s.push("  --tier TIER                light|standard|frontier (default: standard)\n")
+    s.push("  --owner LABEL              Optional direct owner label (default: unknown)\n")
+    s.push("  --router-json FILE         Router prediction JSON (or '-' for stdin)\n")
+    s.push(location_usage())
+    s.push("  --load-script FILE         Absolute load.mjs path for --live-load\n")
+    s.push("Routing options:\n")
+    s.push("  --cards FILE               Model cards (required by flag or config)\n")
+    s.push("  --quota-json FILE          Optional quota.mjs status JSON (default: runs live quota.mjs status --json --no-cache)\n")
+    s.push("  --load-json FILE           Optional load.mjs --json file (default: runs live load.mjs --json when --live-load)\n")
+    s.push("  --live-load                Probe live fleet load via load.mjs --json\n")
+    s.push("  --aliases FILE             Optional local_aliases.json mapping real host names to neutral aliases\n")
+    s.push("  --role ROLE                owner|driver|author|reviewer|scout|verifier|sweeper (default: driver)\n")
+    s.push("  --mode MODE                Verifier only: browser|device|video (default: browser; video pins Astra high, browser/device pins Opus medium)\n")
+    s.push("  --purpose PURPOSE          Optional purpose (pass 'peer' to allow reviewer without --exclude-lab)\n")
+    s.push("  --exclude-lab LAB|MODEL    Repeatable lab or exact known model ID to exclude (fails exit 1 on unknown value)\n")
+    s.push("  --security                 Force frontier tier + Opus high for owner/driver (scout/sweeper stay medium; verifier keeps pinned mode)\n")
+    s.push("  --allow-expanded-models    Allow the 9 non-Luna mypriors models (adds Sonnet/Sol/Helium/Fable outside strict roles.json)\n")
+    s.push("  --allow-extended-effort    Allow xhigh/max efforts when --allow-expanded-models is also set\n")
+    s.push("  --help                     Show this help text\n")
+    s.push("\nExit codes: 0 ok, 1 usage/validation/parse error, 2 hold (quota, reviewer rule, or device hold).\n")
+    s
+}
+
+priv fn candidates_usage() -> str {
+    let s = "Usage:\n"
+    s.push("  axstack candidates --pressure-only [--gate] [--quota-json FILE] [--now ISO]\n")
+    s.push("  axstack candidates --threads FILE|- [--default-environment ID] [--protected FILE] [--state FILE] [--quota-json FILE] [options]\n")
+    s.push("  axstack candidates record --state FILE --environment ID --thread ID --from LAB --to LAB [--now ISO]\n\n")
+    s.push(location_usage())
+    s.push("Options:\n")
+    s.push("  --pressure-only            Zero-thread gate check (exits 0 with should_wake=true|false, 2 if quota unknown)\n")
+    s.push("  --gate                     Requires --pressure-only. Exit 0 to wake, 3 if quiet, 2 if unknown, 1 on error.\n")
+    s.push("  --threads FILE|-           Raw T3 JSON array, {\"threads\":[...]}, or t3_thread_read {\"thread\":{...}} (or '-' for stdin)\n")
+    s.push("  --default-environment ID   Environment ID applied to rows that omit environmentId (e.g. raw t3_thread_list output)\n")
+    s.push("  --protected FILE           JSON list or {\"protected\":[...]} of protected {\"environmentId\", \"threadId\"} entries\n")
+    s.push("  --state FILE               Cooldown & seen-labs state JSON (read-only unless 'candidates record')\n")
+    s.push("  --quota-json FILE          Optional quota.mjs status JSON (default: runs live quota.mjs status --json --no-cache)\n")
+    s.push("  --now ISO                  Override ISO-8601 clock with timezone (default: quota.now)\n")
+    s.push("  --max-moves N              Maximum planned moves per pass (default: 2)\n")
+    s.push("  --cooldown-mins N          Normal per-thread cooldown in minutes (min 30, default: 180)\n")
+    s.push("  --min-idle-mins N          Cold-cache idle dwell before non-emergency move (default: 60)\n")
+    s.push("  --threshold D              Minimum relative quotaPressure lead, decimal 0.00..9.99 (default: 0.40)\n")
+    s.push("  --include-ordinary-chats   Explicit opt-in to consider unpinned ordinary user chats on default models\n")
+    s.push("  --help                     Show this help text\n")
+    s.push("\nNote: burn-rate projection is not yet emitted by live quota.mjs and is not claimed here.\n")
+    s.push("Exit codes: 0 plan/status ok, 1 validation/parse/clock error, 2 hold (all quota pools unknown), 3 quiet (--gate only).\n")
+    s
+}
+
+priv fn parse_i64_arg(s: str) -> Option<i64> {
+    if s.is_empty() || s.len() > 9 {
+        return .None
+    }
+    let acc: i64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48 || b > 57 {
+            return .None
+        }
+        acc = acc * 10 + (b - 48).to_i64()
+    }
+    .Some(acc)
+}
+
+/// Parses non-negative decimal below ten like "0.40" or "1.5".
+priv fn parse_threshold_arg(raw: str) -> Option<f64> {
+    let s = raw.trim()
+    if s.is_empty() || s.len() > 6 {
+        return .None
+    }
+    let dot_idx: Option<u64> = .None
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 46 {
+            if dot_idx.is_some() {
+                return .None
+            }
+            dot_idx = .Some(i)
+        } else if b < 48 || b > 57 {
+            return .None
+        }
+    }
+    let val = if dot_idx is .Some(di) {
+        let int_part = if di == 0 {
+            0
+        } else {
+            let .Some(v) = parse_i64_arg(s[0..di].clone()) else { return .None }
+            v
+        }
+        let frac_s = s[di + 1..s.len()].clone()
+        if frac_s.is_empty() || frac_s.len() > 3 {
+            return .None
+        }
+        let .Some(fv) = parse_i64_arg(frac_s) else { return .None }
+        let denom = if frac_s.len() == 1 { 10.0 } else if frac_s.len() == 2 { 100.0 } else { 1000.0 }
+        int_part.to_f64() + fv.to_f64() / denom
+    } else {
+        let .Some(v) = parse_i64_arg(s) else { return .None }
+        v.to_f64()
+    }
+    if val < 0.0 || val > 999.0 / 100.0 {
+        return .None
+    }
+    .Some(val)
+}
+
+priv fn is_valid_strength(s: str) -> bool {
+    s == "coding_bugfix"
+        || s == "agentic_terminal"
+        || s == "frontend_ui_design"
+        || s == "deep_reasoning_math"
+        || s == "long_context"
+        || s == "research_factuality"
+        || s == "writing_comms"
+}
+
+priv fn is_valid_cli_tier(t: str) -> bool {
+    t == "light" || t == "standard" || t == "frontier"
+}
+
+priv fn is_valid_lab(s: str) -> Option<str> {
+    let c = canonical_lab(s)
+    if c == "claude" || c == "openai" || c == "google" {
+        return .Some(c)
+    }
+    .None
+}
+
+priv fn build_direct_prediction(owner: str, strength: str, tier: str) -> RouterPrediction {
+    let probs = Map.new<str, f64>()
+    probs.insert(strength.clone(), 1.0)
+    RouterPrediction {
+        owner: OwnerPred { label: owner.clone(), prob: 1.0, margin: 1.0, fallback: false },
+        workload_flags: WorkloadPred { active: [], uncertain: [], fallback: false },
+        task_strength: StrengthPred { primary: strength.clone(), active: [strength.clone()], fallback: false, probs },
+        difficulty_tier: TierPred { label: tier.clone(), effective: tier.clone(), prob: 1.0, fallback: false },
+        host_placement: HostPlacementPred { status: "advisory_ready", required_flags: [], eligible_hosts: .None, advisory_only: true },
+    }
+}
+
+priv fn run_route(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, InputError, std.json.Bad, std.Malformed } {
+    let router_path = ""
+    let router_set = false
+    let quota_path = ""
+    let load_path = ""
+    let aliases_path = ""
+    let live_load = false
+    let role = "driver"
+    let verifier_mode = "browser"
+    let mode_set = false
+    let purpose_peer = false
+    let security = false
+    let allow_extended = false
+    let allow_expanded = false
+    let direct_strength = "coding_bugfix"
+    let direct_tier = "standard"
+    let direct_owner = "unknown"
+    let direct_set = false
+    let excluded_labs: Vec<str> = []
+
+    let flags = Locations {}
+    let i = start_idx
+    while i < args.len() {
+        let a = args[i].clone()
+        if location_flag(a) && i + 1 < args.len() {
+            i += 1
+            set_location(mut flags, a, args[i])?
+        } else if a == "--help" || a == "-h" {
+            std.sys.Stdio.write_out(route_usage())?
+            return 0
+        } else if a == "--router-json" && i + 1 < args.len() {
+            i += 1
+            router_path = args[i].trim()
+            router_set = true
+            if router_path.is_empty() {
+                std.sys.Stdio.eprintln("--router-json value cannot be empty")
+                return 1
+            }
+        } else if a == "--quota-json" && i + 1 < args.len() {
+            i += 1
+            quota_path = args[i].trim()
+            if quota_path.is_empty() { std.sys.Stdio.eprintln("--quota-json value cannot be empty"); return 1 }
+        } else if a == "--load-json" && i + 1 < args.len() {
+            i += 1
+            load_path = args[i].trim()
+            if load_path.is_empty() { std.sys.Stdio.eprintln("--load-json value cannot be empty"); return 1 }
+        } else if a == "--aliases" && i + 1 < args.len() {
+            i += 1
+            aliases_path = args[i].trim()
+            if aliases_path.is_empty() { std.sys.Stdio.eprintln("--aliases value cannot be empty"); return 1 }
+        } else if a == "--strength" && i + 1 < args.len() {
+            i += 1
+            let sv = std.text.ascii_lower_str(args[i].trim())
+            if !is_valid_strength(sv) {
+                std.sys.Stdio.eprintln("Unknown --strength value: $sv")
+                return 1
+            }
+            direct_strength = sv
+            direct_set = true
+        } else if a == "--tier" && i + 1 < args.len() {
+            i += 1
+            let tv = std.text.ascii_lower_str(args[i].trim())
+            if !is_valid_cli_tier(tv) {
+                std.sys.Stdio.eprintln("Unknown --tier value: $tv (supported: light|standard|frontier)")
+                return 1
+            }
+            direct_tier = tv
+            direct_set = true
+        } else if a == "--owner" && i + 1 < args.len() {
+            i += 1
+            direct_owner = args[i].trim()
+            if direct_owner.is_empty() { std.sys.Stdio.eprintln("--owner value cannot be empty"); return 1 }
+            direct_set = true
+        } else if a == "--role" && i + 1 < args.len() {
+            i += 1
+            let raw_role = args[i].clone()
+            let .Some(norm) = normalize_role(raw_role) else {
+                std.sys.Stdio.eprintln("Unknown --role value: $raw_role")
+                return 1
+            }
+            role = norm
+        } else if a == "--mode" && i + 1 < args.len() {
+            i += 1
+            let m = std.text.ascii_lower_str(args[i].trim())
+            if m == "browser" || m == "device" || m == "video" {
+                verifier_mode = m
+                mode_set = true
+            } else {
+                std.sys.Stdio.eprintln("Unknown --mode value: $m (supported: browser|device|video)")
+                return 1
+            }
+        } else if a == "--purpose" && i + 1 < args.len() {
+            i += 1
+            let p = std.text.ascii_lower_str(args[i])
+            if p == "peer" {
+                purpose_peer = true
+            } else {
+                std.sys.Stdio.eprintln("Unknown --purpose value: $p (supported: peer)")
+                return 1
+            }
+        } else if a == "--exclude-lab" && i + 1 < args.len() {
+            i += 1
+            let raw_excl = args[i].clone()
+            let .Some(resolved) = resolve_lab_or_model(raw_excl) else {
+                std.sys.Stdio.eprintln("Unrecognized --exclude-lab lab or model ID: $raw_excl")
+                return 1
+            }
+            excluded_labs.push(resolved)
+        } else if a == "--live-load" {
+            live_load = true
+        } else if a == "--security" {
+            security = true
+        } else if a == "--allow-expanded-models" {
+            allow_expanded = true
+        } else if a == "--allow-extended-effort" {
+            allow_extended = true
+        } else {
+            std.sys.Stdio.eprintln("Unknown or incomplete argument: $a")
+            std.sys.Stdio.write_out(route_usage())?
+            return 1
+        }
+        i += 1
+    }
+
+    if mode_set && role != "verifier" {
+        std.sys.Stdio.eprintln("--mode is only valid with --role verifier (got --role $role)")
+        return 1
+    }
+    let paths = resolve_locations(move flags)?
+    if paths.cards.is_empty() {
+        std.sys.Stdio.eprintln("Provide --cards or configure cards. Build them with python3 build_model_cards.py --fetch.")
+        return 1
+    }
+    if router_set && direct_set {
+        std.sys.Stdio.eprintln("Use --router-json or direct --strength/--tier/--owner, not both.")
+        return 1
+    }
+
+    let pred = if router_set {
+        let router_raw = if router_path == "-" {
+            std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
+        } else {
+            read_input("--router-json", router_path)?
+        }
+        parse_input<RouterPrediction>("--router-json $router_path", router_raw)?
+    } else {
+        build_direct_prediction(direct_owner, direct_strength, direct_tier)
+    }
+
+    let cards_path = paths.cards.clone()
+    let cards_raw = read_input("--cards (python3 build_model_cards.py --fetch)", cards_path)?
+    let cards = parse_input<ModelCards>("--cards $cards_path", cards_raw)?
+    if cards.source.trim().is_empty() || cards.snapshot_date.trim().is_empty() {
+        fail InputError { message: "--cards requires nonempty source and snapshot_date" }
+    }
+    let quota = quota_report(paths, quota_path)?
+    let load_opt: Option<LoadReport> = if !load_path.is_empty() {
+        let lr = read_input("--load-json", load_path)?
+        .Some(parse_input<LoadReport>("--load-json $load_path", lr)?)
+    } else if live_load {
+        .Some(live_hosts(paths)?)
+    } else {
+        .None
+    }
+
+    let aliases = if !aliases_path.is_empty() {
+        let af_raw = read_input("--aliases", aliases_path)?
+        let af = parse_input<AliasFile>("--aliases $aliases_path", af_raw)?
+        af.aliases
+    } else {
+        Map.new<str, str>()
+    }
+
+    let decision = select_route(
+        pred,
+        cards,
+        quota,
+        load_opt,
+        aliases,
+        SwitchPolicy {
+            role,
+            verifier_mode,
+            purpose_peer,
+            security,
+            allow_extended_effort: allow_extended,
+            allow_expanded_models: allow_expanded,
+            excluded_labs,
+        },
+    )
+
+    decision.source = cards.source.clone()
+    decision.snapshot_date = cards.snapshot_date.clone()
+    let is_hold = decision.status != "ok"
+    let encoded = std.json.encode<SwitchDecision>(decision)
+    let pretty = std.json.format_pretty(encoded)?
+    std.sys.Stdio.write_out("$pretty\n")?
+    if is_hold {
+        return 2
+    }
+    0
+}
+
+priv fn decode_threads_json(raw: str) -> Option<Vec<RawThreadRow>> fails { std.json.Bad } {
+    let trimmed = raw.trim()
+    if trimmed.starts_with("[") {
+        return .Some(std.json.decode<Vec<RawThreadRow>>(trimmed)?)
+    }
+    let env = std.json.decode<ThreadBatchEnvelope>(trimmed)?
+    if env.threads is .Some(list) {
+        return .Some(list)
+    }
+    if env.thread is .Some(single) {
+        return .Some([single])
+    }
+    .None
+}
+
+priv fn decode_protected_json(raw: str) -> Option<Vec<ProtectedRef>> fails { std.json.Bad } {
+    let trimmed = raw.trim()
+    if trimmed.starts_with("[") {
+        return .Some(std.json.decode<Vec<ProtectedRef>>(trimmed)?)
+    }
+    let pf = std.json.decode<ProtectedFile>(trimmed)?
+    pf.protected
+}
+
+priv fn apply_default_environment(move rows: Vec<RawThreadRow>, default_env: str) -> Vec<RawThreadRow> {
+    if default_env.is_empty() {
+        return rows
+    }
+    let out: Vec<RawThreadRow> = []
+    for i in 0..rows.len() {
+        let r = rows[i]
+        let env_id = if r.environmentId.trim().is_empty() { default_env.clone() } else { r.environmentId.clone() }
+        let bg: Vec<BackgroundTaskRef> = []
+        for j in 0..r.pendingBackgroundTasks.len() {
+            bg.push(BackgroundTaskRef { taskId: r.pendingBackgroundTasks[j].taskId.clone(), kind: r.pendingBackgroundTasks[j].kind.clone() })
+        }
+        let seen: Vec<str> = []
+        for j in 0..r.seenLabs.len() {
+            seen.push(r.seenLabs[j].clone())
+        }
+        out.push(RawThreadRow {
+            threadId: r.threadId.clone(),
+            environmentId: env_id,
+            title: r.title.clone(),
+            status: r.status.clone(),
+            role: r.role.clone(),
+            model: r.model.clone(),
+            providerInstanceId: r.providerInstanceId.clone(),
+            latestRunId: if r.latestRunId is .Some(v) { .Some(v.clone()) } else { .None },
+            activeRunId: if r.activeRunId is .Some(v) { .Some(v.clone()) } else { .None },
+            parentThreadId: if r.parentThreadId is .Some(v) { .Some(v.clone()) } else { .None },
+            relationshipToParent: if r.relationshipToParent is .Some(v) { .Some(v.clone()) } else { .None },
+            updatedAt: r.updatedAt.clone(),
+            settled: r.settled,
+            archived: r.archived,
+            snoozed: r.snoozed,
+            settledAt: if r.settledAt is .Some(v) { .Some(v.clone()) } else { .None },
+            archivedAt: if r.archivedAt is .Some(v) { .Some(v.clone()) } else { .None },
+            snoozedUntil: if r.snoozedUntil is .Some(v) { .Some(v.clone()) } else { .None },
+            pinned: r.pinned,
+            pinnedModel: r.pinnedModel,
+            scheduled: r.scheduled,
+            blockedOnThreadWait: r.blockedOnThreadWait,
+            pendingRequestCount: r.pendingRequestCount,
+            queuedRunCount: r.queuedRunCount,
+            pendingBackgroundTasks: bg,
+            seenLabs: seen,
+        })
+    }
+    out
+}
+
+priv fn state_exists(path: str) -> bool needs { std.sys.Fs } fails { InputError } {
+    try { std.sys.Fs.exists(path)? } catch {
+        std.sys.IoError { .. } => fail InputError { message: "Cannot inspect --state file: $path" }
+    }
+}
+
+priv fn decode_state_strict(raw: str) -> Option<CandidateState> fails { std.json.Bad } {
+    let env = std.json.decode<CandidateStateEnvelope>(raw)?
+    let .Some(hist) = env.history else { return .None }
+    .Some(CandidateState { history: hist })
+}
+
+priv fn run_candidates_record(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, InputError } {
+    let state_path = ""
+    let env_id = ""
+    let thread_id = ""
+    let from_lab_raw = ""
+    let to_lab_raw = ""
+    let now_iso = ""
+    let now_set = false
+    let flags = Locations {}
+    let i = start_idx
+    while i < args.len() {
+        let a = args[i].clone()
+        if location_flag(a) && i + 1 < args.len() {
+            i += 1
+            set_location(mut flags, a, args[i])?
+        } else if a == "--help" || a == "-h" {
+            std.sys.Stdio.write_out(candidates_usage())?
+            return 0
+        } else if a == "--state" && i + 1 < args.len() {
+            i += 1
+            state_path = args[i].trim()
+        } else if a == "--environment" && i + 1 < args.len() {
+            i += 1
+            env_id = args[i].trim()
+        } else if a == "--thread" && i + 1 < args.len() {
+            i += 1
+            thread_id = args[i].trim()
+        } else if a == "--from" && i + 1 < args.len() {
+            i += 1
+            from_lab_raw = args[i].clone()
+        } else if a == "--to" && i + 1 < args.len() {
+            i += 1
+            to_lab_raw = args[i].clone()
+        } else if a == "--now" && i + 1 < args.len() {
+            i += 1
+            now_iso = args[i].trim()
+            now_set = true
+            if now_iso.is_empty() {
+                std.sys.Stdio.eprintln("--now value cannot be empty")
+                return 1
+            }
+        } else {
+            std.sys.Stdio.eprintln("Unknown or incomplete argument: $a")
+            return 1
+        }
+        i += 1
+    }
+    if state_path.is_empty() || env_id.is_empty() || thread_id.is_empty() || from_lab_raw.is_empty() || to_lab_raw.is_empty() {
+        std.sys.Stdio.eprintln("candidates record requires --state, --environment, --thread, --from, and --to.")
+        return 1
+    }
+    let .Some(from_lab) = is_valid_lab(from_lab_raw) else {
+        std.sys.Stdio.eprintln("Invalid --from lab: $from_lab_raw (expected claude|openai|google)")
+        return 1
+    }
+    let .Some(to_lab) = is_valid_lab(to_lab_raw) else {
+        std.sys.Stdio.eprintln("Invalid --to lab: $to_lab_raw (expected claude|openai|google)")
+        return 1
+    }
+    if from_lab == to_lab {
+        std.sys.Stdio.eprintln("--from and --to labs must differ (both were $from_lab)")
+        return 1
+    }
+    let paths = resolve_locations(move flags)?
+    let resolved_now = if now_set {
+        now_iso
+    } else {
+        let q = quota_report(paths, "")?
+        q.now
+    }
+    if parse_iso_epoch_sec(resolved_now).is_none() {
+        std.sys.Stdio.eprintln("Invalid ISO-8601 timestamp with timezone for --now: $resolved_now")
+        return 1
+    }
+
+    // Kernel flock around read-modify-write so concurrent `record` calls never lose updates.
+    // Linear `lock_fd` is closed on both success and error paths.
+    let lock_path = "$state_path.lock"
+    let lock_fd = try { std.sys.Fs.open(lock_path, .ReadWriteCreateNoFollow)? } catch {
+        std.sys.IoError { .. } => fail InputError { message: "Cannot open --state lock: $lock_path" }
+    }
+    let write_err: Option<str> = try {
+        std.sys.Fs.lock(lock_fd, .Exclusive)?
+        let st_opt: Option<CandidateState> = if std.sys.Fs.exists(state_path)? {
+            let raw = std.sys.Fs.read_text(state_path)?
+            decode_state_strict(raw)?
+        } else {
+            .Some(CandidateState {})
+        }
+        if st_opt is .Some(st) {
+            let updated = record_confirmed_switch(
+                move st,
+                SwitchRecordEvent {
+                    environmentId: env_id,
+                    threadId: thread_id,
+                    fromLab: from_lab,
+                    toLab: to_lab,
+                    nowIso: resolved_now,
+                },
+            )
+            let encoded = std.json.encode<CandidateState>(updated)
+            let pretty = std.json.format_pretty(encoded)?
+            std.sys.write_text(state_path, "$pretty\n")?
+            let _ = try { std.sys.Fs.lock(lock_fd, .Unlock)?; true } catch { std.sys.IoError { .. } => false }
+            .None
+        } else {
+            let _ = try { std.sys.Fs.lock(lock_fd, .Unlock)?; true } catch { std.sys.IoError { .. } => false }
+            .Some("existing --state file is missing required 'history' object; refusing to overwrite")
+        }
+    } catch {
+        std.sys.IoError { .. } => .Some("state I/O error while holding lock")
+        std.json.Bad { .. } => .Some("corrupt state JSON while holding lock")
+        std.Malformed { .. } => .Some("malformed UTF-8 in state file while holding lock")
+    }
+    std.sys.Fs.close(move lock_fd)?
+    if write_err is .Some(msg) {
+        std.sys.Stdio.eprintln("candidates record failed for --state $state_path: $msg")
+        return 1
+    }
+
+    std.sys.Stdio.write_out("{\"status\":\"recorded\"}\n")?
+    0
+}
+
+priv fn run_candidates(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, InputError, std.json.Bad, std.Malformed } {
+    if start_idx < args.len() && args[start_idx] == "record" {
+        return run_candidates_record(args, start_idx + 1)?
+    }
+    let threads_path = ""
+    let default_env = ""
+    let protected_path = ""
+    let state_path = ""
+    let quota_path = ""
+    let now_iso = ""
+    let now_set = false
+    let pressure_only = false
+    let gate = false
+    let gate_requested = has_gate(args)
+    let include_ordinary = false
+    let max_moves: u64 = 2
+    let cooldown_mins: i64 = 180
+    let min_idle_mins: i64 = 60
+    let lead_threshold: f64 = 0.40
+
+    let flags = Locations {}
+    let i = start_idx
+    while i < args.len() {
+        let a = args[i].clone()
+        if location_flag(a) && i + 1 < args.len() {
+            i += 1
+            set_location(mut flags, a, args[i])?
+        } else if a == "--help" || a == "-h" {
+            std.sys.Stdio.write_out(candidates_usage())?
+            return 0
+        } else if a == "--gate" {
+            gate = true
+        } else if a == "--pressure-only" {
+            pressure_only = true
+        } else if a == "--include-ordinary-chats" {
+            include_ordinary = true
+        } else if a == "--json" {
+            let _ = a
+        } else if a == "--threads" && i + 1 < args.len() {
+            i += 1
+            threads_path = args[i].trim()
+            if threads_path.is_empty() {
+                std.sys.Stdio.eprintln("--threads value cannot be empty")
+                return 1
+            }
+        } else if a == "--default-environment" && i + 1 < args.len() {
+            i += 1
+            default_env = args[i].trim()
+            if default_env.is_empty() {
+                std.sys.Stdio.eprintln("--default-environment value cannot be empty")
+                return 1
+            }
+        } else if a == "--protected" && i + 1 < args.len() {
+            i += 1
+            protected_path = args[i].trim()
+            if protected_path.is_empty() {
+                std.sys.Stdio.eprintln("--protected value cannot be empty")
+                return 1
+            }
+        } else if a == "--state" && i + 1 < args.len() {
+            i += 1
+            state_path = args[i].trim()
+            if state_path.is_empty() {
+                std.sys.Stdio.eprintln("--state value cannot be empty")
+                return 1
+            }
+        } else if a == "--quota-json" && i + 1 < args.len() {
+            i += 1
+            quota_path = args[i].trim()
+            if quota_path.is_empty() {
+                std.sys.Stdio.eprintln("--quota-json value cannot be empty")
+                return 1
+            }
+        } else if a == "--now" && i + 1 < args.len() {
+            i += 1
+            now_iso = args[i].trim()
+            now_set = true
+            if now_iso.is_empty() {
+                std.sys.Stdio.eprintln("--now value cannot be empty")
+                return 1
+            }
+        } else if a == "--max-moves" && i + 1 < args.len() {
+            i += 1
+            let .Some(n) = parse_i64_arg(args[i]) else {
+                std.sys.Stdio.eprintln("Invalid --max-moves integer (must be 0..999999999)")
+                return 1
+            }
+            max_moves = n.to_u64()
+        } else if a == "--cooldown-mins" && i + 1 < args.len() {
+            i += 1
+            let .Some(n) = parse_i64_arg(args[i]) else {
+                std.sys.Stdio.eprintln("Invalid --cooldown-mins integer")
+                return 1
+            }
+            if n < REBALANCE_EMERGENCY_COOLDOWN_MINS {
+                std.sys.Stdio.eprintln("--cooldown-mins must be at least $REBALANCE_EMERGENCY_COOLDOWN_MINS")
+                return 1
+            }
+            cooldown_mins = n
+        } else if a == "--min-idle-mins" && i + 1 < args.len() {
+            i += 1
+            let .Some(n) = parse_i64_arg(args[i]) else {
+                std.sys.Stdio.eprintln("Invalid --min-idle-mins integer")
+                return 1
+            }
+            min_idle_mins = n
+        } else if a == "--threshold" && i + 1 < args.len() {
+            i += 1
+            let .Some(v) = parse_threshold_arg(args[i]) else {
+                std.sys.Stdio.eprintln("Invalid --threshold decimal (expected 0.00..9.99)")
+                return 1
+            }
+            lead_threshold = v
+        } else {
+            std.sys.Stdio.eprintln("Unknown or incomplete argument: $a")
+            std.sys.Stdio.write_out(candidates_usage())?
+            return 1
+        }
+        i += 1
+    }
+
+    if gate_requested && !gate {
+        std.sys.Stdio.eprintln("--gate cannot be an option value")
+        return 1
+    }
+    if gate && !pressure_only {
+        std.sys.Stdio.eprintln("--gate requires --pressure-only")
+        return 1
+    }
+    if !pressure_only && threads_path.is_empty() {
+        std.sys.Stdio.eprintln("Provide --pressure-only or --threads FILE|-.")
+        std.sys.Stdio.write_out(candidates_usage())?
+        return 1
+    }
+
+    let paths = resolve_locations(move flags)?
+    let quota = quota_report(paths, quota_path)?
+    let resolved_now = if now_set { now_iso } else { quota.now.clone() }
+    if parse_iso_epoch_sec(resolved_now).is_none() {
+        std.sys.Stdio.eprintln("Missing or invalid ISO-8601 clock with timezone (--now or quota.now): $resolved_now")
+        return 1
+    }
+
+    let state = if !state_path.is_empty() && state_exists(state_path)? {
+        let raw = read_input("--state", state_path)?
+        let parsed = try { decode_state_strict(raw)? } catch {
+            std.json.Bad { .. } => fail InputError { message: "Invalid --state JSON: $state_path" }
+        }
+        let .Some(st) = parsed else {
+            std.sys.Stdio.eprintln("Invalid --state JSON (missing required 'history' object)")
+            return 1
+        }
+        st
+    } else {
+        CandidateState {}
+    }
+    let protected = if !protected_path.is_empty() {
+        let raw = read_input("--protected", protected_path)?
+        let parsed = try { decode_protected_json(raw)? } catch {
+            std.json.Bad { .. } => fail InputError { message: "Invalid --protected JSON: $protected_path" }
+        }
+        let .Some(plist) = parsed else {
+            std.sys.Stdio.eprintln("Invalid --protected JSON (expected array or {\"protected\":[...]})")
+            return 1
+        }
+        plist
+    } else {
+        []
+    }
+    let threads = if pressure_only {
+        []
+    } else {
+        let raw = if threads_path == "-" {
+            std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
+        } else {
+            read_input("--threads", threads_path)?
+        }
+        let parsed = try { decode_threads_json(raw)? } catch {
+            std.json.Bad { .. } => fail InputError { message: "Invalid --threads JSON: $threads_path" }
+        }
+        let .Some(tlist) = parsed else {
+            std.sys.Stdio.eprintln("Invalid --threads JSON (expected array, {\"threads\":[...]}, or {\"thread\":{...}})")
+            return 1
+        }
+        apply_default_environment(move tlist, default_env)
+    }
+
+    let plan = plan_candidates(
+        threads,
+        protected,
+        quota,
+        state,
+        resolved_now,
+        CandidatesPolicy {
+            max_moves,
+            cooldown_mins,
+            emergency_cooldown_mins: REBALANCE_EMERGENCY_COOLDOWN_MINS,
+            min_idle_mins,
+            lead_threshold,
+            session_hot_pct: REBALANCE_5H_HOT_PCT,
+            include_ordinary_chats: include_ordinary,
+            pressure_only,
+        },
+    )
+    let is_hold = plan.status != "ok"
+    let encoded = std.json.encode<CandidatesPlan>(plan)
+    let pretty = std.json.format_pretty(encoded)?
+    std.sys.Stdio.write_out("$pretty\n")?
+    if is_hold {
+        return 2
+    }
+    if gate && !plan.should_wake { return 3 }
+    0
+}
+
+priv fn run_status(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, InputError, std.json.Bad } {
+    let quota_path = ""
+    let flags = Locations {}
+    let i = start_idx
+    while i < args.len() {
+        let a = args[i].clone()
+        if location_flag(a) && i + 1 < args.len() {
+            i += 1
+            set_location(mut flags, a, args[i])?
+        } else if a == "--help" || a == "-h" {
+            std.sys.Stdio.write_out("Usage: axstack status [--quota-json FILE] [--json]\nExit codes: 0 ok, 1 error, 2 unknown.\n")?
+            std.sys.Stdio.write_out(location_usage())?
+            return 0
+        } else if a == "--quota-json" && i + 1 < args.len() {
+            i += 1
+            quota_path = args[i].trim()
+            if quota_path.is_empty() {
+                std.sys.Stdio.eprintln("--quota-json value cannot be empty")
+                return 1
+            }
+        } else if a == "--json" {
+            let _ = a
+        } else {
+            std.sys.Stdio.eprintln("Unknown argument: $a")
+            return 1
+        }
+        i += 1
+    }
+    let paths = resolve_locations(move flags)?
+    let quota = quota_report(paths, quota_path)?
+    let hot = detect_hot_pools(
+        quota,
+        CandidatesPolicy {
+            max_moves: 2,
+            cooldown_mins: 180,
+            emergency_cooldown_mins: REBALANCE_EMERGENCY_COOLDOWN_MINS,
+            min_idle_mins: 60,
+            lead_threshold: 0.40,
+            session_hot_pct: REBALANCE_5H_HOT_PCT,
+            include_ordinary_chats: false,
+            pressure_only: true,
+        },
+    )
+    let is_hold = all_pools_unknown(quota)
+    let plan = CandidatesPlan {
+        status: if is_hold { "hold_unknown_quota" } else { "ok" },
+        now: quota.now.clone(),
+        should_wake: !hot.is_empty(),
+        hot,
+        moves: [],
+        skipped: [],
+    }
+    let encoded = std.json.encode<CandidatesPlan>(plan)
+    let pretty = std.json.format_pretty(encoded)?
+    std.sys.Stdio.write_out("$pretty\n")?
+    if is_hold { 2 } else { 0 }
+}
+
+priv fn has_gate(args: Vec<str>) -> bool {
+    for arg in args {
+        if arg == "--gate" { return true }
+    }
+    false
+}
+
+priv fn dispatch() -> i32 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, InputError, std.json.Bad, std.Malformed } {
+    let args = std.os.args()
+    if args.is_empty() {
+        std.sys.Stdio.write_out(top_usage())?
+        return 0
+    }
+    let cmd = args[0].clone()
+    // A scheduler sees only the exit status. Never return help as a wake signal.
+    if has_gate(args) {
+        if cmd != "candidates" || (args.len() > 1 && args[1] == "record") {
+            fail InputError { message: "--gate requires candidates --pressure-only" }
+        }
+        for arg in args {
+            if arg == "--help" || arg == "-h" {
+                fail InputError { message: "--gate cannot be combined with help" }
+            }
+        }
+    }
+    let code: i32 = if cmd == "--help" || cmd == "-h" || cmd == "help" {
+        std.sys.Stdio.write_out(top_usage())?
+        0
+    } else if cmd == "route" {
+        run_route(args, 1)?
+    } else if cmd == "candidates" {
+        run_candidates(args, 1)?
+    } else if cmd == "status" {
+        run_status(args, 1)?
+    } else if cmd.starts_with("--") {
+        run_route(args, 0)?
+    } else {
+        std.sys.Stdio.eprintln("Unknown axstack subcommand: $cmd")
+        std.sys.Stdio.write_out(top_usage())?
+        1
+    }
+    code
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try { dispatch()?.to_u8() } catch {
+        InputError { message } => { std.sys.Stdio.eprintln(message); 1 }
+        std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("I/O failure: $path"); 1 }
+        std.json.Bad { .. } => { std.sys.Stdio.eprintln("Invalid JSON"); 1 }
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("Invalid UTF-8"); 1 }
+    }
+}

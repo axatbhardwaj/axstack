@@ -1,0 +1,257 @@
+{
+  "source": "Synthetic fixture with invented scores",
+  "snapshot_date": "2026-01-01",
+  "generated_at": "2026-01-01T00:00:00Z",
+  "models": {
+    "claude-opus-5.6": {
+      "name": "claude-opus-5.6",
+      "dispatch_model_id": "claude-opus-5-6",
+      "lab": "claude",
+      "driver": "claudeAgent",
+      "effort_option": "effort",
+      "domain_strengths_0_100": {
+        "coding_bugfix": 30,
+        "frontend_ui_design": 30
+      },
+      "variants": [
+        {
+          "variant_id": "claude-opus-5.6@medium",
+          "effort": "medium",
+          "aa_index_v5_1_1": 50,
+          "aa_cost_per_task_usd": 1
+        },
+        {
+          "variant_id": "claude-opus-5.6@high",
+          "effort": "high",
+          "aa_index_v5_1_1": 50,
+          "aa_cost_per_task_usd": 1
+        }
+      ]
+    },
+    "claude-fable-5.2": {
+      "name": "claude-fable-5.2",
+      "dispatch_model_id": "claude-fable-5-2",
+      "lab": "claude",
+      "driver": "claudeAgent",
+      "effort_option": "effort",
+      "domain_strengths_0_100": {
+        "coding_bugfix": 30,
+        "frontend_ui_design": 30
+      },
+      "variants": [
+        {
+          "variant_id": "claude-fable-5.2@medium",
+          "effort": "medium",
+          "aa_index_v5_1_1": 50,
+          "aa_cost_per_task_usd": 1
+        },
+        {
+          "variant_id": "claude-fable-5.2@high",
+          "effort": "high",
+          "aa_index_v5_1_1": 50,
+          "aa_cost_per_task_usd": 1
+        }
+      ]
+    },
+    "gpt-6.3-astra": {
+      "name": "gpt-6.3-astra",
+      "dispatch_model_id": "gpt-6.3-astra",
+      "lab": "openai",
+      "driver": "codex",
+      "effort_option": "reasoningEffort",
+      "domain_strengths_0_100": {
+        "coding_bugfix": 90,
+        "frontend_ui_design": 90
+      },
+      "variants": [
+        {
+          "variant_id": "gpt-6.3-astra@medium",
+          "effort": "medium",
+          "aa_index_v5_1_1": 50,
+          "aa_cost_per_task_usd": 1
+        },
+        {
+          "variant_id": "gpt-6.3-astra@high",
+          "effort": "high",
+          "aa_index_v5_1_1": 50,
+          "aa_cost_per_task_usd": 1
+        }
+      ]
+    },
+    "gemini-4-neon": {
+      "name": "gemini-4-neon",
+      "dispatch_model_id": "gemini-4-neon",
+      "lab": "google",
+      "driver": "antigravity",
+      "effort_option": "thought_level",
+      "domain_strengths_0_100": {
+        "coding_bugfix": 30,
+        "frontend_ui_design": 30
+      },
+      "variants": [
+        {
+          "variant_id": "gemini-4-neon@medium",
+          "effort": "medium",
+          "aa_index_v5_1_1": 50,
+          "aa_cost_per_task_usd": 1
+        },
+        {
+          "variant_id": "gemini-4-neon@high",
+          "effort": "high",
+          "aa_index_v5_1_1": 50,
+          "aa_cost_per_task_usd": 1
+        }
+      ]
+    },
+    "claude-sonnet-5.6": {
+      "name": "claude-sonnet-5.6",
+      "dispatch_model_id": "claude-sonnet-5-6",
+      "lab": "claude",
+      "driver": "claudeAgent",
+      "effort_option": "effort",
+      "domain_strengths_0_100": {
+        "coding_bugfix": 30,
+        "frontend_ui_design": 30
+      },
+      "variants": [
+        {
+          "variant_id": "claude-sonnet-5.6@medium",
+          "effort": "medium",
+          "aa_index_v5_1_1": 50,
+          "aa_cost_per_task_usd": 1
+        },
+        {
+          "variant_id": "claude-sonnet-5.6@high",
+          "effort": "high",
+          "aa_index_v5_1_1": 50,
+          "aa_cost_per_task_usd": 1
+        }
+      ]
+    },
+    "gemini-4-helium": {
+      "name": "gemini-4-helium",
+      "dispatch_model_id": "gemini-helium",
+      "lab": "google",
+      "driver": "antigravity",
+      "effort_option": "thought_level",
+      "domain_strengths_0_100": {
+        "coding_bugfix": 30,
+        "frontend_ui_design": 30
+      },
+      "variants": [
+        {
+          "variant_id": "gemini-4-helium@medium",
+          "effort": "medium",
+          "aa_index_v5_1_1": 50,
+          "aa_cost_per_task_usd": 1
+        },
+        {
+          "variant_id": "gemini-4-helium@high",
+          "effort": "high",
+          "aa_index_v5_1_1": 50,
+          "aa_cost_per_task_usd": 1
+        }
+      ]
+    },
+    "gpt-6.2-sol": {
+      "name": "gpt-6.2-sol",
+      "dispatch_model_id": "gpt-6.2-sol",
+      "lab": "openai",
+      "driver": "codex",
+      "effort_option": "reasoningEffort",
+      "domain_strengths_0_100": {
+        "coding_bugfix": 30,
+        "frontend_ui_design": 30
+      },
+      "variants": [
+        {
+          "variant_id": "gpt-6.2-sol@medium",
+          "effort": "medium",
+          "aa_index_v5_1_1": 50,
+          "aa_cost_per_task_usd": 1
+        },
+        {
+          "variant_id": "gpt-6.2-sol@high",
+          "effort": "high",
+          "aa_index_v5_1_1": 50,
+          "aa_cost_per_task_usd": 1
+        }
+      ]
+    },
+    "gpt-6.1-terra": {
+      "name": "gpt-6.1-terra",
+      "dispatch_model_id": "gpt-6.1-terra",
+      "lab": "openai",
+      "driver": "codex",
+      "effort_option": "reasoningEffort",
+      "domain_strengths_0_100": {
+        "coding_bugfix": 30,
+        "frontend_ui_design": 30
+      },
+      "variants": [
+        {
+          "variant_id": "gpt-6.1-terra@medium",
+          "effort": "medium",
+          "aa_index_v5_1_1": 50,
+          "aa_cost_per_task_usd": 1
+        },
+        {
+          "variant_id": "gpt-6.1-terra@high",
+          "effort": "high",
+          "aa_index_v5_1_1": 50,
+          "aa_cost_per_task_usd": 1
+        }
+      ]
+    },
+    "claude-haiku-5.5": {
+      "name": "claude-haiku-5.5",
+      "dispatch_model_id": "claude-haiku-5-5",
+      "lab": "claude",
+      "driver": "claudeAgent",
+      "effort_option": "effort",
+      "domain_strengths_0_100": {
+        "coding_bugfix": 30,
+        "frontend_ui_design": 30
+      },
+      "variants": [
+        {
+          "variant_id": "claude-haiku-5.5@medium",
+          "effort": "medium",
+          "aa_index_v5_1_1": 50,
+          "aa_cost_per_task_usd": 1
+        },
+        {
+          "variant_id": "claude-haiku-5.5@high",
+          "effort": "high",
+          "aa_index_v5_1_1": 50,
+          "aa_cost_per_task_usd": 1
+        }
+      ]
+    },
+    "gpt-6-luna": {
+      "name": "gpt-6-luna",
+      "dispatch_model_id": "gpt-6-luna",
+      "lab": "openai",
+      "driver": "codex",
+      "effort_option": "reasoningEffort",
+      "domain_strengths_0_100": {
+        "coding_bugfix": 30,
+        "frontend_ui_design": 30
+      },
+      "variants": [
+        {
+          "variant_id": "gpt-6-luna@medium",
+          "effort": "medium",
+          "aa_index_v5_1_1": 50,
+          "aa_cost_per_task_usd": 1
+        },
+        {
+          "variant_id": "gpt-6-luna@high",
+          "effort": "high",
+          "aa_index_v5_1_1": 50,
+          "aa_cost_per_task_usd": 1
+        }
+      ]
+    }
+  }
+}

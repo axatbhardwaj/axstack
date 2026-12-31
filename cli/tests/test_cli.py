@@ -1,0 +1,587 @@
+"""Exercise the release binary with temporary state and synthetic inputs."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+CARDS = ROOT / "tests/fixtures/cards.json"
+NOW = "2026-01-01T05:00:00Z"
+LABS = ("claude", "openai", "google")
+
+
+def quota(hot=None):
+    return {"now": NOW, "pools": {
+        lab: {"lab": lab, "state": "ok", "viableAccounts": 1,
+              "quotaPressure": 1, "remaining": 60,
+              "sessionRemaining": 10 if hot == lab else 80}
+        for lab in LABS
+    }}
+
+
+class CliTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        cls.binary = Path(temp.name) / "axstack"
+        subprocess.run(["blood", "build", "--release", "-o", cls.binary],
+                       cwd=ROOT, check=True)
+        cls.node = Path(shutil.which("node") or "").resolve()
+        if not cls.node.is_file():
+            raise FileNotFoundError("node must be on PATH")
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.tmp = Path(temp.name)
+        self.env = {"HOME": temp.name, "PATH": os.defpath}
+        self.quota = self.write("quota.json", quota())
+        self.threads = self.write("threads.json", [])
+        self.state = self.tmp / "state.json"
+        self.record = ["candidates", "record", "--state", self.state,
+                       "--environment", "env-1", "--thread", "chat",
+                       "--from", "google", "--to", "claude"]
+
+    def write(self, name, data):
+        path = self.tmp / name
+        path.write_text(data if isinstance(data, str) else json.dumps(data))
+        return path
+
+    def cli(self, *args, code=0, error=None, shell=False, timeout=10):
+        command = [self.binary, *args]
+        if shell:
+            command = ["/bin/sh", "-c", 'exec "$@"', "gate", *command]
+        result = subprocess.run(command, cwd=self.tmp, env=self.env,
+                                capture_output=True, text=True, timeout=timeout)
+        self.assertEqual(result.returncode, code, (args, result.stderr, result.stdout))
+        if error:
+            self.assertIn(error, result.stderr)
+            self.assertNotIn("blood failure:", result.stderr)
+        return result.stdout
+
+    def test_mypriors_model_cards_contract_and_dispatch_ids(self) -> None:
+        import build_model_cards
+
+        cards_path = CARDS
+        self.assertTrue(cards_path.exists())
+        cards = json.loads(cards_path.read_text(encoding="utf-8"))
+        self.assertEqual(set(cards["models"].keys()), set(build_model_cards.TARGET_MODELS.keys()))
+
+        expected_dispatch = {
+            "claude-opus-5.6": "claude-opus-5-6",
+            "claude-fable-5.2": "claude-fable-5-2",
+            "claude-sonnet-5.6": "claude-sonnet-5-6",
+            "claude-haiku-5.5": "claude-haiku-5-5",
+            "gemini-4-helium": "gemini-helium",
+            "gemini-4-neon": "gemini-4-neon",
+            "gpt-6.3-astra": "gpt-6.3-astra",
+            "gpt-6.2-sol": "gpt-6.2-sol",
+            "gpt-6.1-terra": "gpt-6.1-terra",
+            "gpt-6-luna": "gpt-6-luna",
+        }
+        for cid, dispatch_id in expected_dispatch.items():
+            entry = cards["models"][cid]
+            self.assertEqual(entry["dispatch_model_id"], dispatch_id)
+            eff_map = {v["effort"]: v for v in entry["variants"]}
+            for eff in ("medium", "high"):
+                self.assertIn(eff, eff_map, f"{cid} missing {eff} variant")
+                self.assertIsNotNone(eff_map[eff]["aa_index_v5_1_1"], f"{cid}@{eff} missing AA index")
+                self.assertIsNotNone(eff_map[eff]["aa_cost_per_task_usd"], f"{cid}@{eff} missing uniform task cost")
+
+    def test_axstack_candidates_and_record_end_to_end(self) -> None:
+        """Verify `axstack candidates` handles raw T3 rows, load spreading, opt-in, and post-apply recording."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            axstack_bin = self.binary
+
+            quota_f = tmp_p / "quota.json"
+            quota_f.write_text(json.dumps({
+                "action": "status",
+                "now": "2026-12-31T05:00:00Z",
+                "source": "fixture",
+                "pools": {
+                    "claude": {"lab": "claude", "viableAccounts": 2, "quotaPressure": 130 / 100, "remaining": 45.0, "sessionRemaining": 80.0, "state": "ok"},
+                    "openai": {"lab": "openai", "viableAccounts": 2, "quotaPressure": 1.25, "remaining": 60.0, "sessionRemaining": 85.0, "state": "ok"},
+                    "google": {"lab": "google", "viableAccounts": 1, "quotaPressure": 1.15, "remaining": 50.0, "sessionRemaining": 18.0, "state": "ok"},
+                },
+            }), encoding="utf-8")
+
+            # Raw T3 rows intentionally omit falsy/empty fields (settled, archived, pinned, pendingBackgroundTasks)
+            threads_f = tmp_p / "threads.json"
+            threads_f.write_text(json.dumps([
+                {"threadId": "t-a", "environmentId": "env-1", "title": "Ordinary chat A", "status": "idle", "model": "gemini-4-neon", "updatedAt": "2026-12-31T03:00:00Z"},
+                {"threadId": "t-b", "environmentId": "env-1", "title": "Ordinary chat B", "status": "completed", "model": "gemini-4-neon", "updatedAt": "2026-12-31T02:00:00Z"},
+                {"threadId": "t-q", "environmentId": "env-1", "title": "Queued chat", "status": "idle", "model": "gemini-4-neon", "queuedRunCount": 1, "updatedAt": "2026-12-31T02:00:00Z"},
+                {"threadId": "t-prot", "environmentId": "env-1", "title": "Explicit protected", "status": "idle", "model": "gemini-4-neon", "updatedAt": "2026-12-31T02:00:00Z"},
+            ]), encoding="utf-8")
+
+            prot_f = tmp_p / "protected.json"
+            prot_f.write_text(json.dumps([{"environmentId": "env-1", "threadId": "t-prot"}]), encoding="utf-8")
+            state_f = tmp_p / "state.json"
+
+            # 1. --pressure-only gate returns should_wake=true
+            gate = subprocess.run([str(axstack_bin), "candidates", "--pressure-only", "--quota-json", str(quota_f)], capture_output=True, text=True, check=True)
+            gd = json.loads(gate.stdout)
+            self.assertTrue(gd["should_wake"])
+            self.assertEqual([h["lab"] for h in gd["hot"]], ["google"])
+
+            # 2. Without --include-ordinary-chats, ordinary chats are skipped fail-closed
+            deny = subprocess.run([str(axstack_bin), "candidates", "--threads", str(threads_f), "--protected", str(prot_f), "--quota-json", str(quota_f)], capture_output=True, text=True, check=True)
+            self.assertEqual(len(json.loads(deny.stdout)["moves"]), 0)
+
+            # 3. With --include-ordinary-chats, spreads 2 moves across claude & openai, skips queued + protected
+            plan = subprocess.run([str(axstack_bin), "candidates", "--threads", str(threads_f), "--protected", str(prot_f), "--state", str(state_f), "--quota-json", str(quota_f), "--include-ordinary-chats"], capture_output=True, text=True, check=True)
+            pd = json.loads(plan.stdout)
+            self.assertEqual(len(pd["moves"]), 2)
+            self.assertEqual({m["to_lab"] for m in pd["moves"]}, {"claude", "openai"})
+            self.assertFalse(state_f.exists(), "candidates planner must stay read-only")
+
+            # 4. `candidates record` writes state and puts t-a into cooldown on next run
+            rec = subprocess.run([str(axstack_bin), "candidates", "record", "--state", str(state_f), "--environment", "env-1", "--thread", "t-a", "--from", "google", "--to", "claude", "--now", "2026-12-31T04:30:00Z"], capture_output=True, text=True, check=True)
+            self.assertEqual(json.loads(rec.stdout)["status"], "recorded")
+            plan2 = subprocess.run([str(axstack_bin), "candidates", "--threads", str(threads_f), "--protected", str(prot_f), "--state", str(state_f), "--quota-json", str(quota_f), "--include-ordinary-chats"], capture_output=True, text=True, check=True)
+            pd2 = json.loads(plan2.stdout)
+            self.assertEqual([m["threadId"] for m in pd2["moves"]], ["t-b"])
+            skip_map = {s["threadId"]: s["reason"] for s in pd2["skipped"]}
+            self.assertEqual(skip_map["t-a"], "cooldown")
+            self.assertEqual(skip_map["t-q"], "busy-queued-or-watched")
+            self.assertEqual(skip_map["t-prot"], "protected")
+
+    def test_candidates_safety_and_parallel_records(self) -> None:
+        """Check candidate eligibility, timestamps and time zones, stale or unknown pools, CLI validation, and parallel record writes."""
+        import concurrent.futures
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            axstack_bin = self.binary
+
+            quota_f = tmp_p / "quota.json"
+            quota_f.write_text(json.dumps({
+                "action": "status",
+                "now": "2026-12-31T05:00:00Z",
+                "source": "fixture",
+                "pools": {
+                    "claude": {"lab": "claude", "viableAccounts": 2, "quotaPressure": 130 / 100, "remaining": 45.0, "sessionRemaining": 80.0, "state": "ok"},
+                    "openai": {"lab": "openai", "viableAccounts": 2, "quotaPressure": 1.25, "remaining": 60.0, "sessionRemaining": 85.0, "state": "ok"},
+                    "google": {"lab": "google", "viableAccounts": 1, "quotaPressure": 1.15, "remaining": 50.0, "sessionRemaining": 18.0, "state": "ok"},
+                },
+            }), encoding="utf-8")
+
+            # 1. Synthetic T3 rows: settledAt, archivedAt, snoozedUntil, omitted environmentId + --default-environment, [VCT]/[CMD]/[DVR]/[SQ] titles, +05:30 offset
+            rows_f = tmp_p / "rows.json"
+            rows_f.write_text(json.dumps({
+                "threads": [
+                    {"threadId": "t-set", "title": "Settled", "status": "completed", "model": "gemini-4-neon", "settledAt": "2026-12-30T23:48:45.057Z", "updatedAt": "2026-12-30T23:48:45.057Z"},
+                    {"threadId": "t-arc", "title": "Archived", "status": "idle", "model": "gemini-4-neon", "archivedAt": "2026-12-30T22:00:00Z", "updatedAt": "2026-12-30T22:00:00Z"},
+                    {"threadId": "t-snz", "title": "Snoozed", "status": "idle", "model": "gemini-4-neon", "snoozedUntil": "2026-12-31T12:00:00Z", "updatedAt": "2026-12-30T22:00:00Z"},
+                    {"threadId": "t-vct", "title": "[VCT] Rollout", "status": "idle", "model": "gemini-4-neon", "updatedAt": "2026-12-30T22:00:00Z"},
+                    {"threadId": "t-cmd", "title": "[CMD] Mission", "status": "idle", "model": "gemini-4-neon", "updatedAt": "2026-12-30T22:00:00Z"},
+                    {"threadId": "t-tz", "title": "Only 15m old in UTC", "status": "idle", "model": "gemini-4-neon", "updatedAt": "2026-12-31T10:15:00+05:30"},
+                ]
+            }), encoding="utf-8")
+            p_real = subprocess.run(
+                [str(axstack_bin), "candidates", "--threads", str(rows_f), "--default-environment", "env-1", "--quota-json", str(quota_f), "--include-ordinary-chats"],
+                capture_output=True, text=True, check=True,
+            )
+            rd = json.loads(p_real.stdout)
+            self.assertEqual(len(rd["moves"]), 0, f"expected 0 moves on inactive/protected/warm-TZ rows, got {rd['moves']}")
+            smap = {s["threadId"]: s["reason"] for s in rd["skipped"]}
+            self.assertEqual(smap["t-set"], "inactive")
+            self.assertEqual(smap["t-arc"], "inactive")
+            self.assertEqual(smap["t-snz"], "inactive")
+            self.assertEqual(smap["t-vct"], "protected")
+            self.assertEqual(smap["t-cmd"], "protected")
+            self.assertEqual(smap["t-tz"], "warm-cache-dwell")
+
+            # 2. Raw t3_thread_read {"thread": {...}} envelope works; unrelated {} object fails exit 1
+            read_f = tmp_p / "read_one.json"
+            read_f.write_text(json.dumps({"thread": {"threadId": "t-one", "environmentId": "env-1", "title": "One idle chat", "status": "idle", "model": "gemini-4-neon", "updatedAt": "2026-12-31T02:00:00Z"}}), encoding="utf-8")
+            p_one = subprocess.run([str(axstack_bin), "candidates", "--threads", str(read_f), "--quota-json", str(quota_f), "--include-ordinary-chats"], capture_output=True, text=True, check=True)
+            self.assertEqual([m["threadId"] for m in json.loads(p_one.stdout)["moves"]], ["t-one"])
+            bad_obj_f = tmp_p / "bad_obj.json"
+            bad_obj_f.write_text("{}", encoding="utf-8")
+            p_bad_obj = subprocess.run([str(axstack_bin), "candidates", "--threads", str(bad_obj_f), "--quota-json", str(quota_f)], capture_output=True, text=True, check=False)
+            self.assertEqual(p_bad_obj.returncode, 1)
+
+            # 3. Unknown / historicalBlock pool is NEVER emergency
+            q_unk = tmp_p / "q_unk.json"
+            q_unk.write_text(json.dumps({
+                "action": "status", "now": "2026-12-31T05:00:00Z", "source": "fixture",
+                "pools": {
+                    "claude": {"lab": "claude", "viableAccounts": 2, "quotaPressure": 130 / 100, "remaining": 50.0, "sessionRemaining": 80.0, "state": "ok"},
+                    "openai": {"lab": "openai", "viableAccounts": 0, "quotaPressure": None, "remaining": 0.0, "historicalBlock": True, "state": "exhausted"},
+                    "google": {"lab": "google", "viableAccounts": 0, "quotaPressure": None, "remaining": None, "state": "unknown"},
+                },
+            }), encoding="utf-8")
+            p_unk = subprocess.run([str(axstack_bin), "candidates", "--pressure-only", "--quota-json", str(q_unk)], capture_output=True, text=True, check=True)
+            self.assertEqual(json.loads(p_unk.stdout)["hot"], [])
+
+            # 4. Bad clock exits 1 on both candidates and candidates record
+            self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "--pressure-only", "--quota-json", str(quota_f), "--now", "garbage"], capture_output=True, text=True, check=False).returncode, 1)
+            self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "record", "--state", str(tmp_p / "st_bad.json"), "--environment", "env-1", "--thread", "t-1", "--from", "google", "--to", "claude", "--now", "garbage"], capture_output=True, text=True, check=False).returncode, 1)
+
+            # 5. 40 parallel `candidates record` calls preserve all 40 updates under kernel flock!
+            flock_state = tmp_p / "flock_state.json"
+            def _rec(idx: int) -> int:
+                r = subprocess.run(
+                    [str(axstack_bin), "candidates", "record", "--state", str(flock_state), "--environment", "env-1", "--thread", f"t-{idx}", "--from", "google", "--to", "claude", "--now", "2026-12-31T04:50:00Z"],
+                    capture_output=True, text=True, check=False,
+                )
+                return r.returncode
+            with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
+                codes = list(pool.map(_rec, range(40)))
+            self.assertTrue(all(c == 0 for c in codes), f"some parallel record calls failed: {codes}")
+            saved = json.loads(flock_state.read_text(encoding="utf-8"))
+            self.assertEqual(len(saved["history"]), 40, f"lost updates under parallel flock: {len(saved['history'])}/40")
+
+            # 6. CLI flag validations: --threshold works, oversized int exits 1 (not 101), --cooldown-mins 0 exits 1, bogus lab exits 1, half-pair & bogus --strength exit 1
+            self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "--pressure-only", "--quota-json", str(quota_f), "--threshold", "0.50"], capture_output=True, text=True, check=False).returncode, 0)
+            self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "--pressure-only", "--quota-json", str(quota_f), "--max-moves", "99999999999999999999"], capture_output=True, text=True, check=False).returncode, 1)
+            self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "--pressure-only", "--quota-json", str(quota_f), "--cooldown-mins", "0"], capture_output=True, text=True, check=False).returncode, 1)
+            self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "record", "--state", str(flock_state), "--environment", "env-1", "--thread", "t-x", "--from", "nonsense", "--to", "claude", "--now", "2026-12-31T04:50:00Z"], capture_output=True, text=True, check=False).returncode, 1)
+            self.assertEqual(subprocess.run([str(axstack_bin), "route", "--cards", str(CARDS), "--quota-json", str(quota_f), "--prompt", "only prompt"], capture_output=True, text=True, check=False).returncode, 1)
+            self.assertEqual(subprocess.run([str(axstack_bin), "route", "--cards", str(CARDS), "--quota-json", str(quota_f), "--strength", "bogus_domain"], capture_output=True, text=True, check=False).returncode, 1)
+
+            # 7. [JOB]/[WRK]/[RES]/[SUB] protected, unrelated --state refused, monotonic record timestamp, non-ASCII/Feb-31 dates rejected, empty flags rejected
+            job_rows_f = tmp_p / "job_rows.json"
+            job_rows_f.write_text(json.dumps([
+                {"threadId": "t-job", "environmentId": "env-1", "title": "[JOB] Example job · 30 minutes", "status": "idle", "model": "gemini-4-neon", "updatedAt": "2026-12-31T04:50:00Z"},
+                {"threadId": "t-utf8", "environmentId": "env-1", "title": "Bad UTF8 date", "status": "idle", "model": "gemini-4-neon", "updatedAt": "2026-12-31T04:15:0éZ"},
+                {"threadId": "t-feb31", "environmentId": "env-1", "title": "Feb 31 date", "status": "idle", "model": "gemini-4-neon", "updatedAt": "2026-02-31T02:00:00Z"},
+            ]), encoding="utf-8")
+            p_job = subprocess.run([str(axstack_bin), "candidates", "--threads", str(job_rows_f), "--quota-json", str(quota_f), "--include-ordinary-chats"], capture_output=True, text=True, check=True)
+            jmap = {s["threadId"]: s["reason"] for s in json.loads(p_job.stdout)["skipped"]}
+            self.assertEqual(jmap["t-job"], "protected")
+            self.assertEqual(jmap["t-utf8"], "unknown-idle-age")
+            self.assertEqual(jmap["t-feb31"], "unknown-idle-age")
+
+            other_json = tmp_p / "important.json"
+            other_json.write_text('{"important": "do not overwrite"}', encoding="utf-8")
+            self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "record", "--state", str(other_json), "--environment", "env-1", "--thread", "t-1", "--from", "google", "--to", "claude", "--now", "2026-12-31T04:50:00Z"], capture_output=True, text=True, check=False).returncode, 1)
+            self.assertEqual(json.loads(other_json.read_text(encoding="utf-8")), {"important": "do not overwrite"})
+
+            # Monotonic timestamp + consistent labs + identical labs rejected
+            mono_state = tmp_p / "mono.json"
+            self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "record", "--state", str(mono_state), "--environment", "env-1", "--thread", "t-m", "--from", "google", "--to", "claude", "--now", "2026-12-31T04:50:00Z"], capture_output=True, text=True, check=False).returncode, 0)
+            self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "record", "--state", str(mono_state), "--environment", "env-1", "--thread", "t-m", "--from", "openai", "--to", "google", "--now", "2026-12-31T01:00:00Z"], capture_output=True, text=True, check=False).returncode, 0)
+            mono_entry = json.loads(mono_state.read_text(encoding="utf-8"))["history"]["env-1::t-m"]
+            self.assertEqual(mono_entry["lastSwitchedAt"], "2026-12-31T04:50:00Z")
+            self.assertEqual(mono_entry["lastFromLab"], "google")
+            self.assertEqual(mono_entry["lastToLab"], "claude")
+            self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "record", "--state", str(mono_state), "--environment", "env-1", "--thread", "t-m", "--from", "google", "--to", "google", "--now", "2026-12-31T04:50:00Z"], capture_output=True, text=True, check=False).returncode, 1)
+
+            # Empty and whitespace-only flag values rejected with exit 1 across all safety-critical flags
+            for bad_val in ("", "   "):
+                self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "--threads", str(read_f), "--protected", bad_val, "--quota-json", str(quota_f)], capture_output=True, text=True, check=False).returncode, 1)
+                self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "--threads", str(read_f), "--state", bad_val, "--quota-json", str(quota_f)], capture_output=True, text=True, check=False).returncode, 1)
+                self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "--pressure-only", "--quota-json", bad_val], capture_output=True, text=True, check=False).returncode, 1)
+                self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "--threads", str(read_f), "--default-environment", bad_val, "--quota-json", str(quota_f)], capture_output=True, text=True, check=False).returncode, 1)
+                self.assertEqual(subprocess.run([str(axstack_bin), "route", "--cards", str(CARDS), "--quota-json", bad_val], capture_output=True, text=True, check=False).returncode, 1)
+                self.assertEqual(subprocess.run([str(axstack_bin), "status", "--quota-json", bad_val], capture_output=True, text=True, check=False).returncode, 1)
+            self.assertEqual(subprocess.run([str(axstack_bin), "route", "--cards", str(CARDS), "--quota-json", str(quota_f), "--prompt", ""], capture_output=True, text=True, check=False).returncode, 1)
+            self.assertEqual(subprocess.run([str(axstack_bin), "route", "--cards", str(CARDS), "--quota-json", str(quota_f), "--router-json", ""], capture_output=True, text=True, check=False).returncode, 1)
+            self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "--pressure-only", "--quota-json", str(quota_f), "--now", ""], capture_output=True, text=True, check=False).returncode, 1)
+            self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "--pressure-only", "--quota-json", str(quota_f), "--now", "2026-12-31T04:15:0éZ"], capture_output=True, text=True, check=False).returncode, 1)
+            self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "--pressure-only", "--quota-json", str(quota_f), "--now", "2026-02-31T04:15:00Z"], capture_output=True, text=True, check=False).returncode, 1)
+
+    def test_picker_parity(self):
+        cases = json.loads(subprocess.check_output(["node", ROOT / "tests/picker.mjs"]))
+        self.assertEqual(len(cases), 75)
+        for case in cases:
+            with self.subTest(case=case["name"]):
+                tier = case["tier"]
+                pred = self.write("prediction.json", {
+                    "owner": {"label": "site", "prob": 1},
+                    "workload_flags": {},
+                    "task_strength": {"primary": "frontend_ui_design",
+                                      "probs": {"frontend_ui_design": 1}},
+                    "difficulty_tier": {"label": tier, "effective": tier},
+                    "host_placement": {"status": "advisory_ready",
+                                       "eligible_hosts": ["host-worker-gpu"]},
+                })
+                allowed = case["allowed"]
+                q = self.write("paced.json", case["quota"])
+                chosen = json.loads(self.cli("route", "--router-json", pred, "--cards", CARDS,
+                                             "--quota-json", q, *case["args"], code=0 if allowed else 2))
+                if not allowed:
+                    self.assertIsNone(chosen["selected_model"])
+                    continue
+                def binding(model):
+                    return (model["model"], model["provider"], model["options"])
+                options = {chosen["selected_effort_option"]: chosen["selected_effort"]}
+                self.assertIn((chosen["selected_model"], chosen["selected_driver"], options),
+                              list(map(binding, allowed)))
+                for entry in chosen["ranked_candidates"]:
+                    self.assertIn((entry["model_id"], entry["driver"],
+                                   {entry["effort_option"]: entry["effort"]}), list(map(binding, allowed)))
+
+        for dest, source in zip(LABS, LABS[1:] + LABS[:1]):
+            with self.subTest(destination=dest):
+                def owner(lab):
+                    name = f"owner-{lab}-false--standard"
+                    return next(c for c in cases if c["name"] == name)["allowed"][0]
+                data = quota(source)
+                data["pools"] = {k: data["pools"][k] for k in (source, dest)}
+                threads = self.write("idle.json", [{
+                    "threadId": "chat", "environmentId": "env-1", "status": "idle",
+                    "model": owner(source)["model"], "updatedAt": "2026-01-01T01:00:00Z",
+                }])
+                result = json.loads(self.cli("candidates", "--include-ordinary-chats",
+                                             "--threads", threads, "--quota-json", self.write("q", data)))
+                move, = result["moves"]
+                self.assertEqual(move["to_lab"], dest)
+                self.assertEqual(move["modelSelection"], owner(dest))
+
+    def test_route_cards_and_direct_input(self):
+        args = ["route", "--quota-json", self.quota]
+        self.cli(*args, code=1, error="build_model_cards.py --fetch")
+        result = json.loads(self.cli(*args, "--cards", CARDS, "--strength", "coding_bugfix",
+                                     "--tier", "standard", "--role", "driver"))
+        self.assertEqual(result["status"], "ok")
+        for key in ("source", "snapshot_date"):
+            cards = json.loads(CARDS.read_text())
+            self.assertEqual(result[key], cards[key])
+            for bad in (None, "", "   "):
+                with self.subTest(field=key, bad=bad):
+                    if bad is None:
+                        del cards[key]
+                    else:
+                        cards[key] = bad
+                    self.cli(*args, "--cards", self.write("bad.json", cards), code=1, error=key)
+        self.cli(*args, "--cards", CARDS, "--role", "scout", "--mode", "video", code=1, error="--mode")
+
+    def test_gate_in_minimal_shell(self):
+        for name, data, code in [
+            ("hot", quota("google"), 0), ("cold", quota(), 3),
+            ("unknown", {"now": NOW, "pools": {}}, 2),
+            ("malformed", "{", 1), ("missing", None, 1),
+        ]:
+            with self.subTest(case=name):
+                path = self.write(name, data) if data else self.tmp / name
+                args = ["candidates", "--pressure-only", "--quota-json", path]
+                gated = self.cli(*args, "--gate", shell=True, code=code,
+                                 error="--quota-json" if code == 1 else None)
+                if code == 1:
+                    self.cli(*args, shell=True, code=1, error="--quota-json")
+                else:
+                    self.assertEqual(gated, self.cli(*args, code=2 if code == 2 else 0))
+                    self.assertEqual(json.loads(gated)["should_wake"], code == 0)
+        self.cli("candidates", "--gate", "--threads", self.threads, "--quota-json", self.quota,
+                 shell=True, code=1, error="--gate")
+
+    def test_config_and_overrides(self):
+        script = self.write("quota.mjs", f"console.log(JSON.stringify({json.dumps(quota())}))")
+        load = self.write("load.mjs", 'console.log(JSON.stringify({hosts: []}))')
+        config = dict(node=str(self.node), quota_script=str(script), load_script=str(load), cards=str(CARDS))
+        cfg = self.write("config.json", config)
+        self.cli("route", "--config", cfg, "--live-load")
+        self.cli("status", "--config", cfg)
+        self.cli("candidates", "--threads", self.threads, "--config", cfg)
+        self.cli("candidates", "--pressure-only", "--config", cfg)
+        self.cli(*self.record, "--config", cfg)
+        self.assertEqual(json.loads(self.state.read_text())["history"]["env-1::chat"]["lastSwitchedAt"], NOW)
+        self.write("config.json", {key: "/absent" for key in config})
+        self.cli("route", "--cards", CARDS, "--node", self.node, "--quota-script", script,
+                 "--load-script", load, "--live-load", "--config", cfg)
+        self.cli("status", "--config", cfg, "--quota-json", self.quota)
+        self.cli(*self.record, "--now", NOW)
+        self.cli("status", "--quota-json", self.quota)
+
+    def test_location_errors(self):
+        route = ["route", "--cards", CARDS, "--quota-json", self.quota, "--live-load"]
+        for command, error in [
+            (["status"], "--node"), (["status", "--node", self.node], "--quota-script"),
+            ([*route, "--node", self.node], "--load-script"),
+            (["status", "--node", "node"], "--node"),
+            (["status", "--node", self.node, "--quota-script", "quota.mjs"], "--quota-script"),
+            ([*route, "--node", self.node, "--load-script", "load.mjs"], "--load-script"),
+            (["status", "--node", "/absent", "--quota-script", self.quota], "--node"),
+            (["status", "--node", self.node, "--quota-script", "/absent"], "--quota-script"),
+            ([*route, "--node", self.node, "--load-script", "/absent"], "--load-script"),
+            ([*self.record], "--node"),
+        ]:
+            with self.subTest(command=command):
+                self.cli(*command, code=1, error=error)
+        for key in ("node", "quota_script", "load_script", "cards"):
+            with self.subTest(key=key):
+                cfg = self.write("config", {key: "relative"})
+                self.cli("status", "--config", cfg, "--quota-json", self.quota, code=1, error=key)
+
+    def test_file_errors(self):
+        for path in (self.tmp / "missing", self.write("bad", "{"), self.tmp):
+            for flag, command in [
+                ("--config", ["status", "--quota-json", self.quota]),
+                ("--cards", ["route", "--quota-json", self.quota]),
+                ("--quota-json", ["status"]),
+                ("--load-json", ["route", "--cards", CARDS, "--quota-json", self.quota]),
+                ("--threads", ["candidates", "--quota-json", self.quota]),
+                ("--protected", ["candidates", "--threads", self.threads, "--quota-json", self.quota]),
+                ("--state", ["candidates", "--threads", self.threads, "--quota-json", self.quota]),
+            ]:
+                # A new state file is initialized on the first confirmed record.
+                if flag == "--state" and not path.exists():
+                    continue
+                with self.subTest(path=path, flag=flag):
+                    self.cli(*command, flag, path, code=1, error=flag)
+        self.state.write_text("{")
+        self.cli(*self.record, "--now", NOW, code=1, error="--state")
+        self.assertEqual(self.state.read_text(), "{")
+
+    def test_script_errors(self):
+        for body, reason in [('console.log("{")', "JSON"), ("process.exit(7)", "exit")]:
+            script = self.write("broken.mjs", body)
+            for args, flag in [(["status"], "--quota-script"),
+                               (["route", "--cards", CARDS, "--live-load",
+                                 "--quota-json", self.quota], "--load-script")]:
+                with self.subTest(flag=flag, reason=reason):
+                    proc = subprocess.run([self.binary, *args, "--node", self.node, flag, script],
+                                          capture_output=True, text=True, env=self.env)
+                    self.assertEqual(proc.returncode, 1)
+                    self.assertIn(flag, proc.stderr)
+                    self.assertIn(reason, proc.stderr)
+
+    def test_script_timeout(self):
+        script = self.write("hang.mjs", """
+import {writeFileSync} from 'node:fs';
+import {spawn} from 'node:child_process';
+const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 70000)'], {stdio:'inherit'});
+writeFileSync('pids', JSON.stringify([process.pid, child.pid]));
+setTimeout(()=>{}, 70000);
+""")
+        start = time.monotonic()
+        self.cli("candidates", "--pressure-only", "--gate", "--node", self.node,
+                 "--quota-script", script, code=1, error="timed out", timeout=55)
+        self.assertTrue(44 <= time.monotonic() - start < 55)
+        direct, descendant = json.loads((self.tmp / "pids").read_text())
+        for pid in (direct, descendant):
+            # A killed grandchild may briefly wait for its new parent to reap it.
+            for _ in range(100):
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.01)
+            else:
+                self.fail(f"fixture process {pid} survived the timeout")
+
+    def test_builder(self):
+        import build_model_cards as builder
+
+        snapshot = {"date": "2026-01-01", "generatedAt": NOW, "benchmarks": [],
+                    "models": [], "variants": [], "observations": []}
+        for mid in builder.TARGET_MODELS:
+            snapshot["models"].append({"id": mid, "name": mid})
+            vid = mid + "@high"
+            snapshot["variants"].append({"id": vid, "modelId": mid, "effort": "high"})
+            for bench, score in [("aa-intelligence-index-v5.1.1", 50),
+                                 ("aa-cost-per-task-index", 1), ("bughunt", 10)]:
+                snapshot["observations"].append({"variantId": vid, "benchmarkId": bench, "value": score})
+        program = self.tmp / "build_model_cards.py"
+        shutil.copyfile(ROOT / program.name, program)
+        out = self.tmp / "model_cards.json"
+        subprocess.run([sys.executable, program, "--snapshot", self.write("snap", snapshot)],
+                       cwd=self.tmp.parent, check=True, capture_output=True)
+        cards = json.loads(out.read_text())
+        self.assertEqual(cards["source"], builder.SNAPSHOT_URL)
+        self.assertEqual(cards["snapshot_date"], snapshot["date"])
+        self.assertEqual(cards["generated_at"], NOW)
+        self.assertEqual(cards["models"]["gpt-6.2-sol"]["variants"][0]["aa_index_v5_1_1"], 50)
+        by_flag = self.cli("route", "--cards", out, "--quota-json", self.quota)
+        config = self.write("locations", {"cards": str(out)})
+        self.assertEqual(by_flag, self.cli("route", "--config", config, "--quota-json", self.quota))
+        self.assertEqual(json.loads(by_flag)["source"], cards["source"])
+        self.assertEqual(json.loads(by_flag)["snapshot_date"], cards["snapshot_date"])
+
+    def test_quota_script_is_read_only(self):
+        script = self.write("probe.mjs", """
+import {writeFileSync} from 'node:fs';
+writeFileSync("args", JSON.stringify(process.argv.slice(2)));
+console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
+""")
+        self.cli("status", "--node", self.node, "--quota-script", script, code=2)
+        self.assertEqual(json.loads((self.tmp / "args").read_text()), ["status", "--json", "--no-cache"])
+
+    def test_each_required_setting(self):
+        script = self.write("quota.mjs", f"console.log(JSON.stringify({json.dumps(quota())}))")
+        load = self.write("load.mjs", 'console.log(JSON.stringify({hosts: []}))')
+        full = dict(node=str(self.node), quota_script=str(script), load_script=str(load), cards=str(CARDS))
+        for missing in full:
+            settings = {k: v for k, v in full.items() if k != missing}
+            flags = [arg for k, v in settings.items() for arg in ("--" + k.replace("_", "-"), v)]
+            for args in [flags, ["--config", self.write("settings", settings)]]:
+                with self.subTest(missing=missing, args=args):
+                    self.cli("route", "--live-load", *args, code=1, error="--" + missing.replace("_", "-"))
+
+    def test_direct_and_router_inputs(self):
+        pred = self.write("prediction", {
+            "owner": {"label": "unknown", "prob": 1}, "workload_flags": {},
+            "task_strength": {"primary": "coding_bugfix", "probs": {"coding_bugfix": 1}},
+            "difficulty_tier": {"label": "standard", "effective": "standard"},
+            "host_placement": {"status": "withheld_uncertain"},
+        })
+        args = ["route", "--cards", CARDS, "--quota-json", self.quota]
+        direct = json.loads(self.cli(*args, "--strength", "coding_bugfix", "--tier", "standard"))
+        routed = json.loads(self.cli(*args, "--router-json", pred))
+        for key in ("selected_model", "selected_effort", "selected_lab"):
+            self.assertEqual(direct[key], routed[key])
+        self.cli(*args, "--router-json", pred, "--tier", "standard", code=1, error="--router-json")
+        for flag in ("--bundle", "--prompt", "--eval-script", "--eval-python"):
+            self.cli(*args, flag, "unused", code=1, error=flag)
+
+    def test_no_cards_or_home(self):
+        self.env = {"PATH": os.defpath}
+        q = self.write("hot", quota("google"))
+        args = ["--quota-json", q]
+        self.cli("route", *args, code=1, error="build_model_cards.py --fetch")
+        self.cli("status", *args)
+        plan = json.loads(self.cli("candidates", "--threads", self.threads, *args))
+        self.assertEqual(plan["moves"], [])
+        self.cli("candidates", "--pressure-only", *args)
+        self.cli("candidates", "--pressure-only", "--gate", *args)
+        self.cli(*self.record, "--now", NOW)
+
+    def test_gate_cannot_succeed_on_help_or_as_an_option_value(self):
+        for args in (["--gate", "--help"], ["--help", "--gate"],
+                     ["--pressure-only", "--gate", "-h"],
+                     ["--pressure-only", "--default-environment", "--gate"]):
+            with self.subTest(args=args):
+                self.cli("candidates", *args, "--quota-json", self.quota,
+                         code=1, shell=True, error="--gate")
+
+    def test_planner_boundaries_and_preconditions(self):
+        args = ["candidates", "--include-ordinary-chats", "--threads", self.threads,
+                "--quota-json", self.quota, "--state", self.state, "--max-moves", "1"]
+        row = dict(threadId="chat", environmentId="env-1", status="idle", latestRunId="run-1",
+                   model="gemini-4-neon", updatedAt="2026-01-01T04:00:00Z")
+        for emergency, before, boundary in [(False, "02:00:01", "02:00:00"),
+                                            (True, "04:30:01", "04:30:00")]:
+            data = quota("google")
+            if emergency:
+                data["pools"]["google"]["state"] = "exhausted"
+            self.write("quota.json", data)
+            for clock in (before, boundary):
+                with self.subTest(emergency=emergency, last=clock):
+                    history = {"env-1::chat": {"lastSwitchedAt": f"2026-01-01T{clock}Z"}}
+                    self.write("state.json", {"history": history})
+                    self.write("threads.json", [row, dict(row, threadId="second")])
+                    result = json.loads(self.cli(*args))
+                    move, = result["moves"]
+                    skip, = result["skipped"]
+                    self.assertEqual(move["emergency"], emergency)
+                    self.assertEqual(move["expect"], {"latestRunId": "run-1",
+                                                      "model": row["model"], "lab": "google"})
+                    if clock == before:
+                        self.assertEqual((skip["threadId"], skip["reason"]), ("chat", "cooldown"))
+                    else:
+                        self.assertEqual(move["threadId"], "chat")
+                        self.assertEqual(skip["reason"], "max-moves-reached")
+        self.write("quota.json", quota("google"))
+        self.write("threads.json", [dict(row, updatedAt="2026-01-01T04:00:01Z")])
+        self.assertEqual(json.loads(self.cli(*args))["skipped"][0]["reason"], "warm-cache-dwell")

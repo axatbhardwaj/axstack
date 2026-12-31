@@ -13,6 +13,7 @@ and start with the one that fits your request. No build or installer is needed.
 | [Publish](native/skills/axstack-publish/SKILL.md) | Publish the export guide privately at `https://example.org/export`. |
 
 See [contributor instructions](AGENTS.md) for review and local checks.
+See the [optional Blood CLI](cli/README.md) for model routing and read-only move planning.
 
 ## Earlier installations
 
