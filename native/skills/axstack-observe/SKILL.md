@@ -139,9 +139,11 @@ each. Consult Axstack's installed or context-approved
 checkouts. Without it, choose by capability and capacity. Describe
 complexity and risk. Supply role, task type, applicable purpose, all lab
 constraints and user-named models (see `--help`). Missing or stale capacity
-holds affected assignments. Follow `launch.mjs` on quota. Name unknown
-pools. On refusal, stop. Follow its instructions. Retry only for corrected
-inputs or changed facts. Never silently substitute. Bind host, project,
+holds affected assignments. Quota follows `launch.mjs` if available,
+otherwise this rule. Name unknown pools. On refusal, start nothing. Follow
+prescribed steps. Otherwise report why. Retry only for invalid or missing
+inputs or changed facts. Never rephrase to influence selection. Never
+silently substitute. Bind host, project,
 provider, model, effort, access and revision. Give independent writers
 isolated worktrees and disjoint files. Recheck before passing T3 unchanged
 settings. Keep task IDs, verify uncertain launches before retrying and
