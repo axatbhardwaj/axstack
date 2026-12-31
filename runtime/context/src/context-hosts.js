@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { requireSafe } from './context-files.js';
+import { PROFILE, requireSafe } from './context-files.js';
 import { frontMatter } from './context-modules.js';
 import { hashContent } from './manifest.js';
 
@@ -15,7 +15,7 @@ export function parseHostCard(name, text) {
   const stem = name.replace(/\.md$/, '');
   requireSafe(HOST_NAME.test(stem));
   const { fields, body } = frontMatter(text, ['host', 'role', 'summary', 'accepts', 'denies']);
-  // Keep the rendered body free of control bytes, because it reaches every agent prompt.
+  // Reject control bytes even though the body is read on demand.
   requireSafe(!/[^\P{Cc}\t\n\r]/u.test(body));
   const list = key => fields.get(key)?.split(',').map(value => value.trim()) ?? [];
   const accepts = list('accepts');
@@ -58,27 +58,14 @@ export function localHostname(read = readKernel, spawn = runUname) {
   }
 }
 
-// Append This host and the fleet index, leaving the text unchanged without hosts/.
 export function withHosts(text, profile) {
   if (!profile?.hosts) return text;
-  const { hosts, hostname } = profile;
-  const list = values => (values.length ? values.join(', ') : 'none');
-  const local = hosts.find(card => card.host === hostname);
-  // Warn before the first declared line, because truncation or a list must not hide it.
-  const warning = hosts.length ? [
-    'Declared only; verify live placement under fleet.md' +
-      ' before routing, because declared facts can be stale.', '',
-  ] : [];
-  const self = local ? [
-    `${local.host} · ${local.role} · ${local.summary}`,
-    `Accepts (declared): ${list(local.accepts)}`,
-    `Denies (declared): ${list(local.denies)}`,
-    local.body.trim(),
-  ] : HOST_NAME.test(hostname ?? '') ? [`This host: unknown (no hosts/${hostname}.md).`]
-    // Never echo an invalid hostname, because it could carry an Axstack delimiter into the block.
-    : ['This host: unknown (hostname is not a valid card name).'];
-  const fleet = hosts.map(card => `- ${card.host}: ${card.role}, ${card.summary}; ` +
-    `accepts ${list(card.accepts)}; denies ${list(card.denies)}`);
-  const index = fleet.length ? ['', '## Fleet hosts (declared)', ...fleet] : [];
-  return [text, '## This host', ...warning, ...self, ...index, ''].join('\n');
+  const hostname = validHostname(profile.hostname);
+  const local = hostname && profile.hosts.some(card => card.host === hostname);
+  const pointer = local ? `Read \`~/${PROFILE}/hosts/${hostname}.md\` for this host.`
+    : hostname ? `This host: unknown (no hosts/${hostname}.md).`
+      : 'This host: unknown (hostname is not a valid card name).';
+  return [text, '## This host', pointer,
+    `Declared only. Verify live placement under \`~/${PROFILE}/modules/fleet.md\` before routing.`, '',
+  ].join('\n');
 }
