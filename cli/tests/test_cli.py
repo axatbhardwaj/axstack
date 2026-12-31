@@ -39,6 +39,7 @@ REQUIRED = "required"
 OMITTED = "T3 omits when clear"
 CALLER = "caller supplies only when set"
 PACED = "pacePools always writes it"
+OUTLOOK = "optional quota status evidence"
 # Exact exceptions for damaged blockers. A missing optional name uses
 # the same default as a clear row. Some also accept an explicit null.
 ABSENT = ("delete", "typo")
@@ -100,6 +101,11 @@ FIELDS = {
         "stale": Field(False, PACED, True),
         "hold": Field(None, PACED, NOW, CLEAR_NULL),
         "quotaPressure": Field(1, PACED, 0), "remaining": Field(60, PACED, 5),
+        "weeklyResetAt": Field(None, OUTLOOK),
+        "burnRatePerHour": Field(None, OUTLOOK),
+        "projectedExhaustionAt": Field(None, OUTLOOK),
+        "runsOutBeforeReset": Field(None, OUTLOOK),
+        "pressureEstimated": Field(False, OUTLOOK, True, NULLABLE),
         "sessionRemaining": Field(10, PACED, 20, CLEAR_NULL),
         "fable": Field(None, PACED),
         "historicalBlock": Field(False, "pacePools writes only when true", True, ABSENT),
@@ -658,6 +664,120 @@ writeFileSync(1, %s);
         os.link(home / ".cache/axstack/quota.json", settings)
         self.cli("status", *flags, code=1, error="--quota-script")
 
+    def quota_series(self, resets, flat):
+        settings = self.write("settings", {"providerInstances": {
+            "codex": {"driver": "codex", "enabled": True}}})
+        cache = self.tmp / "cache"
+        cache.unlink(missing_ok=True)
+
+        def iso(hour):
+            return f"2025-01-01T{hour:02d}:00:00.000Z"
+
+        for hour in range(3):
+            accounts = []
+            for index, reset in enumerate(resets):
+                weekly = dict(id="primary", kind="weekly", windowDurationMins=10080,
+                              usedPercent=60 if flat else 40 + 10 * hour)
+                if reset is not None:
+                    weekly["resetsAt"] = iso(reset)
+                limits = dict(checkedAt=iso(hour), windows=[weekly],
+                              notApplicable={"session": "verified Codex weekly-only response"})
+                accounts.append(dict(driver="codex", id=f"sample-{index}", usageLimits=limits))
+            usage = [dict(kind="cliproxy", checkedAt=iso(hour), accounts=accounts)]
+            flags = ["--json", "--settings", settings, "--cache-file", cache,
+                     "--usage-file", self.write("usage", usage), "--now", iso(hour)]
+            report = subprocess.check_output(
+                [self.node, ROOT.parent / "runtime/allocation/quota.mjs", "status", *flags],
+                env=self.env, cwd=self.tmp, timeout=10)
+        dispatch = subprocess.check_output(
+            [self.node, ROOT.parent / "runtime/allocation/dispatch.mjs",
+             "--role", "axstack-driver", "--lab", "openai", *flags],
+            env=self.env, cwd=self.tmp, timeout=10)
+        return json.loads(report), json.loads(dispatch)
+
+    def test_quota_outlook_matches_dispatch(self):
+        # 40 points left at 02:00, burning 10 per hour, runs out at 06:00.
+        for resets, flat, risk in [
+            ((7, 8), False, True), ((6, 7), False, False), ((5, 6), False, False),
+            ((7, 20), False, True), ((6, 20), False, None), ((5, 20), False, None),
+            ((7, None), False, None), ((7, 20), True, False), ((7, None), True, None),
+        ]:
+            with self.subTest(resets=resets, flat=flat):
+                report, decision = self.quota_series(resets, flat)
+                pool = decision["pools"]["openai"]
+                warnings = {w["lab"]: w["reason"] for w in decision.get("quotaWarnings", [])}
+                self.assertIs(pool["runsOutBeforeReset"], risk)
+                self.assertEqual(warnings.get("openai"), "runs-out-before-reset" if risk else None)
+                self.assertEqual(pool["burnRatePerHour"], 0 if flat else 10)
+                self.assertEqual(pool["projectedExhaustionAt"], None if flat else "2025-01-01T06:00:00.000Z")
+                self.assertIs(pool["pressureEstimated"], None in resets)
+                path = self.write("report", report)
+                for args, code in [(("candidates", "--threads", self.threads), 0),
+                                   (("candidates", "--pressure-only", "--gate"), 3), (("status",), 0)]:
+                    with self.subTest(command=args):
+                        result = json.loads(self.cli(*args, "--quota-json", path, code=code))
+                        self.assertFalse(result["should_wake"])
+                        self.assertEqual(result["hot"], [])
+                        self.assertEqual(result["moves"], [])
+                        outlook = result["quota_outlook"]
+                        self.assertCountEqual([row["lab"] for row in outlook], report["pools"])
+                        row, = [row for row in outlook if row["lab"] == "openai"]
+                        self.assertIs(row["runs_out_before_reset"], risk)
+                        self.assertEqual(row, dict(
+                            lab="openai", runs_out_before_reset=risk, reason=warnings.get("openai"),
+                            weekly_reset_at=pool["weeklyResetAt"], burn_rate_per_hour=pool["burnRatePerHour"],
+                            projected_exhaustion_at=pool["projectedExhaustionAt"],
+                            pressure_estimated=pool["pressureEstimated"]))
+
+    def test_unreliable_quota_outlook(self):
+        warning = dict(weeklyResetAt="2026-01-02T00:00:00Z", burnRatePerHour=10,
+                       projectedExhaustionAt="2026-01-01T11:00:00Z",
+                       runsOutBeforeReset=True, pressureEstimated=False)
+        for damage in (dict(stale=True), dict(historicalBlock=True), dict(state="unknown")):
+            with self.subTest(damage=damage):
+                data = quota()
+                data["pools"] = {"google": data["pools"]["google"] | warning | damage}
+                path = self.write("q", data)
+                for args in (["status"], ["candidates", "--pressure-only", "--gate"],
+                             ["candidates", "--threads", self.threads]):
+                    result = json.loads(self.cli(*args, "--quota-json", path, code=2))
+                    row, = result["quota_outlook"]
+                    self.assertEqual(row.pop("lab"), "google")
+                    self.assertEqual(list(row.values()), [None] * 6)
+                    self.assertFalse(result["should_wake"])
+        for damage in (dict(projectedExhaustionAt=None), dict(projectedExhaustionAt="bad"),
+                       dict(burnRatePerHour=None), dict(burnRatePerHour=0), dict(burnRatePerHour=-1)):
+            with self.subTest(damage=damage):
+                data = quota()
+                data["pools"]["google"].update(warning | damage)
+                result = self.plan([CHAT | SAFE], data=data)
+                row, = [r for r in result["quota_outlook"] if r["lab"] == "google"]
+                self.assertIsNone(row["runs_out_before_reset"])
+                self.assertIsNone(row["reason"])
+                self.assertEqual(row["weekly_reset_at"], warning["weeklyResetAt"])
+        for key in warning:
+            with self.subTest(key=key):
+                data = quota()
+                data["pools"]["google"][key] = []
+                self.cli("status", "--quota-json", self.write("q", data), code=1)
+
+    def test_legacy_quota_outlook(self):
+        data = quota()
+        data["pools"]["google"]["quotaPressure"] = 0.6
+        old = self.plan([CHAT | SAFE], data=data)
+        self.assertTrue(old["should_wake"])
+        self.assertEqual(len(old["moves"]), 1)
+        for pool in data["pools"].values():
+            pool.update({k: None for k, f in FIELDS["PoolState"].items() if f.rule == OUTLOOK})
+        self.assertEqual(self.plan([CHAT | SAFE], data=data), old)
+        for row in old["quota_outlook"]:
+            self.assertTrue(all(v is None for k, v in row.items() if k != "lab"))
+        data["pools"]["google"].update(runsOutBeforeReset=True, burnRatePerHour=5,
+                                       projectedExhaustionAt="2026-01-01T17:00:00Z")
+        warned = self.plan([CHAT | SAFE], data=data)
+        self.assertNotEqual(warned.pop("quota_outlook"), old.pop("quota_outlook"))
+        self.assertEqual(warned, old)
+
     def test_bad_quota_ending(self):
         for code in (1, 2):
             with self.subTest(code=code):
@@ -1102,6 +1222,9 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
         pools = quota("google")["pools"]
         del pools["openai"]  # Only one destination can allow a wake.
         destination = pools["claude"]
+        if kind == "PoolState" and field == "pressureEstimated":
+            # Only a lead depends on measured pressure. A session limit does not.
+            pools["google"].update(sessionRemaining=80, quotaPressure=0.6)
         # For matching guards, hold the other side of the match fixed.
         if kind == "RawThreadRow" and field == "environmentId":
             ref.update(threadId="chat", environmentId="env-2")
@@ -1704,6 +1827,43 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
                 data["pools"]["claude"]["quotaPressure"] = pressure
                 self.cli("candidates", "--pressure-only", "--gate",
                          "--quota-json", self.write("q", data), code=code)
+
+    def test_estimated_pressure_leads(self):
+        lead = "pressure-lead-gap"
+        estimate = "pressure-estimated"
+        for source, estimated, excluded, destinations, reason, unavailable in [
+            ({}, (), (), ["claude", "openai"], lead, None),
+            ({"pressureEstimated": True}, (), (), [], lead, estimate),
+            ({}, ("claude", "openai"), (), [], lead, estimate),
+            ({"pressureEstimated": True}, ("claude", "openai"), (), [], lead, estimate),
+            ({}, ("claude",), (), ["openai"], lead, None),
+            ({}, ("claude",), ("openai",), [], lead, estimate),
+            ({}, ("claude",), ("claude", "openai"), [], lead, "all-destinations-excluded"),
+            ({"degraded": True}, ("claude", "openai"), (), [], lead, "source-partly-unread"),
+            ({"state": "exhausted", "pressureEstimated": True}, ("claude",), ("openai",),
+             ["claude"], "pool-blocked-exhausted", None),
+            ({"sessionRemaining": 10, "pressureEstimated": True}, ("claude",), ("openai",),
+             ["claude"], "session-5h-below-threshold", None),
+        ]:
+            with self.subTest(source=source, estimated=estimated, excluded=excluded):
+                data = quota()
+                for lab, pool in data["pools"].items():
+                    pool["pressureEstimated"] = lab in estimated
+                data["pools"]["google"].update(source, quotaPressure=0.6)
+                flags = [x for lab in excluded for x in ("--exclude-destination", lab)]
+                plan = self.plan([CHAT | SAFE], *flags, data=data)
+                gate = json.loads(self.cli("candidates", "--pressure-only", "--gate", *flags,
+                                           "--quota-json", self.write("q", data), code=0 if destinations else 3))
+                self.assertEqual(gate["hot"], plan["hot"])
+                self.assertIs(gate["should_wake"], bool(destinations))
+                self.assertIs(plan["should_wake"], bool(destinations))
+                self.assertEqual(len(plan["moves"]), int(bool(destinations)))
+                if destinations:
+                    self.assertIn(plan["moves"][0]["to_lab"], destinations)
+                hot, = plan["hot"]
+                self.assertEqual(hot["reason"], reason)
+                self.assertEqual(hot["allowed_destinations"], destinations)
+                self.assertEqual(hot["no_destination_reason"], unavailable)
 
     def test_destination_gate_matches_plan(self):
         for shape, excluded, destinations in [
