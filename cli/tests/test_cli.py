@@ -20,10 +20,11 @@ CARDS = ROOT / "tests/fixtures/cards.json"
 NOW = "2026-01-01T05:00:00Z"
 LABS = ("claude", "openai", "google")
 SAFETY_FIELDS = dict(queuedRunCount=0, scheduled=False, pendingRequestCount=0,
-                     activeRunId=None, latestRunId="run-1")
+                     activeRunId=None, latestRunId="run-1", title="Draft notes",
+                     settledAt=None, snoozedUntil=None)
 SAFE = dict(SAFETY_FIELDS, providerInstanceId="antigravity")
 LINK = dict(host="forge.example", repository="org/project", number=7, watching=False)
-CHAT = dict(threadId="chat", environmentId="env-1", title="Draft notes", status="idle",
+CHAT = dict(threadId="chat", environmentId="env-1", status="idle",
             model="gemini-4-neon", providerInstanceId="antigravity", updatedAt="2026-01-01T04:00:00Z")
 
 
@@ -36,18 +37,17 @@ class Field(NamedTuple):
 
 REQUIRED = "required"
 OMITTED = "T3 omits when clear"
+CALLER = "caller supplies only when set"
 PACED = "pacePools always writes it"
 # Exact exceptions for damaged blockers. A missing optional name uses
 # the same default as a clear row. Some also accept an explicit null.
 ABSENT = ("delete", "typo")
-NULLABLE = ABSENT + ("null",)
+CLEAR_NULL = ("null",)  # Explicit null confirms that the field is clear.
+NULLABLE = ABSENT + CLEAR_NULL
 # A different well-formed identity refers to another chat.
 OTHER_ID = ("changed", "added", "reversed")
 # A title is free text. Its prefix is only a second guard.
-FREE_TEXT = ABSENT + OTHER_ID + ("blank",)
-# Saved pools default missing flags to false and missing limits to null.
-DEFAULT_FLAG = ABSENT
-DEFAULT_LIMIT = NULLABLE
+FREE_TEXT = ("changed", "added", "reversed")
 RECENT = {"env-1::chat": {"lastSwitchedAt": NOW}}
 FIELDS = {
     "RawThreadRow": {
@@ -57,26 +57,26 @@ FIELDS = {
         "updatedAt": Field(CHAT["updatedAt"], REQUIRED, NOW),
         "model": Field(CHAT["model"], REQUIRED, "custom"),
         "providerInstanceId": Field("antigravity", REQUIRED, "codex"),
-        "activeRunId": Field(None, REQUIRED, "running", ("null",)),  # no active run
+        "activeRunId": Field(None, REQUIRED, "running", CLEAR_NULL),
         "latestRunId": Field("run", REQUIRED, None),
         "queuedRunCount": Field(0, REQUIRED, 1),
         "pendingRequestCount": Field(0, REQUIRED, 1),
         "scheduled": Field(False, REQUIRED, True),
-        "title": Field("Notes", "optional prefix guard", "[CMD] Notes", FREE_TEXT),
-        "role": Field("", "optional caller role", "owner", NULLABLE),
+        "title": Field("Notes", REQUIRED, "[CMD] Notes", FREE_TEXT),
+        "role": Field("", CALLER, "owner", NULLABLE),
         "seenLabs": Field([], "optional handoff hint"),
         "parentThreadId": Field(None, OMITTED, "parent", NULLABLE),
         "relationshipToParent": Field(None, OMITTED, "fork", NULLABLE),
         "delegatedFrom": Field(None, OMITTED, {"threadId": "parent"}, NULLABLE),
         "movedTo": Field(None, OMITTED, {"threadId": "next"}, NULLABLE),
-        "settled": Field(False, OMITTED, True, ABSENT),
-        "archived": Field(False, OMITTED, True, ABSENT),
-        "snoozed": Field(False, OMITTED, True, ABSENT),
-        "settledAt": Field(None, OMITTED, NOW, NULLABLE),
+        "settled": Field(False, "list omits flag, check settledAt", True, ABSENT),
+        "archived": Field(False, "list omits flag, check archivedAt", True, ABSENT),
+        "snoozed": Field(False, "list omits flag, check snoozedUntil", True, ABSENT),
+        "settledAt": Field(None, REQUIRED, NOW, CLEAR_NULL),
         "archivedAt": Field("", OMITTED, NOW, ABSENT),
-        "snoozedUntil": Field(None, OMITTED, NOW, NULLABLE),
+        "snoozedUntil": Field(None, REQUIRED, NOW, CLEAR_NULL),
         "pinned": Field(False, OMITTED, True, ABSENT),
-        "pinnedModel": Field(False, "optional caller pin", True, ABSENT),
+        "pinnedModel": Field(False, CALLER, True, ABSENT),
         "readOnly": Field(False, OMITTED, True, ABSENT),
         "waitingForInput": Field(False, OMITTED, True, ABSENT),
         "blockedOnThreadWait": Field(False, OMITTED, True, ABSENT),
@@ -96,16 +96,16 @@ FIELDS = {
         "state": Field("ok", REQUIRED, "unknown"),
         "driver": Field("antigravity", PACED), "knownAccounts": Field(1, PACED),
         "viableAccounts": Field(1, PACED, 0),
-        "degraded": Field(False, PACED, True, DEFAULT_FLAG),
-        "stale": Field(False, PACED, True, DEFAULT_FLAG),
-        "hold": Field(None, PACED, NOW, DEFAULT_LIMIT),
+        "degraded": Field(False, PACED, True),
+        "stale": Field(False, PACED, True),
+        "hold": Field(None, PACED, NOW, CLEAR_NULL),
         "quotaPressure": Field(1, PACED, 0), "remaining": Field(60, PACED, 5),
-        "sessionRemaining": Field(10, PACED, 20, DEFAULT_LIMIT),
+        "sessionRemaining": Field(10, PACED, 20, CLEAR_NULL),
         "fable": Field(None, PACED),
-        "historicalBlock": Field(False, "only set when blocked", True, DEFAULT_FLAG),
+        "historicalBlock": Field(False, "pacePools writes only when true", True, ABSENT),
     },
     "ProtectedRef": {
-        "environmentId": Field("env-1", "wildcard when absent", "env-2", OTHER_ID),
+        "environmentId": Field("env-1", CALLER + " (wildcard otherwise)", "env-2", OTHER_ID),
         "threadId": Field("other", REQUIRED, "chat", OTHER_ID),
     },
     "CandidateStateEnvelope": {"history": Field({}, REQUIRED, RECENT)},
@@ -123,9 +123,12 @@ def clear(kind):
     return {name: deepcopy(fact.clear) for name, fact in FIELDS[kind].items()}
 
 
+POOL_DEFAULTS = dict(degraded=False, stale=False, hold=None, sessionRemaining=None)
+
+
 def quota(hot=None):
     return {"now": NOW, "pools": {
-        lab: {"lab": lab, "state": "ok", "viableAccounts": 1,
+        lab: {**POOL_DEFAULTS, "lab": lab, "state": "ok", "viableAccounts": 1,
               "quotaPressure": 1, "remaining": 60,
               "sessionRemaining": 10 if hot == lab else 80}
         for lab in LABS
@@ -214,9 +217,9 @@ class CliTests(unittest.TestCase):
                 "now": "2026-12-31T05:00:00Z",
                 "source": "fixture",
                 "pools": {
-                    "claude": {"lab": "claude", "viableAccounts": 2, "quotaPressure": 1.3, "remaining": 45.0, "sessionRemaining": 80.0, "state": "ok"},
-                    "openai": {"lab": "openai", "viableAccounts": 2, "quotaPressure": 1.25, "remaining": 60.0, "sessionRemaining": 85.0, "state": "ok"},
-                    "google": {"lab": "google", "viableAccounts": 1, "quotaPressure": 1.15, "remaining": 50.0, "sessionRemaining": 18.0, "state": "ok"},
+                    "claude": {**POOL_DEFAULTS, "lab": "claude", "viableAccounts": 2, "quotaPressure": 1.3, "remaining": 45.0, "sessionRemaining": 80.0, "state": "ok"},
+                    "openai": {**POOL_DEFAULTS, "lab": "openai", "viableAccounts": 2, "quotaPressure": 1.25, "remaining": 60.0, "sessionRemaining": 85.0, "state": "ok"},
+                    "google": {**POOL_DEFAULTS, "lab": "google", "viableAccounts": 1, "quotaPressure": 1.15, "remaining": 50.0, "sessionRemaining": 18.0, "state": "ok"},
                 },
             }), encoding="utf-8")
 
@@ -276,9 +279,9 @@ class CliTests(unittest.TestCase):
                 "now": "2026-12-31T05:00:00Z",
                 "source": "fixture",
                 "pools": {
-                    "claude": {"lab": "claude", "viableAccounts": 2, "quotaPressure": 1.3, "remaining": 45.0, "sessionRemaining": 80.0, "state": "ok"},
-                    "openai": {"lab": "openai", "viableAccounts": 2, "quotaPressure": 1.25, "remaining": 60.0, "sessionRemaining": 85.0, "state": "ok"},
-                    "google": {"lab": "google", "viableAccounts": 1, "quotaPressure": 1.15, "remaining": 50.0, "sessionRemaining": 18.0, "state": "ok"},
+                    "claude": {**POOL_DEFAULTS, "lab": "claude", "viableAccounts": 2, "quotaPressure": 1.3, "remaining": 45.0, "sessionRemaining": 80.0, "state": "ok"},
+                    "openai": {**POOL_DEFAULTS, "lab": "openai", "viableAccounts": 2, "quotaPressure": 1.25, "remaining": 60.0, "sessionRemaining": 85.0, "state": "ok"},
+                    "google": {**POOL_DEFAULTS, "lab": "google", "viableAccounts": 1, "quotaPressure": 1.15, "remaining": 50.0, "sessionRemaining": 18.0, "state": "ok"},
                 },
             }), encoding="utf-8")
 
@@ -323,9 +326,9 @@ class CliTests(unittest.TestCase):
             q_unk.write_text(json.dumps({
                 "action": "status", "now": "2026-12-31T05:00:00Z", "source": "fixture",
                 "pools": {
-                    "claude": {"lab": "claude", "viableAccounts": 2, "quotaPressure": 1.3, "remaining": 50.0, "sessionRemaining": 80.0, "state": "ok"},
-                    "openai": {"lab": "openai", "viableAccounts": 0, "quotaPressure": None, "remaining": 0.0, "historicalBlock": True, "state": "exhausted"},
-                    "google": {"lab": "google", "viableAccounts": 0, "quotaPressure": None, "remaining": None, "state": "unknown"},
+                    "claude": {**POOL_DEFAULTS, "lab": "claude", "viableAccounts": 2, "quotaPressure": 1.3, "remaining": 50.0, "sessionRemaining": 80.0, "state": "ok"},
+                    "openai": {**POOL_DEFAULTS, "lab": "openai", "viableAccounts": 0, "quotaPressure": None, "remaining": 0.0, "historicalBlock": True, "state": "exhausted"},
+                    "google": {**POOL_DEFAULTS, "lab": "google", "viableAccounts": 0, "quotaPressure": None, "remaining": None, "state": "unknown"},
                 },
             }), encoding="utf-8")
             p_unk = subprocess.run([str(axstack_bin), "candidates", "--pressure-only", "--quota-json", str(q_unk)], capture_output=True, text=True, check=True)
@@ -947,7 +950,7 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
                                 for item in result.get("hot", []) + result.get("moves", []):
                                     self.assertFalse(item["emergency"])
                             required = rule == REQUIRED and change != "clear"
-                            if field == "activeRunId" and change == "null":
+                            if change == "null" and "null" in fact.losses:
                                 required = False  # explicit null is the clear value
                             self.assertLessEqual(len(plan.get("moves", [])), int(not gate and not required))
 
@@ -1185,6 +1188,21 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
                 row = raw.get("thread", listing) | SAFE | complete
                 self.assertEqual(bool(self.plan([row], *flags)["moves"]), movable)
 
+    def test_incomplete_pools_are_unknown(self):
+        for field in POOL_DEFAULTS:
+            with self.subTest(field=field):
+                data = quota("google")
+                del data["pools"]["google"][field]
+                self.assertEqual(self.plan([CHAT | SAFE], data=data)["hot"], [])
+                for pool in data["pools"].values():
+                    pool.pop(field, None)
+                path = self.write("q", data)
+                for args in [("candidates", "--pressure-only", "--gate"),
+                             ("candidates", "--threads", self.threads),
+                             ("status",), ("route", "--cards", CARDS)]:
+                    with self.subTest(command=args):
+                        self.cli(*args, "--quota-json", path, code=2)
+
     def test_pool_inputs(self):
         for change in [
             *[{"state": word} for word in ("blocked", "hold", "unavailable", "OK", " ok ", "other")],
@@ -1345,8 +1363,10 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
         for field in [*SAFETY_FIELDS, "pinned", "pendingBackgroundTasks", "blockedOnThreadWait",
                       "pinnedModel", "readOnly", "waitingForInput", "archivedAt"]:
             invalid = [None, {}, []] if field == "archivedAt" else [None, "false", {}]
-            if field == "latestRunId":
+            if field in ("latestRunId", "title"):
                 invalid = [None, "", "  ", False, -1, {}, []]
+            if field in ("settledAt", "snoozedUntil"):
+                continue  # Both accept null and use the typed timestamp decoder.
             if field == "activeRunId":
                 invalid = [False, {}, -1]
             if field in ("queuedRunCount", "pendingRequestCount"):
@@ -1369,7 +1389,8 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
             ("activeRunId", "running", busy), ("blockedOnThreadWait", True, busy),
             ("pendingBackgroundTasks", [{"taskId": "job"}], busy),
             ("pinned", True, "pinned"), ("pinnedModel", True, "pinned"),
-            ("scheduled", True, "protected"), ("status", "running", busy),
+            ("scheduled", True, "protected"), ("title", "[CMD] Notes", "protected"),
+            ("status", "running", busy),
             ("model", "custom", "explicit-model-pinned"),
         ]:
             with self.subTest(field=field):
@@ -1537,6 +1558,16 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
                      flag, value, code=1, error=flag)
         self.cli(*self.record, "--now", NOW, flag, "google", code=1, error=flag)
         self.assertFalse(self.state.exists())
+
+    def test_gate_requires_a_relative_lead(self):
+        data = quota()
+        del data["pools"]["openai"]
+        data["pools"]["google"]["quotaPressure"] = 0.70
+        for pressure, code in [(1.00, 0), (0.97, 3)]:
+            with self.subTest(pressure=pressure):
+                data["pools"]["claude"]["quotaPressure"] = pressure
+                self.cli("candidates", "--pressure-only", "--gate",
+                         "--quota-json", self.write("q", data), code=code)
 
     def test_destination_gate_matches_plan(self):
         for shape, excluded, destinations in [
