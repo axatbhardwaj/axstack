@@ -98,6 +98,7 @@ pub fn pool_for_lab(report: QuotaReport, lab: str) -> Option<view PoolState> {
 }
 
 pub fn unreadable_pool(pool: PoolState) -> bool {
+    if pool.lab != "claude" && pool.lab != "google" && pool.lab != "openai" { return true }
     if pool.quotaPressure is .Some(p) && p < 0.0 { return true }
     if pool.remaining is .Some(r) && (r < 0.0 || r > 100.0) { return true }
     if pool.sessionRemaining is .Some(r) && (r < 0.0 || r > 100.0) { return true }
