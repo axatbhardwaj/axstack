@@ -170,6 +170,13 @@ test('a placement policy rejects holes filled by an array prototype', () => {
   }
 });
 
+test('a placement policy rejects a required key that is hidden from enumeration', () => {
+  for (const key of Object.keys(placementPolicy())) {
+    const candidate = Object.defineProperty(placementPolicy(), key, { enumerable: false });
+    assert.equal(policy.validPlacementPolicy(candidate), false, key);
+  }
+});
+
 test('host names are short lowercase labels with no trailing newline', () => {
   for (const name of ['a', '0', 'worker-a', 'a'.repeat(63)]) {
     assert.equal(policy.validPlacementHost(name), true, name);
@@ -192,6 +199,19 @@ test('uniqueHosts rejects sparse holes, duplicates and oversized lists', () => {
   assert.equal(policy.uniqueHosts(new Array(1), isString), false);
   assert.equal(policy.uniqueHosts(new Array(1), accept), false);
   assert.equal(policy.uniqueHosts(new Set(['worker-a']), accept), false);
+});
+
+test('uniqueHosts checks the stored elements, not a custom iterator', () => {
+  let iterations = 0;
+  const withIterator = (names) => Object.defineProperty(names, Symbol.iterator, {
+    value: () => {
+      iterations += 1;
+      return ['worker-a', 'worker-b'].values();
+    },
+  });
+  assert.equal(policy.uniqueHosts(withIterator(['worker-a', 'worker-a']), () => true), false);
+  assert.equal(policy.uniqueHosts(withIterator(['worker-a', 'worker-b']), () => true), true);
+  assert.equal(iterations, 0);
 });
 
 test('record helpers read own properties of plain objects only', () => {
@@ -229,6 +249,11 @@ test('exact counts hidden and symbol keys as extra keys', () => {
   const hidden = Object.defineProperty({ host: 'worker-a' }, 'lab', { value: 'claude' });
   assert.equal(policy.exact(hidden, ['host']), false, 'non-enumerable key');
   assert.equal(policy.exact({ host: 'worker-a', [Symbol('lab')]: 'claude' }, ['host']), false, 'symbol key');
+});
+
+test('exact rejects an expected key that is not enumerable', () => {
+  const hidden = Object.defineProperty({ host: 'worker-a', lab: 'claude' }, 'lab', { enumerable: false });
+  assert.equal(policy.exact(hidden, ['host', 'lab']), false);
 });
 
 test('bounded accepts only arrays up to the limit', () => {
