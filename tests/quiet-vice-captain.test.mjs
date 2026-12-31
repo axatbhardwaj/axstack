@@ -1055,3 +1055,158 @@ test('unread parent of a settled inventory thread holds ownership', t => {
   inventory(f, native('helper', 'unread').thread);
   check(t, f, missing);
 });
+
+test('a conflict cannot hide a separate busy lane child', t => {
+  const f = nativeFixture();
+  inventory(f, { ...f.ancestors.command.thread, archived: true });
+  inventory(f, { ...native('new', 'vice').thread, status: 'running' });
+  assert.deepEqual(check(t, f, { ownership: 'unknown', 'lane-idle': 'fail' })['lane-idle'].active, ['new']);
+});
+
+function recordedFixture() {
+  const f = nativeFixture(true);
+  f.commander.parent = 'former';
+  f.ancestors.command.thread.parentThreadId = 'former';
+  f.ancestors.former = native('former', 'captain');
+  f.ancestors.worker = native('worker', 'command');
+  job(f, { threadId: 'worker', taskId: 'task' });
+  return f;
+}
+
+test('positional thread summaries cannot prove ownership', t => {
+  const summary = threadId => ({ threadId, title: 'Review', link: 'thread' });
+  for (const runs of [true, false]) {
+    const f = nativeFixture();
+    f.input.self.thread = summary('captain');
+    if (!runs) delete f.input.self.recentRuns;
+    check(t, f, { ...missing, identity: 'unknown', 'run-sequence': 'unknown', 'prior-pass': 'unknown' });
+  }
+  for (const id of Object.keys(recordedFixture().ancestors)) {
+    const f = recordedFixture();
+    f.ancestors[id].thread = summary(id);
+    check(t, f, { ...missing, ...pending });
+  }
+});
+
+test('native observations require each field that proves a quiet pass', async t => {
+  const { quietFacts } = await import('../runtime/quiet/check.mjs');
+  const file = files(t);
+  const measure = (input, record) => quietFacts({ '--now': now, '--input': file('input', input),
+    '--continuity': file('record', record) }).terms.filter(term => term.id !== 'pending-work' && term.status !== 'pass');
+  const issues = [];
+  let cases = 0;
+  // Each exception lists the damage that preserves the observation and why.
+  const absent = [undefined], nullable = [undefined, null], any = [...nullable, {}];
+  function probe(f, prefix, names, allowed = [], reason) {
+    assert.equal(Boolean(reason), allowed.length > 0);
+    for (const field of names.split(' ')) {
+      for (const value of any) {
+        const input = structuredClone(f.input);
+        const row = prefix ? prefix.split('.').reduce((obj, key) => obj[key], input) : input;
+        row[field] = value;
+        const failed = measure(input, f.record());
+        if (allowed.includes(value) !== (failed.length === 0)) {
+          issues.push([prefix, field, String(value), reason, failed.map(term => term.id)]);
+        }
+        cases++;
+      }
+    }
+  }
+  const structured = structuredContent => ({ structuredContent });
+  const text = value => ({ content: [{ type: 'text', text: JSON.stringify(value) }] });
+  for (const wrap of [value => value, structured, text]) {
+    for (const draining of [false, true]) {
+      const f = nativeFixture(draining);
+      const { input } = f;
+      input.self = wrap(input.self);
+      input.inventory.value = wrap(input.inventory.value);
+      input.schedules = wrap(input.schedules);
+      for (const id in f.ancestors) f.ancestors[id] = wrap(f.ancestors[id]);
+      assert.equal(quietFacts({ '--now': now, '--input': file('input', input),
+        '--continuity': file('record', f.record()) }).counts.pass, 12);
+    }
+  }
+  const f = nativeFixture();
+  probe(f, '', 'self inventory schedules ancestors');
+  probe(f, 'self', 'thread recentRuns');
+  probe(f, 'self', 'limit runLimit', absent, 'request limits need not be echoed');
+  probe(f, 'self.thread', 'threadId status projectId archived settled');
+  probe(f, 'self.thread', 'parentThreadId', nullable, 'root');
+  probe(f, 'self.thread', 'activeRunId', nullable, 'latest run identifies the invocation');
+  probe(f, 'self.thread', 'latestRunId', any, 'active ID takes priority');
+  probe(f, 'self.thread', 'runCount', absent, 'optional window count');
+  for (const index of [0, 1]) {
+    const run = 'self.recentRuns.' + index;
+    probe(f, run, 'runId ordinal status ' + (index ? 'completedAt' : 'startedAt'));
+    probe(f, run, 'threadId', absent, 'runs belong to the enclosing thread');
+    probe(f, run, index ? 'startedAt' : 'completedAt', nullable, index ? 'terminal receipt suffices' : 'still active');
+  }
+  delete f.input.self.thread.activeRunId;
+  probe(f, 'self.thread', 'latestRunId');
+  probe(f, 'inventory', 'args value');
+  probe(f, 'inventory.args', 'projectId includeSubagents');
+  probe(f, 'inventory.args', 'cursor limit statuses allProjects', absent, 'default unfiltered first page of project');
+  probe(f, 'inventory.value', 'currentThreadId threads total');
+  probe(f, 'inventory.value', 'nextCursor', [null], 'end of inventory');
+  probe(f, 'inventory.value', 'projectId', absent, 'scope explicit on request and rows');
+  const current = 'inventory.value.threads.0';
+  probe(f, current, 'threadId status');
+  probe(f, current, 'projectId', nullable, 'project scope confirmed by response');
+  probe(f, current, 'parentThreadId archivedAt settledAt', nullable, 'active root');
+  probe(f, current, 'archived', absent, 'self supplies archive state');
+  probe(f, current, 'settled', any, 'only explicit settlement contradicts self');
+  allProjects(f);
+  probe(f, 'inventory.args', 'allProjects');
+  probe(f, 'inventory.args', 'projectId', nullable, 'global request');
+  probe(f, 'inventory.value', 'projectId', nullable, 'global result');
+  probe(f, current, 'projectId');
+  inventory(f, native('child', 'vice').thread);
+  const child = 'inventory.value.threads.1';
+  probe(f, child, 'threadId projectId status');
+  probe(f, child, 'parentThreadId', nullable, 'no asserted parent means root');
+  probe(f, child, 'archived archivedAt settled settledAt', any, 'no coordinator or current invocation to reconcile');
+  probe(f, 'schedules', 'tasks');
+  probe(f, 'schedules', 'total', absent, 'optional list count');
+  probe(f, 'schedules', 'nextCursor scheduledTaskId', nullable, 'no continuation or filter');
+  probe(f, 'schedules', 'args', any, 'inspect only the task filter');
+  f.input.schedules.args = {};
+  probe(f, 'schedules.args', 'scheduledTaskId', nullable, 'unfiltered');
+  const task = 'schedules.tasks.0';
+  probe(f, task, 'scheduledTaskId projectId title enabled boundThreadId freshSession sendMode schedule');
+  probe(f, task, 'prompt', nullable, 'list excludes prompts');
+  probe(f, task + '.schedule', 'type everyMs');
+  const recorded = recordedFixture();
+  assert.deepEqual(measure(recorded.input, recorded.record()), []);
+  for (const id of Object.keys(recorded.ancestors)) {
+    probe(recorded, 'ancestors', id);
+    probe(recorded, 'ancestors.' + id, 'thread');
+    probe(recorded, 'ancestors.' + id + '.thread', 'threadId projectId parentThreadId status archived');
+  }
+  parentChain(f, 'captain');
+  for (const id of ['parent', 'root']) {
+    probe(f, 'ancestors', id);
+    probe(f, 'ancestors.' + id, 'thread');
+    probe(f, 'ancestors.' + id + '.thread', 'threadId projectId status archived');
+    probe(f, 'ancestors.' + id + '.thread', 'parentThreadId', nullable, 'no recorded parent constraint');
+  }
+  for (const prefix of ['inventory', 'inventory.value', 'schedules']) {
+    probe(f, prefix, 'hasMore', nullable, 'only a continuation invalidates completeness');
+  }
+  for (const prefix of ['inventory', 'inventory.value', current, child, 'self', 'self.thread', 'self.recentRuns.0',
+    'self.recentRuns.1', 'schedules', task, 'ancestors.vice', 'ancestors.vice.thread']) {
+    probe(f, prefix, 'isError truncated trimmed clipped', nullable, 'optional error and truncation markers');
+    probe(f, prefix, 'complete', any, 'only explicit false marks incomplete data');
+  }
+  for (const [prefix, field] of [['', 'self'], ['', 'schedules'], ['inventory', 'value'], ['ancestors', 'command']]) {
+    const row = prefix ? f.input[prefix] : f.input, raw = row[field];
+    const path = prefix ? prefix + '.' + field : field;
+    row[field] = structured(raw);
+    probe(f, path, 'structuredContent');
+    row[field] = text(raw);
+    probe(f, path, 'content');
+    probe(f, path + '.content.0', 'type text');
+    row[field] = raw;
+  }
+  t.diagnostic(cases + ' individual field changes');
+  assert.deepEqual(issues, []);
+});
