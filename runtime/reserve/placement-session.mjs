@@ -157,6 +157,15 @@ async function readBounded(stream) {
   return Buffer.concat(parts);
 }
 
+// Keep the refusal that the loader observed even if a sync clears it before we reply.
+function loadHoldReason(ranked, routes) {
+  const reason = ranked?.noHeadroom;
+  if (ranked?.holds?.state === 'unknown' || reason === 'this machine is fully held'
+    || reason === 'hold state was unknown when probes started') return reason;
+  const hosts = new Set(routes.map(({ host }) => host));
+  return ranked?.hosts?.find(({ host, hold }) => hold && hosts.has(host))?.reason ?? null;
+}
+
 function createSession(cli) {
   // The guard starts before any capture it will admit.
   const admission = createPlacementAdmission();
@@ -188,7 +197,7 @@ function createSession(cli) {
     }
   }
 
-  // Derives live evidence and ranks it once; any failure is a fixed hold text without input data.
+  // Derives live evidence and ranks it once.
   async function evaluate(input) {
     const held = (hold) => ({ hold, report: null, ranked: null, exitCode: null });
     if (!object(input.live) || !object(input.trustedOrigin)) return held('live observations required');
@@ -199,7 +208,9 @@ function createSession(cli) {
         return held('derived live evidence required');
       }
       const load = await rankLive(report.evidence);
-      const hold = load.exitCode === 0 && load.ranked ? null : `load CLI exited ${load.exitCode} without a result`;
+      const refusal = load.exitCode === 2 ? loadHoldReason(load.ranked, report.evidence.routes) : null;
+      const hold = load.exitCode === 0 && load.ranked ? null
+        : refusal ?? `load CLI exited ${load.exitCode} without a result`;
       return { report, ...load, hold };
     } catch {
       return held('placement input rejected');
@@ -227,7 +238,8 @@ function createSession(cli) {
     const admitted = op === 'prepare'
       ? !hold && admission.prepare(report, ranked, message.request)
       : admission.consume(hold ? null : report, ranked, message.request) && !hold;
-    return { op, ok: admitted, exitCode, hold: admitted ? null : hold ?? `${op} refused by the placement admission` };
+    return { op, ok: admitted, exitCode,
+      hold: admitted ? null : hold ?? admission.holdReason ?? `${op} refused by the placement admission` };
   }
 
   function close(ok, hold, code) {
