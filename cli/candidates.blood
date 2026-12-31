@@ -10,7 +10,7 @@ pub const REBALANCE_DELTA_HANDOFF_BONUS: f64 = 0.08
 pub struct RawThreadRow {
     threadId: str = ""
     environmentId: str = ""
-    title: str = ""
+    title: std.json.Value = .Null
     status: str = ""
     role: std.json.Value = .Null
     model: str = ""
@@ -29,9 +29,10 @@ pub struct RawThreadRow {
     settled: bool = false
     archived: bool = false
     snoozed: bool = false
-    settledAt: Option<str> = .None
+    // An empty timestamp marks an omitted field. JSON null means clear.
+    settledAt: Option<str> = .Some("")
     archivedAt: std.json.Value = .Str { value: "" }
-    snoozedUntil: Option<str> = .None
+    snoozedUntil: Option<str> = .Some("")
     // A malformed safety value must not abort decoding of other rows.
     pinned: std.json.Value = .Bool { value: false }
     pinnedModel: std.json.Value = .Bool { value: false }
@@ -312,7 +313,7 @@ priv fn is_default_rebalance_model(model: str) -> Option<str> {
 }
 
 priv fn is_unreadable_or_historical_pool(pool: PoolState) -> bool {
-    unreadable_pool(pool) || pool.stale || pool.historicalBlock
+    unreadable_pool(pool) || pool.stale is .Some(true) || pool.historicalBlock
 }
 
 priv fn is_blocked_state(pool: PoolState) -> bool {
@@ -321,7 +322,7 @@ priv fn is_blocked_state(pool: PoolState) -> bool {
 }
 
 priv fn is_healthy_destination(pool: PoolState, session_hot_pct: f64) -> bool {
-    if is_unreadable_or_historical_pool(pool) || pool.hold is .Some(_) || pool.degraded || pool.viableAccounts <= 0 {
+    if is_unreadable_or_historical_pool(pool) || pool.hold is .Some(_) || pool.degraded is .Some(true) || pool.viableAccounts <= 0 {
         return false
     }
     if pool.state != "ok" {
@@ -430,7 +431,7 @@ pub fn detect_hot_pools(
         }
         let (allowed, excluded) = allowed_destinations(quota, lab, policy, required)
         if required.is_some() && allowed.is_empty() && !excluded { continue }
-        let unavailable: Option<str> = if p.degraded {
+        let unavailable: Option<str> = if p.degraded is .Some(true) {
             allowed = []
             emergency = false
             .Some("source-partly-unread")
@@ -568,6 +569,9 @@ priv fn missing_safety_fields(t: RawThreadRow, watched: Option<bool>) -> Vec<str
     if !t.pendingRequestCount.as_u64().is_some() { fields.push("pendingRequestCount") }
     if t.activeRunId != "null" { fields.push("activeRunId") }
     if t.latestRunId.as_str().unwrap_or("").trim().is_empty() { fields.push("latestRunId") }
+    if t.title.as_str().unwrap_or("").trim().is_empty() { fields.push("title") }
+    if t.settledAt is .Some("") { fields.push("settledAt") }
+    if t.snoozedUntil is .Some("") { fields.push("snoozedUntil") }
     if !t.pinned.is_bool() { fields.push("pinned") }
     if !t.pendingBackgroundTasks.is_array() { fields.push("pendingBackgroundTasks") }
     if !t.blockedOnThreadWait.is_bool() { fields.push("blockedOnThreadWait") }
@@ -641,7 +645,7 @@ pub fn plan_candidates(
         let t = threads[i]
         let tid = t.threadId.clone()
         let env_id = t.environmentId.trim()
-        let title = t.title.clone()
+        let title = t.title.as_str().unwrap_or("")
         let st_low = std.text.ascii_lower_str(t.status.trim())
 
         if tid.is_empty() || st_low.is_empty() {
@@ -886,6 +890,7 @@ priv fn fixture_hot_google_quota() -> QuotaReport {
         source: "fixture",
         pools: QuotaPools {
             claude: .Some(PoolState {
+                degraded: .Some(false), stale: .Some(false), hold: .None,
                 lab: "claude",
                 driver: "claudeAgent",
                 knownAccounts: 2,
@@ -896,6 +901,7 @@ priv fn fixture_hot_google_quota() -> QuotaReport {
                 state: "ok",
             }),
             openai: .Some(PoolState {
+                degraded: .Some(false), stale: .Some(false), hold: .None,
                 lab: "openai",
                 driver: "codex",
                 knownAccounts: 2,
@@ -906,6 +912,7 @@ priv fn fixture_hot_google_quota() -> QuotaReport {
                 state: "ok",
             }),
             google: .Some(PoolState {
+                degraded: .Some(false), stale: .Some(false), hold: .None,
                 lab: "google",
                 driver: "antigravity",
                 knownAccounts: 1,
@@ -941,6 +948,8 @@ priv fn fixture_chat(updated: str) -> RawThreadRow {
         updatedAt: .Str { value: updated.clone() },
         scheduled: .Bool { value: false },
         activeRunId: "null",
+        settledAt: .None,
+        snoozedUntil: .None,
         latestRunId: .Str { value: "run-1" },
         pendingRequestCount: std.json.Value.from_i64(0),
         queuedRunCount: std.json.Value.from_i64(0),
@@ -952,54 +961,54 @@ test "candidates spreads load and enforces safety guards including live timestam
     let threads: Vec<RawThreadRow> = [
         RawThreadRow {
             threadId: "t-1",
-            title: "Normal debugging chat",
+            title: .Str { value: "Normal debugging chat" },
             ..fixture_chat("2026-12-31T03:00:00Z")
         },
         RawThreadRow {
             threadId: "t-2",
-            title: "Another normal chat",
+            title: .Str { value: "Another normal chat" },
             status: "completed",
             ..fixture_chat("2026-12-31T02:30:00Z")
         },
         RawThreadRow {
             threadId: "t-settled",
-            title: "Settled thread",
+            title: .Str { value: "Settled thread" },
             status: "completed",
             settledAt: .Some("2026-12-31T02:00:00Z"),
             ..fixture_chat("2026-12-31T02:00:00Z")
         },
         RawThreadRow {
             threadId: "t-archived",
-            title: "Archived thread",
+            title: .Str { value: "Archived thread" },
             archivedAt: .Str { value: "2026-12-31T02:00:00Z" },
             ..fixture_chat("2026-12-31T02:00:00Z")
         },
         RawThreadRow {
             threadId: "t-snoozed",
-            title: "Snoozed thread",
+            title: .Str { value: "Snoozed thread" },
             snoozedUntil: .Some("2026-12-31T12:00:00Z"),
             ..fixture_chat("2026-12-31T02:00:00Z")
         },
         RawThreadRow {
             threadId: "t-queued",
             queuedRunCount: std.json.Value.from_i64(1),
-            title: "Queued chat",
+            title: .Str { value: "Queued chat" },
             ..fixture_chat("2026-12-31T02:00:00Z")
         },
         RawThreadRow {
             threadId: "t-pr-watch",
-            title: "PR thread",
+            title: .Str { value: "PR thread" },
             pendingBackgroundTasks: .List { items: std.buf.one(std.json.Value.Null) },
             ..fixture_chat("2026-12-31T02:00:00Z")
         },
         RawThreadRow {
             threadId: "t-vct",
-            title: "[VCT] Rollout",
+            title: .Str { value: "[VCT] Rollout" },
             ..fixture_chat("2026-12-31T02:00:00Z")
         },
         RawThreadRow {
             threadId: "t-warm-tz",
-            title: "Warm chat with +05:30 offset (only 15m old in UTC!)",
+            title: .Str { value: "Warm chat with +05:30 offset (only 15m old in UTC!)" },
             ..fixture_chat("2026-12-31T10:15:00+05:30")
         },
     ]
@@ -1024,9 +1033,9 @@ test "candidates unknown/stale/historicalBlock pool is never treated as emergenc
         now: "2026-12-31T05:00:00Z",
         source: "fixture",
         pools: QuotaPools {
-            claude: .Some(PoolState { lab: "claude", viableAccounts: 2, quotaPressure: .Some(1.40), remaining: .Some(50.0), sessionRemaining: .Some(80.0), state: "ok" }),
-            openai: .Some(PoolState { lab: "openai", viableAccounts: 2, quotaPressure: .Some(1.01), remaining: .Some(50.0), sessionRemaining: .Some(80.0), state: "ok" }),
-            google: .Some(PoolState { lab: "google", viableAccounts: 0, quotaPressure: .None, remaining: .None, state: "unknown" }),
+            claude: .Some(PoolState { degraded: .Some(false), stale: .Some(false), hold: .None, lab: "claude", viableAccounts: 2, quotaPressure: .Some(1.40), remaining: .Some(50.0), sessionRemaining: .Some(80.0), state: "ok" }),
+            openai: .Some(PoolState { degraded: .Some(false), stale: .Some(false), hold: .None, lab: "openai", viableAccounts: 2, quotaPressure: .Some(1.01), remaining: .Some(50.0), sessionRemaining: .Some(80.0), state: "ok" }),
+            google: .Some(PoolState { degraded: .Some(false), stale: .Some(false), hold: .None, sessionRemaining: .None, lab: "google", viableAccounts: 0, quotaPressure: .None, remaining: .None, state: "unknown" }),
         },
     }
     let hot_u = detect_hot_pools(q_unknown, default_candidates_policy(true))
@@ -1038,14 +1047,14 @@ test "candidates unknown/stale/historicalBlock pool is never treated as emergenc
         now: "2026-12-31T05:00:00Z",
         source: "fixture",
         pools: QuotaPools {
-            claude: .Some(PoolState { lab: "claude", viableAccounts: 2, quotaPressure: .Some(1.2), remaining: .Some(50.0), sessionRemaining: .Some(80.0), state: "ok" }),
-            openai: .Some(PoolState { lab: "openai", viableAccounts: 2, quotaPressure: .Some(1.06), remaining: .Some(50.0), sessionRemaining: .Some(80.0), state: "ok" }),
-            google: .Some(PoolState { lab: "google", viableAccounts: 1, quotaPressure: .Some(0.80), remaining: .Some(50.0), sessionRemaining: .Some(80.0), state: "ok" }),
+            claude: .Some(PoolState { degraded: .Some(false), stale: .Some(false), hold: .None, lab: "claude", viableAccounts: 2, quotaPressure: .Some(1.2), remaining: .Some(50.0), sessionRemaining: .Some(80.0), state: "ok" }),
+            openai: .Some(PoolState { degraded: .Some(false), stale: .Some(false), hold: .None, lab: "openai", viableAccounts: 2, quotaPressure: .Some(1.06), remaining: .Some(50.0), sessionRemaining: .Some(80.0), state: "ok" }),
+            google: .Some(PoolState { degraded: .Some(false), stale: .Some(false), hold: .None, lab: "google", viableAccounts: 1, quotaPressure: .Some(0.80), remaining: .Some(50.0), sessionRemaining: .Some(80.0), state: "ok" }),
         },
     }
     let t = RawThreadRow {
         threadId: "t-lead",
-        title: "Lead check",
+        title: .Str { value: "Lead check" },
         seenLabs: ["openai"],
         ..fixture_chat("2026-12-31T02:00:00Z")
     }
@@ -1061,6 +1070,7 @@ test "candidates blocks degraded destination and emergency cooldown prevents fla
         source: "fixture",
         pools: QuotaPools {
             claude: .Some(PoolState {
+                degraded: .Some(false), stale: .Some(false), hold: .None,
                 lab: "claude",
                 knownAccounts: 2,
                 viableAccounts: 2,
@@ -1070,16 +1080,17 @@ test "candidates blocks degraded destination and emergency cooldown prevents fla
                 state: "ok",
             }),
             openai: .Some(PoolState {
+                degraded: .Some(true), stale: .Some(false), hold: .None,
                 lab: "openai",
                 knownAccounts: 2,
                 viableAccounts: 1,
-                degraded: true,
                 quotaPressure: .Some(1.90),
                 remaining: .Some(90.0),
                 sessionRemaining: .Some(90.0),
                 state: "ok",
             }),
             google: .Some(PoolState {
+                degraded: .Some(false), stale: .Some(false), hold: .None, sessionRemaining: .None,
                 lab: "google",
                 knownAccounts: 1,
                 viableAccounts: 0,
@@ -1103,12 +1114,12 @@ test "candidates blocks degraded destination and emergency cooldown prevents fla
     let threads: Vec<RawThreadRow> = [
         RawThreadRow {
             threadId: "t-recent",
-            title: "Recently switched",
+            title: .Str { value: "Recently switched" },
             ..fixture_chat("2026-12-31T04:00:00Z")
         },
         RawThreadRow {
             threadId: "t-ok",
-            title: "Eligible chat",
+            title: .Str { value: "Eligible chat" },
             ..fixture_chat("2026-12-31T04:00:00Z")
         },
     ]
@@ -1119,7 +1130,7 @@ test "candidates blocks degraded destination and emergency cooldown prevents fla
 }
 
 test "unreadable sources never trigger emergency moves" {
-    let stale = PoolState { lab: "google", state: "exhausted", stale: true }
+    let stale = PoolState { degraded: .Some(false), stale: .Some(true), hold: .None, sessionRemaining: .None, lab: "google", state: "exhausted" }
     assert !is_blocked_state(stale)
 }
 
