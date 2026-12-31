@@ -1,9 +1,9 @@
 // Remote Scouts share one board over SSH. Each call is a short process, never a daemon.
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { gitArgv, runGit } from '../review/git-argv.mjs';
+import { gitArgv } from '../review/git-argv.mjs';
 import { failure, parseBoardArgs, readPayload, runBoard } from './board.mjs';
 import { isFullGitSha } from './citations.mjs';
 import { privateBoard, privatePath } from './storage.mjs';
@@ -14,10 +14,13 @@ const help = `Usage: node runtime/swarm/relay.mjs COMMAND [options]
   serve --board BOARD --from-ssh-original-command
   send --host HOST --board BOARD --remote-relay RELAY [--remote-node NODE] read [flags]
   send --host HOST --board BOARD --remote-relay RELAY [--remote-node NODE] post (--stdin | --json PAYLOAD)
+  send --host HOST --forced-command [--board BOARD] (read [flags] | post (--stdin | --json PAYLOAD))
   digest --repo DIR [--host HOST]
-  verify-digest --before FILE --after FILE [--expected-head SHA] [--require-clean]
+  verify-digest --before FILE --after FILE [--expected-head SHA] [--require-clean | --allow-dirty]
 Serve reaches only the named existing board and takes each payload on stdin with
 a requestId. Send adds a requestId and retries lost connections safely.
+Use --forced-command when the server's authorized key runs serve with
+--from-ssh-original-command. Digest checks need a clean checkout by default.
 Exit 0 success, 2 rejected or failed.`;
 const sha256 = data => createHash('sha256').update(data).digest('hex');
 const decode = bytes => new TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -64,7 +67,8 @@ async function serve(args) {
   if (forced && rest.length) throw Error('unexpected arguments');
   const [command, ...flags] = forced ? originalCommand() : rest;
   if (!['read', 'post'].includes(command)) throw Error('only read and post are allowed');
-  if (flags.length && !flags[0].startsWith('--') && activeBoard(flags.shift()) !== board) {
+  // Compare text only, because a file lookup would tell the caller which paths exist here.
+  if (flags.length && !flags[0].startsWith('--') && flags.shift() !== board) {
     throw Error('only the active board is allowed');
   }
   if (command === 'read') return runBoard(parseBoardArgs(['read', board, ...flags]));
@@ -83,16 +87,17 @@ export function deterministicRequestId({ from, kind, rev, payload }) {
 
 const quoted = words => words.map(word => `'${word.replaceAll("'", "'\\''")}'`).join(' ');
 
-function ssh({ host, sshBin = 'ssh', connectTimeout = 10 }, words, input = '') {
-  if (typeof host !== 'string' || !/^(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(host)) {
+function ssh({ host, sshBin = 'ssh', connectTimeout = 10 }, command, input = '') {
+  if (typeof host !== 'string' || !/^(?:[A-Za-z0-9_][A-Za-z0-9._-]*@)?[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(host)) {
     throw Error('invalid SSH host');
   }
   if (!Number.isSafeInteger(connectTimeout) || connectTimeout < 1 || connectTimeout > 300) {
     throw Error('invalid connect timeout');
   }
   // The board lock can take 30 seconds. Allow for it, but never wait forever on a dead connection.
-  const result = spawnSync(sshBin, ['-o', 'BatchMode=yes', '-o', `ConnectTimeout=${connectTimeout}`, '-T', '--',
-    host, quoted(words)], { input, maxBuffer: 64 * 1024 * 1024, timeout: (connectTimeout + 60) * 1000 });
+  const result = spawnSync(sshBin, ['-o', 'BatchMode=yes', '-o', `ConnectTimeout=${connectTimeout}`,
+    '-o', 'ClearAllForwardings=yes', '-o', 'ForwardAgent=no', '-o', 'ForwardX11=no', '-T', '--', host, command],
+  { input, maxBuffer: 64 * 1024 * 1024, timeout: (connectTimeout + 60) * 1000 });
   if (result.status === 255 || result.error?.code === 'ETIMEDOUT') {
     throw Object.assign(Error('SSH connection failed'), { retryable: true });
   }
@@ -101,10 +106,23 @@ function ssh({ host, sshBin = 'ssh', connectTimeout = 10 }, words, input = '') {
   return result;
 }
 
-function callRelay({ board, remoteRelay, remoteNode, ...connection }, args, input) {
-  const node = remoteNode === undefined ? 'node' : assertSafePath(remoteNode);
+function relayCommand({ board, remoteRelay, remoteNode, forcedCommand }, [command, ...flags]) {
+  if (!forcedCommand) {
+    const node = remoteNode === undefined ? 'node' : assertSafePath(remoteNode);
+    return quoted([node, assertSafePath(remoteRelay), 'serve', '--board', assertSafePath(board), command, ...flags]);
+  }
+  if (remoteRelay !== undefined || remoteNode !== undefined) {
+    throw Error('a forced command does not accept a remote relay or node');
+  }
+  // The server splits these words itself, so quotes would reach it as text.
+  const words = [command, ...(board === undefined ? [] : [assertSafePath(board)]), ...flags];
+  if (!words.every(word => /^[A-Za-z0-9._@%+=:,/-]+$/.test(word))) throw Error('unsafe SSH command');
+  return words.join(' ');
+}
+
+function callRelay({ board, remoteRelay, remoteNode, forcedCommand, ...connection }, args, input) {
   const { status, stdout } = ssh(connection,
-    [node, assertSafePath(remoteRelay), 'serve', '--board', assertSafePath(board), ...args], input);
+    relayCommand({ board, remoteRelay, remoteNode, forcedCommand }, args), input);
   let result;
   try { result = JSON.parse(decode(stdout)); } catch { throw Error('invalid relay response'); }
   if (status !== 0 || !result || result.ok === false) {
@@ -116,7 +134,7 @@ function callRelay({ board, remoteRelay, remoteNode, ...connection }, args, inpu
 export async function remoteRead({ since, kind, forSlice, ...remote }) {
   const flags = Object.entries({ '--since': since, '--kind': kind, '--for': forSlice })
     .flatMap(([flag, value]) => (value === undefined ? [] : [flag, String(value)]));
-  parseBoardArgs(['read', assertSafePath(remote.board), ...flags]);
+  parseBoardArgs(['read', 'board', ...flags]);
   return callRelay(remote, ['read', ...flags]);
 }
 
@@ -139,49 +157,103 @@ export async function remotePost({ message, retries = 3, ...remote }) {
 }
 
 async function send(args) {
-  const { f, rest: [command, ...flags] } = takeFlags(args, ['--host', '--board', '--remote-relay', '--remote-node']);
+  const { f, rest: [command, ...flags] } = takeFlags(args,
+    ['--host', '--board', '--remote-relay', '--remote-node'], ['--forced-command']);
   if (!['read', 'post'].includes(command)) throw Error('only read and post are allowed');
   const remote = { host: f['--host'], board: f['--board'], remoteRelay: f['--remote-relay'],
-    remoteNode: f['--remote-node'] };
-  const { f: options } = parseBoardArgs([command, assertSafePath(remote.board), ...flags]);
+    remoteNode: f['--remote-node'], forcedCommand: f['--forced-command'] };
+  const { f: options } = parseBoardArgs([command, 'board', ...flags]);
   if (command === 'post') return remotePost({ ...remote, message: readPayload(options) });
   return remoteRead({ ...remote, since: options['--since'], kind: options['--kind'], forSlice: options['--for'] });
 }
 
-const combine = ({ head, statusSha256, refsSha256 }) => sha256([head, statusSha256, refsSha256].join('\n'));
+const combine = ({ head, headRef, statusSha256, worktreeSha256, refsSha256 }) =>
+  sha256([head, headRef ?? 'DETACHED', statusSha256, worktreeSha256, refsSha256].join('\n'));
 
-function checkoutDigest(git) {
-  const read = (args, allowed = [0]) => {
-    const { status, stdout } = git(args);
-    if (!allowed.includes(status)) throw Error('checkout state unavailable');
-    return stdout;
-  };
-  const head = decode(read(['rev-parse', '--verify', 'HEAD'])).trimEnd();
-  if (!isFullGitSha(head)) throw Error('checkout state unavailable');
-  const status = read(['status', '--porcelain=v1', '-z', '--untracked-files=all']);
-  // Git exits 1 without output when a detached checkout has no refs.
-  const refs = read(['show-ref'], [0, 1]);
-  const state = { head, dirty: status.length > 0, statusSha256: sha256(status), refsSha256: sha256(refs) };
-  return { ...state, digest: combine(state) };
+// Both scripts avoid single quotes and doubled backslashes, so that POSIX login shells and fish pass them on intact.
+// Print each untracked file with its size, and each link as its target name without following it.
+const untrackedScript = `set -e
+for p do
+  if [ -L "./$p" ]; then
+    printf "link\\0%s\\0" "$p"
+    readlink "./$p"
+    printf "\\0"
+  else
+    [ -f "./$p" ] || exit 1
+    printf "file\\0%s\\0%d\\0" "$p" "$(($(wc -c <"./$p")))"
+    cat <"./$p"
+  fi
+done`;
+
+// Take the directory, a one-time section mark and the script above as arguments, never as source text.
+const checkoutScript = `set -e
+LC_ALL=C
+export LC_ALL
+for name in $(env | sed -n "s/^\\(GIT_[A-Za-z0-9_]*\\)=.*/\\1/p"); do unset "$name"; done
+GIT_NO_LAZY_FETCH=1
+GIT_NO_REPLACE_OBJECTS=1
+export GIT_NO_LAZY_FETCH GIT_NO_REPLACE_OBJECTS
+repo=$1
+mark=$2
+g() { ${gitArgv().join(' ')} -C "$repo" "$@"; }
+end() { printf "%s" "$mark"; }
+[ -d "$repo" ] || exit 1
+[ ! -L "$repo" ] || exit 1
+[ "$(cd -P -- "$repo" && pwd -P)" = "$repo" ] || exit 1
+[ "$(g rev-parse --show-toplevel)" = "$repo" ] || exit 1
+cd -P -- "$repo"
+g rev-parse --verify HEAD
+end
+g symbolic-ref -q HEAD || [ $? -eq 1 ]
+end
+g status --porcelain=v1 -z --untracked-files=all --ignore-submodules=none
+end
+g diff HEAD --binary --full-index --no-color --no-ext-diff --no-textconv --no-renames --ignore-submodules=none
+# If the listing fails, pass on a directory name, which the reader rejects.
+{ g ls-files -z --others --exclude-standard || printf "/\\0"; } | xargs -0 sh -c "$3" sh
+end
+g show-ref || [ $? -eq 1 ]
+end`;
+
+// One process reads the whole state, so that local and remote digests always mean the same.
+function checkoutDigest(repo, run) {
+  const mark = `\n${randomUUID()}\n`;
+  const { status, stdout, error } = run(
+    ['sh', '-c', checkoutScript, 'sh', assertSafePath(repo), mark, untrackedScript]);
+  // Latin-1 keeps every byte, so that the text can be split and turned back into the same bytes.
+  const sections = error || status !== 0 ? []
+    : stdout.toString('latin1').split(mark).map(section => Buffer.from(section, 'latin1'));
+  if (sections.length !== 6 || sections[5].length) throw Error('checkout state unavailable');
+  const [headLine, refLine, statusBytes, worktree, refs] = sections;
+  // Drop only Git's newline, because a branch name may end in Unicode whitespace.
+  const [head, headRef] = [headLine, refLine].map(line => decode(line).replace(/\n$/, ''));
+  const state = { head, headRef: headRef || null,
+    dirty: statusBytes.length > 0, statusSha256: sha256(statusBytes), worktreeSha256: sha256(worktree),
+    refsSha256: sha256(refs) };
+  const result = { ...state, digest: combine(state) };
+  if (!validDigest(result)) throw Error('checkout state unavailable');
+  return result;
 }
 
 export function captureCheckoutDigest(repo) {
-  if (realpathSync(assertSafePath(repo)) !== repo) throw Error('expected a canonical repository directory');
-  return checkoutDigest(args => runGit(repo, ...args));
+  return checkoutDigest(repo, ([command, ...args]) =>
+    spawnSync(command, args, { stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: Infinity }));
 }
 
 export async function captureRemoteCheckoutDigest({ repo, ...connection }) {
-  assertSafePath(repo);
-  return checkoutDigest(args => ssh(connection,
-    ['env', 'GIT_NO_LAZY_FETCH=1', 'GIT_NO_REPLACE_OBJECTS=1', ...gitArgv('-C', repo, ...args)]));
+  return checkoutDigest(repo, words => ssh(connection, quoted(words)));
 }
 
-const validDigest = d => isFullGitSha(d?.head) && [d.statusSha256, d.refsSha256].every(v => /^[0-9a-f]{64}$/.test(v))
-  && d.dirty === (d.statusSha256 !== sha256('')) && d.digest === combine(d);
+const validDigest = d => isFullGitSha(d?.head)
+  && (d.headRef === null || (typeof d.headRef === 'string' && /^refs\/[^\x00-\x1f\x7f]+$/.test(d.headRef)))
+  && [d.statusSha256, d.worktreeSha256, d.refsSha256].every(v => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v))
+  && d.dirty === (d.statusSha256 !== sha256('')) && (d.dirty || d.worktreeSha256 === sha256(''))
+  && d.digest === combine(d);
 
-export function verifyCheckoutDigest(before, after, { expectedHead, requireClean = false } = {}) {
+export function verifyCheckoutDigest(before, after, { expectedHead, requireClean = true } = {}) {
   if (!validDigest(before) || !validDigest(after)) return { ok: false, reason: 'invalid checkout digest', diffs: [] };
-  const diffs = ['head', 'statusSha256', 'refsSha256', 'digest'].filter(key => before[key] !== after[key]);
+  const diffs = ['head', 'headRef', 'statusSha256', 'worktreeSha256', 'refsSha256', 'digest']
+    .filter(key => before[key] !== after[key]);
   if (diffs.length) return { ok: false, reason: 'checkout changed: ' + diffs.join(', '), diffs };
   if (expectedHead !== undefined && after.head !== expectedHead) {
     return { ok: false, reason: 'checkout is not at the expected HEAD', diffs };
@@ -198,11 +270,12 @@ function digest(args) {
 }
 
 function verifyDigest(args) {
-  const { f, rest } = takeFlags(args, ['--before', '--after', '--expected-head'], ['--require-clean']);
+  const { f, rest } = takeFlags(args, ['--before', '--after', '--expected-head'], ['--require-clean', '--allow-dirty']);
   if (rest.length || !f['--before'] || !f['--after']) throw Error('expected --before and --after');
+  if (f['--require-clean'] && f['--allow-dirty']) throw Error('use either --require-clean or --allow-dirty');
   const [before, after] = [f['--before'], f['--after']].map(file => JSON.parse(decode(readFileSync(file))));
   return verifyCheckoutDigest(before, after,
-    { expectedHead: f['--expected-head'], requireClean: f['--require-clean'] });
+    { expectedHead: f['--expected-head'], requireClean: !f['--allow-dirty'] });
 }
 
 if (import.meta.main) {
