@@ -64,21 +64,6 @@ priv fn candidates_usage() -> str {
     s
 }
 
-priv fn parse_i64_arg(s: str) -> Option<i64> {
-    if s.is_empty() || s.len() > 9 {
-        return .None
-    }
-    let acc: i64 = 0
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        if b < 48 || b > 57 {
-            return .None
-        }
-        acc = acc * 10 + (b - 48).to_i64()
-    }
-    .Some(acc)
-}
-
 /// Parses non-negative decimal in [0.00, 9.99] like "0.40" or "1.5".
 priv fn parse_threshold_arg(raw: str) -> Option<f64> {
     let s = raw.trim()
@@ -101,18 +86,18 @@ priv fn parse_threshold_arg(raw: str) -> Option<f64> {
         let int_part = if di == 0 {
             0
         } else {
-            let .Some(v) = parse_i64_arg(s[0..di].clone()) else { return .None }
+            let .Some(v) = parse_small_digits(s[0..di].clone()) else { return .None }
             v
         }
         let frac_s = s[di + 1..s.len()].clone()
         if frac_s.is_empty() || frac_s.len() > 3 {
             return .None
         }
-        let .Some(fv) = parse_i64_arg(frac_s) else { return .None }
+        let .Some(fv) = parse_small_digits(frac_s) else { return .None }
         let denom = if frac_s.len() == 1 { 10.0 } else if frac_s.len() == 2 { 100.0 } else { 1000.0 }
         int_part.to_f64() + fv.to_f64() / denom
     } else {
-        let .Some(v) = parse_i64_arg(s) else { return .None }
+        let .Some(v) = parse_small_digits(s) else { return .None }
         v.to_f64()
     }
     if val < 0.0 || val > 9.99 {
@@ -644,14 +629,14 @@ priv fn run_candidates(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.En
             }
         } else if a == "--max-moves" && i + 1 < args.len() {
             i += 1
-            let .Some(n) = parse_i64_arg(args[i]) else {
+            let .Some(n) = parse_small_digits(args[i]) else {
                 std.sys.Stdio.eprintln("Invalid --max-moves integer (must be 0..999999999)")
                 return 1
             }
             max_moves = n.to_u64()
         } else if a == "--cooldown-mins" && i + 1 < args.len() {
             i += 1
-            let .Some(n) = parse_i64_arg(args[i]) else {
+            let .Some(n) = parse_small_digits(args[i]) else {
                 std.sys.Stdio.eprintln("Invalid --cooldown-mins integer")
                 return 1
             }
@@ -662,7 +647,7 @@ priv fn run_candidates(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.En
             cooldown_mins = n
         } else if a == "--min-idle-mins" && i + 1 < args.len() {
             i += 1
-            let .Some(n) = parse_i64_arg(args[i]) else {
+            let .Some(n) = parse_small_digits(args[i]) else {
                 std.sys.Stdio.eprintln("Invalid --min-idle-mins integer")
                 return 1
             }
