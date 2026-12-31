@@ -16,6 +16,8 @@ const dispatch = 'dispatch --role axstack-driver --lab openai';
 const timer = 'default --apply';
 const repair = 'quota repair';
 const apply = repair + ' --apply';
+const decide = ' --release google --release claude';
+const applyRest = apply + decide;
 const answers = ' --hold openai=' + until + ' --release google --release claude';
 const hold = 'quota hold --lab google --until ' + until;
 const commands = [
@@ -169,7 +171,6 @@ test('repair previews escaped evidence and keeps proven holds, switch times and 
     assert.ok(view.stdout.includes(part), part + ' ' + view.stdout);
   }
   assert.equal(call(repair + answers).status, 0);
-  const decide = ' --release google --release claude';
   for (const args of ['', answers, decide + ' --release openai', ' --release all', ' --release google',
     decide + ' --release google', decide + ' --hold google=' + until, ' --release google --hold claude=2027']) {
     assert.equal(call(apply + args).status, 1, args);
@@ -186,7 +187,8 @@ test('repair previews escaped evidence and keeps proven holds, switch times and 
   assert.deepEqual(disk().holds, holds);
   assert.deepEqual(disk().rebalance, healthy.rebalance);
   seed({ ...healthy, accounts: undefined });
-  assert.equal(call(apply).status, 0);
+  assert.equal(call(apply).status, 1);
+  assert.equal(call(applyRest).status, 0);
   assert.deepEqual(disk().holds, holds);
   assert.equal(bytes(original), raw);
   assert.equal(call(pick).status, 2);
@@ -238,7 +240,7 @@ test('repair detects changed evidence under lock and checks replacement before u
   assert.ok(changed.stderr.includes(until));
   assert.equal(JSON.parse(bytes(cache)).accounts, null);
   assert.deepEqual(fs.readdirSync(dir), before);
-  const r = call(apply, { hook: after('renameSync', "fs.existsSync('cache.lock')", "fs.writeFileSync('cache','{')") });
+  const r = call(applyRest, { hook: after('renameSync', "fs.existsSync('cache.lock')", "fs.writeFileSync('cache','{')") });
   stopped(r);
 });
 
@@ -246,14 +248,14 @@ test('repair competing with timer, repair or hold preserves every committed hold
   const { call, seed, disk, dir } = fixture(t);
   const raw = json({ ...healthy, accounts: null });
   const before = fs.readdirSync(dir);
-  for (const other of [timer, apply, hold]) {
+  for (const other of [timer, applyRest, hold]) {
     seed(raw);
-    const codes = await Promise.all([apply, other].map(async cmd => {
+    const codes = await Promise.all([applyRest, other].map(async cmd => {
       const child = call(cmd, { async: true });
       const [code] = await once(child, 'close');
       return code;
     }));
-    if (other === apply) assert.deepEqual(codes.sort(), [0, 1]);
+    if (other === applyRest) assert.deepEqual(codes.sort(), [0, 1]);
     else {
       assert.equal(codes[0], 0);
       assert.ok([0, 1, ...(other === timer ? [2] : [])].includes(codes[1]));
@@ -274,7 +276,7 @@ test('killing repair at each write boundary never exposes an empty cache to disp
     ['fsyncSync', "fs.readdirSync('.').some(p=>p.startsWith('cache.original-'))"], ['renameSync', "args[1].endsWith('/cache')"]]) {
     const { call, cache, seed, disk, dir } = fixture(t);
     seed(raw);
-    const r = call(apply, { hook: after(method, condition, "process.kill(process.pid,'SIGKILL')") });
+    const r = call(applyRest, { hook: after(method, condition, "process.kill(process.pid,'SIGKILL')") });
     assert.equal(r.signal, 'SIGKILL', method);
     const backup = fs.readdirSync(dir).find(name => name.startsWith('cache.original-'));
     if (method === 'linkSync' || method === 'renameSync' || condition.includes('cache.original-')) {
@@ -304,7 +306,8 @@ test('early role holds also stop on damage without probing live inputs', t => {
   const { call, seed } = fixture(t);
   seed('{');
   for (const cmd of ['quota pick --role axstack-reviewer', 'dispatch --role axstack-reviewer',
-    'dispatch --race standard --round 100', 'launch --role axstack-reviewer --task other']) {
+    'dispatch --race standard --round 100', 'launch --role axstack-reviewer --task other',
+    'launch --role axstack-driver --task unknown']) {
     stopped(call(cmd, { offline: false }), cmd);
   }
 });
@@ -346,7 +349,10 @@ for (const [label, raw, expected] of [
     [until, now]],
   ['invalid bytes', Buffer.concat([Buffer.from('{"holds":{"google":"bad'), Buffer.from([255, 27, 127, 155])]),
     ['bad\\xff\\x1b\\x7f\\x9b']],
-  ['no key', '{"accounts":', ['No holds key found']],
+  ['no key', '{"accounts":', ['whole file']],
+  ['extra brace', '{"holds":{"claude":"' + now + '"},"openai":"' + until + '"}}', [now, until]],
+  ['lost brace', '{"holds":"claude":"' + now + '","openai":"' + until + '"}', [now, until]],
+  ['damaged key', '{"hol#s":{"claude":"' + now + '","openai":"' + until + '"}}', [now, until]],
   ['bounded occurrences', '{"holds":{"a":"' + 'x'.repeat(5000) + '"},' + '"holds":{},'.repeat(10) + '"holds":{"last":1}}',
     ['omitted']],
 ]) test('repair evidence is unproven for ' + label, t => {
@@ -355,7 +361,8 @@ for (const [label, raw, expected] of [
   const r = call(repair);
   assert.equal(r.status, 0);
   for (const part of expected) assert.ok(r.stdout.includes(part), part + ' missing from ' + r.stdout);
-  if (label !== 'no key') assert.match(r.stdout, /Unproven/);
+  assert.match(r.stdout, /Unproven.*miss holds.*whole file.*before releasing/s);
+  assert.ok(r.stdout.includes(cache));
   assert.doesNotMatch(r.stdout, /unreadable|private|last|[\x00-\x09\x0b-\x1f\x7f-\x9f]/);
   assert.ok(r.stdout.length < 3000);
   assert.match(r.stdout, /Proven holds: \{\}/);
@@ -376,4 +383,42 @@ test('repair evidence escapes and bounds parsed unclear holds and switch names',
     assert.match(line, /\\u001b\\u007f\\u0080\\u009b\\u009f.*omitted/);
     assert.ok(line.length < 600);
   }
+});
+
+test('empty holds in an unknown version authorize no releases', t => {
+  const { call, cache, seed } = fixture(t);
+  const raw = json({ version: 2, accounts: {}, holds: {} });
+  seed(raw);
+  assert.equal(call(apply).status, 1);
+  assert.equal(bytes(cache), raw);
+});
+
+test('repair preserves extensions and proven offsets but writes new holds in UTC', t => {
+  const { call, disk, seed, cache } = fixture(t);
+  const raw = json({ ...healthy, holds: { ...holds, claude: 'bad' }, future: { tag: 1 } });
+  seed(raw);
+  assert.equal(call(apply + ' --release google --hold claude=2001-01-01T00:00:00Z').status, 1);
+  assert.equal(bytes(cache), raw);
+  assert.equal(call(apply + ' --release google --hold claude=2099-03-01T12:00:00+0200').status, 0);
+  assert.deepEqual(disk().future, { tag: 1 });
+  assert.deepEqual(disk().holds, { ...holds, claude: '2099-03-01T10:00:00.000Z' });
+});
+
+test('another successful repair makes stale answers unnecessary', t => {
+  const { call, seed, disk } = fixture(t);
+  seed('{');
+  const r = call(apply + answers, { hook: after('mkdirSync', "args[0].endsWith('.lock')",
+    'fs.writeFileSync("cache",' + json(json(healthy)) + ')') });
+  assert.equal(r.status, 1);
+  assert.doesNotMatch(r.stderr, /holds unknown/);
+  assert.match(r.stderr, /changed.*healthy.*not applied/i);
+  assert.deepEqual(disk(), healthy);
+});
+
+for (const cmd of [hold, apply + answers]) test('last check before rename protects ' + cmd, t => {
+  const { call, seed, cache } = fixture(t);
+  seed(cmd === hold ? healthy : '{');
+  const condition = cmd === hold ? 'true' : "fs.readdirSync('.').some(p=>p.startsWith('cache.original-'))";
+  stopped(call(cmd, { hook: after('fsyncSync', condition, "fs.writeFileSync('cache','[')") }), cmd);
+  assert.equal(bytes(cache), '[');
 });
