@@ -1,8 +1,10 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { text } from "node:stream/consumers";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
+import { join } from "node:path";
+import { ContactRefused, contactDecision, kernelHostName, PURPOSES, readHolds, sshArgs } from "../fleet/holds.mjs";
 import { connect } from "./executor.ts";
 import { issueKey, loadSlices, type Checkpoint } from "./ledger.ts";
 import { currentCycle, getIssues, isOpen, linearTeam, listIssues, newest, type Issue } from "./linear.ts";
@@ -10,6 +12,24 @@ import { normalizeCalendar, incident, blocker, unblockers } from "./signal.ts";
 import { save } from "./save.ts";
 import { read, reason, SourceError, toolPrefix, voaTimeZone } from "./source.ts";
 import { parseSweep, slack, stamp } from "./sweep.ts";
+const teamsPurpose = PURPOSES.teamsHistoryRead;
+const teamsFilter =
+  '[.[] | select(.app=="Teams for Linux") | {title:(.summary // "Teams"),detail:((.body // "")[0:140]),at:(.ts*1000)}] | sort_by(.at) | reverse | .[:20]';
+
+function serveTeamsHistory() {
+  const local = contactDecision(readHolds(), teamsPurpose, kernelHostName());
+  if (!local.allowed) {
+    writeFileSync(1, JSON.stringify({ refused: local.reason }) + "\n");
+    return 2;
+  }
+  const history = join(homedir(), ".local/state/omarchy/notifications/history.json");
+  const result = spawnSync("jq", ["-c", teamsFilter, history], { stdio: ["ignore", "inherit", "inherit"] });
+  return result.status === 0 ? 0 : 1;
+}
+
+// This receiver entry point performs only the notification read, before any refresh starts.
+if (process.argv.length === 3 && process.argv[2] === "--teams-history") process.exit(serveTeamsHistory());
+
 const dir = homedir() + "/.local/state/axstack-voa";
 const now = Date.now();
 const timeZone = voaTimeZone();
@@ -123,16 +143,29 @@ await Promise.all([
   }),
   collect("Teams", async () => {
     const host = process.env.AXSTACK_VOA_TEAMS_HOST;
-    if (!host || !/^(?:[a-z_][a-z0-9_-]*@)?[a-z0-9][a-z0-9-]{0,62}(?![\s\S])/.test(host))
+    if (!host || !/^(?:[a-z_][a-z0-9_-]*@)?[a-z0-9][a-z0-9.-]{0,252}(?![\s\S])/i.test(host))
       throw new SourceError("AXSTACK_VOA_TEAMS_HOST is not configured");
     const command =
-      'jq -c \'[.[] | select(.app=="Teams for Linux") | {title:(.summary // "Teams"),detail:((.body // "")[0:140]),at:(.ts*1000)}] | sort_by(.at) | reverse | .[:20]\' ~/.local/state/omarchy/notifications/history.json';
-    const child = spawn(
-      "ssh",
-      ["-o", "BatchMode=yes", "-o", "ConnectTimeout=6", host, command],
-      { stdio: ["ignore", "pipe", "ignore"], timeout: 12000 },
-    );
+      "unset NODE_OPTIONS NODE_PATH NODE_COMPILE_CACHE NODE_V8_COVERAGE && " +
+      'exec "$HOME/.local/share/agent-ops/node" "$HOME/.local/share/agent-ops/current/voa/refresh.ts" --teams-history';
+    let args: string[];
+    try {
+      args = sshArgs(host, teamsPurpose, {
+        options: ["BatchMode=yes", "ConnectTimeout=6"],
+        command: [command],
+      });
+    } catch (error) {
+      if (error instanceof ContactRefused) throw new SourceError(error.message);
+      throw error;
+    }
+    const child = spawn("ssh", args, { stdio: ["ignore", "pipe", "ignore"], timeout: 12000 });
     const [output, [code]] = await Promise.all([text(child.stdout), once(child, "close")]);
+    if (code === 2) {
+      const { refused } = JSON.parse(output);
+      if (typeof refused === "string" && refused.length <= 2048 && !/\p{Cc}/u.test(refused)) {
+        throw new SourceError(refused);
+      }
+    }
     if (code !== 0) throw Error("Teams history unavailable");
     return JSON.parse(output)
       .filter((r: any) => r.at > now - 86400000)
