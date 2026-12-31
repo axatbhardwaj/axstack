@@ -365,14 +365,16 @@ export async function runDefault(f) {
 
 const fmtPressure = (v) => (v === null ? 'n/a' : `${v.toFixed(2)}x`);
 const fmtPct = (v) => (v === null ? 'n/a' : `${v.toFixed(1)}%`);
+const fmtBurn = (v) => (v === null ? 'unknown' : `${Number(v.toPrecision(3))} pt/h`);
 function table(pools) {
   return Object.values(pools).map((p) => `${p.lab.padEnd(7)} ${p.state.padEnd(10)} P ${fmtPressure(p.quotaPressure)}`
     + (p.pressureEstimated ? ' estimated' : '')
     + `  R ${fmtPct(p.remaining)}  5h ${fmtPct(p.sessionRemaining)}`
     + `  seats ${p.viableAccounts}/${p.knownAccounts} viable${p.hold ? ` hold until ${p.hold}` : ''}`
     + `${p.degraded ? ' degraded' : ''}${p.stale ? ' stale' : ''}${p.fable?.used != null ? ` fable ${p.fable.used.toFixed(0)}%` : ''}`
-    + `  reset ${p.weeklyResetAt ?? 'unknown'}  burn ${p.burnRatePerHour === null ? 'unknown' : p.burnRatePerHour + ' pt/h'}`
-    + `  run-out ${p.projectedExhaustionAt ?? 'unknown'}  before reset ${p.runsOutBeforeReset ?? 'unknown'}`)
+    + `  reset ${p.weeklyResetAt ?? 'unknown'}  burn ${fmtBurn(p.burnRatePerHour)}`
+    + `  run-out ${p.burnRatePerHour === 0 ? 'none' : p.projectedExhaustionAt ?? 'unknown'}`
+    + `  before reset ${p.runsOutBeforeReset ?? 'unknown'}`)
     .join('\n');
 }
 
