@@ -9,26 +9,12 @@ import { modelFamily as reserveModelFamily } from '../runtime/reserve/model-bind
 import * as reserve from '../runtime/reserve/placement-capacity.mjs';
 
 const SHARED_EXPORTS = [
-  'ACTIVE_PLACEMENT_STATUSES',
-  'AGY_QUOTA_MAX_AGE_MS',
-  'FLEET_MAX_AGE_MS',
-  'QUOTA_MAX_AGE_MS',
-  'TRANSFER_MAX_AGE_MS',
-  'validPlacementHost',
-  'validPlacementPolicy',
+  'ACTIVE_PLACEMENT_STATUSES', 'AGY_QUOTA_MAX_AGE_MS', 'FLEET_MAX_AGE_MS', 'QUOTA_MAX_AGE_MS',
+  'TRANSFER_MAX_AGE_MS', 'validPlacementHost', 'validPlacementPolicy',
 ];
 const PLACEMENT_EXPORTS = [
-  ...SHARED_EXPORTS,
-  'accountLiveCapacity',
-  'ageOf',
-  'checkLiveTaskClasses',
-  'exactProject',
-  'liveEvidenceDigest',
-  'liveRouteCapacity',
-  'peerClock',
-  'quotaCapture',
-  'requiredClasses',
-  'routeEvidenceExpiry',
+  ...SHARED_EXPORTS, 'accountLiveCapacity', 'ageOf', 'checkLiveTaskClasses', 'exactProject', 'liveEvidenceDigest',
+  'liveRouteCapacity', 'peerClock', 'quotaCapture', 'requiredClasses', 'routeEvidenceExpiry',
 ].sort();
 
 const hostNames = (count) => Array.from({ length: count }, (_, index) => `worker-${index}`);
@@ -39,6 +25,7 @@ const placementPolicy = (overrides = {}) => ({
   ...overrides,
 });
 const withIncludes = (names, includes) => Object.defineProperty(names, 'includes', { value: includes });
+const admitsEvery = (names) => new Proxy(names, { get: (list, key) => (key === 'includes' ? () => true : list[key]) });
 // A getter that counts its calls, so that a test can show validation never runs it.
 const counted = (read) => {
   const get = () => read(get.calls += 1);
@@ -178,15 +165,10 @@ test('a placement policy rejects holes filled by an array prototype', () => {
   }
 });
 
-test('a placement policy rejects a required key that is hidden from enumeration', () => {
-  for (const key of Object.keys(placementPolicy())) {
-    const candidate = Object.defineProperty(placementPolicy(), key, { enumerable: false });
-    assert.equal(policy.validPlacementPolicy(candidate), false, key);
-  }
-});
-
-test('a placement policy rejects an overridden includes or a hidden host in any list', () => {
+test('a placement policy rejects an overridden includes, a hidden host or a hidden key', () => {
   for (const [field, names] of Object.entries(placementPolicy())) {
+    const hiddenKey = Object.defineProperty(placementPolicy(), field, { enumerable: false });
+    assert.equal(policy.validPlacementPolicy(hiddenKey), false, field);
     const altered = [
       withIncludes([...names], () => true),
       withIncludes([...names], () => false),
@@ -195,6 +177,29 @@ test('a placement policy rejects an overridden includes or a hidden host in any 
     for (const [index, list] of altered.entries()) {
       assert.equal(policy.validPlacementPolicy(placementPolicy({ [field]: list })), false, `${field} ${index}`);
     }
+  }
+});
+
+test('shared validators refuse a proxy without running its traps', () => {
+  const throwing = new Proxy({}, { get: () => () => { throw new Error('trap called'); } });
+  const proxies = (target) => {
+    const revoked = Proxy.revocable(target, {});
+    revoked.revoke();
+    return [new Proxy(target, {}), new Proxy(target, throwing), revoked.proxy];
+  };
+  for (const list of [...proxies(['a']), admitsEvery(['a'])]) {
+    assert.equal(policy.bounded(list, 1), false);
+    assert.equal(policy.uniqueHosts(list, () => true), false);
+    assert.equal(policy.exact({ a: 1 }, list), false);
+  }
+  for (const value of proxies(placementPolicy())) {
+    assert.equal(policy.record(value), false);
+    assert.equal(policy.own(value, 'hosts'), undefined);
+    assert.equal(policy.validPlacementPolicy(value), false);
+  }
+  for (const [field, names] of Object.entries(placementPolicy())) {
+    const results = proxies(names).map((list) => policy.validPlacementPolicy(placementPolicy({ [field]: list })));
+    assert.deepEqual(results, [false, false, false], field);
   }
 });
 
@@ -281,6 +286,7 @@ test('route expiry, class checks and ranking hold when a host list is altered', 
     'hosts admit every name': { hosts: withIncludes(['fixture'], () => true) },
     'local-only origins hide the origin': { localOnlyOrigins: withIncludes(['fixture'], () => false) },
     'closed-lid hosts hide the peer': { closedLidHosts: withIncludes(['compute'], () => false) },
+    'hosts are a proxy that admits every name': { hosts: admitsEvery(['fixture']) },
     'hosts have no prototype': { hosts: Object.setPrototypeOf(['fixture'], null) },
   };
   for (const [reason, overrides] of Object.entries(altered)) {
@@ -332,7 +338,8 @@ test('record helpers read own properties of plain objects only', () => {
   for (const value of [{}, { host: 'worker-a' }, bare]) {
     assert.equal(policy.record(value), true);
   }
-  for (const value of [null, undefined, 'host', 1, [], new Map(), new Host(), inherited]) {
+  const bareArray = Object.setPrototypeOf([], null);
+  for (const value of [null, undefined, 'host', 1, [], bareArray, new Map(), new Host(), inherited]) {
     assert.equal(policy.record(value), false);
   }
 
@@ -352,17 +359,7 @@ test('record helpers read own properties of plain objects only', () => {
   assert.equal(policy.exact(inherited, ['host']), false);
 });
 
-test('record rejects an array without a prototype', () => {
-  assert.equal(policy.record(Object.setPrototypeOf([], null)), false);
-});
-
-test('exact counts hidden and symbol keys as extra keys', () => {
-  const hidden = Object.defineProperty({ host: 'worker-a' }, 'lab', { value: 'claude' });
-  assert.equal(policy.exact(hidden, ['host']), false, 'non-enumerable key');
-  assert.equal(policy.exact({ host: 'worker-a', [Symbol('lab')]: 'claude' }, ['host']), false, 'symbol key');
-});
-
-test('exact needs a plain list of distinct string keys', () => {
+test('exact needs a plain list of distinct string keys and no extra keys', () => {
   const value = { a: 1, b: 2 };
   assert.equal(policy.exact(value, ['a', 'b']), true);
   assert.equal(policy.exact({}, []), true);
@@ -374,6 +371,9 @@ test('exact needs a plain list of distinct string keys', () => {
     assert.equal(policy.exact(value, keys), false, `list ${index}`);
   }
   assert.equal(policy.exact({ 1: 'worker-a' }, [1]), false, 'numeric key');
+  const extraHidden = Object.defineProperty({ host: 'worker-a' }, 'lab', { value: 'claude' });
+  assert.equal(policy.exact(extraHidden, ['host']), false, 'extra non-enumerable key');
+  assert.equal(policy.exact({ host: 'worker-a', [Symbol('lab')]: 'claude' }, ['host']), false, 'extra symbol key');
 });
 
 test('exact and own never call a getter or read a hidden property', () => {
