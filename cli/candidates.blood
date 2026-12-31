@@ -185,13 +185,12 @@ priv fn days_in_month(y: i64, mo: i64) -> i64 {
 }
 
 pub fn valid_iso_timestamp(raw: str) -> bool {
-    parse_iso_epoch_sec(raw).is_some()
+    parse_iso_epoch_ms(raw).is_some()
 }
 
-/// Strictly parses ASCII ISO-8601 timestamps with explicit timezone ('Z' or '±HH:MM') into UTC Unix seconds.
+/// Strictly parses ASCII ISO-8601 timestamps with explicit timezone ('Z' or '±HH:MM') into Unix milliseconds.
 /// Rejects non-ASCII bytes, invalid calendar dates (e.g. Feb 31), bare timestamps without timezone, and trailing garbage.
-/// Idle and cooldown comparisons use whole seconds, discarding fractions.
-pub fn parse_iso_epoch_sec(raw: str) -> Option<i64> {
+priv fn parse_iso_epoch_ms(raw: str) -> Option<i64> {
     let s = raw.trim()
     if s.len() < 20 {
         return .None
@@ -213,11 +212,17 @@ pub fn parse_iso_epoch_sec(raw: str) -> Option<i64> {
     if mo < 1 || mo > 12 || d < 1 || d > days_in_month(y, mo) || hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 60 {
         return .None
     }
+    let millis: i64 = 0
     let idx: u64 = 19
     if idx < s.len() && s.byte(idx) == 46 {
         idx += 1
         let frac_start = idx
+        let place: i64 = 100
         while idx < s.len() && s.byte(idx) >= 48 && s.byte(idx) <= 57 {
+            if place > 0 {
+                millis += (s.byte(idx) - 48).to_i64() * place
+                place = place / 10
+            }
             idx += 1
         }
         if idx == frac_start {
@@ -248,7 +253,8 @@ pub fn parse_iso_epoch_sec(raw: str) -> Option<i64> {
         return .None
     }
     let days = days_from_civil(y, mo, d)
-    .Some(days * 86400 + hh * 3600 + mm * 60 + ss - offset_sec)
+    let seconds = days * 86400 + hh * 3600 + mm * 60 + ss - offset_sec
+    .Some(seconds * 1000 + millis)
 }
 
 priv fn state_key(env_id: str, thread_id: str) -> str {
@@ -548,7 +554,7 @@ pub fn plan_candidates(
             skipped: [],
         }
     }
-    let .Some(now_sec) = parse_iso_epoch_sec(now_iso) else {
+    let .Some(now_ms) = parse_iso_epoch_ms(now_iso) else {
         return CandidatesPlan {
             status: "error_invalid_clock",
             now: now_iso.clone(),
@@ -663,15 +669,15 @@ pub fn plan_candidates(
         }
 
         // Cold-cache dwell check (strict UTC comparison; fail closed on invalid/future timestamps)
-        let .Some(upd_s) = parse_iso_epoch_sec(t.updatedAt.as_str().unwrap_or("")) else {
+        let .Some(updated_ms) = parse_iso_epoch_ms(t.updatedAt.as_str().unwrap_or("")) else {
             skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "unknown-idle-age" })
             continue
         }
-        if upd_s > now_sec {
+        if updated_ms > now_ms {
             skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "future-timestamp" })
             continue
         }
-        if now_sec - upd_s < policy.min_idle_mins * 60 {
+        if now_ms - updated_ms < policy.min_idle_mins * 60000 {
             skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "warm-cache-dwell" })
             continue
         }
@@ -679,12 +685,12 @@ pub fn plan_candidates(
         // Hard cooldown check (180m normal, 30m emergency floor; fail closed on corrupt stored timestamp!)
         let hist_opt = map_get_history(state.history, k)
         if hist_opt is .Some(h) {
-            let .Some(last_s) = parse_iso_epoch_sec(h.lastSwitchedAt) else {
+            let .Some(last_ms) = parse_iso_epoch_ms(h.lastSwitchedAt) else {
                 skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "corrupt-cooldown-timestamp" })
                 continue
             }
             let min_cd = if source.emergency { policy.emergency_cooldown_mins } else { policy.cooldown_mins }
-            if now_sec - last_s < min_cd * 60 {
+            if now_ms - last_ms < min_cd * 60000 {
                 skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "cooldown" })
                 continue
             }
@@ -796,9 +802,9 @@ pub fn record_confirmed_switch(
         }
         count = h.switchCount
         // Keep the later timestamp AND its matching labs so out-of-order recordings stay consistent.
-        if parse_iso_epoch_sec(h.lastSwitchedAt) is .Some(prev_s) {
-            if parse_iso_epoch_sec(ev.nowIso) is .Some(new_s) {
-                if prev_s > new_s {
+        if parse_iso_epoch_ms(h.lastSwitchedAt) is .Some(prev_ms) {
+            if parse_iso_epoch_ms(ev.nowIso) is .Some(new_ms) {
+                if prev_ms > new_ms {
                     chosen_at = h.lastSwitchedAt.clone()
                     chosen_from = h.lastFromLab.clone()
                     chosen_to = h.lastToLab.clone()
