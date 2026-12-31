@@ -411,7 +411,9 @@ class CliTests(unittest.TestCase):
             self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "--pressure-only", "--quota-json", str(quota_f), "--now", "2026-02-31T04:15:00Z"], capture_output=True, text=True, check=False).returncode, 1)
 
     def test_picker_parity(self):
-        fixture = json.loads(subprocess.check_output(["node", ROOT / "tests/picker.mjs"]))
+        fixture = json.loads(subprocess.check_output(
+            [self.node, ROOT / "tests/picker.mjs"], env=self.env))
+        holds = self.load_fixture("", offerable=["host-worker-gpu"])
         cases = fixture["cases"]
         self.assertTrue(fixture["partial"]["google"]["degraded"])
         for pools in (cases[0]["quota"]["pools"], fixture["partial"]):
@@ -448,7 +450,9 @@ class CliTests(unittest.TestCase):
                 allowed = case["allowed"]
                 q = self.write("paced.json", case["quota"])
                 chosen = json.loads(self.cli("route", "--router-json", pred, "--cards", CARDS,
-                                             "--quota-json", q, *case["args"], code=0 if allowed else 2))
+                                             "--quota-json", q, "--node", self.node,
+                                             "--load-script", holds, *case["args"],
+                                             code=0 if allowed else 2))
                 if not allowed:
                     self.assertIsNone(chosen["selected_model"])
                     continue
@@ -555,6 +559,17 @@ printf '%s\n' '0.5 0.5 0.5 1/100 1' 'MemTotal: 16777216 kB' \
     def holds_payload(self, offerable, hosts=()):
         return dict(schemaVersion=1, state="valid", record="a" * 64,
                     syncedAt=NOW, hosts=list(hosts), offerable=offerable)
+
+    def load_fixture(self, body, offerable=()):
+        reply = json.dumps(self.holds_payload(list(offerable)))
+        return self.write("load.mjs", f"""
+if (process.argv.includes('--holds')) {{
+  console.log(JSON.stringify({reply}));
+  process.exitCode = 0;
+}} else {{
+{body}
+}}
+""")
 
     def route(self, hosts, script, *flags, code=0):
         args = ["route", "--cards", CARDS, "--quota-json", self.quota,
@@ -782,12 +797,12 @@ console.log(JSON.stringify(rankHosts({
         return json.loads(subprocess.check_output(
             [self.node, script], cwd=self.tmp, env=self.env))
 
-    def stand_in(self, output, ending):
-        return self.write("helper.mjs", """
-import {writeFileSync} from 'node:fs';
-writeFileSync(1, %s);
-%s
-""" % (json.dumps(output), ending))
+    def stand_in(self, output, ending, offerable=None):
+        body = f"process.stdout.write({json.dumps(output)});\n{ending}\n"
+        if offerable is not None:
+            return self.load_fixture(body, offerable)
+        return self.write("helper.mjs",
+                          "import {writeFileSync} from 'node:fs';\n" + body)
 
     def test_ranked_load(self):
         report = self.ranked_load(["preferred", "spare", "offline", "disk"])
@@ -796,35 +811,37 @@ writeFileSync(1, %s);
         self.assertGreater(report["hosts"][1]["pressure"],
                            report["hosts"][2]["pressure"])
         args = ["route", "--cards", CARDS, "--quota-json", self.quota]
+        script = self.stand_in(json.dumps(report), "process.exitCode = 0",
+                               offerable=[row["host"] for row in report["hosts"]])
         for hosts, expected in [
             (["outside", "offline", "disk", "spare", "preferred"], "preferred"),
             (["outside", "offline", "disk", "spare"], "spare"),
         ]:
             pred = self.prediction(hosts)
-            script = self.stand_in(json.dumps(report), "process.exitCode = 0")
             for flags in (["--load-json", self.write("load.json", report)],
-                          ["--live-load", "--node", self.node,
-                           "--load-script", script]):
+                          ["--live-load"]):
                 with self.subTest(hosts=hosts, flag=flags[0]):
-                    raw = self.cli(*args, "--router-json", pred, *flags)
+                    raw = self.cli(*args, "--router-json", pred, *flags,
+                                   "--node", self.node, "--load-script", script)
                     device = json.loads(raw)["device"]
                     self.assertEqual(device["selected_host"], expected)
         # Even a saved report out of order must honor explicit priority.
         report["hosts"].reverse()
         pred = self.prediction(["spare", "preferred"])
         raw = self.cli(*args, "--router-json", pred,
+                       "--node", self.node, "--load-script", script,
                        "--load-json", self.write("reversed", report))
         self.assertEqual(json.loads(raw)["device"]["selected_host"], "preferred")
 
     def check_no_host(self, script, host, report=None):
-        args = ["route", "--cards", CARDS, "--quota-json", self.quota]
+        args = ["route", "--cards", CARDS, "--quota-json", self.quota,
+                "--node", self.node, "--load-script", script]
         for flags, code, status in [
             (["--strength", "coding_bugfix"], 0, "ok"),
             (["--router-json", self.prediction([host])], 2, "hold_device"),
         ]:
             with self.subTest(mode=flags[0]):
-                live = self.cli(*args, *flags, "--live-load", "--node",
-                                self.node, "--load-script", script, code=code)
+                live = self.cli(*args, *flags, "--live-load", code=code)
                 self.assertEqual(json.loads(live)["status"], status)
                 if report is not None:
                     saved = self.cli(*args, *flags, "--load-json",
@@ -832,6 +849,9 @@ writeFileSync(1, %s);
                     self.assertEqual(json.loads(live), json.loads(saved))
 
     def test_real_load(self):
+        self.record_ssh()
+        self.sync_holds([])
+        (self.tmp / ".config/axstack/fleet.json").unlink()
         script = ROOT.parent / "runtime/fleet/load.mjs"
         self.cli("route", "--cards", CARDS, "--quota-json", self.quota,
                  "--live-load", "--node", self.node, "--load-script",
@@ -841,17 +861,20 @@ writeFileSync(1, %s);
         self.sync_holds([host])
         self.write(".config/axstack/fleet-routing.json", {"pool": []})
         self.check_no_host(script, host)
+        self.assertFalse((self.tmp / "ssh.log").exists())
 
     def test_busy_load(self):
         report = self.ranked_load(["busy", "offline"])
         self.assertIsNone(report["recommendation"])
         self.assertFalse(report["hosts"][0]["headroom"])
-        script = self.stand_in(json.dumps(report), "process.exitCode = 2")
+        script = self.stand_in(json.dumps(report), "process.exitCode = 2",
+                               offerable=["busy", "offline"])
         self.check_no_host(script, "busy", report)
         # Headroom alone never makes an unreachable host available.
         offline = next(h for h in report["hosts"] if h["host"] == "offline")
         offline["headroom"] = True
-        script = self.stand_in(json.dumps(report), "process.exitCode = 2")
+        script = self.stand_in(json.dumps(report), "process.exitCode = 2",
+                               offerable=["busy", "offline"])
         self.check_no_host(script, "offline", report)
 
     def test_bad_load_ending(self):
@@ -882,7 +905,7 @@ writeFileSync(1, %s);
                 self.reject_load(text, ending)
 
     def reject_load(self, output, ending):
-        script = self.stand_in(output, ending)
+        script = self.stand_in(output, ending, offerable=[])
         self.cli("route", "--cards", CARDS, "--quota-json", self.quota,
                  "--live-load", "--node", self.node, "--load-script",
                  script, code=1, error="--load-script", hide_path=script)
@@ -1098,7 +1121,7 @@ writeFileSync(1, %s);
 
     def test_config_and_overrides(self):
         script = self.write("quota.mjs", f"console.log(JSON.stringify({json.dumps(quota())}))")
-        load = self.write("load.mjs", 'console.log(JSON.stringify({hosts: []}))')
+        load = self.load_fixture('console.log(JSON.stringify({hosts: []}))')
         config = dict(node=str(self.node), quota_script=str(script), load_script=str(load), cards=str(CARDS))
         cfg = self.write("config.json", config)
         self.cli("route", "--config", cfg, "--live-load")
@@ -1257,9 +1280,10 @@ process.exitCode = 1;
                 self.assert_failure(self.script_args(flag, script), expected)
 
     def test_oversized_load_config(self):
+        self.record_ssh()
+        self.sync_holds([])
         args = self.script_args("--load-script", ROOT.parent / "runtime/fleet/load.mjs")
         config = self.tmp / ".config/axstack"
-        config.mkdir(parents=True)
         for filename, label, content in [
             ("fleet.json", "fleet manifest", {"hosts": []}),
             ("fleet-routing.json", "routing pool", {"pool": []}),
@@ -1272,10 +1296,12 @@ process.exitCode = 1;
                 self.write(config / filename, content)
 
     def test_load_config_errors(self):
+        self.record_ssh()
+        self.sync_holds([])
         args = self.script_args("--load-script", ROOT.parent / "runtime/fleet/load.mjs")
         config = self.tmp / ".config/axstack"
-        config.mkdir(parents=True)
         fleet = config / "fleet.json"
+        fleet.unlink()
         routing = config / "fleet-routing.json"
         for path, label in [(fleet, "fleet manifest"), (routing, "routing pool")]:
             with self.subTest(file=label):
@@ -1305,15 +1331,18 @@ process.exitCode = 1;
                             private + known, known.rstrip() + private + "\n",
                             known + "\n", known.rstrip(), known + "\0"]:
                 with self.subTest(flag=flag, message=message[:20]):
-                    script = self.write("failure.mjs", f"""
+                    body = f"""
 process.stdout.write({json.dumps(message)});
 process.stderr.write({json.dumps(message)});
 process.exitCode = 1;
-""")
+"""
+                    script = (self.load_fixture(body) if flag == "--load-script"
+                              else self.write("failure.mjs", body))
                     self.assert_failure(self.script_args(flag, script),
                                         f"{flag} did not exit successfully")
-            script = self.write("stdout.mjs", f"process.stdout.write({json.dumps(known)}); "
-                                "process.exitCode = 1")
+            body = f"process.stdout.write({json.dumps(known)}); process.exitCode = 1"
+            script = (self.load_fixture(body) if flag == "--load-script"
+                      else self.write("stdout.mjs", body))
             self.assert_failure(self.script_args(flag, script), f"{flag} did not exit successfully")
 
     def test_script_invalid_bytes(self):
@@ -1323,8 +1352,10 @@ process.exitCode = 1;
                 ("stdout", 0, f"Invalid UTF-8 in {flag} output"),
             ]:
                 with self.subTest(flag=flag, stream=stream):
-                    script = self.write("bytes.mjs", f"process.{stream}.write(Buffer.from([255])); "
-                                        f"process.exitCode = {ending}")
+                    body = (f"process.{stream}.write(Buffer.from([255])); "
+                            f"process.exitCode = {ending}")
+                    script = (self.load_fixture(body) if flag == "--load-script"
+                              else self.write("bytes.mjs", body))
                     self.assert_failure(self.script_args(flag, script), message)
 
     def test_script_output_limit(self):
@@ -1334,10 +1365,12 @@ process.exitCode = 1;
                              (0, limit - 1), (0, limit), (0, limit + 1), (limit, limit)]:
                 with self.subTest(flag=flag, out=out, err=err):
                     # The first MiB remains valid JSON even when truncated.
-                    script = self.write("large.mjs", f"""
+                    body = f"""
 process.stdout.write(JSON.stringify({json.dumps(data)}).padEnd({out}));
 process.stderr.write("x".repeat({err}));
-""")
+"""
+                    script = (self.load_fixture(body) if flag == "--load-script"
+                              else self.write("large.mjs", body))
                     args = self.script_args(flag, script)
                     if max(out, err) > limit:
                         message = f"{flag} output exceeded the 1 MiB limit"
@@ -1367,8 +1400,9 @@ process.stderr.write("x".repeat({err}));
                         self.assertFalse(self.state.exists())
 
     def test_load_read_permission(self):
+        self.record_ssh()
+        self.sync_holds([])
         config = self.tmp / ".config/axstack"
-        config.mkdir(parents=True)
         for name, label, data in [("fleet.json", "fleet manifest", {"hosts": []}),
                                   ("fleet-routing.json", "routing pool", {"pool": []})]:
             with self.subTest(file=name):
@@ -1379,8 +1413,9 @@ process.stderr.write("x".repeat({err}));
                     if os.access(path, os.R_OK):
                         # Privileged users can read mode 000. Simulate only that case.
                         message = f"axnet-load: cannot read {label} {path}: EACCES\n"
-                        script = self.write("denied.mjs", f"process.stderr.write({json.dumps(message)}); "
-                                            "process.exitCode = 1")
+                        script = self.load_fixture(
+                            f"process.stderr.write({json.dumps(message)}); "
+                            "process.exitCode = 1")
                     self.assert_failure(self.script_args("--load-script", script),
                                         f"--load-script: permission denied reading {label}")
                 finally:
@@ -1428,11 +1463,12 @@ process.stderr.write("x".repeat({err}));
 
     def test_script_errors(self):
         for body, reason in [('console.log("{")', "JSON"), ("process.exit(7)", "exit")]:
-            script = self.write("broken.mjs", body)
             for args, flag in [(["status"], "--quota-script"),
                                (["route", "--cards", CARDS, "--live-load",
                                  "--quota-json", self.quota], "--load-script")]:
                 with self.subTest(flag=flag, reason=reason):
+                    script = (self.load_fixture(body) if flag == "--load-script"
+                              else self.write("broken.mjs", body))
                     proc = subprocess.run([self.binary, *args, "--node", self.node, flag, script],
                                           capture_output=True, text=True, env=self.env)
                     self.assertEqual(proc.returncode, 1)
