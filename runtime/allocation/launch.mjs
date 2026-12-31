@@ -3,21 +3,58 @@
 import { isDeepStrictEqual } from 'node:util';
 import { capabilityMismatch, dispatch, instantOf, parseArgs, readInputs } from './dispatch.mjs';
 import { DRIVERS, LABS } from './quota-pace.mjs';
-import { catalogReason, labOf, pick, preferredLab, PURPOSES, REVIEWER_MODELS } from './quota-pick.mjs';
+import { loadSettings } from './quota-sources.mjs';
+import { catalogReason, labOf, MAINTENANCE_TOKENS, pick, preferredLab, PURPOSES, retirementReason, REVIEWER_MODELS } from './quota-pick.mjs';
 import { driverChoice, poolCondition, readScores, scorePolicy, strengths } from './task-strength.mjs';
 
-const roles = ['axstack-driver', 'axstack-author', 'axstack-reviewer', 'axstack-verifier', 'axstack-sweeper'];
+const roleHelp = {
+  'axstack-driver': 'Own an assigned workstream. Delegate only with permission.',
+  'axstack-author': 'Implement a change.',
+  'axstack-reviewer': 'Review a change independently.',
+  'axstack-verifier': 'Test the result.',
+  'axstack-sweeper': 'Collect and triage routine findings.',
+};
+const roles = Object.keys(roleHelp);
 const tasks = [...strengths, 'other'];
 const redirect = 'Use dispatch.mjs for owners, scouts, Councils, races and classification.';
 const help = `Usage: node launch.mjs --role ROLE --task TYPE [--launch subagent|thread]
   [--purpose PURPOSE] [--user-model ID] [--cards FILE] [single-role dispatch.mjs options]
 
-Roles: ${roles.join(', ')}. ${redirect}
+Choose one role.
+${roles.map(role => `  ${role.padEnd(18)}${roleHelp[role]}`).join('\n')}
+${redirect}
+For verification, --mode video selects Astra high. Browser and device
+(--mode browser or --mode device) use the default, Opus medium.
+For review, pass --round counting every attempt on this change. Omitting
+it assumes the first attempt, so the actual cap can go unchecked.
+After a verified Council, add --after-council to lift the cap.
+
 Every role requires --task (${tasks.join(', ')}).
-Use --task other when no strength fits. Separately, --purpose can request
-a dispatcher rule for a supported role (${PURPOSES.join(', ')}).
-Use --tokens with maintenance. Each pick reports whether the settings
-differ with --task other and, for a purpose, without --purpose.
+Use --task other when no strength fits. Describe the work accurately once.
+Do not change the description to obtain a different pick.
+
+Optional --purpose is separate from --task. Choose it to match the job.
+  performance     Driver or author optimizing speed, e.g. reduce query latency.
+  investigation   Driver or author diagnosing a problem, e.g. trace a timeout.
+                  Both favour Google when pools are close. For authors they
+                  also switch the ordinary OpenAI choice from Sol to Astra.
+  complex         Author tackling complex work, e.g. redesign a transaction
+                  protocol. Requires Astra medium and stops if unavailable.
+  peer            Reviewer checking someone else's pull request, e.g. a
+                  contributor's patch. Favours Google when pools are close
+                  and permits human work without a writer lab.
+  maintenance     Sweeper doing routine upkeep, e.g. collect stale issues.
+                  Requires Haiku medium and --tokens. Stops above ${MAINTENANCE_TOKENS.toLocaleString('en-US')} tokens.
+Verifiers accept no purpose. Drivers have no complexity purpose. Describe
+their task complexity in the brief.
+--security leaves author, verifier and sweeper picks unchanged. State the
+complexity of sensitive author work explicitly. For drivers it skips task
+scores and raises Claude effort from medium to high, including models
+named by the user. For reviewers it allows an extra round before Council
+and restricts named choices to eligible reviewers.
+
+Each pick reports task influence against --task other and purpose influence
+against the same request without --purpose.
 Give --author-lab for every writer when requesting an independent reviewer
 or continuing an author's work.
 Use --user-model only when the user explicitly named that exact model.
@@ -26,8 +63,9 @@ Only drivers use task scores, after the dispatcher applies its rules.
 Scores use each model's best result at any effort on each benchmark.
 A role may run it at lower effort. The long_context score rests on a
 single benchmark.
-Use --cards to require a valid model_cards.json. Without it, unusable cards
-in the Axstack config directory leave the usual role choice in place.
+Score files cannot be symbolic links. Use --cards to require a valid
+model_cards.json. Without it, unusable cards in the Axstack config
+directory leave the usual role choice in place.
 ${scorePolicy}
 
 Check host capacity and launch rules first. For a subagent (default) add
@@ -78,7 +116,7 @@ function parse(argv) {
     if (args.includes(option) && !applies) throw Error(`${option} has no effect on this request`);
   }
   if (!tasks.includes(task) || (purpose && !purposes.includes(purpose))) {
-    return { hold: { role, task, purpose, requestedModel: local['--user-model'],
+    return { flags, hold: { role, task, purpose, requestedModel: local['--user-model'],
       acceptedTasks: [...tasks], acceptedPurposes: purposes, capabilitiesChecked: Boolean(flags['--capabilities']),
       reason: !tasks.includes(task) ? 'Unknown task type. Give a dispatcher purpose separately with --purpose.'
         : purposes.length ? `Unsupported purpose for ${role}` : `${role} accepts no purposes.` } };
@@ -153,7 +191,7 @@ async function named(request, ordinary, query, fixed, pin) {
   if (hold) return { hold };
   if (fixed && model !== fixed.model) return { hold: `The requested model conflicts with the model fixed by ${fixed.by}.` };
   const outside = reviewer && !REVIEWER_MODELS.includes(model);
-  if (outside && flags['--security']) return { hold: 'security requires a qualifying outside reviewer' };
+  if (outside && flags['--security']) return { hold: 'This model does not qualify as an outside reviewer.' };
   const answer = await query.ask(lab, true);
   if (answer.action !== 'pick') return { hold: refusal(answer, lab) };
   const unusual = answer.target.model !== model;
@@ -162,10 +200,12 @@ async function named(request, ordinary, query, fixed, pin) {
   if (fable && answer.pools.claude.fable?.councilOk === false) {
     return { hold: 'Fable has reached the hard limit on its own allowance.' };
   }
+  const target = { ...answer.target, model };
+  const retired = retirementReason(model);
+  if (retired) return { hold: retired };
   if (unusual && !capabilities) return {
     hold: 'This role normally uses another model. Supply --capabilities to verify the model and required effort in T3.',
   };
-  const target = { ...answer.target, model };
   const [key, effort] = Object.entries(target.options)[0];
   const error = (capabilities && capabilityMismatch(capabilities, target, DRIVERS[lab]))
     || catalogReason(dirCatalogs, target.providerInstanceId, DRIVERS[lab], model, key, effort);
@@ -207,7 +247,7 @@ async function decide(request, data) {
   if (fixed && writer && fixed.lab !== writer) return hold(`The model fixed by ${fixed.by} conflicts with writing lab ${writer}.`);
   const security = flags['--security'];
   let answer = ordinary;
-  let rule = fixed ? 'fixed' : writer ? 'writer' : pin ? 'lab' : security && request.reviewer ? 'security' : 'role';
+  let rule = fixed ? 'fixed' : writer ? 'writer' : pin ? 'lab' : 'role';
   let reason;
   let choice;
   if (model) {
@@ -246,8 +286,8 @@ async function decide(request, data) {
   return { code: 0, result, target, ordinary: ordinary.action === 'pick' ? ordinary.target : undefined };
 }
 
-function explainPurpose(answer, plain) {
-  const { result, target: actual } = answer;
+function explainEffect(answer, plain) {
+  const actual = answer.target;
   const without = plain.target;
   const changed = !isDeepStrictEqual(actual, without);
   let effect;
@@ -259,16 +299,38 @@ function explainPurpose(answer, plain) {
   else if (!isDeepStrictEqual(answer.ordinary, plain.ordinary)) {
     effect = 'changed the ordinary decision but had no effect on the final settings';
   } else effect = 'had no effect on the ordinary or final settings';
+  return { changed, effect };
+}
+
+function explainPurpose(answer, plain) {
+  const { result } = answer;
+  const { changed, effect } = explainEffect(answer, plain);
   const note = result.purpose === 'maintenance' ? ' The comparison runs without --purpose and --tokens.' : '';
   return { purposeChanged: changed, purposeReason: `Dispatcher purpose ${result.purpose} ${effect}.${note}` };
 }
 
 export async function planLaunch(argv) {
   const request = parse(argv);
-  if (request.hold) return held(request.hold);
   const data = { cards: request.cards };
-  const answer = await decide(request, data);
+  const answer = request.hold ? held(request.hold) : await decide(request, data);
+  if (!data.snapshot) {
+    // Early holds skip input reads. A supplied usage snapshot keeps
+    // readInputs offline. Otherwise check only the named settings.
+    if (request.flags['--usage-file']) await readInputs(request.flags);
+    else if (request.flags['--settings']) loadSettings(request.flags['--settings']);
+    if (request.hold) return answer;
+  }
   const { code, result } = answer;
+  if (request.flags['--security'] && (request.reviewer || result.role === 'axstack-driver')) {
+    const flags = { ...request.flags, '--security': false };
+    const plain = await decide({ ...request, flags }, data);
+    const { changed, effect } = explainEffect(answer, plain);
+    if (changed) {
+      if (answer.target && !request.model) result.rule = 'security';
+      if (!/[.!?]$/.test(result.reason)) result.reason += '.';
+      result.reason += ` --security ${effect}.`;
+    }
+  }
   if (result.purpose) {
     // Both decisions include ranking and named choices, with the same quota and scores.
     const flags = { ...request.flags, '--purpose': undefined, '--tokens': undefined };

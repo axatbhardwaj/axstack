@@ -154,6 +154,10 @@ export function councilPhase(o) {
   return key;
 }
 
+export function retirementReason(model) {
+  return /^(?:gpt-[\d.]+-)?luna$/i.test(model) ? 'retired scouting model' : null;
+}
+
 // Code-level bans: no low/xhigh/max/Ultrafast, scoped models only in SCOPES, frontier ceiling high, Haiku medium only.
 // Scope is a role ID, judge or proposal:<phase key>. T3 options are one { option: value } map entry.
 export function assertAllowed(target, scope = undefined) {
@@ -162,7 +166,8 @@ export function assertAllowed(target, scope = undefined) {
   const value = entries[0]?.[1];
   const family = /^claude-sonnet-/.test(target?.model) ? 'sonnet' : /^gpt-[\d.]+-sol$/.test(target?.model) ? 'sol'
     : KEY_BY_MODEL[target?.model];
-  if (/^(?:gpt-[\d.]+-)?luna$/i.test(target?.model)) throw Error('retired scouting model');
+  const retired = retirementReason(target?.model);
+  if (retired) throw Error(retired);
   if (scope?.startsWith('swarm:')) {
     const pinned = KEY_BY_MODEL[target?.model];
     if (!pinned || !(SCOPES[pinned]?.includes(scope) || (pinned === 'neon' && scope === 'swarm:synthesize'))
