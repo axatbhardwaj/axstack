@@ -387,8 +387,6 @@ pub fn select_route(
     } else {
         0.35
     }
-    // Axstack quota-pace.mjs semantics: HIGHER quotaPressure = MORE spare capacity for remaining time!
-    let pressure_bonus_weight: f64 = 8.0
 
     let candidates: Vec<CandidateScore> = []
     let rejected: Vec<RejectedCandidate> = []
@@ -431,7 +429,6 @@ pub fn select_route(
             continue
         }
 
-        let capped_pressure = std.num.clamp(pressure, 0.0, 3.0)
         let strength_fit = weighted_strength_fit(entry.domain_strengths_0_100, pred.task_strength)
         let driver = if entry.driver.is_empty() { provider_driver_for_lab(lab) } else { entry.driver.clone() }
         let eff_opt = if entry.effort_option.is_empty() { effort_option_for_lab(lab) } else { entry.effort_option.clone() }
@@ -445,7 +442,6 @@ pub fn select_route(
             matched_any_variant = true
             let .Some(aa) = v.aa_index_v5_1_1 else { continue }
             let .Some(aa_cost) = v.aa_cost_per_task_usd else { continue }
-            let total = strength_fit + aa_weight * aa + pressure_bonus_weight * capped_pressure - cost_weight * aa_cost
             candidates.push(CandidateScore {
                 model_id: dispatch_id.clone(),
                 card_id: cid.clone(),
@@ -453,7 +449,9 @@ pub fn select_route(
                 effort_option: eff_opt.clone(),
                 lab: lab.clone(),
                 driver: driver.clone(),
-                score: total,
+                // Pressure sets the pacing band. Compare task fit directly
+                // inside it, without subtracting a rounded bonus.
+                score: strength_fit + aa_weight * aa - cost_weight * aa_cost,
                 strength_fit,
                 aa_index: aa,
                 aa_cost_per_task_usd: aa_cost,
@@ -488,6 +486,14 @@ pub fn select_route(
             ranked_candidates: candidates,
             rejected,
         }
+    }
+
+    // Keep the original reported score and its arithmetic order.
+    for i in 0..candidates.len() {
+        let row = candidates[i]
+        let pressure = std.num.clamp(row.quota_pressure ?? 0.0, 0.0, 3.0)
+        candidates[i].score = row.strength_fit + aa_weight * row.aa_index
+            + 8.0 * pressure - cost_weight * row.aa_cost_per_task_usd
     }
 
     let device_hold = device.status.starts_with("hold_")
