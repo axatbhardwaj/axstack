@@ -14,13 +14,15 @@ pub struct PoolState {
     driver: str = ""
     knownAccounts: i64 = 0
     viableAccounts: i64 = 0
-    degraded: bool = false
+    degraded: Option<bool> = .None
     historicalBlock: bool = false
-    hold: Option<str> = .None
-    stale: bool = false
+    // JSON null decodes to None. Omission defaults to an invalid
+    // timestamp or percentage so unreadable_pool rejects it.
+    hold: Option<str> = .Some("")
+    stale: Option<bool> = .None
     quotaPressure: Option<f64> = .None
     remaining: Option<f64> = .None
-    sessionRemaining: Option<f64> = .None
+    sessionRemaining: Option<f64> = .Some(-1.0)
     fable: Option<FableState> = .None
     state: str = "unknown"
 }
@@ -98,6 +100,7 @@ pub fn pool_for_lab(report: QuotaReport, lab: str) -> Option<view PoolState> {
 }
 
 pub fn unreadable_pool(pool: PoolState) -> bool {
+    if pool.degraded.is_none() || pool.stale.is_none() { return true }
     if pool.lab != "claude" && pool.lab != "google" && pool.lab != "openai" { return true }
     if pool.quotaPressure is .Some(p) && p < 0.0 { return true }
     if pool.remaining is .Some(r) && (r < 0.0 || r > 100.0) { return true }
@@ -109,17 +112,17 @@ pub fn unreadable_pool(pool: PoolState) -> bool {
 
 /// Hard fail-closed quota check: returns .None if eligible, or .Some(reason) if blocked.
 pub fn quota_block_reason(pool: PoolState, dispatch_model_id: str) -> Option<str> {
+    if unreadable_pool(pool) { return .Some("pool_state_unknown") }
     if pool.hold is .Some(_) {
         return .Some("lab_on_hold")
     }
     if pool.viableAccounts <= 0 {
         return .Some("no_viable_accounts")
     }
-    if unreadable_pool(pool) { return .Some("pool_state_unknown") }
     if pool.state != "ok" && pool.state != "behind" {
         return .Some("pool_state_${pool.state}")
     }
-    if pool.stale {
+    if pool.stale is .Some(true) {
         return .Some("pool_stale")
     }
     if pool.quotaPressure.is_none() {
