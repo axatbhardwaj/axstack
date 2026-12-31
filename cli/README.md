@@ -47,7 +47,7 @@ Use `--load-json FILE` for saved fleet data or `--live-load` to probe.
 ```sh
 build/axstack route --config paths.json --strength coding_bugfix --tier standard
 build/axstack status --config paths.json
-build/axstack candidates --config paths.json --threads threads.json --state history.json
+build/axstack candidates --config paths.json --threads threads.json --include-ordinary-chats
 build/axstack candidates --config paths.json --pressure-only --gate
 ```
 
@@ -57,10 +57,12 @@ build/axstack candidates --config paths.json --pressure-only --gate
   repository picker with no author purpose. `--allow-expanded-models`
   opts into a wider set outside the picker's table.
 - `status` reports quota availability and pools under pressure.
-- `candidates` only plans moves. It never switches a thread. Ordinary chats
-  require `--include-ordinary-chats`. Use `--protected FILE` to exclude chats.
-- `candidates --pressure-only` checks pools without reading chats. A hot pool
-  can wake the scheduler even if no chat can move.
+- `candidates` only plans moves. It never switches a thread. Without
+  `--include-ordinary-chats` there are no moves. Managed owners and drivers
+  stay protected. Use `--protected FILE` for additional protected IDs.
+- `candidates --pressure-only` checks pools without reading chats. Repeat
+  `--exclude-destination LAB` in either mode to rule out receiving labs.
+  Chats can still move away from those labs.
 - Only `candidates record` writes history. Run it **after verifying a switch**.
   Supply `--now` with a timezone or configure the quota script for its clock.
 
@@ -68,6 +70,31 @@ build/axstack candidates --config paths.json --pressure-only --gate
 build/axstack candidates record --config paths.json --state history.json \
   --environment env-1 --thread chat-1 --from google --to claude
 ```
+
+## Planner inputs
+
+Every chat must be idle for at least 60 minutes, even in an emergency.
+Use `--min-idle-mins` to wait longer. The default cooldown after a switch
+is 180 minutes, or 30 minutes for a blocked pool.
+
+Supply `queuedRunCount` and `pendingRequestCount` as nonnegative integers,
+`scheduled` as a boolean and `activeRunId` as a string or explicit null
+for no run. Enrich list rows before planning. If a safety value is unknown
+and all other checks pass, the planner skips the row with
+`missing-safety-fields` and lists the names in `missing_fields`.
+
+T3 may omit `pinned`, `pendingBackgroundTasks`, `parentThreadId`,
+`relationshipToParent`, `archivedAt` and `pullRequests` when clear.
+The two parent fields may also be null. A pull request with `watching`
+set to true blocks a move. Each entry must have a boolean `watching`.
+T3 has not been observed to send `blockedOnThreadWait` or `pinnedModel`.
+The planner checks both as booleans when present.
+
+Each `hot` entry lists `allowed_destinations`. When the list is empty,
+`no_destination_reason` is `no-healthy-destination` or
+`all-destinations-excluded`. The gate, plan and `status` set `should_wake`
+only when some hot pool has an allowed destination. Chat eligibility
+is checked separately.
 
 ## Exit codes
 
@@ -78,7 +105,7 @@ the agent only on 0. The JSON is unchanged.
 
 | Gate exit | Meaning |
 | --- | --- |
-| 0 | A pool is hot and `should_wake` is true |
+| 0 | A hot pool has an allowed destination |
 | 1 | Error |
 | 2 | Unknown quota |
-| 3 | No pool is hot |
+| 3 | No pool is hot or none has an allowed destination |
