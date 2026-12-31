@@ -255,6 +255,7 @@ pub fn quota_flag(path: str) -> str {
     if path.is_empty() { "--quota-script" } else { "--quota-json" }
 }
 
+@derive(Copy)
 pub enum QuotaInputLabel {
     WithPath,
     FlagOnly,
