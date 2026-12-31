@@ -464,12 +464,19 @@ setTimeout(()=>{}, 70000);
         self.assertTrue(44 <= time.monotonic() - start < 55)
         direct, descendant = json.loads((self.tmp / "pids").read_text())
         for pid in (direct, descendant):
-            # A killed grandchild may briefly wait for its new parent to reap it.
+            # A dead child can stay visible until its parent reaps it.
             for _ in range(100):
                 try:
                     os.kill(pid, 0)
                 except ProcessLookupError:
                     break
+                try:
+                    stat = Path(f"/proc/{pid}/stat").read_bytes()
+                except OSError:
+                    pass
+                else:
+                    if stat.rpartition(b")")[2].startswith(b" Z "):
+                        break
                 time.sleep(0.01)
             else:
                 self.fail(f"fixture process {pid} survived the timeout")
