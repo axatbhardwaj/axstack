@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { openHolds, syncHolds } from './fleet-holds.test.mjs';
 
 const runtime = new URL('../runtime/', import.meta.url);
 const start = '2026-01-01T00:00:00Z';
@@ -72,7 +73,7 @@ test('forge parses real probe fields and uses explicit per-host ranking policy',
 
   const pool = ['worker-1', 'worker-2', 'worker-3'];
   const input = {
-    manifest: pool.map(hostname => ({ hostname })), pool,
+    manifest: pool.map(hostname => ({ hostname })), pool, holds: openHolds(pool),
     samples: Object.fromEntries(pool.map(host => [host, { ok: true, probe: 'ssh', ...parsed }])),
     maxLoad: 0.8, minMemGib: 2,
   };
@@ -88,8 +89,8 @@ test('forge parses real probe fields and uses explicit per-host ranking policy',
 
 test('forge fleet CLI loads and validates the local manifest policy before probing', (t) => {
   const dir = workspace(t);
+  syncHolds(dir);
   const config = join(dir, '.config', 'axstack');
-  mkdirSync(config, { recursive: true, mode: 0o700 });
   const pool = ['worker-1', 'worker-2', 'worker-3'];
   jsonFile(join(config, 'fleet-routing.json'), { pool });
   const manifest = {
