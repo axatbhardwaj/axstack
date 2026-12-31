@@ -67,13 +67,13 @@ export function advanceSeries(previous, basis, keyOf, now) {
 
 export function seriesFields(pool, basis, { series, keyOf }) {
   const { viable, healthy, oldestCheckedAt } = basis;
-  const contributors = viable.length ? viable : healthy;
-  const timed = contributors.length > 0 && contributors.every(({ paced }) => paced.timed);
-  const resets = timed ? contributors.map(({ paced }) => Date.parse(paced.weeklyResetAt)) : [];
+  // Even an exhausted account can replenish the pool before the viable accounts run out.
+  const timed = !pool.degraded && healthy.length > 0 && healthy.every(({ paced }) => paced.timed);
+  const resets = timed ? healthy.map(({ paced }) => Date.parse(paced.weeklyResetAt)) : [];
   const earliest = Math.min(...resets);
   const common = timed && Math.max(...resets) - earliest <= HOUR;
   const fields = {
-    pressureEstimated: pool.quotaPressure === null ? null : !timed,
+    pressureEstimated: pool.quotaPressure === null ? null : viable.some(({ paced }) => !paced.timed),
     weeklyResetAt: common ? new Date(earliest).toISOString() : null,
     burnRatePerHour: null,
     projectedExhaustionAt: null,
@@ -102,13 +102,15 @@ export function seriesFields(pool, basis, { series, keyOf }) {
 }
 
 export const outlookHelp = `Quota outlook (quota.mjs status --json):
-  weeklyResetAt is the earliest reset if all agree within 1h. pressureEstimated marks untimed pressure.
+  weeklyResetAt is the earliest reset if all accounts, including exhausted ones, agree within 1h.
+  Burn and pressure use viable accounts only. pressureEstimated marks an untimed viable account.
   burnRatePerHour (points/hour) needs 3 complete readings spanning at least 2h within 6h, the newest
   fresh (90s hub, 390s Google). Keep up to 80 samples, 5 minutes apart except the newest. Start over
   on membership changes, a crossed reset, drift over 1h from a first known reset or a rise over 2 points
   in one step. A net rise over 2 points leaves burn unknown. projectedExhaustionAt needs positive burn.
   Status text shows burn to 3 significant digits and run-out as none for measured zero. JSON keeps full precision.
-  Missing or expired resets leave weeklyResetAt and runsOutBeforeReset unknown, even with a measured rate.
+  A failed inventory, a degraded account or any missing or expired reset leaves weeklyResetAt and
+  runsOutBeforeReset unknown. Missing reset times alone do not hide a measured rate.
   With every reset known, measured zero burn gives false. Positive burn gives true before the earliest
   reset, otherwise false for a common reset and unknown for separate resets. Unknown does not mean fine.
   Only cache-writing calls (status without --no-cache, pick, default, rebalance --record) keep history.
