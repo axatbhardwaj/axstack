@@ -80,7 +80,8 @@ function unknown(pool) {
 
 test('weekly reset uses the earliest common unscoped window, even when exhausted', async (t) => {
   const { run } = fixture(t);
-  for (const [second, expected] of [[600, iso(600)], [617, iso(600)], [660, iso(600)], [1740, null], [null, null], [0, null]]) {
+  for (const [second, expected] of [[600, iso(600)], [617, iso(600)], [659.99, iso(600)], [660, iso(600)],
+    [660.01, null], [1740, null], [null, null], [0, null]]) {
     const p = (await run(status, 0, hub(0, 70, [second, 600], undefined, 'claudeAgent'))).pools.claude;
     assert.equal(p.weeklyResetAt, expected);
   }
@@ -98,6 +99,30 @@ test('one untimed member marks estimated pressure in status JSON and text', asyn
   assert.match(await run(['status'], 0, usage), /openai.*estimated.*reset unknown.*burn unknown.*run-out unknown/i);
   unknown(p);
 });
+
+for (const reset of [null, -30]) {
+  test(`a reset ${reset === null ? 'missing' : 'expired'} from the start leaves a supported projection visible`, async (t) => {
+    const { pool, run, disk } = fixture(t);
+    const resets = [600, reset];
+    await pool(0, 60, resets);
+    await pool(40, 52, resets);
+    const usage = hub(120, 40, resets);
+    for (const args of [status, dispatch]) {
+      const result = await run(args, 120, usage);
+      const p = result.pools.openai;
+      assert.equal(p.burnRatePerHour, 10);
+      assert.equal(p.projectedExhaustionAt, iso(360));
+      assert.equal(p.pressureEstimated, true);
+      assert.equal(p.weeklyResetAt, null);
+      assert.equal(p.runsOutBeforeReset, null);
+      assert.ok(!('quotaWarnings' in result));
+    }
+    assert.ok(disk().series.codex.resets.includes(null));
+    const text = (await run(['status'], 120, usage)).split('\n').find((line) => line.startsWith('openai'));
+    assert.match(text, /estimated.*reset unknown.*burn 10 pt\/h.*before reset unknown/);
+    assert.ok(text.includes('run-out ' + iso(360)));
+  });
+}
 
 test('rate and projection use distinct probe times, not calls, and expose only pool data', async (t) => {
   const { pool, run, disk } = fixture(t);
@@ -131,10 +156,45 @@ test('flat use and fractional noise give zero, with no exhaustion time', async (
     assert.equal(p.projectedExhaustionAt, null);
     assert.equal(p.runsOutBeforeReset, false);
   }
-  assert.match(await run(['status'], 120, usage), /openai.*burn 0.*run-out unknown/i);
+  assert.match(await run(['status'], 120, usage), /openai.*burn 0 pt\/h.*run-out none/i);
   unknown((await read(127, google(120, 0.504))).google);
   unknown((await read(127, [{ kind: 'antigravity', error: 'unavailable' }])).google);
   assert.equal((await read(130, google(130, 0.5))).google.burnRatePerHour, 0);
+});
+
+test('zero burn rules out early exhaustion only if all resets are known', async (t) => {
+  for (const [resets, risk] of [[[600, 1740], false], [[600, null], null], [[600, -30], null]]) {
+    const { pool, run } = fixture(t);
+    await pool(0, 40, resets);
+    unknown(await pool(60, 40, resets));
+    const result = await run(dispatch, 120, hub(120, 40, resets));
+    assert.equal(result.pools.openai.burnRatePerHour, 0);
+    assert.equal(result.pools.openai.runsOutBeforeReset, risk);
+    assert.ok(!('quotaWarnings' in result));
+  }
+});
+
+test('accumulated rises above two points keep history but make burn unknown', async (t) => {
+  const { pool, disk } = fixture(t);
+  await pool(0, 50);
+  await pool(60, 51);
+  assert.equal((await pool(120, 52)).burnRatePerHour, 0);
+  unknown(await pool(150, 53));
+  assert.equal(disk().series.codex.samples.length, 4);
+  assert.equal((await pool(180, 47)).burnRatePerHour, 1);
+});
+
+test('status rounds only the displayed rate to three significant digits, even for tiny burns', async (t) => {
+  const { read, run } = fixture(t);
+  await read(0, [...hub(0, 70), ...google(0, 0.6)]);
+  await read(60, [...hub(60, 66), ...google(60, 0.599999)]);
+  const usage = [...hub(180, 60), ...google(180, 0.599995)];
+  const { pools } = await run(status, 180, usage);
+  assert.equal(pools.openai.burnRatePerHour, 10 / 3);
+  assert.ok(Math.abs(pools.google.burnRatePerHour - 0.0005 / 3) < 1e-12);
+  const text = await run(['status'], 180, usage);
+  assert.match(text, /openai.*burn 3\.33 pt\/h/);
+  assert.match(text, /google.*burn 0\.000167 pt\/h/);
 });
 
 test('compaction keeps valid history across small consecutive rises', async (t) => {
@@ -157,7 +217,7 @@ test('sparse, stale, invalid, held or superseded readings never warn', async (t)
   assert.equal((await pool(150, 40)).runsOutBeforeReset, true);
   const before = disk();
   for (const [minute, usage] of [[152, hub(150, 40)], [150, hub(150, 41)], [151, hub(151, -1)],
-    [151, [{ error: 'hub unavailable' }]], [149, hub(149, 40)], [151, hub(151, 40, [null])],
+    [151, [{ error: 'hub unavailable' }]], [149, hub(149, 40)],
     [150, hub(150, 40, [600], ['seat-b'])], [150, hub(150, 40, [700])]]) {
     const result = await run(dispatch, minute, usage);
     unknown(result.pools.openai);
@@ -181,6 +241,30 @@ test('reset drift is measured from the first reading and a new window must quali
   unknown(await pool(350, 88, [900]));
 });
 
+for (const [kind, next] of [['omitted', null], ['expired', 150], ['renewed', 10230]]) {
+  test(`one of two accounts crosses its reset, timestamp ${kind}`, async (t) => {
+    const { pool, run } = fixture(t);
+    await pool(0, 70, [150, 600]);
+    await pool(60, 60, [150, 600]);
+    assert.equal((await pool(120, 50, [150, 600])).burnRatePerHour, 10);
+    const resets = [next, 600];
+    const usage = hub(150, 49, resets);
+    unknown((await run(status, 150, usage)).pools.openai);
+    assert.match(await run(['status'], 150, usage), /openai.*burn unknown.*run-out unknown.*before reset unknown/);
+    unknown(await pool(210, 45, resets));
+    assert.equal((await pool(270, 39, resets)).burnRatePerHour, 5);
+  });
+}
+
+test('keep first known resets through gaps and restart on drift from a late first reset', async (t) => {
+  const { pool } = fixture(t);
+  await pool(0, 70, [null, 700]);
+  await pool(60, 60, [600, null]);
+  assert.equal((await pool(120, 50, [null, 700])).burnRatePerHour, 10);
+  assert.equal((await pool(150, 45, [659, 700])).burnRatePerHour, 10);
+  unknown(await pool(180, 40, [661, 700]));
+});
+
 test('failed members preserve history, swaps, additions and removals start over', async (t) => {
   const { pool, read, disk } = fixture(t);
   const pair = [600, 1740];
@@ -202,7 +286,8 @@ test('failed members preserve history, swaps, additions and removals start over'
 
 test('dispatch warns only before the earliest reset without changing picks or writing', async (t) => {
   let decision;
-  for (const [resets, risk] of [[[361], true], [[360], false], [[359], false], [[361, 1501], true], [[359, 1499], null]]) {
+  for (const [resets, risk] of [[[361], true], [[360], false], [[359], false], [[361, 1501], true],
+    [[360, 1500], null], [[359, 1499], null]]) {
     const { pool, run, bytes } = fixture(t);
     await pool(0, 60, resets);
     await pool(37, 54, resets);
@@ -275,7 +360,7 @@ test('holds survive valid, old, damaged and huge series across all cache writers
   const old = { ...valid, samples: [[iso(-400), 70]] };
   const holds = { claude: iso(600) };
   for (const codex of [valid, old, null, [], { ...valid, extra: true }, { ...valid, set: 1 },
-    { ...valid, resets: [null] }, { ...valid, samples: [...valid.samples].reverse() },
+    { ...valid, resets: [null, false] }, { ...valid, samples: [...valid.samples].reverse() },
     ...[[], [[iso(120), '60']], [[iso(120), 101]], [['2025-01-01', 60]], [[iso(0), 40], [iso(0), 80]],
       [[iso(-400), 60], ...valid.samples], Array(30000).fill([iso(120), 60])].map((samples) => ({ ...valid, samples }))]) {
     const original = { ...base, holds, series: { ...base.series, codex } };
