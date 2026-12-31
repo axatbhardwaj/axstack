@@ -18,7 +18,7 @@ export function compareQuietPRs(previous, current, { optionalHeads = false } = {
     headScope: optionalHeads ? 'compare returned OIDs only; omitted OIDs remain unobserved' : 'all OIDs compared' } };
 }
 
-const QUIET_HELP = `Quiet checker v3 — offline facts for the persistent Review Manager Captain
+const QUIET_HELP = `Quiet checker v4 — offline facts for the persistent Review Manager Captain
   node runtime/quiet/check.mjs --input FILE --continuity FILE [--now ISO]
   node runtime/quiet/check.mjs --help
   --input FILE  UTF-8 JSON with observedAt, repository (owner/name), login and:
@@ -26,13 +26,16 @@ const QUIET_HELP = `Quiet checker v3 — offline facts for the persistent Review
       Both must return <1000 rows. Compare only returned heads, never invent missing OIDs.
     inventory: {args,value} from t3_thread_list. Include subagents, projectId or allProjects,
       all pages merged through nextCursor:null, no filters except the exact five busy statuses.
-    self: t3_thread_read of this Captain with limit >= 1 and runLimit 50.
+    self: required t3_thread_read of this Captain with limit >= 1 and runLimit 50.
     schedules: list_scheduled_tasks for the project without a task ID filter.
-    ancestors: missing parent ID to t3_thread_read, recursively to roots ({} if none).
+    ancestors: thread ID to t3_thread_read for the Vice Captain, each Commander unless closed
+      without a job for its PR, every job and recorded parent (Captain uses self), and missing
+      parents recursively to roots. Preserve status, projectId, parentThreadId and archived
+      on every read, including self and settled children.
     Preserve raw results, MCP structuredContent or JSON text content.
   --continuity FILE  Active UTF-8 progress.md, at most 262,144 bytes (256 KiB) inclusive.
     In order: ## Lane state, ## Open holds, ## Watermarks, ## Last pass.
-    Use v3 single-line JSON records, exact hold lines and UTC Last full pass.
+    Use v4 single-line JSON records, exact hold lines and UTC Last full pass.
     Only Last pass permits prose. Verify the preceding checkpoint against native runs.
   --now ISO  Timezone-qualified clock (default current UTC). Collection age 0..300s.
   --help     Show this contract.
@@ -42,7 +45,7 @@ No writes, subprocesses or network. No aggregate permission or verdict.
 Exit 0 measured (including fail), 1 invalid CLI, 2 unknown (including read or JSON errors).
 `;
 
-const continuityCap = 256 * 1024;
+export const continuityCap = 256 * 1024;
 const busy = new Set(['preparing', 'queued', 'starting', 'running', 'waiting']);
 const terminal = new Set(['completed', 'failed', 'cancelled', 'interrupted', 'rolled_back']);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -85,7 +88,7 @@ function quietOptions(argv) {
 
 // JSON.parse silently keeps the last copy of a key. Check keys in each object,
 // including escaped spellings, after the native parser has verified the syntax.
-function parseJson(text) {
+export function parseJson(text) {
   const value = JSON.parse(text);
   const keys = [];
   for (const [token] of text.matchAll(/[{}]|"(?:[^"\\]|\\.)*"\s*:?/g)) {
@@ -100,7 +103,7 @@ function parseJson(text) {
   return value;
 }
 
-function readFile(path, limit = Infinity) {
+export function readFile(path, limit = Infinity) {
   let bytes, digest;
   try {
     bytes = readFileSync(path);
@@ -153,13 +156,23 @@ const records = (schema, ...keys) => value => Array.isArray(value) && value.ever
 const checkpointKind = value => ['quiet', 'full', 'held', 'genesis'].includes(value);
 const passFields = { threadId: nonempty, runId: nonempty, ordinal: positive, checkpoint: checkpointKind };
 const jobFields = { pr: prKey, threadId: nonempty, taskId: nonempty, head: oid };
+const runFields = { pr: prKey, commander: nullableId, previous: nullableId, head: oid, base: nonempty,
+  round: positive, flags: value => Array.isArray(value) && value.every(nonempty) };
+const order = shape({
+  id: nonempty, cutoff: utc,
+  run: rows => records(runFields, 'pr')(rows) && rows.length <= 2,
+  collect: rows => Array.isArray(rows) && rows.length <= 4 && rows.every(prKey) && new Set(rows).size === rows.length,
+});
+const viceFields = shape({ threadId: id => nonempty(id) && /^\S+$/.test(id), order: value => value === null || order(value),
+  state: s => ['idle', 'running', 'returned'].includes(s) });
 const laneFields = {
-  Lane: shape({ v: v => v === 3, schedule: nonempty, captain: nonempty, project: nonempty,
+  'Vice Captain': v => viceFields(v) && (v.state === 'idle') === (v.order === null),
+  Lane: shape({ v: v => v === 4, schedule: nonempty, captain: nonempty, project: nonempty,
     everyMs: ms => ms === 1800000, retired: nullableId }),
   'Pass checkpoint': shape({ ...passFields, workspace: v => v === 'none' || nonempty(v) && v.startsWith('/'), recordedAt: utc }),
   'Last verified pass': v => v === null || shape({ ...passFields, status: s => terminal.has(s), completedAt: utc })(v),
-  Commanders: records({ ...jobFields, base: nonempty, round: positive,
-    state: s => ['launching', 'running', 'returned', 'idle', 'closed'].includes(s) }, 'pr', 'threadId', 'taskId'),
+  Commanders: records({ ...jobFields, parent: nonempty, base: nonempty, round: positive,
+    state: s => ['draining', 'running', 'returned', 'idle', 'closed'].includes(s) }, 'pr', 'threadId', 'taskId'),
   'Active PR jobs and descendants': records({ ...jobFields, runId: nullableId, owner: nonempty, state: nonempty },
     'threadId', 'taskId'),
   'Pending writes': records({ kind: k => ['review', 'dismiss', 'comment', 'queue', 'merge'].includes(k),
@@ -178,44 +191,62 @@ function parseHolds(lines) {
       lines.every(line => /^- (?!threadId:)[A-Za-z0-9._#-]+: .+; resume: [^;]+$/.test(line))) return lines;
 }
 
-function consistentAssignments(lane, commanders, jobs) {
+function assignmentErrors(lane, vice, commanders, jobs) {
+  const errors = [];
+  const coordinators = new Set([lane.captain, vice.threadId, ...commanders.map(c => c.parent)]);
   const threads = new Map(commanders.map(c => [c.threadId, c]));
   const tasks = new Map(commanders.map(c => [c.taskId, c]));
-  return !threads.has(lane.captain) && jobs.every(job => {
+  if (vice.threadId === lane.captain) errors.push(vice.threadId + ' is also Captain');
+  for (const row of [...commanders, ...jobs]) {
+    if (coordinators.has(row.threadId)) errors.push(row.threadId + ' is a coordinator');
+  }
+  for (const c of commanders) {
+    if (c.state === 'idle' && c.parent !== vice.threadId) errors.push(c.threadId + ' idle under another parent');
+  }
+  for (const job of jobs) {
     const assigned = threads.get(job.threadId), task = tasks.get(job.taskId);
-    return job.threadId !== lane.captain && (!task || task === assigned) && (!assigned || assigned.pr === job.pr);
-  });
+    if (task && task !== assigned) errors.push(job.threadId + ' reuses a Commander task');
+    if (assigned) {
+      for (const key of ['pr', 'taskId', 'head']) {
+        if (assigned[key] !== job[key]) errors.push(job.threadId + ' conflicts with Commander ' + key);
+      }
+    }
+  }
+  return errors;
 }
 
 // Keep independently validated fields available when an unrelated term needs repair.
-function parseContinuity(file) {
+export function parseContinuity(file) {
   const errors = new Set();
   const evidence = { continuitySha256: file.sha256, bytes: file.bytes };
   if (file.error) return { result: unknown(file.error, evidence) };
   const headings = ['## Lane state', '## Open holds', '## Watermarks', '## Last pass'];
   const fields = new Map(), holds = [];
-  const laneLine = /^\s*-\s*Lane\s*:/;
+  const declaration = /^\s*-\s*(Lane|Vice Captain)\s*:/;
   let section = -1;
   for (const line of file.text.split(/\r?\n/)) {
     if (!line.trim()) continue;
+    const coordinator = declaration.exec(line)?.[1];
     if (section === 3) {
       // Only a level-two heading ends the prose. Keep unique lane evidence
       // available for reconciliation, but reject a second declaration.
       if (/^##(?:\s|$)/.test(line)) errors.add('unexpected heading');
-      if (errors.has('unexpected heading') && laneLine.test(line)) errors.add('Lane');
+      if (errors.has('unexpected heading') && coordinator) errors.add(coordinator);
       continue;
     }
     if (/^\s*#{1,6}(?:\s|$)/.test(line)) {
       if (line !== headings[++section]) return { result: unknown('unexpected or out-of-order heading', evidence) };
       continue;
     }
-    // A second lane declaration cannot supply authority, even when misplaced.
-    if (laneLine.test(line) && (section !== 0 || !line.startsWith('- Lane: '))) errors.add('Lane');
-    if (section === 1) { holds.push(line); continue; }
+    if (section === 1) {
+      if (coordinator) errors.add(coordinator);
+      holds.push(line);
+      continue;
+    }
     const schema = section === 0 ? laneFields : section === 2 ? watermarkFields : {};
     const match = /^- ([^:]+): (.+)$/.exec(line);
     if (!match || !Object.hasOwn(schema, match[1])) {
-      errors.add('unrecognized line');
+      errors.add(coordinator ?? 'unrecognized line');
       continue;
     }
     const [, name, payload] = match;
@@ -238,7 +269,9 @@ function parseContinuity(file) {
   const open = parseHolds(holds);
   if (!open) errors.add('Open holds');
   if (lane && lane.retired === lane.schedule) errors.add('Lane');
-  if (lane && commanders && jobs && !consistentAssignments(lane, commanders, jobs)) errors.add('conflicting assignments');
+  const vice = fields.get('Vice Captain');
+  const conflicts = lane && vice && commanders && jobs ? assignmentErrors(lane, vice, commanders, jobs) : [];
+  for (const conflict of conflicts) errors.add(conflict);
   if (checkpoint && checkpoint.threadId !== lane?.captain) errors.add('Pass checkpoint');
   if (checkpoint && (checkpoint.checkpoint === 'genesis' ? verified !== null :
       !verified || verified.threadId !== lane?.captain || verified.runId === checkpoint.runId ||
@@ -251,12 +284,12 @@ function parseContinuity(file) {
   const result = errors.size ? unknown('invalid continuity', { ...evidence, errors: [...errors] }) : pass(evidence);
   return { result, lane: errors.has('Lane') ? undefined : lane,
     checkpoint: errors.has('Pass checkpoint') ? undefined : checkpoint,
-    commanders: errors.has('conflicting assignments') ? undefined : commanders,
+    vice: conflicts.length || errors.has('Vice Captain') ? undefined : vice, commanders,
     jobs, writes: errors.has('Pending writes') ? undefined : writes, merges, holds: open,
     gate: fields.get('Quiet gate'), full: fields.get('Last full pass') };
 }
 
-function inventory(snapshot, thread) {
+function inventory(snapshot) {
   const call = snapshot?.args, value = nativeValue(snapshot?.value);
   const rows = value?.threads;
   if (!usable(snapshot) || snapshot.hasMore || !object(call) || !Array.isArray(rows) || value.hasMore || value.nextCursor !== null ||
@@ -285,13 +318,11 @@ function inventory(snapshot, thread) {
         row.archived === true || row.archivedAt != null)) {
       return { error: 'current thread inventory contradicts an active invocation' };
     }
-    byId.set(id, { threadId: id, projectId, parentThreadId: row.parentThreadId ?? null, status: row.status });
+    byId.set(id, { threadId: id, projectId, parentThreadId: row.parentThreadId ?? null,
+      status: row.status, archived: row.archived, archivedAt: row.archivedAt });
   }
   const current = byId.get(value.currentThreadId);
   if (!current) return { error: 'current thread absent from inventory' };
-  if (thread?.threadId === current.threadId && (thread.parentThreadId ?? null) !== current.parentThreadId) {
-    return { error: 'conflicting Captain parent' };
-  }
   return { byId, current, global };
 }
 
@@ -302,6 +333,9 @@ function identity(input, list, thread, lane) {
     return unknown('missing or invalid lane, repository or unsettled Captain readback');
   }
   const { current } = list;
+  if (thread.threadId === current.threadId && (thread.parentThreadId ?? null) !== current.parentThreadId) {
+    return unknown('conflicting Captain parent');
+  }
   const evidence = { repository: input.repository, currentThreadId: current.threadId, projectId: current.projectId,
     selfThreadId: thread.threadId, selfProjectId: thread.projectId, captain: lane.captain, project: lane.project };
   if ([current, thread].some(row => row.threadId !== lane.captain || row.projectId !== lane.project)) {
@@ -310,27 +344,90 @@ function identity(input, list, thread, lane) {
   return pass(evidence);
 }
 
-function membership(list, ancestors, record) {
-  const { lane, commanders, jobs } = record;
-  if (list.error) return { error: list.error };
-  if (!lane || !commanders || !jobs || !object(ancestors)) return { error: 'missing structural ownership evidence' };
-  const roots = new Set([lane.captain, ...commanders.map(c => c.threadId), ...jobs.map(j => j.threadId)]);
-  const graph = new Map(list.byId);
-  for (const [id, raw] of Object.entries(ancestors)) {
-    const parent = nativeValue(raw)?.thread;
-    const existing = graph.get(id);
-    if (!usable(parent) || !nonempty(id) || parent.threadId !== id || !nonempty(parent.projectId) ||
-        (!list.global && parent.projectId !== list.current.projectId) ||
-        (parent.parentThreadId != null && !nonempty(parent.parentThreadId)) ||
-        (existing && (existing.projectId !== parent.projectId || existing.parentThreadId !== (parent.parentThreadId ?? null) ||
-          (parent.status !== undefined && parent.status !== existing.status)))) {
-      return { error: 'missing or conflicting ancestor readback', threadId: id };
+export const isBusyStatus = status => busy.has(status);
+const knownStatus = status => status === 'idle' || isBusyStatus(status) || terminal.has(status);
+const compatibleStatus = (a, b) => a === b ||
+  (knownStatus(a) && knownStatus(b) && (isBusyStatus(a) || isBusyStatus(b)));
+
+export function readback(raw, id, project) {
+  const row = nativeValue(raw)?.thread;
+  if (usable(row) && nonempty(id) && row.threadId === id && nonempty(row.projectId) &&
+      (project === null || row.projectId === project) &&
+      (row.parentThreadId == null || nonempty(row.parentThreadId)) &&
+      knownStatus(row.status) && typeof row.archived === 'boolean') return row;
+}
+
+function ownership(record, graph, active) {
+  const { lane, vice, commanders, jobs } = record;
+  const violations = [];
+  const byPr = new Map(commanders.map(c => [c.pr, c]));
+  const current = new Set();
+  const parents = new Set([vice.threadId, ...commanders.map(c => c.parent)]);
+  const parentOf = id => graph.get(id)?.parentThreadId;
+  for (const id of parents) {
+    if (id !== lane.captain && parentOf(id) !== lane.captain) {
+      violations.push({ threadId: id, reason: 'coordinator is not a child of the Captain' });
     }
-    if (!existing) graph.set(id, parent);
+  }
+  for (const c of commanders) {
+    if (graph.has(c.threadId) && parentOf(c.threadId) !== c.parent) {
+      violations.push({ threadId: c.threadId, reason: 'Commander parent differs from record' });
+    } else if (c.parent === vice.threadId) current.add(c.threadId);
+  }
+  for (const job of jobs) {
+    const commander = byPr.get(job.pr);
+    if (!commander || (job.threadId !== commander.threadId && parentOf(job.threadId) !== commander.threadId)) {
+      violations.push({ threadId: job.threadId, reason: 'job outside its Commander' });
+    }
+  }
+  const strict = active.every(id => id === vice.threadId || current.has(id) || current.has(parentOf(id)));
+  return { violations, strict, draining: commanders.filter(c => c.state === 'draining').length };
+}
+
+function archiveConflict(existing, parent) {
+  return (existing.archived !== undefined && existing.archived !== parent.archived) ||
+    (existing.archivedAt !== undefined && (existing.archivedAt !== null) !== parent.archived);
+}
+
+function membership(list, { ancestors, self }, record) {
+  const { lane, vice, commanders, jobs } = record;
+  if (list.error) return { error: list.error };
+  if (!lane || !vice || !commanders || !jobs) return { error: 'missing structural ownership evidence' };
+  const reads = object(ancestors) ? ancestors : {};
+  const jobPRs = new Set(jobs.map(j => j.pr));
+  const required = new Set([lane.captain, vice.threadId, ...commanders.map(c => c.parent),
+    ...commanders.filter(c => c.state !== 'closed' || jobPRs.has(c.pr)).map(c => c.threadId), ...jobs.map(j => j.threadId)]);
+  const roots = new Set([...required, ...commanders.map(c => c.threadId)]);
+  const graph = new Map(list.byId), archivedReads = new Set(), missing = new Set();
+  let conflict;
+  for (const id of roots) {
+    if (id === lane.captain || Object.hasOwn(reads, id)) continue;
+    const listed = graph.get(id);
+    if (listed && listed.projectId !== lane.project) {
+      graph.delete(id);
+      missing.add(id);
+    } else if (required.has(id)) missing.add(id);
+  }
+  for (const [id, raw] of [[lane.captain, self], ...Object.entries(reads)]) {
+    // Only unrecorded ancestors in a global inventory may belong to another project.
+    const project = list.global && !roots.has(id) ? null : lane.project;
+    const parent = readback(raw, id, project);
+    const existing = graph.get(id);
+    if (!parent || (existing && (!compatibleStatus(existing.status, parent.status) || existing.projectId !== parent.projectId ||
+        (existing.parentThreadId ?? null) !== (parent.parentThreadId ?? null) || archiveConflict(existing, parent)))) {
+      if (existing) conflict ??= id;
+      missing.add(id);
+      graph.delete(id);
+      continue;
+    }
+    if (parent.archived) archivedReads.add(id);
+    // A busy observation at either instant precludes quiet, even if the other has already settled.
+    graph.set(id, { ...parent,
+      status: existing && !busy.has(parent.status) ? existing.status : parent.status });
   }
   // Walk each path once, including above recorded roots. A registered owner
-  // cannot hide a cycle or substitute for an omitted busy thread's parent.
-  const members = new Set(), resolved = new Set(), unresolved = new Set();
+  // cannot hide a cycle or substitute for a missing parent.
+  const members = new Set(), resolved = new Set();
   for (const row of graph.values()) {
     const path = new Set();
     let id = row.threadId;
@@ -339,18 +436,15 @@ function membership(list, ancestors, record) {
       path.add(id);
       id = graph.get(id).parentThreadId;
     }
-    let inLane = members.has(id);
-    const missing = id != null && (!graph.has(id) || unresolved.has(id));
+    if (id != null && !graph.has(id)) missing.add(id);
+    let inLane = members.has(id) || roots.has(id);
     for (const child of [...path].reverse()) {
-      if (missing) unresolved.add(child);
       if (roots.has(child)) inLane = true;
       if (inLane) members.add(child);
       resolved.add(child);
     }
-    if (unresolved.has(row.threadId) && row.status !== 'idle' && !terminal.has(row.status)) {
-      return { error: 'unresolved ancestry', threadId: row.threadId };
-    }
   }
+  if (!object(ancestors)) return { error: 'missing structural ownership evidence', missing: [...missing] };
   const active = [], uncertain = [];
   for (const id of members) {
     if (id === list.current.threadId) continue;
@@ -358,7 +452,12 @@ function membership(list, ancestors, record) {
     if (busy.has(status)) active.push(id);
     else if (!terminal.has(status) && status !== 'idle') uncertain.push(id);
   }
-  return { active, uncertain, total: list.byId.size, members: [...members] };
+  const replaceable = [vice.threadId, ...commanders.filter(c => c.state === 'idle').map(c => c.threadId)];
+  const archived = replaceable.filter(id => archivedReads.has(id));
+  const evidence = { total: list.byId.size, members: [...members] };
+  if (missing.size) return { error: conflict ? 'missing or conflicting ancestor readback' : 'missing or invalid required readback',
+    threadId: conflict, missing: [...missing], active, archived };
+  return { active, uncertain, archived, evidence: { ...evidence, ...ownership(record, graph, active) } };
 }
 
 function validTask(task) {
@@ -507,26 +606,27 @@ function pendingWork(record) {
   if (record.result.status !== 'pass') return unknown('invalid continuity');
   const { commanders, jobs, writes, merges, holds } = record;
   const counts = {
-    pendingCommanders: commanders.filter(c => !['idle', 'closed'].includes(c.state)).length,
+    pendingViceCaptain: Number(record.vice.state !== 'idle'),
+    pendingCommanders: commanders.filter(c => ['running', 'returned'].includes(c.state)).length,
     activeJobs: jobs.length, pendingWrites: writes.length, incompleteMerges: merges.length,
     actionableHolds: holds.filter(line => !/; resume: user decision only\.?$/.test(line)).length,
   };
   return Object.values(counts).some(Boolean) ? fail('unresolved work', counts) : pass(counts);
 }
 
-function quietFacts(args) {
+export function quietFacts(args) {
   const inputFile = readFile(args['--input']);
   const input = readInput(inputFile);
   const record = parseContinuity(readFile(args['--continuity'], continuityCap));
   const observedAt = args['--now'], now = time(observedAt);
   const age = now - time(input.observedAt), fresh = age >= 0 && age <= 300000;
   const observation = { inputSha256: inputFile.sha256, collectedAt: input.observedAt, ageSeconds: age / 1000 };
-  const self = nativeValue(input.self), list = inventory(input.inventory, self?.thread);
+  const self = nativeValue(input.self), list = inventory(input.inventory);
   const found = discovery(input, fresh, now);
   const elapsed = now - time(record.full);
   const full = { lastFullPass: record.full, ageSeconds: elapsed / 1000 };
   const runs = sequence(self, record, now);
-  const members = membership(list, input.ancestors, record);
+  const members = membership(list, input, record);
   const terms = [];
   const add = (id, result) => terms.push({ id, ...result });
   add('observations', fresh ? pass(observation) : unknown(input.error ?? 'invalid or stale observation time', observation));
@@ -540,14 +640,16 @@ function quietFacts(args) {
     elapsed >= 0 && elapsed < 14400000 ? pass(full) : fail('expired or future full pass', full));
   add('run-sequence', runs);
   add('prior-pass', priorPass(runs, self?.recentRuns, record));
-  add('ownership', members.error ? unknown(members.error, members) : pass({ total: members.total, members: members.members }));
-  add('lane-idle', members.error ? unknown(members.error) :
-    members.active.length ? fail('busy lane members', { active: members.active }) :
-    members.uncertain.length ? unknown('unknown lane status', { uncertain: members.uncertain }) : pass({ active: [] }));
+  const { error, evidence, active, archived, uncertain } = members;
+  add('ownership', error ? unknown(error, members) :
+    evidence.violations.length ? fail('ownership violations', evidence) : pass(evidence));
+  add('lane-idle', active?.length ? fail('busy lane members', { active, archived }) :
+    archived?.length ? fail('archived coordinator', { archived }) :
+    error ? unknown(error) : uncertain.length ? unknown('unknown lane status', { uncertain }) : pass({ active }));
   add('pending-work', pendingWork(record));
   const counts = { pass: 0, fail: 0, unknown: 0 };
   for (const term of terms) counts[term.status]++;
-  return { version: 3, observedAt, terms, counts };
+  return { version: 4, observedAt, terms, counts };
 }
 
 if (import.meta.main) {
