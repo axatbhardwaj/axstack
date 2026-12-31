@@ -167,8 +167,10 @@ test('zero burn rules out early exhaustion only if all resets are known', async 
     const { pool, run } = fixture(t);
     await pool(0, 40, resets);
     unknown(await pool(60, 40, resets));
+    unknown(await pool(110, 40, resets));
     const result = await run(dispatch, 120, hub(120, 40, resets));
     assert.equal(result.pools.openai.burnRatePerHour, 0);
+    assert.equal(result.pools.openai.projectedExhaustionAt, null);
     assert.equal(result.pools.openai.runsOutBeforeReset, risk);
     assert.ok(!('quotaWarnings' in result));
   }
@@ -260,7 +262,9 @@ test('keep first known resets through gaps and restart on drift from a late firs
   const { pool } = fixture(t);
   await pool(0, 70, [null, 700]);
   await pool(60, 60, [600, null]);
-  assert.equal((await pool(120, 50, [null, 700])).burnRatePerHour, 10);
+  const gap = await pool(120, 50, [null, 700]);
+  assert.equal(gap.burnRatePerHour, 10);
+  assert.equal(gap.runsOutBeforeReset, null);
   assert.equal((await pool(150, 45, [659, 700])).burnRatePerHour, 10);
   unknown(await pool(180, 40, [661, 700]));
 });
