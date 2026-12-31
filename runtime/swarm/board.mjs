@@ -16,6 +16,7 @@ a checked slice without findings. Findings need a nonblank claim or text.
 Cite findings and corrections with path, startLine, endLine, quote.
 A board needs --roots or --repo with --rev. With --rev, cite repo-relative paths
 at that commit and add rev to findings, corrections, clears and any citation.
+With --rev, every post also needs a requestId.
 Repeating a post with the same requestId returns its stored sequence.
 Exit 0 success, 1 arguments, 2 rejected or held.`;
 const kinds = ['finding', 'clear', 'lead', 'question', 'reply', 'correction'];
@@ -69,6 +70,7 @@ function checkMessage(msg, meta, maxSeq) {
   if ('requestId' in msg && !(typeof msg.requestId === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(msg.requestId))) {
     throw Error('invalid requestId');
   }
+  if (meta.rev && !('requestId' in msg)) throw Error('pinned board posts require a requestId');
   if (meta.rev ? (needsRevision(msg) || 'rev' in msg) && msg.rev !== meta.rev : 'rev' in msg) {
     throw Error('message revision does not match the board');
   }
@@ -217,8 +219,7 @@ export async function runBoard({ command, file, f }, msg = command === 'post' ? 
   const path = privatePath(file);
   return locked(path, () => {
     if (command === 'init') return initBoard(path, f);
-    return withBoard(path, (records, append) => {
-      const state = load(records);
+    return withBoard(path, (state, append) => {
       const { meta, messages, frozen } = state;
       if (command === 'read') {
         return { frozen, question: meta.question, slices: meta.slices, messages: messages.filter(m =>
@@ -234,7 +235,7 @@ export async function runBoard({ command, file, f }, msg = command === 'post' ? 
         throw Error('packet must be outside citation roots');
       }
       return packet(meta, messages, out, stamp, append, frozen);
-    });
+    }, load);
   });
 }
 
