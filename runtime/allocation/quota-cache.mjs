@@ -217,9 +217,40 @@ export function updateCache(path, change, { requireValid = false } = {}) {
   });
 }
 
+const healthyMessage = 'Cache is healthy. No repair needed.';
+const bounded = text => text.length > 512 ? text.slice(0, 512) + ' [rest omitted]' : text;
+const display = value => bounded(JSON.stringify(value).replace(/[^\x20-\x7e]/g,
+  c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')));
+
+// Keep a one-to-one mapping to bytes even for invalid UTF-8. These excerpts are display only.
+function rawHolds(bytes) {
+  const raw = bytes.toString('latin1');
+  const excerpts = [];
+  for (const match of raw.matchAll(/"(?:[holds]|\\u00[\da-fA-F]{2}){5}"(?=[ \t\r\n]*:)/g)) {
+    if (JSON.parse(match[0]) !== 'holds') continue;
+    if (excerpts.length === 4) { excerpts.push('[further occurrences omitted]'); break; }
+    // Stop at the next sibling, respecting strings and nested objects in the value.
+    let depth = 0;
+    let quoted = false;
+    let end = match.index;
+    for (; end < raw.length && end - match.index <= 512; end++) {
+      const c = raw[end];
+      if (quoted && c === '\\') { end++; continue; }
+      if (c === '"') quoted = !quoted;
+      if (quoted) continue;
+      if (!depth && ',}]'.includes(c)) break;
+      if ('[{'.includes(c)) depth++;
+      if (']}'.includes(c)) depth--;
+    }
+    excerpts.push(bounded(raw.slice(match.index, end).replace(/[^\x20-\x7e]/g,
+      c => '\\x' + c.charCodeAt(0).toString(16).padStart(2, '0'))));
+  }
+  return excerpts.length ? 'Unproven excerpts:\n' + excerpts.join('\n') : 'No holds key found.';
+}
+
 function recovery(path, state) {
   const { data, reason, missing } = state;
-  if (!reason) throw Error(missing ? 'Cache missing. ' + warning : 'Cache is healthy. No repair needed.');
+  if (!reason) throw Error(missing ? 'Cache missing. ' + warning : healthyMessage);
   const entries = plainObj(data?.holds) ? Object.entries(data.holds) : [];
   const holds = Object.fromEntries(entries.filter(validHold));
   const unclear = entries.filter(entry => !validHold(entry));
@@ -230,8 +261,9 @@ function recovery(path, state) {
   const evidence = plainObj(data?.holds) ? Object.fromEntries(unclear) : data?.holds;
   const unknown = !data || ('rebalance' in data && !plainObj(data.rebalance));
   const preview = [
-    reason, 'Proven holds: ' + JSON.stringify(holds), 'Unclear holds: ' + (JSON.stringify(evidence) ?? 'unreadable'),
-    'Switches kept: ' + JSON.stringify(rebalance), 'Switches lost: ' + (unknown ? 'unknown' : JSON.stringify(lost)),
+    reason, 'Proven holds: ' + JSON.stringify(holds),
+    'Unclear holds: ' + (evidence === undefined ? rawHolds(state.bytes) : display(evidence)),
+    'Switches kept: ' + display(rebalance), 'Switches lost: ' + (unknown ? 'unknown' : display(lost)),
     'Answers needed: ' + (needed.join(', ') || 'none'), decision, warning,
     'Use a future date-time with a zone for each TIME, or replace --hold LAB=TIME with --release LAB.',
     command(path) + ' --apply' + needed.map(name => ` --hold ${name}=TIME`).join(''),
@@ -241,6 +273,7 @@ function recovery(path, state) {
 
 export function repairCache(path, apply, additions, releases) {
   const first = inspect(path);
+  if (!apply && first.data && !first.reason) return healthyMessage;
   if (!apply || !first.reason) return recovery(path, first).preview;
   return locked(path, () => {
     const unchanged = () => {
