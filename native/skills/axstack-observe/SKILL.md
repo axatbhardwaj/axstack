@@ -130,16 +130,16 @@ scope or entering Decide or Act. Check repository HEAD, open PRs,
 tracker issues, active sibling threads and current configuration or
 releases.
 
-Start children with T3's `delegate_task`. For each child or user-requested
-thread, check launch rules, capabilities, quota, host load, project
-availability and concurrency. Prefer T3 observations. Missing or stale
-capacity holds only affected assignments. Reserve leadership and both
-outside reviewers first, once each. Choose owners by capability and capacity.
-Use `runtime/allocation/launch.mjs` once if available (see `--help`). Describe
-role, task type, complexity, risk, applicable purpose, all lab constraints
-and user-named models. On refusal, stop. Follow instructions, including
-redirects. Retry only for incorrect inputs or changed facts. Never silently
-substitute. Bind host, project, provider, model, effort, access and
+Handle small bounded tasks directly. Delegate through T3's `delegate_task`.
+Before each child or user-requested thread, check launch rules,
+capabilities, quota, host load, project availability and concurrency. Prefer
+T3 observations. Missing or stale capacity holds only affected assignments.
+Reserve leadership and both outside reviewers first, once each. Supply role,
+task type, complexity, risk, applicable purpose, all lab constraints and
+user-named models. Consult `runtime/allocation/launch.mjs` once (see
+`--help`). If unavailable, choose by capability and capacity. On refusal,
+stop. Follow redirects. Retry only for mistakes or changed facts. Never
+silently substitute. Bind host, project, provider, model, effort, access and
 revision. Give independent writers isolated worktrees and disjoint files.
 Recheck before passing T3 unchanged settings. Keep task IDs, verify
 uncertain launches before retrying and follow T3's completion instructions.
