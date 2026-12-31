@@ -130,7 +130,7 @@ scope or entering Decide or Act. Check repository HEAD, open PRs,
 tracker issues, active sibling threads and current configuration or
 releases.
 
-Handle small bounded tasks directly. Delegate through T3's `delegate_task`.
+These steps don't require launches. Delegate through T3's `delegate_task`.
 Before each child or user-requested thread, check launch rules,
 capabilities, quota, host load, project availability and concurrency. Prefer
 T3 observations. Missing or stale capacity holds only affected assignments.
