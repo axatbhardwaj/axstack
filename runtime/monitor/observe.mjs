@@ -8,6 +8,8 @@ import { runSync } from './lib/process.mjs';
 import catalog from './lib/catalog.json' with { type: 'json' };
 import { workflowRegistry } from './lib/health-registry.mjs';
 import { workflowVersions } from './lib/workflow-contract.mjs';
+import { kernelHostName, readHolds } from '../fleet/holds.mjs';
+import { holdStatus } from './sweep-read.mjs';
 
 const STATUSES = ['running', 'waiting', 'paused'];
 const JOURNAL_LIMIT = 1000;
@@ -175,7 +177,7 @@ export async function runWorkflowObservation(flags) {
   const runtime = await observeRuntime(base, tokenPath, manifest);
   console.log(JSON.stringify({
     reachable: true, evidence: 'local T3 CLI and statev2.sqlite', manifest, catalog: workflowVersions(catalog),
-    ...runtime,
+    ...runtime, hold: holdStatus(readHolds(), kernelHostName()),
   }));
 }
 
