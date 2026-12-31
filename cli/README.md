@@ -88,9 +88,10 @@ must have two nonempty parts without outer spaces, split at the first
 (set -C && printf '%s\n' '{"history":{}}' > history.json)
 ```
 
-T3 list rows omit `role`. Set it to `owner` or `driver` on managed chats.
-The planner also accepts `axstack-owner` and `axstack-driver`. Without a
-role, use a protected title prefix or an entry in `--protected FILE`.
+T3 omits `role`. Leave it out for ordinary chats. Any nonempty role
+protects the chat, including spaces and unexpected types. Only an
+absent role, null or the exact empty string passes this check. Without
+a role, use a protected title prefix or an entry in `--protected FILE`.
 
 The file accepts an array of entries or `{"protected":[...]}`.
 Each entry needs a nonempty `threadId`. Omit `environmentId` to match
@@ -98,8 +99,11 @@ that thread in every environment. The planner trims both IDs.
 
 Supply `queuedRunCount` and `pendingRequestCount` as nonnegative integers,
 `scheduled` as a boolean and `activeRunId` as a string or explicit null
-for no run. Enrich list rows before planning. If a safety value is unknown
-and all other checks pass, the planner skips the row with
+for no run. You must also copy `latestRunId` from the single-thread read
+because list rows omit it. It must be a nonblank string. The plan returns
+it unchanged in `expect` for the check before a switch.
+If a safety value is unknown and all other checks pass, the planner
+skips the row with
 `missing-safety-fields` and lists the names in `missing_fields`.
 
 T3 may omit `pinned`, `blockedOnThreadWait`, `pendingBackgroundTasks`,
