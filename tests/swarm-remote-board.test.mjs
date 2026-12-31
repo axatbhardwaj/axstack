@@ -184,6 +184,36 @@ test('recovery validates every complete record before it truncates a partial one
   assert.deepEqual(readFileSync(b.path), bytes);
 });
 
+test('recovery refuses a stored citation with a broken shape', (t) => {
+  const { rev: _, ...local } = { ...finding, path: join(repo, cited.path) };
+  for (const [source, base, missing, paths] of [
+    [undefined, { ...finding, requestId: 'stored' }, 'missing.txt', ['../x', local.path, 7]],
+    [localRoots, local, '/missing.txt', [cited.path, '/\ud800', 7]]]) {
+    const dir = tempDirectory(t);
+    const b = board(dir, source);
+    const meta = readFileSync(b.path);
+    const store = change => {
+      const row = JSON.stringify({ seq: 1, ts: 'now', type: 'msg', ...base, ...change });
+      writeFileSync(b.path, Buffer.concat([meta, Buffer.from(row + '\n{"seq":2')]));
+      return readFileSync(b.path);
+    };
+    const out = join(dir, 'packet.json');
+    for (const change of [{ quote: undefined }, { quote: ' ' }, { quote: 'x'.repeat(201) }, { startLine: 0 },
+      { startLine: 3 }, { endLine: 62 }, { endLine: undefined }, { path: undefined }, ...paths.map(path => ({ path })),
+      { kind: 'correction', quote: undefined }, { kind: 'lead', quote: undefined }]) {
+      const bytes = store(change);
+      for (const args of [['read', []], ['freeze', ['--out', out]]]) {
+        assert.match(b.run(...args, 2).reason, /citation|path required/, JSON.stringify(change));
+        assert.deepEqual(readFileSync(b.path), bytes);
+      }
+    }
+    assert.equal(existsSync(out), false);
+    // The check covers only the record, so a source that is gone cannot block recovery.
+    store({ path: missing });
+    assert.equal(b.run('read').messages[0].path, missing);
+  }
+});
+
 test('revision-pinned init needs a full commit, a repository and an outside board', (t) => {
   const dir = tempDirectory(t);
   const init = (args, status) => cli('board.mjs', ['init', join(dir, 'b.ndjson'), ...args,
@@ -199,6 +229,44 @@ test('revision-pinned init needs a full commit, a repository and an outside boar
 
   const b = board(dir, ['--roots', join(repo, 'src'), '--repo', repo, '--rev', rev]);
   assert.match(b.run('freeze', ['--out', join(repo, 'packet.json')], 2).reason, /outside citation roots/);
+});
+
+test('a pinned repository must be the top directory of its own worktree', (t) => {
+  const dir = tempDirectory(t);
+  const { checkout, head } = newCheckout(dir);
+  const [sub, linked, decoy] = [join(checkout, 'sub'), join(dir, 'linked'), join(dir, 'decoy')];
+  mkdirSync(sub);
+  mkdirSync(decoy);
+  git(checkout, 'worktree', 'add', '-q', '--detach', linked);
+  const entry = { path: 'a.txt', startLine: 1, endLine: 1, quote: 'checkout', rev: head };
+  const check = (path, ok) => {
+    for (const pinned of [true, false]) {
+      assert.equal(citations.validateRepoCitation(entry, { repo: path, rev: head, pinned }).ok, ok, path);
+    }
+    const file = join(dir, 'b.ndjson');
+    cli('board.mjs', ['init', file, '--repo', path, '--rev', head, '--question', 'Q', '--slices', 's1'],
+      { status: ok ? 0 : 2 });
+    assert.equal(existsSync(file), ok);
+    rmSync(file, { force: true });
+  };
+  check(checkout, true);
+  check(linked, true);
+  check(sub, false);
+  git(checkout, 'config', 'core.worktree', decoy);
+  check(checkout, false);
+});
+
+test('a file name that looks like a commit range is read as a file', (t) => {
+  const { checkout } = newCheckout(tempDirectory(t));
+  writeFileSync(join(checkout, 'x'), 'x\n');
+  writeFileSync(join(checkout, 'x..main'), 'range file\n'.repeat(9));
+  const head = commitAll(checkout, 'pinned');
+  writeFileSync(join(checkout, 'a.txt'), 'later\n');
+  commitAll(checkout, 'unrelated message');
+  const check = text => citations.validateRepoCitation(
+    { path: 'x..main', startLine: 1, endLine: 9, quote: text, rev: head }, { repo: checkout, rev: head });
+  assert.deepEqual([check('unrelated message').reason, check('range file')],
+    ['quote missing from cited lines', { ok: true, resolvedPath: 'x..main', rev: head }]);
 });
 
 test('pinned citations are checked in memory whatever the checkout holds', (t) => {
@@ -442,6 +510,30 @@ test('the client works through a server that forces its own relay command', asyn
   assert.equal(b.lines(), 2);
 });
 
+test('the relay refuses a board without a pinned revision in both SSH modes', (t) => {
+  const dir = tempDirectory(t);
+  const b = board(dir, localRoots);
+  appendFileSync(b.path, '{"seq":1');
+  const bytes = readFileSync(b.path);
+  const input = JSON.stringify({ ...lead, requestId: 'legacy' });
+  const expected = { ok: false, reason: 'relay requires a revision-pinned board' };
+  const direct = ['--board', b.path, '--remote-relay', runtime('relay.mjs'), '--remote-node', process.execPath];
+  for (const forcedBoard of [undefined, b.path]) {
+    stubSsh(dir, { forcedBoard });
+    for (const words of [['read'], ['post', '--stdin']]) {
+      const env = { PATH: `${dir}:${process.env.PATH}`, SSH_ORIGINAL_COMMAND: words.join(' ') };
+      const served = forcedBoard ? ['--from-ssh-original-command'] : words;
+      const target = forcedBoard ? ['--forced-command'] : direct;
+      for (const args of [['serve', '--board', b.path, ...served],
+        ['send', '--host', 'worker-1', ...target, ...words]]) {
+        assert.deepEqual(cli('relay.mjs', args, { status: 2, input, env }), expected);
+        assert.deepEqual(readFileSync(b.path), bytes);
+      }
+    }
+  }
+  assert.deepEqual(b.post(lead), { ok: true, seq: 1 });
+});
+
 test('concurrent posts with one requestId append one record', async (t) => {
   const b = board(tempDirectory(t));
   const results = await Promise.all(Array.from({ length: 4 }, () => new Promise((resolve, reject) => {
@@ -586,6 +678,28 @@ test('local and remote digests expose edits to files that were already dirty', a
   newCheckout(checkout, 'nested');
   assert.throws(() => captureCheckoutDigest(checkout), /unavailable/);
   await assert.rejects(captureRemoteCheckoutDigest({ host: 'worker-1', repo: checkout, sshBin }), /unavailable/);
+});
+
+test('digests expose staged edits that the working tree hides', async (t) => {
+  const { captureCheckoutDigest, captureRemoteCheckoutDigest, verifyCheckoutDigest } = await loadRelay();
+  const dir = tempDirectory(t);
+  const { checkout } = newCheckout(dir);
+  const { sshBin } = stubSsh(dir);
+  for (const [name, status] of [['a.txt', 'MM a.txt'], ['new.txt', 'AM new.txt']]) {
+    const capture = async (staged) => {
+      writeFileSync(join(checkout, name), staged);
+      git(checkout, 'add', name);
+      writeFileSync(join(checkout, name), 'working\n');
+      assert.ok(git(checkout, 'status', '--porcelain').includes(status));
+      return [captureCheckoutDigest(checkout),
+        await captureRemoteCheckoutDigest({ host: 'worker-1', repo: checkout, sshBin })];
+    };
+    const before = await capture('one\n');
+    const later = await capture('two\n');
+    assert.deepEqual([before[0], later[0]], [before[1], later[1]]);
+    assert.deepEqual(verifyCheckoutDigest(before[0], later[0], { requireClean: false }).diffs,
+      ['worktreeSha256', 'digest'], name);
+  }
 });
 
 test('a remote digest ignores the Git environment of the remote account', async (t) => {
