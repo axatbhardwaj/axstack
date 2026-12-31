@@ -54,15 +54,18 @@ export function defaultCachePath(env = process.env) {
 
 export const accountKey = (a) => createHash('sha256').update(identity(a)).digest('hex');
 
+class CacheLink extends Error {}
 function refuseLink(path) {
   try {
-    if (fs.lstatSync(path).isSymbolicLink()) throw Error(`quota cache symlink refused: ${path}`);
+    if (fs.lstatSync(path).isSymbolicLink()) throw new CacheLink(`quota cache symlink refused: ${path}`);
   } catch (error) { if (error.code !== 'ENOENT') throw error; }
 }
 
+const absolutePath = path => nodePath.isAbsolute(path) ? path : `${process.cwd()}/${path}`;
+
 // Every existing raw component is checked before `..` collapses, so that `alias/../q.json` cannot hide a symlink.
 function refuseLinks(path) {
-  const raw = nodePath.isAbsolute(path) ? path : `${process.cwd()}/${path}`;
+  const raw = absolutePath(path);
   for (const full of [raw, nodePath.resolve(path)]) {
     let at = '';
     for (const part of full.split('/').filter(Boolean)) {
@@ -88,10 +91,11 @@ const validHold = ([name, end]) => LABS.includes(name) && validTime(end);
 const validSwitch = ([id, at]) => id.trim() && validTime(at);
 const warning = 'Deleting the cache loses all holds. A missing file counts as first use.';
 const decision = 'Only a person may decide to release an unproven hold. The tool cannot verify who decides.';
-const unsafe = 'Ask the host administrator to find out who put it there, note the holds, restore a safe regular file and set the holds again immediately.';
-const privateNotice = path => `Private file: ${nodePath.resolve(path)}\nA person must open and read this file on this host before releasing any lab.`;
+const restoreAdvice = investigate => 'Ask the host administrator to ' + (investigate ? 'find out who put it there, ' : '')
+  + 'note the holds, restore a safe regular file and set the holds again immediately.';
+const privateNotice = path => `Private file: ${absolutePath(path)}\nA person must open and read this file on this host before releasing any lab.`;
 const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
-const command = path => `node ${quote(import.meta.dirname)}/quota.mjs repair --cache-file ${quote(path)}`;
+const command = path => `node ${quote(import.meta.dirname)}/quota.mjs repair --cache-file ${quote(absolutePath(path))}`;
 function damage(path, reason, extra = '') {
   return new CacheDamage(`holds unknown, repair needed.\n${reason}.${extra ? ' ' + extra : ''}\nRun ${command(path)} to inspect holds without writing. ${decision} ${warning}`);
 }
@@ -106,7 +110,9 @@ function inspect(path) {
     bytes = fs.readFileSync(path, { flag: fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK });
   } catch (error) {
     if (!info && error.code === 'ENOENT') return { missing: true };
-    throw damage(path, error.code ? 'Unreadable cache (' + error.code + ')' : 'Link or non-regular cache path', unsafe + '\n' + privateNotice(path));
+    const reason = error.code ? 'Unreadable cache (' + error.code + ')' : 'Link or non-regular cache path';
+    const investigate = info?.isDirectory() || info?.isSymbolicLink() || error instanceof CacheLink || error.code === 'ELOOP';
+    throw damage(path, reason, restoreAdvice(investigate) + '\n' + privateNotice(path));
   }
   const raw = decodeUtf8(bytes);
   if (!bytes.length) return { bytes, reason: 'Empty cache' };
@@ -131,7 +137,7 @@ export function readCacheState(path, required = false) {
   const { missing, data, reason } = inspect(path);
   if (reason) throw damage(path, reason);
   if (missing) {
-    if (required) throw damage(path, 'Cache disappeared', unsafe);
+    if (required) throw damage(path, 'Cache disappeared', restoreAdvice(false));
     return { ok: false, missing: true, cache: empty() };
   }
   if (data.cohorts !== undefined && !plainObj(data.cohorts)) {
@@ -157,7 +163,7 @@ export function readCache(path) {
 
 function atomicWrite(path, bytes, publish) {
   const dir = nodePath.dirname(nodePath.resolve(path));
-  try { refuseLinks(path); } catch { throw damage(path, 'Unsafe cache path', unsafe); }
+  try { refuseLinks(path); } catch (error) { throw damage(path, 'Unsafe cache path', restoreAdvice(error instanceof CacheLink)); }
   const info = fs.lstatSync(dir);
   if (!info.isDirectory()) throw Error('quota cache directory invalid');
   const temp = `${dir}/.quota-${crypto.randomUUID()}.tmp`;
@@ -200,7 +206,7 @@ function lock(path) {
 
 function locked(path, run) {
   const dir = nodePath.dirname(nodePath.resolve(path));
-  try { refuseLinks(path); } catch { throw damage(path, 'Unsafe cache path', unsafe); }
+  try { refuseLinks(path); } catch (error) { throw damage(path, 'Unsafe cache path', restoreAdvice(error instanceof CacheLink)); }
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   refuseLinks(`${path}.lock`);
   lock(`${path}.lock`);
@@ -224,7 +230,8 @@ function recovery(path, state) {
   if (!reason) throw Error(missing ? 'Cache missing. ' + warning : healthyMessage);
   const known = plainObj(data?.holds);
   const entries = known ? Object.entries(data.holds) : [];
-  const holds = Object.fromEntries(entries.filter(validHold));
+  const now = Date.now();
+  const holds = Object.fromEntries(entries.filter(entry => validHold(entry) && Date.parse(entry[1]) > now));
   const needed = LABS.filter(name => !(name in holds));
   const records = plainObj(data?.rebalance) ? Object.entries(data.rebalance) : [];
   const rebalance = Object.fromEntries(records.filter(validSwitch));
@@ -233,7 +240,8 @@ function recovery(path, state) {
   const preview = [
     reason, privateNotice(path),
     known ? 'Proven holds: ' + JSON.stringify(holds) : 'Manual holds unknown.',
-    ...needed.filter(name => known && Object.hasOwn(data.holds, name)).map(name => 'Unclear hold: ' + name),
+    ...needed.filter(name => known && Object.hasOwn(data.holds, name) && !validTime(data.holds[name]))
+      .map(name => 'Unclear hold: ' + name),
     ...(entries.some(([name]) => !LABS.includes(name)) ? ['The file has an entry for an unknown lab.'] : []),
     'Switches kept: ' + (unknown ? 'unknown' : kept), 'Switches lost: ' + (unknown ? 'unknown' : records.length - kept),
     'Answers needed: ' + (needed.join(', ') || 'none'), decision, warning,
@@ -252,7 +260,7 @@ export function repairCache(path, apply, additions, releases) {
       const current = inspect(path);
       if (!current.bytes?.equals(first.bytes)) {
         if (current.data && !current.reason) throw Error('Cache changed during repair and is healthy now. These answers were not applied.');
-        const status = current.missing ? 'Cache missing' : recovery(path, current).preview;
+        const status = current.missing ? 'Cache missing. ' + restoreAdvice(false) : recovery(path, current).preview;
         throw damage(path, 'Cache changed during repair', status);
       }
       return current;
