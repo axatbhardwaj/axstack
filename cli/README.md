@@ -100,10 +100,10 @@ times on idle accounts can repeatedly restart the series.
 Every chat must be idle for at least 60 minutes, even in an emergency.
 Use `--min-idle-mins` to wait longer. The default cooldown after a switch
 is 180 minutes, or 30 minutes for a blocked pool.
-Both planning and `--pressure-only` work without `--state`. Omit it
-to skip history. If supplied, the file must exist or the command
-exits 1. Only `record` can create it. Each key
-must have two nonempty parts without outer spaces, split at the first
+Both planning and `--pressure-only` work without `--state`. Without it,
+the planner applies no cooldown after a switch. If you supply `--state`,
+the file must exist or the command exits 1. Only `record` can create it.
+Each key must have two nonempty parts without outer spaces, split at the first
 `::` in `environment::thread`. Use this once to start a new file safely.
 
 ```sh
