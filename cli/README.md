@@ -113,7 +113,6 @@ must have two nonempty parts without outer spaces, split at the first
 T3 omits `role`. Leave it out for ordinary chats. Any nonempty role
 protects the chat, including spaces and unexpected types. Only an
 absent role, null or the exact empty string passes this check.
-Use `--protected FILE` as the main guard by ID, even after a rename.
 
 These tags protect a chat anywhere in the title, regardless of case,
 even if the chat merely mentions the tag.
@@ -121,9 +120,12 @@ even if the chat merely mentions the tag.
 `[CPT]` `[YK]` `[LKT]` `[VOA]` `[INS]` `[SCT]` `[ELD]` `[CRW]` `[CMD]` `[VCT]`
 `[DVR]` `[SQ]` `[REV]` `[RVW]` `[CNL]` `[JOB]` `[WRK]` `[RES]` `[SUB]` `[AUD]`
 
-Unknown or damaged tags such as `[ CMD ]` or `[CMD` do not protect the chat.
+A complete tag has both brackets and no extra characters inside, even
+spaces or invisible characters. Unknown tags, `[ CMD ]` and `[CMD` do
+not protect the chat.
 
-The `--protected` file accepts an array of entries or `{"protected":[...]}`.
+Use `--protected FILE` as the main guard by ID, even after a rename.
+The protected file accepts an array of entries or `{"protected":[...]}`.
 Each entry needs a nonempty `threadId`. Omit `environmentId` to match
 that thread in every environment. The planner trims both IDs.
 
