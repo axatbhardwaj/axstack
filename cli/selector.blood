@@ -35,6 +35,8 @@ pub struct DeviceDecision {
 
 @derive(std.Json)
 pub struct SwitchDecision {
+    source: str = ""
+    snapshot_date: str = ""
     status: str
     reason: str = ""
     owner: str
@@ -80,7 +82,7 @@ priv fn is_valid_tier(tier: str) -> bool {
 /// is a permitted binding for `norm_role` under `policy` and `tier`.
 /// - `owner`:    Neon high, Astra high, Opus (high if --security else medium); excludes pools < 0.60x pressure.
 /// - `driver`:   Astra high, Neon high, Opus (high if --security else medium).
-/// - `author`:   Sol high, Opus high, Neon high (plus Astra high on frontier/--security, permitted by quota-pick.mjs).
+/// - `author`:   Sol high, Opus high, Neon high (no author purpose specified).
 /// - `reviewer`: Opus high, Astra high, Neon high (requires --exclude-lab unless --purpose peer).
 /// - `scout`:    Terra medium, Haiku medium, Helium medium ONLY (never high, even with --security/frontier).
 /// - `verifier`: Pinned by --mode: `video` -> Astra high ONLY; `browser`/`device` (default) -> Opus medium ONLY (never substitutes).
@@ -128,9 +130,6 @@ pub fn binding_allowed(
         }
         if norm_role == "author" {
             if dispatch_id == "gpt-6.2-sol" || dispatch_id == "claude-opus-5-6" || dispatch_id == "gemini-4-neon" {
-                return effort == "high"
-            }
-            if dispatch_id == "gpt-6.3-astra" && (tier == "frontier" || policy.security) {
                 return effort == "high"
             }
             return false
@@ -232,13 +231,13 @@ pub fn pick_device(
     if placement.status != "advisory_ready" {
         return DeviceDecision {
             status: "withheld_uncertain",
-            reason: "ONNX router withheld host placement due to uncertain owner or workload flags.",
+            reason: "router withheld host placement due to uncertain owner or workload flags.",
         }
     }
     let .Some(eligible_neutral) = placement.eligible_hosts else {
         return DeviceDecision {
             status: "withheld_uncertain",
-            reason: "No eligible hosts returned by ONNX router.",
+            reason: "No eligible hosts returned by router.",
         }
     }
     if eligible_neutral.is_empty() {
