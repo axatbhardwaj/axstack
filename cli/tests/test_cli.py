@@ -360,6 +360,51 @@ class CliTests(unittest.TestCase):
                     self.cli(*args, "--cards", self.write("bad.json", cards), code=1, error=key)
         self.cli(*args, "--cards", CARDS, "--role", "scout", "--mode", "video", code=1, error="--mode")
 
+    def test_ranked_load(self):
+        module = ROOT.parent / "runtime/fleet/ranking.mjs"
+        script = self.write("load.mjs", """
+import {rankHosts} from %s;
+const sample = {
+  ok: true, cpus: 4, load: [1, 1, 1],
+  memTotalBytes: 8 * 2**30, memAvailableBytes: 4 * 2**30,
+};
+const hosts = ['preferred', 'spare', 'offline', 'outside'];
+console.log(JSON.stringify(rankHosts({
+  manifest: hosts.map(hostname => ({hostname})),
+  pool: ['preferred', 'spare', 'offline'],
+  hostPriority: ['preferred'], loadCaps: {spare: 1},
+  maxLoad: 1, minMemGib: 1,
+  samples: {
+    preferred: sample, outside: sample,
+    spare: {...sample, load: [0, 0, 0]},
+  },
+})));
+""" % json.dumps(module.as_uri()))
+        report = subprocess.check_output([self.node, script], text=True)
+        load = self.write("load.json", report)
+        args = ["route", "--cards", CARDS, "--quota-json", self.quota]
+        for hosts, expected in [
+            (["outside", "offline", "spare", "preferred"], "preferred"),
+            (["outside", "offline", "spare"], "spare"),
+        ]:
+            pred = self.write("prediction", {
+                "owner": {"label": "unknown", "prob": 1},
+                "workload_flags": {},
+                "task_strength": {"primary": "coding_bugfix",
+                                  "probs": {"coding_bugfix": 1}},
+                "difficulty_tier": {"label": "standard",
+                                    "effective": "standard"},
+                "host_placement": {"status": "advisory_ready",
+                                   "eligible_hosts": hosts},
+            })
+            for flags in (["--load-json", load],
+                          ["--live-load", "--node", self.node,
+                           "--load-script", script]):
+                with self.subTest(hosts=hosts, flag=flags[0]):
+                    raw = self.cli(*args, "--router-json", pred, *flags)
+                    device = json.loads(raw)["device"]
+                    self.assertEqual(device["selected_host"], expected)
+
     def test_gate_in_minimal_shell(self):
         for name, data, code in [
             ("hot", quota("google"), 0), ("cold", quota(), 3),
@@ -603,6 +648,93 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
         if opt_in:
             args.append("--include-ordinary-chats")
         return json.loads(self.cli(*args))
+
+    def test_protected_ids(self):
+        row = dict(CHAT | SAFE, threadId=" chat ",
+                   environmentId=" env-1")
+        pools = self.write("q", quota("google"))
+        for wrapped in (False, True):
+            def file(entries):
+                data = {"protected": entries} if wrapped else entries
+                return self.write("protected", data)
+
+            for entry in [{}, {"threadId": None}, {"threadId": ""},
+                          {"threadId": " \t"}]:
+                with self.subTest(wrapped=wrapped, invalid=entry):
+                    path = file([{"threadId": "other"}, entry])
+                    self.cli("candidates", "--protected", path,
+                             "--threads", self.write("rows", [row]),
+                             "--quota-json", pools,
+                             "--include-ordinary-chats", code=1,
+                             error="--protected")
+            for env, matched in [(None, True), ("env-1 ", True),
+                                 ("env-2", False)]:
+                with self.subTest(wrapped=wrapped, environment=env):
+                    ref = {"threadId": "chat\t"}
+                    if env:
+                        ref["environmentId"] = env
+                    plan = self.plan([row], "--protected", file([ref]))
+                    self.assertEqual(bool(plan["moves"]), not matched)
+                    reasons = [s["reason"] for s in plan["skipped"]]
+                    expected = ["protected"] if matched else []
+                    self.assertEqual(reasons, expected)
+
+    def test_trimmed_history_key(self):
+        self.cli(*self.record, "--now", NOW)
+        row = dict(CHAT | SAFE, threadId=" chat ")
+        plan = self.plan([row], "--state", self.state)
+        self.assertEqual(plan["moves"], [])
+        skip, = plan["skipped"]
+        self.assertEqual(skip["reason"], "cooldown")
+        self.assertEqual(skip["threadId"], "chat")
+
+    def test_missing_state_notice(self):
+        args = ["candidates", "--threads", self.threads,
+                "--quota-json", self.quota]
+        expected = self.cli(*args)
+        for exists in (False, True):
+            if exists:
+                self.write("state.json", {"history": {}})
+            proc = subprocess.run(
+                [self.binary, *args, "--state", self.state],
+                capture_output=True, text=True, check=True,
+                env=self.env)
+            self.assertEqual(proc.stdout, expected)
+            if exists:
+                self.assertEqual(proc.stderr, "")
+            else:
+                self.assertFalse(self.state.exists())
+                self.assertEqual(len(proc.stderr.splitlines()), 1)
+                self.assertIn(str(self.state), proc.stderr)
+
+    def test_planner_guards(self):
+        row = CHAT | SAFE
+        prefixes = ("CPT YK LKT VOA INS SCT ELD CRW CMD VCT DVR SQ "
+                    "REV RVW CNL JOB WRK RES SUB AUD").split()
+        child = "subagent-or-child"
+        cases = [
+            ([dict(row, parentThreadId="parent")], child),
+            ([dict(row, relationshipToParent="fork")], child),
+            ([row, row], "duplicate-thread"),
+            ([row, dict(row, threadId=" chat ")], "duplicate-thread"),
+            ([row, dict(row, environmentId="env-2")],
+             "duplicate-thread"),
+            *[([row | {flag: True}], "inactive")
+              for flag in ("settled", "archived", "snoozed")],
+            *[([dict(row, title=f"[{prefix}] Notes")], "protected")
+              for prefix in prefixes],
+            ([row], "no-healthy-destination"),
+        ]
+        for rows, reason in cases:
+            with self.subTest(rows=rows, reason=reason):
+                data = quota("google")
+                if reason == "no-healthy-destination":
+                    data["pools"]["claude"]["remaining"] = 5
+                    data["pools"]["openai"]["remaining"] = 4
+                plan = self.plan(rows, data=data)
+                self.assertEqual(plan["moves"], [])
+                reasons = [s["reason"] for s in plan["skipped"]]
+                self.assertEqual(reasons, [reason] * len(rows))
 
     def test_required_facts(self):
         for names in [list(SAFE), *([field] for field in SAFE)]:
