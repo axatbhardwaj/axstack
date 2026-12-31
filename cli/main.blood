@@ -437,6 +437,12 @@ priv fn check_record_path(path: str) needs { std.sys.Fs } fails { InputError } {
     }
 }
 
+priv fn check_clock(value: str, flag: str) fails { InputError } {
+    if !valid_iso_timestamp(value) {
+        fail InputError { message: "Missing or invalid ISO-8601 clock with timezone in $flag" }
+    }
+}
+
 priv fn run_candidates_record(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, InputError } {
     let state_path = ""
     let env_id = ""
@@ -507,10 +513,7 @@ priv fn run_candidates_record(args: Vec<str>, start_idx: u64) -> i32 needs { std
         let q = quota_report(paths, "")?
         q.now
     }
-    if !valid_iso_timestamp(resolved_now) {
-        std.sys.Stdio.eprintln("Invalid ISO-8601 timestamp with timezone for --now: $resolved_now")
-        return 1
-    }
+    check_clock(resolved_now, if now_set { "--now" } else { "--quota-script" })?
 
     check_history_key("$env_id::$thread_id")?
     check_record_path(state_path)?
@@ -716,10 +719,7 @@ priv fn run_candidates(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.En
     let paths = resolve_locations(move flags)?
     let quota = quota_report(paths, quota_path)?
     let resolved_now = if now_set { now_iso } else { quota.now.clone() }
-    if !valid_iso_timestamp(resolved_now) {
-        std.sys.Stdio.eprintln("Missing or invalid ISO-8601 clock with timezone (--now or quota.now): $resolved_now")
-        return 1
-    }
+    check_clock(resolved_now, if now_set { "--now" } else { quota_flag(quota_path) })?
 
     let state = if !state_path.is_empty() && state_exists(state_path)? {
         let raw = read_input("--state", state_path)?
