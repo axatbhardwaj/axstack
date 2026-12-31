@@ -93,7 +93,7 @@ export async function driverChoice(ordinary, { rule, task, ask, readCards, secur
   if (rule === 'lab') return keep('The lab was specified.' + none);
   if (!usualHealthy) return keep(none);
   if (!alternatives.length) return keep('No other allowed pool is healthy.');
-  if (security) return { answer: ordinary, rule: 'security', reason: 'The dispatcher chose the model.' };
+  if (security) return keep('The dispatcher chose the model.');
   const { scores, reason } = readCards();
   if (!scores) return keep(reason);
   // Zero can mean no benchmark data. It cannot establish a lead in either direction.
