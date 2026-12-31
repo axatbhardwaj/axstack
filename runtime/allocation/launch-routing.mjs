@@ -4,81 +4,88 @@ import { decodeUtf8 } from './lib/strict-input.mjs';
 import { ROLES } from './quota-pick.mjs';
 
 const MAX_BYTES = 1024 * 1024;
-const USAGE = 'Usage: node launch-routing.mjs --input FILE [--input FILE]... [--json]';
+const USAGE =
+  'Run node launch-routing.mjs --input PATH [--input PATH]… [--json]';
 const HELP = `${USAGE}
-Report launch counts as text or, with --json, as JSON. Example input file:
+Text by default. Use regular UTF-8 JSON files up to 1 MiB, no links.
+Use exactly these fields. Replace private IDs with local aliases.
 {"format":"axstack-launch-routing/1","coordinators":[{
-  "id":"c1","read":{"from":0,"to":10,"cut":[]},
+  "id":"a","read":{"from":0,"to":2,"cut":[]},
   "dispatches":[{"position":1,"order":0,"at":"2026-01-01T00:00:00.000Z",
-    "role":"axstack-author","result":"pick",
-    "picks":[{"provider":"codex","model":"gpt-6.3-astra","effort":"high"}]}],
-  "launches":[{"position":2,"at":"2026-01-01T00:01:00.000Z","child":"w1",
-    "outcome":"started","role":"axstack-author","stated":null,
-    "requested":{"provider":"codex","model":"gpt-6.3-astra","effort":"high"},"returned":null}]
-}]}
-Use regular UTF-8 JSON files up to 1 MiB each. Include every field shown and no others.
-Coordinator id and child match ^[a-z0-9-]{1,40}$. Coordinator ids must be unique across files.
-Give distinct children unique ids across all files. The same id always counts as one child.
-Use UTC times with milliseconds as shown. Positions and order are nonnegative integers.
-Keep positions within from through to inclusive. Each dispatch position/order pair is unique per coordinator.
-List every launch and dispatcher run from "from" through "to". List a race plan once per role it names.
-Omit runs refused for a nonexistent role, saved evidence checks (--evidence) and classification (--classify).
-Launch positions must be unique within a coordinator and cannot overlap a dispatcher run or read.cut.
-This includes failed launches. The collector judges each launch's role.
-Collectors must list in read.cut the position of every shell command they could not read in full.
-Dispatch role is null or ${ROLES.join('|')}.
-result is pick|held|error|cut. Use "cut" when the dispatcher result was not fully visible.
-For pick, include at least one entry in picks, one per seat, with nonblank strings. Otherwise use [].
-Launch role also allows lane-vote|other. child may be null. outcome is started|failed|unclear.
-stated is null or brief|role-rule|review-rule|own-choice. returned is null or shaped like requested.
-Use stated only when the record says where the model came from. A purpose alone means null.
-Both settings objects use the pick fields, each a nonblank string or null. Returned values fill gaps.
-For both picks and launches, provider is the T3 provider instance ID (providerInstanceId).
+    "role":"axstack-author","result":"pick","picks":[
+      {"provider":"p","model":"m","effort":"high"}]}],
+  "launches":[{"position":2,"at":"2026-01-01T00:01:00.000Z",
+    "child":"b","role":"axstack-author","outcome":"started",
+    "requested":{"provider":"p","model":"m","effort":"high"},
+    "returned":null,"stated":null}]}]}
+Across files, give each thread a unique id and each worker a stable,
+distinct child. Both match ^[a-z0-9-]{1,40}$. Use null for unseen child.
+Use UTC with milliseconds as above and nonnegative safe integers for
+positions, bounds and order. Start at 0 for a full history.
+List every attempt and run from read.from through read.to inclusive.
+In read.cut list positions of shell commands you saw only in part.
+Within each thread, number runs at one position with distinct orders.
+Each launch needs its own position apart from runs and read.cut.
+List one run per role in a race. Skip nonexistent role refusals,
+saved checks (--evidence) and classification (--classify).
+For dispatches use role null if unseen, otherwise one of
+${ROLES.join(', ')}.
+Set result to pick, held (wait), error or cut (incomplete reply).
+List all seats in picks for pick (one or more), otherwise use [].
+Each pick needs nonblank strings. provider is T3's providerInstanceId.
+Infer the launch role from the job. Use the same roles or null,
+plus lane-vote for risk assessment and other for remaining jobs.
+Set outcome to started, failed or unclear. Use pick fields for requested
+and returned, with null for missing values or the whole missing reply.
+Set stated to brief, role-rule, review-rule or own-choice only for an
+explicit model source. A task goal alone leaves stated null.
+Count failed attempts separately. Merge retries at the first remaining
+position per child. Replies can fill blanks. Conflicts stay unknown.
+Compare confirmed workers with all runs in the last prior command
+for their role. Missing details or a possible later run block a match.
+followed    All settings match a pick there, even with earlier gaps.
+overridden  Only picks there, complete history and no match anywhere.
+            Count the first change in lab (provider), model or effort.
+bypassed    Full history, no run for the role and an explicit source.
+unknown     Evidence falls short, including own-choice on a match.
+The summary counts overrides and bypasses with own-choice or null
+separately from uncertain routes. Reuse counts give minimums because
+identical or hidden picks could account for different launches.
+Flag comparisons over 30 minutes old or with inconsistent times,
+including future runs. Time never determines the route.
+Only supplied files are analyzed. No writes and no raw values shown.
+Exit 0 for help or results and 1 for argument or data errors.`;
+const CAVEAT =
+  'These counts cover only the selected threads. ' +
+  'The total for overrides and bypasses without stated instructions ' +
+  'is a minimum count. Unknown does not establish a bypass.';
+const TIMING = 'Old or inconsistent timestamps';
+const OUTSIDE = 'no dispatcher role for this work';
+const OLDER = 'no visible match and gaps in prior history';
+const NO_RUN = 'no run for this role and no model source';
 
-Count each child once at its first position. Exclude failed launches and report them separately.
-The latest call includes every run for that role at the last shell position before the launch.
-Followed    Settings match a pick of the latest call. Any number of launches can match one pick.
-Overridden  The latest call returned only picks, history is complete and no pick ever matched.
-            Compare lab by provider. Report only the first difference (lab, model, effort).
-Bypassed    The record is complete, the source is stated and no earlier run exists for the role.
-Unknown     The record cannot establish a route. Reasons include
-  records conflict (including own-choice on a match), launch not confirmed, settings missing,
-  role unclear, outside the dispatcher's roles, record incomplete, latest call held,
-  dispatcher run failed, matches an earlier pick only,
-  differs from every visible pick, earlier record incomplete,
-  complete record, no dispatcher run found for that role.
-Times never change labels. The over 30 minutes count includes future or inconsistent call times.
-Shared picks are minimum counts across identical picks in the same call.
-Reads only the named input files, writes nothing and prints no input values.
-Exit 0 for a report or help, 1 for invalid usage or input.`;
-const NOTE = 'This is a chosen sample describing these coordinators only. Departures are a minimum count. ' +
-  'Unknown is not evidence of a bypass.';
-const AGE = 'Compared with a call over 30 minutes old';
-const OUTSIDE = "outside the dispatcher's roles";
-const OLDER = 'differs from every visible pick, earlier record incomplete';
-const NO_RUN = 'complete record, no dispatcher run found for that role';
 const FIELDS = ['provider', 'model', 'effort'];
 
 class Invalid extends Error {}
 
 function requireField(ok, field) {
-  if (!ok) throw new Invalid(field || 'file');
+  if (!ok) throw new Invalid(field || 'document');
 }
 
 function readFile(path) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
   try {
     const stat = fstatSync(fd);
-    requireField(stat.isFile() && stat.size <= MAX_BYTES, 'file');
+    requireField(stat.isFile() && stat.size <= MAX_BYTES, 'document');
     const bytes = Buffer.alloc(stat.size);
     for (let offset = 0; offset < bytes.length;) {
       const n = readSync(fd, bytes, offset, bytes.length - offset);
-      requireField(n > 0, 'file');
+      requireField(n > 0, 'document');
       offset += n;
     }
-    requireField(fstatSync(fd).size === bytes.length, 'file');
+    requireField(fstatSync(fd).size === bytes.length, 'document');
     const text = decodeUtf8(bytes);
-    requireField(text !== null, 'file');
+    requireField(text !== null, 'document');
     return JSON.parse(text);
   } finally {
     closeSync(fd);
@@ -189,10 +196,14 @@ const unknown = (reason) => ({ label: 'unknown', reason });
 
 function classify(launch) {
   const { coordinator, role, position, stated } = launch;
-  if (launch.conflict) return unknown('records conflict');
-  if (launch.outcome !== 'started' || !launch.child) return unknown('launch not confirmed');
-  if (FIELDS.some((key) => !launch[key])) return unknown('settings missing');
-  if (!role) return unknown('role unclear');
+  if (launch.conflict) return unknown('contradictory evidence');
+  if (launch.outcome !== 'started' || !launch.child) {
+    return unknown('unverified start');
+  }
+  if (FIELDS.some((key) => !launch[key])) {
+    return unknown('incomplete model settings');
+  }
+  if (!role) return unknown('unidentified role');
   if (!ROLES.includes(role)) return unknown(OUTSIDE);
 
   const prior = coordinator.dispatches.filter((r) => r.position < position);
@@ -204,7 +215,7 @@ function classify(launch) {
   for (const r of prior) {
     if (!r.role || (r.role === role && r.result === 'cut')) hidden = Math.max(hidden, r.position);
   }
-  if (hidden > latest) return unknown('record incomplete');
+  if (hidden > latest) return unknown('latest decision uncertain');
   if (!runs.length) return stated ? { label: 'bypassed' } : unknown(NO_RUN);
 
   const call = runs.filter((r) => r.position === latest);
@@ -212,19 +223,30 @@ function classify(launch) {
   const matches = (p) => FIELDS.every((field) => p[field] === launch[field]);
   const copies = picks.filter(matches).length;
   if (copies) {
-    if (stated === 'own-choice') return unknown('records conflict');
+    if (stated === 'own-choice') {
+      return unknown('contradictory evidence');
+    }
     return {
-      label: 'followed', call, copies: hidden === latest ? null : copies,
+      label: 'followed', call,
+      copies: hidden === latest ? null : copies,
     };
   }
-  if (hidden === latest) return unknown('record incomplete');
-  if (call.some((r) => r.result === 'held')) return unknown('latest call held');
-  if (call.some((r) => r.result === 'error')) return unknown('dispatcher run failed');
-  if (runs.some((r) => r.position < latest && r.picks.some(matches))) return unknown('matches an earlier pick only');
+  if (hidden === latest) return unknown('latest decision uncertain');
+  if (call.some((r) => r.result === 'held')) {
+    return unknown('dispatcher advised waiting');
+  }
+  if (call.some((r) => r.result === 'error')) {
+    return unknown('dispatcher failed');
+  }
+  if (runs.some((r) => r.position < latest && r.picks.some(matches))) {
+    return unknown('only an older pick matches');
+  }
   if (hidden >= 0) return unknown(OLDER);
 
   const provider = picks.filter((p) => p.provider === launch.provider);
-  const reason = provider.some((p) => p.model === launch.model) ? 'effort' : provider.length ? 'model' : 'lab';
+  const reason = provider.some((p) => p.model === launch.model)
+    ? 'different effort'
+    : provider.length ? 'different model' : 'different lab';
   return { label: 'overridden', reason, call };
 }
 
@@ -256,54 +278,73 @@ function sharedPicks(followed) {
     }
   }
   return {
-    'Launches beyond the first per pick, at least': beyond,
-    'Most launches from one pick, at least': most,
-    'Most launches from one pick within 10 minutes, at least': within,
+    'additional launches after first use': beyond,
+    'peak launches per pick': most,
+    'peak per pick in ten minutes': within,
   };
 }
 
 function measure(coordinators) {
-  const stated = () => ({ 'on purpose': 0, 'own choice': 0, 'none given': 0 });
+  const bySource = () => ({
+    'by instruction': 0, 'by thread': 0, 'source absent': 0,
+  });
   const { records, failed, repeats } = distinct(coordinators.values());
   const counts = {
-    coordinators: coordinators.size, launches: records.length, followed: 0, bypassed: 0, overridden: 0, unknown: 0,
-    headlines: {}, failed, repeats, [AGE]: 0,
-    reasons: {
-      'records conflict': 0, 'settings missing': 0, 'launch not confirmed': 0, 'role unclear': 0,
-      [OUTSIDE]: 0, 'record incomplete': 0, [NO_RUN]: 0, 'latest call held': 0, 'dispatcher run failed': 0,
-      'matches an earlier pick only': 0, [OLDER]: 0,
+    threadCount: coordinators.size, launchCount: records.length,
+    followed: 0, bypassed: 0, overridden: 0, unknown: 0,
+    summary: {},
+    failedAttempts: failed, duplicates: repeats, [TIMING]: 0,
+    unknownCauses: {
+      'contradictory evidence': 0, 'incomplete model settings': 0,
+      'unverified start': 0, 'unidentified role': 0,
+      [OUTSIDE]: 0, 'latest decision uncertain': 0, [NO_RUN]: 0,
+      'dispatcher advised waiting': 0, 'dispatcher failed': 0,
+      'only an older pick matches': 0, [OLDER]: 0,
     },
-    stated: { bypassed: stated(), overridden: stated() },
-    differences: { lab: 0, model: 0, effort: 0 }, note: NOTE,
+    sources: { bypassed: bySource(), overridden: bySource() },
+    changes: {
+      'different lab': 0, 'different model': 0, 'different effort': 0,
+    },
+    caveat: CAVEAT,
   };
   const matches = [];
   for (const launch of records) {
     const { label, reason, call, copies } = classify(launch);
     counts[label]++;
-    if (label === 'unknown') counts.reasons[reason]++;
-    if (label === 'overridden') counts.differences[reason]++;
+    if (label === 'unknown') counts.unknownCauses[reason]++;
+    if (label === 'overridden') counts.changes[reason]++;
     if (label === 'followed') matches.push({ launch, position: call[0].position, copies });
     if (call) {
       const age = Date.parse(launch.at) - Date.parse(call[0].at);
-      if (age < 0 || age > 30 * 60000 || call.some((r) => r.at !== call[0].at)) counts[AGE]++;
+      if (age < 0 || age > 30 * 60000 ||
+          call.some((r) => r.at !== call[0].at)) {
+        counts[TIMING]++;
+      }
     }
     if (label === 'bypassed' || label === 'overridden') {
-      const purpose = !launch.stated ? 'none given' : launch.stated === 'own-choice' ? 'own choice' : 'on purpose';
-      counts.stated[label][purpose]++;
+      const source = !launch.stated ? 'source absent'
+        : launch.stated === 'own-choice'
+          ? 'by thread' : 'by instruction';
+      counts.sources[label][source]++;
     }
   }
-  counts.shared = sharedPicks(matches);
-  const { followed, bypassed, overridden, unknown, reasons } = counts;
+  counts.reuseMinimums = sharedPicks(matches);
+  const {
+    followed, bypassed, overridden, unknown, unknownCauses,
+  } = counts;
   assert.equal(followed + bypassed + overridden + unknown, records.length);
-  counts.headlines = {
-    'Departures with no stated purpose': bypassed + overridden
-      - counts.stated.bypassed['on purpose'] - counts.stated.overridden['on purpose'],
-    'Latest call held': reasons['latest call held'],
-    'Differs from every visible pick, earlier record incomplete': reasons[OLDER],
-    'Complete record, no dispatcher run found for that role': reasons[NO_RUN],
-    'Record incomplete': reasons['record incomplete'],
+  counts.summary = {
+    'Overrides and bypasses without stated instructions':
+      bypassed + overridden - counts.sources.bypassed['by instruction']
+      - counts.sources.overridden['by instruction'],
+    'Dispatcher asked to wait':
+      unknownCauses['dispatcher advised waiting'],
+    'No visible match with earlier gaps': unknownCauses[OLDER],
+    'No run or source': unknownCauses[NO_RUN],
+    'Gap may hide the latest decision':
+      unknownCauses['latest decision uncertain'],
   };
-  if (!records.length) counts.message = 'Nothing was measured.';
+  if (!records.length) counts.emptySample = 'No launches to count.';
   return counts;
 }
 
@@ -312,16 +353,26 @@ function row(values) {
 }
 
 function render(data) {
-  const { coordinators, launches, followed, bypassed, overridden, unknown, failed, repeats } = data;
+  const {
+    threadCount, launchCount, followed, bypassed, overridden, unknown,
+    failedAttempts, duplicates,
+  } = data;
   return [
-    data.message, row(data.headlines),
-    row({ coordinators, 'distinct launches': launches, followed, bypassed, overridden, unknown }),
-    row({ 'failed launches': failed, 'repeats folded in': repeats, [AGE]: data[AGE] }),
-    'Shared picks | ' + row(data.shared),
-    'Unknown reasons | ' + row(data.reasons),
-    'Bypassed, stated | ' + row(data.stated.bypassed),
-    'Overridden, stated | ' + row(data.stated.overridden),
-    'Differences | ' + row(data.differences), data.note,
+    data.emptySample, row(data.summary),
+    row({
+      'threads counted': threadCount, 'launches counted': launchCount,
+      followed, bypassed, overridden, unknown,
+    }),
+    row({
+      'failed attempts': failedAttempts,
+      'duplicate entries': duplicates,
+      [TIMING]: data[TIMING],
+    }),
+    'Minimum pick reuse | ' + row(data.reuseMinimums),
+    'Why unknown | ' + row(data.unknownCauses),
+    'Model source for bypassed | ' + row(data.sources.bypassed),
+    'Model source for overridden | ' + row(data.sources.overridden),
+    'First change | ' + row(data.changes), data.caveat,
   ].filter(Boolean).join('\n');
 }
 
@@ -340,7 +391,9 @@ function main(args) {
     try {
       load(file, coordinators);
     } catch (error) {
-      throw new Invalid('--input ' + (i + 1) + ': ' + (error instanceof Invalid ? error.message : 'file'));
+      const issue = error instanceof Invalid
+        ? error.message : 'document';
+      throw new Invalid('Invalid input ' + (i + 1) + ' at ' + issue);
     }
   }
   const data = measure(coordinators);
@@ -351,7 +404,8 @@ if (import.meta.main) {
   try {
     main(process.argv.slice(2));
   } catch (error) {
-    console.error(error instanceof Invalid ? error.message : 'Unable to measure launches.');
+    console.error(error instanceof Invalid
+      ? error.message : 'Could not calculate route totals.');
     process.exitCode = 1;
   }
 }
