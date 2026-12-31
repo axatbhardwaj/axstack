@@ -95,10 +95,24 @@ priv const SCRIPT_TIMEOUT_NS: u64 = 45_000_000_000
 
 priv fn script_json<T: std.Json>(
     node: str, flag: str, script: str, args: Vec<str>,
-) -> T needs { std.sys.Fs, std.sys.Process } fails { InputError } {
+) -> T needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InputError } {
     require_path("--node", node)?
     require_path(flag, script)?
     let cmd = std.sys.command(node)
+    let entries = std.sys.Env.vars_bytes()
+    let env: Vec<str> = []
+    for i in 0..entries.len() {
+        let key = try { entries[i].key.to_str()? } catch {
+            std.Malformed { .. } => fail InputError { message: "Invalid UTF-8 in environment name" }
+        }
+        if key == "NODE_OPTIONS" || key == "NODE_COMPILE_CACHE"
+            || key == "NODE_V8_COVERAGE" || key == "NODE_REDIRECT_WARNINGS" { continue }
+        let value = try { entries[i].value.to_str()? } catch {
+            std.Malformed { .. } => fail InputError { message: "Invalid UTF-8 in environment value" }
+        }
+        env.push("$key=$value")
+    }
+    cmd.env = .Some(env)
     cmd.timeout_ns = SCRIPT_TIMEOUT_NS
     std.sys.arg(mut cmd, script)
     for i in 0..args.len() { std.sys.arg(mut cmd, args[i].clone()) }
@@ -118,13 +132,13 @@ priv fn script_json<T: std.Json>(
     parse_input<T>(label, raw)?
 }
 
-pub fn quota_report(paths: Locations, path: str) -> QuotaReport needs { std.sys.Fs, std.sys.Process } fails { InputError } {
+pub fn quota_report(paths: Locations, path: str) -> QuotaReport needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InputError } {
     if !path.is_empty() {
         return parse_input<QuotaReport>("--quota-json $path", read_input("--quota-json", path)?)?
     }
     script_json<QuotaReport>(paths.node, "--quota-script", paths.quota_script, ["status", "--json", "--no-cache"])?
 }
 
-pub fn live_hosts(paths: Locations) -> LoadReport needs { std.sys.Fs, std.sys.Process } fails { InputError } {
+pub fn live_hosts(paths: Locations) -> LoadReport needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InputError } {
     script_json<LoadReport>(paths.node, "--load-script", paths.load_script, ["--json"])?
 }
