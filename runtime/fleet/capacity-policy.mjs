@@ -76,17 +76,17 @@ export function exact(v, keys) {
   return seen.size === names.length && Reflect.ownKeys(v).length === seen.size
     && names.every((key) => dataDescriptor(v, key) !== null);
 }
+// Accept only a plain array, because callers later index it and call its methods directly.
+// Check the length first, so that an oversized array is refused without reading its elements.
 export const bounded = (v, max) => !types.isProxy(v) && Array.isArray(v)
-  && Number.isSafeInteger(max) && max >= 0 && v.length <= max;
+  && Number.isSafeInteger(max) && max >= 0 && v.length <= max && plainElements(v) !== null;
 
 export const validPlacementHost = (name) => typeof name === 'string'
   && /^[a-z0-9][a-z0-9-]{0,62}(?![\s\S])/.test(name);
 
-// Accept only a plain array, because callers later call includes on it directly.
 export function uniqueHosts(names, test) {
-  if (typeof test !== 'function' || !bounded(names, MAX_PLACEMENT_HOSTS)) return false;
-  const elements = plainElements(names);
-  return elements !== null && new Set(elements).size === elements.length && elements.every((name) => test(name));
+  return typeof test === 'function' && bounded(names, MAX_PLACEMENT_HOSTS)
+    && new Set(names).size === names.length && names.every((name) => test(name));
 }
 
 // The caller supplies policy independently of the placement evidence.
