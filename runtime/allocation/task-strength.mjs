@@ -75,13 +75,25 @@ function poolCondition({ lab, pools }) {
 }
 
 // A fresh reading in a barred lab cannot establish that the role has a healthy choice.
-export async function hasHealthyPool({ pools, lab }, ask, pin) {
+async function hasHealthyPool({ pools, lab }, ask, pin) {
   if (healthy(pools[lab])) return true;
   if (pin) return false;
   for (const [other, pool] of Object.entries(pools)) {
     if (healthy(pool) && (await ask(other)).action === 'pick') return true;
   }
   return false;
+}
+
+export async function driverChoice(ordinary, { rule, task, ask, readCards }) {
+  const keep = reason => ({ answer: ordinary, rule, reason });
+  if (rule === 'fixed') return keep('The purpose fixes the model and leaves no choice for the task type.');
+  const healthyChoice = await hasHealthyPool(ordinary, ask, rule === 'lab');
+  const unscored = task === 'other' ? 'The task type other has no score.' : '';
+  if (!healthyChoice) return keep(`No healthy eligible pool remained. ${unscored}`.trim());
+  if (unscored) return keep(unscored);
+  if (rule !== 'role') return keep(`${rule} requirement takes precedence over scores (${ordinary.reason}).`);
+  const { answer, reason } = await compare(ordinary, readCards(), ask);
+  return answer ? { answer, rule: 'strength', reason } : keep(reason);
 }
 
 export async function compare(ordinary, cards, ask) {
@@ -102,6 +114,7 @@ export async function compare(ordinary, cards, ask) {
   const [best, next] = alternatives.map(answer => ({ answer, score: scores.get(answer.target.model) }))
     .filter(entry => entry.score).sort((a, b) => b.score - a.score);
   if (!best) return { reason: 'No other eligible model has a usable strength.' };
+  if (baseline > best.score) return { reason: 'The available scores agree with the ordinary pick.' };
   if (best.score < baseline + margin) return { reason: `No strength clears the required lead. ${scorePolicy}` };
   if (next?.score === best.score) return { reason: 'Equal leading strengths.' };
   return { answer: best.answer, reason: `Strength ${best.score} over ${baseline} for ${target.model}. ${scorePolicy}` };
