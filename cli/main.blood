@@ -68,6 +68,10 @@ priv fn candidates_usage() -> str {
     s.push("  --threshold D              Minimum relative quotaPressure lead, decimal 0.00..9.99 (default: 0.40)\n")
     s.push("  --include-ordinary-chats   Explicit opt-in to consider unpinned ordinary user chats on default models\n")
     s.push("  --help                     Show this help text\n")
+    s.push("\nThese tags protect a chat anywhere in its title, regardless of case.\n")
+    s.push("Use both brackets with no spaces or extra characters inside, even invisible ones.\n")
+    s.push("  [CPT] [YK] [LKT] [VOA] [INS] [SCT] [ELD] [CRW] [CMD] [VCT]\n")
+    s.push("  [DVR] [SQ] [REV] [RVW] [CNL] [JOB] [WRK] [RES] [SUB] [AUD]\n")
     s.push(outlook_usage())
     s.push("Exit codes: 0 plan/status ok, 1 validation/parse/clock error, 2 hold (all quota pools unknown), 3 quiet (--gate only).\n")
     s
@@ -279,7 +283,8 @@ priv fn run_route(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Env, st
     }
     let paths = resolve_locations(move flags)?
     if paths.cards.is_empty() {
-        std.sys.Stdio.eprintln("Provide --cards or configure cards. Build them with python3 build_model_cards.py --fetch.")
+        let hint = if paths.config.is_empty() { missing_location("--cards") } else { "Provide --cards or configure cards." }
+        std.sys.Stdio.eprintln("$hint Build them with python3 build_model_cards.py --fetch.")
         return 1
     }
     if router_set && direct_set {
