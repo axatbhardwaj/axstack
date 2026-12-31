@@ -804,6 +804,9 @@ ${isolationHelp.replace(/^/gm, '           ')}
            With --pr-file, missing or unknown holds. Include releases on any branch under live.
            Staging-or-higher always needs human consent. A live grant can clear only the effect term.
            A listed branch cannot use below-staging, even after expiry. Invalid policy holds both.
+           Without --pr-file, a usable policy leaves below-staging passing and live requiring
+           human consent. With --pr-file and a nonempty policy, a missing or invalid PR URL
+           makes both effects unknown because the repository cannot be identified.
            Supply url and baseRefName from the verified PR snapshot. Keep policy and evidence private.
 
 --security Raise the lane to sensitive, requiring two outside reviews unless waived.
