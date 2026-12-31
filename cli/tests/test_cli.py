@@ -664,7 +664,7 @@ writeFileSync(1, %s);
         os.link(home / ".cache/axstack/quota.json", settings)
         self.cli("status", *flags, code=1, error="--quota-script")
 
-    def quota_series(self, resets, flat):
+    def quota_series(self, resets, flat, with_source=False):
         settings = self.write("settings", {"providerInstances": {
             "codex": {"driver": "codex", "enabled": True}}})
         cache = self.tmp / "cache"
@@ -684,6 +684,10 @@ writeFileSync(1, %s);
                               notApplicable={"session": "verified Codex weekly-only response"})
                 accounts.append(dict(driver="codex", id=f"sample-{index}", usageLimits=limits))
             usage = [dict(kind="cliproxy", checkedAt=iso(hour), accounts=accounts)]
+            if with_source:
+                bucket = dict(id="gemini-weekly", window="weekly", remaining_fraction=0.15,
+                              reset_time=iso(7))
+                usage.append(dict(kind="antigravity", checkedAt=iso(hour), buckets=[bucket]))
             flags = ["--json", "--settings", settings, "--cache-file", cache,
                      "--usage-file", self.write("usage", usage), "--now", iso(hour)]
             report = subprocess.check_output(
@@ -694,6 +698,23 @@ writeFileSync(1, %s);
              "--role", "axstack-driver", "--lab", "openai", *flags],
             env=self.env, cwd=self.tmp, timeout=10)
         return json.loads(report), json.loads(dispatch)
+
+    def test_missing_reset_suppresses_real_lead(self):
+        for reset, wake in [(8, True), (None, False)]:
+            with self.subTest(reset=reset):
+                report, _ = self.quota_series((7, reset), False, with_source=True)
+                self.assertIs(report["pools"]["openai"]["pressureEstimated"], not wake)
+                row = dict(CHAT | SAFE, updatedAt="2025-01-01T00:00:00Z")
+                plan = self.plan([row], data=report, now=report["now"])
+                gate = json.loads(self.cli("candidates", "--pressure-only", "--gate",
+                                           "--quota-json", self.write("q", report), code=0 if wake else 3))
+                self.assertIs(plan["should_wake"], wake)
+                self.assertIs(gate["should_wake"], wake)
+                self.assertEqual(gate["hot"], plan["hot"])
+                hot, = plan["hot"]
+                self.assertEqual(hot["reason"], "pressure-lead-gap")
+                self.assertEqual(hot["no_destination_reason"], None if wake else "pressure-estimated")
+                self.assertEqual([m["to_lab"] for m in plan["moves"]], ["openai"] if wake else [])
 
     def test_quota_outlook_matches_dispatch(self):
         # 40 points left at 02:00, burning 10 per hour, runs out at 06:00.
