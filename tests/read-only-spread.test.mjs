@@ -16,6 +16,7 @@ import { acquireAdmissionLock, planReadOnlySpread, ReadOnlyViolationError, relea
 import { STOPPED_STATUSES } from '../runtime/ready-idle.mjs';
 import { modelFamily as reserveModelFamily } from '../runtime/reserve/model-binding.mjs';
 import * as reserve from '../runtime/reserve/placement-capacity.mjs';
+import { openHolds } from './fleet-holds.test.mjs';
 
 const SHARED_EXPORTS = [
   'ACTIVE_PLACEMENT_STATUSES', 'AGY_QUOTA_MAX_AGE_MS', 'FLEET_MAX_AGE_MS', 'QUOTA_MAX_AGE_MS',
@@ -253,6 +254,7 @@ function peerPlacement(now) {
   const sample = { ok: true, probe: 'fixture', sampledAt: now - 10, cpus: 8, load: [0, 0, 0],
     memTotalBytes: 2 ** 35, memAvailableBytes: 2 ** 34, diskIops: 0, ioPsi: [0, 0, 0] };
   const capacity = { manifest: [{ hostname: 'compute' }], pool: ['compute'], samples: { compute: sample },
+    holds: openHolds(['fixture', 'compute'], 'fixture'),
     maxLoad: 1, minMemGib: 1 };
   return { evidence, route, capacity, live: { ...evidence, live: { nonRepositories: [], classObservations } } };
 }
@@ -415,6 +417,8 @@ const iso = (ms) => new Date(ms).toISOString();
 const scouts = (total, ...labs) => Array.from({ length: total }, (_, index) => (
   { role: 'axstack-scout', lab: labs[index % labs.length] ?? 'claude' }));
 
+const holdsCache = new Map([['worker-a'], ['worker-a', 'worker-b']].map((hosts) => [hosts.join(','), openHolds(hosts)]));
+const holdsFor = (names) => holdsCache.get(names.join(',')) ?? holdsCache.set(names.join(','), openHolds(names)).get(names.join(','));
 // Every row comes from the real ranker, so that a changed report shape fails here.
 function fleetReport(hosts, { at = NOW, startedAt = at, maxLoad = 0.8, minMemGib = 2, ...limits } = {}) {
   const names = Object.keys(hosts);
@@ -425,7 +429,8 @@ function fleetReport(hosts, { at = NOW, startedAt = at, maxLoad = 0.8, minMemGib
   }));
   const loadCaps = Object.fromEntries(names.filter((name) => hosts[name].cap).map((name) => [name, hosts[name].cap]));
   const ranked = rankHosts({ manifest: names.map((hostname) => ({ hostname, role: 'worker' })),
-    pool: names.filter((name) => hosts[name].inPool !== false), samples, maxLoad, minMemGib, loadCaps, ...limits });
+    pool: names.filter((name) => hosts[name].inPool !== false), samples, maxLoad, minMemGib, loadCaps,
+    holds: holdsFor(names), ...limits });
   return { startedAt: iso(startedAt), generatedAt: iso(at), ...ranked };
 }
 const quotaPool = (lab, fields = {}) => ({ lab, state: 'ok', knownAccounts: 4, viableAccounts: 4, stale: false,
