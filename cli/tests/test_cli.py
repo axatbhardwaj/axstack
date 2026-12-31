@@ -13,73 +13,114 @@ import unittest
 from copy import deepcopy
 from fnmatch import fnmatchcase
 from pathlib import Path
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
 CARDS = ROOT / "tests/fixtures/cards.json"
 NOW = "2026-01-01T05:00:00Z"
 LABS = ("claude", "openai", "google")
-SAFETY_FIELDS = dict(queuedRunCount=0, scheduled=False, pendingRequestCount=0, activeRunId=None)
+SAFETY_FIELDS = dict(queuedRunCount=0, scheduled=False, pendingRequestCount=0,
+                     activeRunId=None, latestRunId="run-1")
 SAFE = dict(SAFETY_FIELDS, providerInstanceId="antigravity")
 LINK = dict(host="forge.example", repository="org/project", number=7, watching=False)
 CHAT = dict(threadId="chat", environmentId="env-1", title="Draft notes", status="idle",
             model="gemini-4-neon", providerInstanceId="antigravity", updatedAt="2026-01-01T04:00:00Z")
 
 
-# Each entry has a clear example and the rule for an absent field.
+class Field(NamedTuple):
+    clear: object
+    rule: str
+    block: object = ...  # Metadata has no blocking value.
+    losses: tuple = ()
+
+
 REQUIRED = "required"
 OMITTED = "T3 omits when clear"
 PACED = "pacePools always writes it"
+# Exact exceptions for damaged blockers. A missing optional name uses
+# the same default as a clear row. Some also accept an explicit null.
+ABSENT = ("delete", "typo")
+NULLABLE = ABSENT + ("null",)
+# A different well-formed identity refers to another chat.
+OTHER_ID = ("changed", "added", "reversed")
+# A title is free text. Its prefix is only a second guard.
+FREE_TEXT = ABSENT + OTHER_ID + ("blank",)
+# Saved pools default missing flags to false and missing limits to null.
+DEFAULT_FLAG = ABSENT
+DEFAULT_LIMIT = NULLABLE
+RECENT = {"env-1::chat": {"lastSwitchedAt": NOW}}
 FIELDS = {
     "RawThreadRow": {
-        "threadId": ("chat", REQUIRED), "environmentId": ("env-1", REQUIRED),
-        "status": ("idle", REQUIRED), "updatedAt": (CHAT["updatedAt"], REQUIRED),
-        "model": (CHAT["model"], REQUIRED), "providerInstanceId": ("antigravity", REQUIRED),
-        "activeRunId": (None, REQUIRED), "queuedRunCount": (0, REQUIRED),
-        "pendingRequestCount": (0, REQUIRED), "scheduled": (False, REQUIRED),
-        "title": ("Notes", "optional prefix guard"),
-        "role": ("", "T3 omits roles; protect managed chats separately"),
-        "latestRunId": ("run", "optional expectation"),
-        "seenLabs": ([], "optional handoff hint"),
-        "parentThreadId": (None, OMITTED), "relationshipToParent": (None, OMITTED),
-        "delegatedFrom": (None, OMITTED), "movedTo": (None, OMITTED),
-        "settled": (False, OMITTED), "archived": (False, OMITTED),
-        "snoozed": (False, OMITTED), "settledAt": (None, "optional timestamp"),
-        "archivedAt": ("", OMITTED), "snoozedUntil": (None, "optional timestamp"),
-        "pinned": (False, OMITTED), "pinnedModel": (False, "optional caller pin"),
-        "readOnly": (False, OMITTED), "waitingForInput": (False, OMITTED),
-        "blockedOnThreadWait": (False, OMITTED), "pendingBackgroundTasks": ([], OMITTED),
-        "pullRequestCount": (1, REQUIRED),  # required with a list
-        "pullRequests": ([LINK], REQUIRED),  # required with links
-        "openPullRequestCount": (0, OMITTED),
+        "threadId": Field("chat", REQUIRED, "other", OTHER_ID),
+        "environmentId": Field("env-1", REQUIRED, "env-2", OTHER_ID),
+        "status": Field("idle", REQUIRED, "running"),
+        "updatedAt": Field(CHAT["updatedAt"], REQUIRED, NOW),
+        "model": Field(CHAT["model"], REQUIRED, "custom"),
+        "providerInstanceId": Field("antigravity", REQUIRED, "codex"),
+        "activeRunId": Field(None, REQUIRED, "running", ("null",)),  # no active run
+        "latestRunId": Field("run", REQUIRED, None),
+        "queuedRunCount": Field(0, REQUIRED, 1),
+        "pendingRequestCount": Field(0, REQUIRED, 1),
+        "scheduled": Field(False, REQUIRED, True),
+        "title": Field("Notes", "optional prefix guard", "[CMD] Notes", FREE_TEXT),
+        "role": Field("", "optional caller role", "owner", NULLABLE),
+        "seenLabs": Field([], "optional handoff hint"),
+        "parentThreadId": Field(None, OMITTED, "parent", NULLABLE),
+        "relationshipToParent": Field(None, OMITTED, "fork", NULLABLE),
+        "delegatedFrom": Field(None, OMITTED, {"threadId": "parent"}, NULLABLE),
+        "movedTo": Field(None, OMITTED, {"threadId": "next"}, NULLABLE),
+        "settled": Field(False, OMITTED, True, ABSENT),
+        "archived": Field(False, OMITTED, True, ABSENT),
+        "snoozed": Field(False, OMITTED, True, ABSENT),
+        "settledAt": Field(None, OMITTED, NOW, NULLABLE),
+        "archivedAt": Field("", OMITTED, NOW, ABSENT),
+        "snoozedUntil": Field(None, OMITTED, NOW, NULLABLE),
+        "pinned": Field(False, OMITTED, True, ABSENT),
+        "pinnedModel": Field(False, "optional caller pin", True, ABSENT),
+        "readOnly": Field(False, OMITTED, True, ABSENT),
+        "waitingForInput": Field(False, OMITTED, True, ABSENT),
+        "blockedOnThreadWait": Field(False, OMITTED, True, ABSENT),
+        "pendingBackgroundTasks": Field([], OMITTED, [{"taskId": "task"}], ABSENT),
+        "pullRequestCount": Field(1, REQUIRED, 2),  # required with a list
+        "pullRequests": Field([LINK], REQUIRED, [dict(LINK, watching=True)]),
+        "openPullRequestCount": Field(0, OMITTED, 2, ABSENT),
     },
     "PullRequest": {
-        "host": (LINK["host"], REQUIRED), "repository": (LINK["repository"], REQUIRED),
-        "number": (LINK["number"], REQUIRED), "watching": (False, REQUIRED),
+        "host": Field(LINK["host"], REQUIRED, None),
+        "repository": Field(LINK["repository"], REQUIRED, None),
+        "number": Field(LINK["number"], REQUIRED, 0),
+        "watching": Field(False, REQUIRED, True),
     },
     "PoolState": {
-        "lab": ("google", REQUIRED), "state": ("ok", REQUIRED),
-        "driver": ("antigravity", PACED), "knownAccounts": (1, PACED),
-        "viableAccounts": (1, PACED),  # required only at the destination
-        "degraded": (False, PACED), "stale": (False, PACED), "hold": (None, PACED),
-        "quotaPressure": (1, PACED), "remaining": (60, PACED),
-        "sessionRemaining": (10, PACED), "fable": (None, PACED),
-        "historicalBlock": (False, "pacePools only sets it when blocked"),
+        "lab": Field("google", REQUIRED, "unknown"),
+        "state": Field("ok", REQUIRED, "unknown"),
+        "driver": Field("antigravity", PACED), "knownAccounts": Field(1, PACED),
+        "viableAccounts": Field(1, PACED, 0),
+        "degraded": Field(False, PACED, True, DEFAULT_FLAG),
+        "stale": Field(False, PACED, True, DEFAULT_FLAG),
+        "hold": Field(None, PACED, NOW, DEFAULT_LIMIT),
+        "quotaPressure": Field(1, PACED, 0), "remaining": Field(60, PACED, 5),
+        "sessionRemaining": Field(10, PACED, 20, DEFAULT_LIMIT),
+        "fable": Field(None, PACED),
+        "historicalBlock": Field(False, "only set when blocked", True, DEFAULT_FLAG),
     },
     "ProtectedRef": {
-        "environmentId": ("env-1", "wildcard when absent"), "threadId": ("other", REQUIRED),
+        "environmentId": Field("env-1", "wildcard when absent", "env-2", OTHER_ID),
+        "threadId": Field("other", REQUIRED, "chat", OTHER_ID),
     },
-    "CandidateStateEnvelope": {"history": ({}, REQUIRED)},
-    "HistoryKey": {"environment::thread": ("env-1::chat", REQUIRED)},
+    "CandidateStateEnvelope": {"history": Field({}, REQUIRED, RECENT)},
+    "HistoryKey": {"environment::thread": Field("env-1::chat", REQUIRED, "env-1::target", OTHER_ID)},
     "ThreadSwitchHistory": {
-        "lastSwitchedAt": ("2026-01-01T01:00:00Z", REQUIRED),
-        "lastFromLab": ("claude", "optional metadata"), "lastToLab": ("google", "optional metadata"),
-        "switchCount": (1, "optional counter"), "seenLabs": ([], "optional handoff hint"),
+        "lastSwitchedAt": Field("2026-01-01T01:00:00Z", REQUIRED, NOW),
+        "lastFromLab": Field("claude", "optional metadata"),
+        "lastToLab": Field("google", "optional metadata"),
+        "switchCount": Field(1, "optional counter"), "seenLabs": Field([], "optional handoff hint"),
     },
 }
 
 
 def clear(kind):
-    return {name: deepcopy(value) for name, (value, _) in FIELDS[kind].items()}
+    return {name: deepcopy(fact.clear) for name, fact in FIELDS[kind].items()}
 
 
 def quota(hot=None):
@@ -364,8 +405,8 @@ class CliTests(unittest.TestCase):
         self.assertTrue(fixture["partial"]["google"]["degraded"])
         for pools in (cases[0]["quota"]["pools"], fixture["partial"]):
             for pool in pools.values():
-                for field, (_, rule) in FIELDS["PoolState"].items():
-                    if rule == PACED:
+                for field, fact in FIELDS["PoolState"].items():
+                    if fact.rule == PACED:
                         self.assertIn(field, pool)
         for pair in fixture["pairs"]:
             with self.subTest(pair=pair):
@@ -774,6 +815,31 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
                 if exists:
                     self.assertEqual(target.read_bytes(), b'{"history":{}}')
 
+        self.state.unlink()
+        self.write("state.json", {"history": {}})
+        lock = self.tmp / "state.json.lock"
+        with lock.open("w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            with subprocess.Popen([self.binary, *self.record, "--now", NOW], env=self.env,
+                                  stderr=subprocess.PIPE, text=True) as child:
+                try:
+                    # Opening this lock happens after the first path check.
+                    deadline = time.monotonic() + 5
+                    fds = Path(f"/proc/{child.pid}/fd")
+                    while not any(fd.resolve() == lock for fd in fds.iterdir()):
+                        self.assertIsNone(child.poll())
+                        self.assertLess(time.monotonic(), deadline)
+                        time.sleep(0.01)
+                    self.state.unlink()
+                    self.state.symlink_to(target)
+                finally:
+                    fcntl.flock(held, fcntl.LOCK_UN)
+                _, error = child.communicate(timeout=5)
+                self.assertEqual(child.returncode, 1, error)
+                self.assertIn("symlink", error)
+        self.assertEqual(self.state.readlink(), target)
+        self.assertEqual(target.read_bytes(), b'{"history":{}}')
+
     def test_protected_ids(self):
         row = dict(CHAT | SAFE, threadId=" chat ",
                    environmentId=" env-1")
@@ -820,16 +886,17 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
                 body = source.split(f"struct {kind} {{", 1)[1].split("\n}", 1)[0]
                 self.assertEqual(set(re.findall(r"^\s*(\w+):", body, re.M)), set(fields), kind)
 
-    def test_lost_facts(self):
-        def run(*args):
-            result = subprocess.run([self.binary, "candidates", "--quota-json", self.quota, *args],
-                                    env=self.env, text=True, capture_output=True, timeout=10)
-            self.assertIn(result.returncode, (0, 1, 2, 3), result.stderr)
-            return result.returncode, json.loads(result.stdout) if result.stdout else {}
+    def probe_candidates(self, *args):
+        result = subprocess.run([self.binary, "candidates", "--quota-json", self.quota, *args],
+                                env=self.env, text=True, capture_output=True, timeout=10)
+        self.assertIn(result.returncode, (0, 1, 2, 3), result.stderr)
+        return result.returncode, json.loads(result.stdout) if result.stdout else {}
 
+    def test_lost_facts(self):
         for gate in (0, 3, 2):
             for kind, fields in FIELDS.items():
-                for field, (value, rule) in fields.items():
+                for field, fact in fields.items():
+                    value, rule = fact.clear, fact.rule
                     garbled = -1 if type(value) is int else " "
                     for change in ("clear", "delete", "null", "type", "garble", "typo"):
                         if change == "clear" and (kind, field) != ("RawThreadRow", "threadId"):
@@ -864,10 +931,10 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
                                 name = "env-1:chat" if change == "typo" else str(key.get(field, ""))
                                 state = {"history": {name: entry}}
                             self.write("quota.json", data)
-                            code, plan = run("--include-ordinary-chats", "--threads", self.write("rows", [row]),
-                                             "--protected", self.write("refs", [ref]),
-                                             "--state", self.write("state", state))
-                            exit_code, pressure = run("--pressure-only", "--gate")
+                            code, plan = self.probe_candidates(
+                                "--include-ordinary-chats", "--threads", self.write("rows", [row]),
+                                "--protected", self.write("refs", [ref]), "--state", self.write("state", state))
+                            exit_code, pressure = self.probe_candidates("--pressure-only", "--gate")
                             if change == "clear":
                                 self.assertEqual(exit_code, gate)
                                 self.assertEqual(code, 2 if gate == 2 else 0)
@@ -883,6 +950,89 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
                             if field == "activeRunId" and change == "null":
                                 required = False  # explicit null is the clear value
                             self.assertLessEqual(len(plan.get("moves", [])), int(not gate and not required))
+
+    def test_damaged_protections(self):
+        for kind, fields in FIELDS.items():
+            for field, fact in fields.items():
+                if fact.block is ...:
+                    continue
+                with self.subTest(kind=kind, field=field):
+                    self.check_blocker(kind, field, fact)
+
+    def check_blocker(self, kind, field, fact):
+        row = clear("RawThreadRow")
+        ref = clear("ProtectedRef")
+        state = {"history": {}}
+        key = clear("HistoryKey")
+        entry = clear("ThreadSwitchHistory")
+        pools = quota("google")["pools"]
+        del pools["openai"]  # Only one destination can allow a wake.
+        destination = pools["claude"]
+        # For matching guards, hold the other side of the match fixed.
+        if kind == "RawThreadRow" and field == "environmentId":
+            ref.update(threadId="chat", environmentId="env-2")
+        if kind == "ProtectedRef" and field == "environmentId":
+            ref["threadId"] = "chat"
+            row["environmentId"] = "env-2"
+        if kind == "HistoryKey":
+            row["threadId"] = "target"
+            entry["lastSwitchedAt"] = NOW
+        if kind == "ThreadSwitchHistory":
+            state["history"]["env-1::chat"] = entry
+        target = {"RawThreadRow": row, "PullRequest": row["pullRequests"][0],
+                  "PoolState": destination, "ProtectedRef": ref,
+                  "ThreadSwitchHistory": entry, "HistoryKey": key,
+                  "CandidateStateEnvelope": state}[kind]
+
+        clear_value = target.get(field, fact.clear)
+        changes = {"clear": clear_value, "block": fact.block, "delete": ..., "typo": ...,
+                   "null": None, "type": {} if isinstance(fact.block, list) else [False],
+                   "blank": "  ", "negative": -1}
+        if isinstance(fact.block, str):
+            text = fact.block
+            changes.update(changed="x" + text[1:], added="x" + text, reversed=text[::-1])
+        losses = set()
+        for change, value in changes.items():
+            target.pop(field + "x", None)
+            if value is ...:
+                target.pop(field, None)
+                if change == "typo":
+                    target[field + "x"] = fact.block
+            else:
+                target[field] = value
+            if kind == "HistoryKey":
+                # JSON keys must be strings. A malformed separator is invalid.
+                name = "env-1:target" if change == "typo" else str(key.get(field, ""))
+                state["history"] = {name: entry}
+            self.write("quota.json", {"now": NOW, "pools": pools})
+            code, plan = self.probe_candidates(
+                "--include-ordinary-chats", "--threads", self.write("rows", [row]),
+                "--protected", self.write("refs", [ref]), "--state", self.write("state", state))
+            moves = plan.get("moves", [])
+            if change == "clear":
+                self.assertEqual(len(moves), 1)
+            elif change == "block":
+                self.assertEqual(code, 0)
+                self.assertEqual(moves, [])
+            elif moves:
+                losses.add(change)
+            # Chat eligibility cannot suppress a pool wake. For a pool
+            # blocker, check both the plan and the independent gate.
+            results = [plan]
+            if kind == "PoolState":
+                gate, pressure = self.probe_candidates("--pressure-only", "--gate")
+                results.append(pressure)
+                expected = change == "clear" or change in fact.losses
+                self.assertEqual(gate == 0, expected, change)
+                for result in results:
+                    self.assertEqual(bool(result.get("should_wake")), expected, change)
+            for result in results:
+                for item in result.get("hot", []) + result.get("moves", []):
+                    # An intact hold already marks the destination as blocked.
+                    if field == "hold" and change == "block" and item.get("lab") == "claude":
+                        continue
+                    self.assertFalse(item["emergency"], change)
+        self.assertEqual(losses, set(fact.losses))
 
     def test_paths_cover_runtime_imports(self):
         workflow = (ROOT.parent / ".github/workflows/ci.yml").read_text()
@@ -1195,6 +1345,8 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
         for field in [*SAFETY_FIELDS, "pinned", "pendingBackgroundTasks", "blockedOnThreadWait",
                       "pinnedModel", "readOnly", "waitingForInput", "archivedAt"]:
             invalid = [None, {}, []] if field == "archivedAt" else [None, "false", {}]
+            if field == "latestRunId":
+                invalid = [None, "", "  ", False, -1, {}, []]
             if field == "activeRunId":
                 invalid = [False, {}, -1]
             if field in ("queuedRunCount", "pendingRequestCount"):
@@ -1261,15 +1413,18 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
 
     def test_managed_roles_and_prefixes(self):
         for opt_in in (False, True):
-            with self.subTest(opt_in=opt_in):
-                rows = [dict(CHAT | SAFE, role=role, threadId=str(i)) for i, role in
-                        enumerate((" AxStack-Owner ", " AxStack-DRIVER ",
-                                   "owner", "driver"))]
-                result = self.plan(rows + [CHAT | SAFE], opt_in=opt_in)
-                self.assertEqual([m["threadId"] for m in result["moves"]],
-                                 ["chat"] if opt_in else [])
-                self.assertEqual([s["reason"] for s in result["skipped"]],
-                                 ["protected"] * len(rows) + ([] if opt_in else ["ordinary-chat-opt-in-required"]))
+            for role in (" AxStack-Owner ", " AxStack-DRIVER ", "owner", "driver",
+                         "commander", "owenr", "  ", 7, {}, False, []):
+                with self.subTest(role=role, opt_in=opt_in):
+                    rows = [dict(CHAT | SAFE, role=role, threadId="managed"), CHAT | SAFE]
+                    result = self.plan(rows, opt_in=opt_in)
+                    self.assertEqual([m["threadId"] for m in result["moves"]],
+                                     ["chat"] if opt_in else [])
+                    self.assertEqual([s["reason"] for s in result["skipped"]],
+                                     ["protected"] + ([] if opt_in else ["ordinary-chat-opt-in-required"]))
+        for role in (None, ""):
+            with self.subTest(role=role):
+                self.assertEqual(len(self.plan([dict(CHAT | SAFE, role=role)])["moves"]), 1)
         rows = [dict(CHAT | SAFE, title=title, threadId=str(i)) for i, title in
                 enumerate(("[cpt] Notes", "  [dVr] Notes", "Notes [CPT]"))]
         result = self.plan(rows)
