@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import childProcess, { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os, { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -82,7 +83,7 @@ test('live grant clears only the effect term and keeps all Ready checks', () => 
     isolation: { groups: [] }, reviews: ['first', 'second'],
     laneVote: { summary: 'Page update', votes: [{ model: 'gpt-6.2-sol', run: 'vote', needed: true, lane: 'normal' }] },
     ticket: { id: 'page', revision: 'one', owner: 'editor', outcome: 'Update page', target: 'site', falseSuccess: 'stale',
-      dependencies: [], exclusions: [], acceptanceChecks: ['build'], requirementIds: ['page'], paths: scope.paths,
+      dependencies: [], exclusions: [], acceptanceChecks: ['build'], evidence: ['build log'], requirementIds: ['page'], paths: scope.paths,
       proof: [{ requirement: 'page', name: 'page', kinds: ['infra'], expected: 'build passes' }] },
     entrypoints: [{ subsystem: 'site', command: 'build', paths: scope.paths, entrypoint: { path: 'page.txt', line: 1 },
       tests: [{ path: 'page.txt', start: 1, end: 1 }], result: { head: safe, exitCode: 0 } }],
@@ -154,8 +155,11 @@ test('invalid policy poisons all entries and holds both effects without a lookup
     ...['', '/a', 'a/', './a', 'a//b', '!x', 'a/../b', 'a\\b', 'a[', '[x]', '{x,y}', 'a?', 'a**', '***', 'x y', 7]
       .map(pattern => ({ protectedGlobs: [pattern] })),
   ];
+  const valid = bytes(policy(grant));
+  const invalidUtf8 = Buffer.from(valid);
+  invalidUtf8[valid.indexOf(grant.source)] = 255;
   for (const data of [
-    Buffer.from('{'), Buffer.from([255]), Buffer.alloc(1024 * 1024 + 1, 32),
+    Buffer.from('{'), invalidUtf8, Buffer.concat([valid, Buffer.alloc(1024 * 1024, 32)]),
     Buffer.from('{"version":2,"vers\\u0069on":1,"entries":[]}'),
     bytes({ ...policy(grant), version: 2 }), bytes({ ...policy(grant), extra: true }), bytes(policy(grant, grant)),
     ...invalid.map(change => bytes(policy(grant, { ...grant, repository: 'other/site', repositoryId: 789, ...change }))),
@@ -225,9 +229,48 @@ test('API failure, timeout, malformed JSON and invalid bytes are private and unk
   }
 });
 
+test('the default reader uses only timed GET requests to github.com', t => {
+  const { consent, effect } = fixture();
+  const read = consent.readGithub;
+  delete consent.readGithub;
+  const spawn = childProcess.spawnSync;
+  const requests = [];
+  const stub = t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
+    if (command === 'git') return spawn(command, args, options);
+    requests.push({ command, args, options });
+    return { status: 0, stdout: read(args.at(-1)) };
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal(effect().status, 'pass');
+    assert.equal(requests.length, 3);
+    for (const { command, args, options } of requests) {
+      assert.equal(command, 'gh');
+      assert.deepEqual(args.slice(0, -1), ['api', '--hostname', 'github.com', '--method', 'GET']);
+      assert.ok(options.timeout > 0 && !options.shell);
+    }
+  } finally {
+    stub.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('a grant that expires while checking the PR no longer authorizes it', () => {
+  const { consent, effect } = fixture();
+  let time = now();
+  consent.now = () => time;
+  const read = consent.readGithub;
+  consent.readGithub = endpoint => {
+    time = Date.parse(grant.expiresAt);
+    return read(endpoint);
+  };
+  assert.match(effect().evidence.reason, /expir/i);
+});
+
 test('ambiguous and partial comparisons cannot establish consent', () => {
   const { effect, scope } = fixture();
   for (const options of [{ scope: { bases: [base, safe] } }, { paths: [] }, { comparisonError: 'incomplete' },
+    { paths: [], scope: { ...scope, paths: [] } }, { scope: { ...scope, mergeBase: safe } },
     { scope: { ...scope, head: base } }, { scope: { ...scope, paths: [] } }]) {
     assert.equal(effect('live', options).status, 'unknown');
   }
@@ -287,7 +330,7 @@ test('help contains a usable fictional policy and explains the trust boundary', 
   const help = execFileSync(process.execPath, [cli, '--help'], { encoding: 'utf8' });
   assert.match(help, /same OS account/);
   assert.match(help, /GitHub secret/);
-  const example = JSON.parse(help.match(/^\{"version":1,"entries":.*$/m)[0]);
+  const example = JSON.parse(help.match(/^\{[\s\S]*?^\}$/m)[0]);
   const { save, effect, pr } = fixture();
   save(bytes(example));
   const [{ repository, baseBranch }] = example.entries;
