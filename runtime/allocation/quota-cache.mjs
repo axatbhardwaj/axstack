@@ -226,38 +226,23 @@ const display = value => bounded(JSON.stringify(value).replace(/[^\x20-\x7e]/g,
 function rawHolds(bytes, path) {
   const raw = bytes.toString('latin1');
   const excerpts = [];
+  const counts = new Map();
   let covered = 0;
-  let keys = 0;
-  let labs = 0;
-  for (const match of raw.matchAll(/"(?:[a-z]|\\u00[\da-fA-F]{2}){5,6}"(?=[ \t\r\n]*:)|claude|openai|google/g)) {
+  for (const match of raw.matchAll(/"(?:[a-z]|\\u00[\da-fA-F]{2}){5,6}"(?=[ \t\r\n]*:)|\b(?:claude|openai|google)\b/g)) {
     const name = match[0].startsWith('"') ? JSON.parse(match[0]) : match[0];
-    if (name === 'holds') {
-      if (++keys > 4) continue;
-    } else {
-      // Broken braces can strand a second lab outside an otherwise plausible holds object.
-      if (!LABS.includes(name) || match.index < covered) continue;
-      if (++labs > 4) continue;
-    }
-    // Stop at the next sibling, respecting strings and nested objects in the value.
-    let depth = 0;
-    let quoted = false;
-    let end = match.index;
-    for (; end < raw.length && end - match.index <= 512; end++) {
-      const c = raw[end];
-      if (quoted && c === '\\') { end++; continue; }
-      if (c === '"') quoted = !quoted;
-      if (quoted) continue;
-      if (!depth && ',}]'.includes(c)) break;
-      if ('[{'.includes(c)) depth++;
-      if (']}'.includes(c)) depth--;
-    }
-    const text = raw.slice(match.index, end).replace(/[^\x20-\x7e]/g,
-      c => '\\x' + c.charCodeAt(0).toString(16).padStart(2, '0'));
+    if (name !== 'holds' && !LABS.includes(name)) continue;
+    // Broken delimiters cannot tell us where an object ends. Limit each window and stop before adjacent fields.
+    const window = raw.slice(match.index, match.index + 513).split(name === 'holds' ? /(?<=})\s*,/ : /,/, 1)[0];
+    const end = match.index + window.length;
+    if (name !== 'holds' && end <= covered) continue;
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+    if (counts.get(name) > 4) continue;
+    const text = window.replace(/[^\x20-\x7e]/g, c => '\\x' + c.charCodeAt(0).toString(16).padStart(2, '0'));
     if (text.length <= 512) covered = end;
     excerpts.push(bounded(text));
   }
-  if (!keys) excerpts.unshift('Could not identify the holds key. Holds may still be present.');
-  if (keys > 4 || labs > 4) excerpts.push('[further occurrences omitted]');
+  if (!counts.has('holds')) excerpts.unshift('Could not identify the holds key. Holds may still be present.');
+  if ([...counts.values()].some(n => n > 4)) excerpts.push('[further occurrences omitted]');
   return 'Unproven excerpts can miss holds. A person must read the whole file ' + JSON.stringify(path)
     + ' before releasing any lab.\n' + excerpts.join('\n');
 }
