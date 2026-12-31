@@ -1251,3 +1251,55 @@ test('another Captain read cannot substitute for self', t => {
   delete f.input.self.thread.status;
   assert.deepEqual(check(t, f, missing).ownership.missing, ['captain']);
 });
+
+for (const [projectId, status] of [['other', 'completed'], ['other', 'running'], ['project', 'completed']]) {
+  test('closed Commander listed in ' + projectId + ' while ' + status, t => {
+    const f = nativeFixture();
+    allProjects(f);
+    f.commander.state = 'closed';
+    delete f.ancestors.command;
+    inventory(f, { ...native('command', 'vice').thread, projectId, status, settled: status === 'completed' });
+    if (projectId === 'project') check(t, f, {});
+    else assert.deepEqual(check(t, f, missing).ownership.missing, ['command']);
+  });
+}
+
+test('Captain reads agree on an omitted or null parent', t => {
+  const f = nativeFixture();
+  f.ancestors.captain = structuredClone(f.input.self);
+  delete f.input.self.thread.parentThreadId;
+  check(t, f, {});
+});
+
+test('Captain reads disagree on a real parent', t => {
+  const f = nativeFixture();
+  f.ancestors.captain = native('captain', 'other');
+  f.ancestors.parent = native('parent', null);
+  f.ancestors.other = native('other', null);
+  f.input.self.thread.parentThreadId = f.input.inventory.value.threads[0].parentThreadId = 'parent';
+  assert.deepEqual(check(t, f, missing).ownership.missing, ['captain']);
+});
+
+test('a busy Vice Captain stays within strict ownership', t => {
+  const f = fixture();
+  Object.assign(f.ancestors.vice.thread, { status: 'running', settled: false });
+  busy(t, f, 'vice', true);
+});
+
+test('a closed Commander still needs a recorded parent directly under the Captain', t => {
+  const f = fixture();
+  Object.assign(f.commander, { state: 'closed', parent: 'former' });
+  delete f.ancestors.command;
+  f.ancestors.former = native('former', 'vice');
+  violation(t, f, 'former', 'coordinator is not a child of the Captain');
+});
+
+test('unusable ancestors names every required missing read', t => {
+  const f = recordedFixture();
+  inventory(f, native('child', 'parent').thread);
+  for (const value of [undefined, null, []]) {
+    f.input.ancestors = value;
+    const evidence = check(t, f, { ...missing, ...pending }).ownership;
+    assert.deepEqual(evidence.missing?.sort(), ['command', 'former', 'parent', 'vice', 'worker']);
+  }
+});
