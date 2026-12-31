@@ -619,7 +619,7 @@ function checkCapability({ home, env, host, runProbe, probeText, probeArdia, get
       : localCard.state === 'missing' ? `no local host card for ${host ?? 'unknown host'}` : 'local host card unreadable';
     facts.push(makeFact('card.denies', 'unknown', detail, { value: null }));
   }
-  const holds = readHolds({ home, localLabel: host });
+  const holds = readHolds({ home: home ?? '', localLabel: host });
   const decision = hostDecision(holds, host);
   const placement = {};
   for (const task of TASK_CLASSES) {
