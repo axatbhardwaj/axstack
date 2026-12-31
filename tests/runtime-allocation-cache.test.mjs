@@ -343,6 +343,13 @@ test('healthy repair preview succeeds without applying answers', t => {
   assert.equal(bytes(cache), json(healthy));
 });
 
+const accounts = Object.fromEntries(['claudeAgent', 'claudeAgent', 'claudeAgent', 'codex', 'codex', 'antigravity']
+  .map((driver, i) => [String(i).repeat(64), { driver, checkedAt: now, usageLimits: { checkedAt: now,
+    windows: [{ id: 'seven_day', kind: 'weekly', windowDurationMins: 10080, usedPercent: 10, resetsAt: now }] } }]));
+const claudeTime = '2099-01-01T00:00:00Z';
+const prefix = json({ version: 1, accounts, inventory: { claudeAgent: [] }, history: { claudeAgent: { measuredAt: now } } }).slice(0, -1);
+const googleTime = '2099-04-04T00:00:00Z';
+const trailing = ',"openai":"' + until + '","google":"' + googleTime + '"';
 for (const [label, raw, expected] of [
   ['cut inside holds', '{"holds":{"openai":"2099-03', ['2099-03']],
   ['repeated holds', '{"holds":{"openai":"' + until + '"},"h\\u006flds":{"openai":"' + now + '"},"other":"private"}',
@@ -350,9 +357,11 @@ for (const [label, raw, expected] of [
   ['invalid bytes', Buffer.concat([Buffer.from('{"holds":{"google":"bad'), Buffer.from([255, 27, 127, 155])]),
     ['bad\\xff\\x1b\\x7f\\x9b']],
   ['no key', '{"accounts":', ['whole file']],
-  ['extra brace', '{"holds":{"claude":"' + now + '"},"openai":"' + until + '"}}', [now, until]],
-  ['lost brace', '{"holds":"claude":"' + now + '","openai":"' + until + '"}', [now, until]],
-  ['damaged key', '{"hol#s":{"claude":"' + now + '","openai":"' + until + '"}}', [now, until]],
+  ['extra brace', prefix + ',"holds":{"claude":"' + claudeTime + '"}' + trailing + '}}', [claudeTime, until, googleTime]],
+  ['lost brace', prefix + ',"holds":"claude":"' + claudeTime + '"' + trailing + '}', [claudeTime, until, googleTime]],
+  ['damaged key', prefix + ',"hol#s":{"claude":"' + claudeTime + '"' + trailing + '}}', [claudeTime, until, googleTime]],
+  ['repeated lab', '{"hol#s":{' + '"claude":"bad",'.repeat(8) + '"claude":"' + now + '"' + trailing + '}}',
+    [until, googleTime, 'omitted']],
   ['bounded occurrences', '{"holds":{"a":"' + 'x'.repeat(5000) + '"},' + '"holds":{},'.repeat(10) + '"holds":{"last":1}}',
     ['omitted']],
 ]) test('repair evidence is unproven for ' + label, t => {
@@ -364,7 +373,7 @@ for (const [label, raw, expected] of [
   if (['no key', 'damaged key'].includes(label)) assert.match(r.stdout, /holds key.*unrecognized|could not identify.*holds key/i);
   assert.match(r.stdout, /Unproven.*miss holds.*whole file.*before releasing/s);
   assert.ok(r.stdout.includes(cache));
-  assert.doesNotMatch(r.stdout, /unreadable|private|last|[\x00-\x09\x0b-\x1f\x7f-\x9f]/);
+  assert.doesNotMatch(r.stdout, /claudeAgent|unreadable|private|last|[\x00-\x09\x0b-\x1f\x7f-\x9f]/);
   assert.ok(r.stdout.length < 3000);
   assert.match(r.stdout, /Proven holds: \{\}/);
   assert.match(r.stdout, /Answers needed: claude, openai, google/);
