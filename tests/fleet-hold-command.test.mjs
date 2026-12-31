@@ -396,6 +396,28 @@ if (import.meta.main) {
     assert.match(reportRows(listed)[control].status, /record changed/i);
   });
 
+  test('6. list preserves a reader-recovered full hold and keeps other rows visible', (t) => {
+    const retired = 'retired-worker';
+    const f = fixture(t, { stations: [local, full, light], initial: record([
+      { ...entry(full), kind: 'invalid' }, entry(light, 'light'), entry(retired, 'light'),
+    ]) });
+    f.sync();
+    f.sync(light);
+    f.configure({ now: start + 10 * minute });
+    const listed = f.run('list', '--json');
+    assert.equal(listed.status, 0, listed.stderr);
+    const rows = reportRows(listed);
+    assert.match(rows[full].status, /unconfirmed.*full hold/i);
+    assert.equal(rows[full].holds[0].kind, 'full');
+    assert.equal(rows[light].status, 'enforced');
+    assert.equal(rows[light].holds[0].reviewAt, entry(light, 'light').reviewAt);
+    assert.match(rows[retired].status, /outside the fleet manifest/i);
+    assert.deepEqual(f.connections(), [`read ${light}`]);
+    const onHeld = f.on(full, 'list', '--json');
+    assert.match(reportRows(onHeld)[full].status, /unconfirmed.*local/i);
+    assert.deepEqual(f.connections(), []);
+  });
+
   test('7. mutations exit 0 when enforced, 2 after an unconfirmed commit and 1 on refusal', (t) => {
     const f = fixture(t, { stations: [local, full, worker] });
     const base = f.head();
