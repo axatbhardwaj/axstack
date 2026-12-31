@@ -986,6 +986,68 @@ console.log(JSON.stringify({hosts: []}));
         self.assert_failure(self.script_args("--quota-script", script),
                             "--quota-script: keep the quota cache separate from other inputs")
 
+    def test_damaged_quota_cache(self):
+        script = ROOT.parent / "runtime/allocation/quota.mjs"
+        args = self.script_args("--quota-script", script)
+        cache = self.tmp / ".cache/axstack/quota.json"
+        cache.parent.mkdir(parents=True)
+        healthy = {"version": 1, "accounts": {}, "holds": {}}
+        target = self.write("healthy.json", healthy)
+        for name, data in [
+            ("cut off", json.dumps(healthy)[:-1]),
+            ("empty", ""),
+            ("invalid hold time", dict(healthy, holds={"openai": "bad"})),
+            ("symlink", None),
+        ]:
+            with self.subTest(damage=name):
+                cache.unlink(missing_ok=True)
+                if data is None:
+                    cache.symlink_to(target)
+                else:
+                    self.write(cache, data)
+                self.assert_failure(
+                    args, "--quota-script: manual holds are unknown. "
+                    "Use the quota script's repair command to fix the quota cache.")
+
+    def test_private_quota_cache_errors(self):
+        known = "axstack-quota: holds unknown, repair needed.\n"
+        private = "/private/example token=fictional\x1b[31m\0\n" + "x" * 8192
+        quota_flag = "--quota-script"
+        for name, flag, message, known_kind, extra in [
+            ("private detail", quota_flag, known + private, True, ""),
+            ("invalid bytes after line", quota_flag, known + private, True,
+             "process.stderr.write(Buffer.from([255]));"),
+            ("second line", quota_flag, private + "\n" + known, False, ""),
+            ("added text", quota_flag, known.rstrip() + " extra\n", False, ""),
+            ("missing newline", quota_flag, known.rstrip(), False, ""),
+            ("wrong script", "--load-script", known + private, False, ""),
+        ]:
+            with self.subTest(case=name):
+                script = self.write("failure.mjs", f"""
+process.stderr.write({json.dumps(message)});
+{extra}
+process.exitCode = 1;
+""")
+                expected = ("--quota-script: manual holds are unknown. "
+                            "Use the quota script's repair command to fix the quota cache."
+                            if known_kind else f"{flag} did not exit successfully")
+                self.assert_failure(self.script_args(flag, script), expected)
+
+    def test_oversized_load_config(self):
+        args = self.script_args("--load-script", ROOT.parent / "runtime/fleet/load.mjs")
+        config = self.tmp / ".config/axstack"
+        config.mkdir(parents=True)
+        for filename, label, content in [
+            ("fleet.json", "fleet manifest", {"hosts": []}),
+            ("fleet-routing.json", "routing pool", {"pool": []}),
+        ]:
+            with self.subTest(file=label):
+                serialized = json.dumps(content)
+                self.write(config / filename, serialized.ljust(64 * 1024 + 1))
+                self.assert_failure(
+                    args, f"--load-script: {label} is over 64 KiB or changed while reading")
+                self.write(config / filename, content)
+
     def test_load_config_errors(self):
         args = self.script_args("--load-script", ROOT.parent / "runtime/fleet/load.mjs")
         config = self.tmp / ".config/axstack"
