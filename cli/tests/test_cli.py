@@ -519,6 +519,29 @@ class CliTests(unittest.TestCase):
                 self.cli("route", "--role", "verifier", "--cards", CARDS,
                          "--quota-json", self.write("bad", damaged), code=2)
 
+    def test_task_fit_inside_pacing_band(self):
+        cards = json.loads(CARDS.read_text())
+        data = quota()
+        del data["pools"]["openai"]
+        data["pools"]["claude"].update(quotaPressure=2.2848, remaining=68)
+        data["pools"]["google"].update(quotaPressure=2.352, remaining=70)
+        for card in cards["models"].values():
+            card["domain_strengths_0_100"]["coding_bugfix"] = 30
+            for variant in card["variants"]:
+                variant.update(aa_index_v5_1_1=50, aa_cost_per_task_usd=1)
+        for strength, expected in [(30, ["claude", "google"]), (31, ["google", "claude"])]:
+            with self.subTest(strength=strength):
+                cards["models"]["gemini-4-neon"]["domain_strengths_0_100"]["coding_bugfix"] = strength
+                result = json.loads(self.cli("route", "--cards", self.write("cards", cards),
+                                             "--quota-json", self.write("quota", data),
+                                             "--strength", "coding_bugfix", "--tier", "standard"))
+                ranked = result["ranked_candidates"]
+                self.assertEqual([row["lab"] for row in ranked], expected)
+                self.assertEqual(result["selected_lab"], expected[0])
+                self.assertEqual(result["selected_score"], ranked[0]["score"])
+                # Reported scores retain their pressure bonus regardless of order.
+                self.assertAlmostEqual(ranked[0]["score"], 62.0784 if strength == 30 else 63.616)
+
     def test_cost_decides_ranking(self):
         for first in ("gpt-6.3-astra", "claude-opus-5.6"):
             models = [first, "gemini-4-neon"]
