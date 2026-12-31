@@ -9,13 +9,14 @@ import { addWorker, AGY_QUOTA_MAX_AGE_MS, amount, bounded, count, defaultSpreadP
   hasOnly, instant, invalidField, isCompleteScan, isConsistentRanking, isLab, isLedger, isOpenHost, isPoolReading,
   isReadOnlyRole, isSafeDirectory, isText, isTime, mapOf, NEW_LEDGER, own, plainCopy, poolConcurrencyCeiling,
   positive, preferHost, QUOTA_MAX_AGE_MS, raiseFloors, READ_ONLY_SPREAD_POLICY as LIMITS, record, SHARED_FIELDS,
-  spreadPlan, TERMINAL_PLACEMENT_STATUSES, uniqueHosts, upTo, WORKER_FIELDS } from './capacity-policy.mjs';
+  spreadPlan, TERMINAL_PLACEMENT_STATUSES, TIMING, uniqueHosts, upTo, WORKER_FIELDS } from './capacity-policy.mjs';
 import { validHostName } from './ranking.mjs';
 
 export class ReadOnlyViolationError extends Error { name = 'ReadOnlyViolationError'; }
 class EvidenceHold extends Error {}
-const violation = (reason) => { throw new ReadOnlyViolationError(`read-only violation: ${reason}`); };
-const hold = (reason, fields) => { throw Object.assign(new EvidenceHold(reason), fields); };
+const raise = (error) => { throw error; };
+const violation = (reason) => raise(new ReadOnlyViolationError(`read-only violation: ${reason}`));
+const hold = (reason, fields) => raise(Object.assign(new EvidenceHold(reason), fields));
 const [NS_PER_MS, MAX_JSON_BYTES, TOP] = [1_000_000n, 1024 * 1024, LIMITS.maxPoolCeiling];
 const hostList = (v) => uniqueHosts(v, validHostName);
 const REQUEST_FIELDS = { ...SHARED_FIELDS, workers: (v) => bounded(v, 256) && v.length > 0, policy: record };
@@ -24,16 +25,14 @@ const POLICY_FIELDS = { hostPriority: hostList, overflowHosts: hostList, hostWor
   waveSize: (v) => count(v) && upTo(LIMITS.waveSize)(v), maxFleetAgeMs: count };
 function checkFields(value, fields, label) {
   const invalid = record(value) ? invalidField(value, fields) : 'data';
-  if (invalid !== undefined) violation(`${label} has unsupported or invalid ${JSON.stringify(invalid)}`);
-  return value;
+  return invalid === undefined ? value : violation(`${label} has unsupported or invalid ${JSON.stringify(invalid)}`);
 }
 function checkWorker(given, request, index) {
   const label = `worker ${index + 1}`;
   const worker = checkFields(given, WORKER_FIELDS, label);
   const [role, peerReview, purpose] = ['role', 'peerReview', 'purpose'].map((key) => worker[key] ?? request[key]);
-  for (const [marker, value] of Object.entries({ peerReview, purpose })) {
-    if (value !== (request[marker] ?? value)) violation(`${label} contradicts the request's ${marker}`);
-  }
+  const conflict = Object.entries({ peerReview, purpose }).find(([key, value]) => value !== (request[key] ?? value));
+  if (conflict) violation(`${label} contradicts the request's ${conflict[0]}`);
   if (!worker.lab || !isReadOnlyRole(role, { peerReview, purpose })) violation(`${label} needs a lab and allowed role`);
   return { id: worker.id ?? `worker-${index + 1}`, role, lab: worker.lab };
 }
@@ -68,7 +67,6 @@ function observed(value, receipt, maxAge, label, latest = receipt) {
   const at = instant(value);
   return at <= latest && receipt - at <= maxAge ? at : hold(`${label} is missing, stale or in the future`);
 }
-
 const THRESHOLDS = { maxLoad: upTo(10), minMemGib: amount, maxIops: positive, maxIoPsi: positive,
   loadCaps: mapOf(validHostName, upTo(10)), hostCeilings: mapOf(validHostName, upTo(1)), hostPriority: hostList };
 function readHost(row, { loadCaps, hostCeilings, maxLoad, minMemGib, hostPriority }, policy) {
@@ -130,10 +128,8 @@ function readEvidence(input, { workers, policy }, receipt) {
     fleet.generatedAt + policy.maxFleetAgeMs, statusAt + QUOTA_MAX_AGE_MS, ...pools.map((pool) => pool.validUntil));
   return { fleet, active, statusAt, pools, validUntil };
 }
-const holdInstead = (request, error) => {
-  if (error instanceof EvidenceHold) return spreadPlan('hold', request.workers, { reason: error.message });
-  throw error;
-};
+const holdInstead = (request, error) => (error instanceof EvidenceHold
+  ? spreadPlan('hold', request.workers, { reason: error.message }) : raise(error));
 /** Plans the one batch that fits now. Deferred workers need another pass with fresh evidence. */
 function planWorkers({ workers, policy }, { fleet, active, pools }, admissions) {
   // An admission counts until a scan starts after its launch window, because only that scan must show its worker.
@@ -159,7 +155,7 @@ function planWorkers({ workers, policy }, { fleet, active, pools }, admissions) 
   return spreadPlan(reason ? 'hold' : 'pick', workers, { reason, immediateCount: assignments.length, assignments,
     deferredCount: deferred.length, deferred, subBatched: !reason && deferred.length > 0, poolHeadroom });
 }
-const refuse = (reason) => { throw new Error(reason); };
+const refuse = (reason) => raise(new Error(reason));
 const checkKeys = (given, names) => (hasOnly(given, names) ? given : refuse(`only accepts ${names.join(', ')}`));
 const readRequest = (input) => validateReadOnlyRequest(own(checkKeys(input,
   ['request', 'fleetReport', 'quotaStatus', 'activeRuns', 'fleetStartedAt']), 'request'));
@@ -170,22 +166,18 @@ export function planReadOnlySpread(input, now = Date.now()) {
   try { return planWorkers(request, readEvidence(input, request, now), []); }
   catch (error) { return holdInstead(request, error); }
 }
-const TIMING = { staleMs: ['lock-stale-ms', 1, LIMITS.maxLockStaleMs, LIMITS.defaultLockStaleMs],
-  waitMs: ['lock-wait-ms', 0, LIMITS.maxLockWaitMs, LIMITS.defaultLockWaitMs],
-  admissionTtlMs: ['admission-ttl-ms', 1, LIMITS.maxAdmissionTtlMs, LIMITS.defaultAdmissionTtlMs] };
 /** Resolves every duration to a bounded integer. A chosen `now` is refused, because it could admit expired evidence. */
 function readTiming(options) {
   checkKeys(options, [...Object.keys(TIMING), 'wallNow', 'monoNow', 'lockPath']);
   return Object.fromEntries(Object.entries(TIMING).map(([name, [flag, min, max, fallback]]) => {
-    const value = own(options, name) ?? fallback;
-    if (!count(value) || value < min || value > max) throw new Error(`--${flag} must be a whole ${min} to ${max}`);
-    return [name, value];
+    const ms = own(options, name) ?? fallback;
+    return count(ms) && ms >= min && ms <= max ? [name, ms] : refuse(`--${flag} must be a whole ${min} to ${max}`);
   }));
 }
-// Another process may take, recover or release the lock between any two calls. Returns whether the call succeeded.
+// Another process may take, recover or replace the lock between any two calls. Returns whether the call succeeded.
 function unlessRaced(run) {
-  try { run(); return true; }
-  catch (error) { if (['ENOENT', 'EEXIST', 'ENOTEMPTY'].includes(error.code)) return false; throw error; }
+  try { return run() !== false; }
+  catch (error) { if (['ENOENT', 'EEXIST', 'ENOTEMPTY', 'ENOTDIR'].includes(error.code)) return false; throw error; }
 }
 const unsafeLock = () => refuse('--lock-dir needs a path in a private directory without symbolic links');
 /** Returns the directory's stat, if it exists. Throws for a link, a file, or a directory that others can change. */
@@ -201,25 +193,32 @@ function ensureDirectory(path, isPrivate, known) {
   unlessRaced(() => fs.mkdirSync(path, { mode: 0o700 }));
   return checkDirectory(path, true) ?? unsafeLock();
 }
-/** Returns the lock path and its parent's identity. A `known` parent must be unchanged, because it has the ledger. */
+/** Returns the lock path, its identity and its parent's. A `known` parent must be unchanged. It has the ledger. */
 function privateLockPath(path, known) {
   const lockPath = resolve(isText(path) ? path : '/');
   const parent = dirname(lockPath);
   const { dev, ino } = ensureDirectory(parent, true, known);
   const moved = known && (dev !== known.dev || ino !== known.ino);
   if (moved || lockPath === parent || fs.realpathSync(parent) !== parent) unsafeLock();
-  checkDirectory(lockPath, true);
-  return { lockPath, dev, ino };
+  const { dev: lockDev, ino: lockIno } = checkDirectory(lockPath, true) ?? {};
+  return { lockPath, dev, ino, lockDev, lockIno };
+}
+/** Whether the known lock directory is still in place. Throws if its parent moved or either is now unsafe. */
+function isSameLock(known) {
+  const { lockDev, lockIno } = privateLockPath(known.lockPath, known);
+  return lockIno !== undefined && lockDev === known.lockDev && lockIno === known.lockIno;
 }
 /** Unlinks expired claims by their unique names, then the directory if it is empty. A live claim keeps it. */
-const recoverLock = (lockPath, wall) => unlessRaced(() => {
-  if (!checkDirectory(lockPath, true)) return;
-  for (const name of fs.readdirSync(lockPath)) {
+const recoverLock = (place, wall) => unlessRaced(() => {
+  const found = privateLockPath(place.lockPath, place);
+  for (const name of fs.readdirSync(found.lockPath)) {
+    const claimPath = join(found.lockPath, name);
+    const isClaim = () => isSameLock(found) && fs.lstatSync(claimPath).isFile();
     // No valid claim outlives the maximum, so a corrupt expiry cannot block the lock forever.
     const left = Number(/^(\d{1,15})-[0-9a-f-]{36}\.claim$/.exec(name)?.[1] ?? NaN) - wall;
-    if (left <= 0 || left > LIMITS.maxLockStaleMs) unlessRaced(() => fs.unlinkSync(join(lockPath, name)));
+    if (left <= 0 || left > LIMITS.maxLockStaleMs) unlessRaced(() => isClaim() && fs.unlinkSync(claimPath));
   }
-  fs.rmdirSync(lockPath);
+  if (isSameLock(found)) fs.rmdirSync(found.lockPath);
 });
 const ownsLock = (handle, { wall, elapsed }) => wall < handle.expiresAt && elapsed < handle.expiresElapsed;
 /** Makes the lock directory and its only claim. Returns null if another process joined or replaced the directory. */
@@ -229,17 +228,18 @@ function claimLock({ lockPath, dev, ino }, staleMs, clock) {
   const handle = { lockPath, dev, ino, ledgerPath: `${lockPath}.admissions.json`, claimPath: join(lockPath, name),
     fd: null, expiresAt: wall + staleMs, expiresElapsed: elapsed + BigInt(staleMs) * NS_PER_MS, acquiredElapsed: null };
   const { O_CREAT, O_EXCL, O_WRONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
-  let made = false; // Without its own directory this call has nothing to clean up, only a contender's.
   try {
     unlessRaced(() => {
       fs.mkdirSync(lockPath, { mode: 0o700 });
-      made = true;
+      // Until this sets the lock's identity there is nothing to clean up, because the path may be a contender's.
+      if (Object.assign(handle, privateLockPath(lockPath, handle)).lockIno === undefined) return;
       handle.fd = fs.openSync(handle.claimPath, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_NONBLOCK, 0o600);
-      const now = clock.sample();
-      // After a pause since mkdir this can be a successor's directory. Then both claims show up here.
-      if (fs.readdirSync(lockPath).join('/') === name && ownsLock(handle, now)) handle.acquiredElapsed = now.elapsed;
+      const [now, alone] = [clock.sample(), fs.readdirSync(lockPath).join('/') === name];
+      // After a pause since mkdir this can be a successor's directory. Then the claim must leave that one.
+      if (isSameLock(handle) && alone && ownsLock(handle, now)) handle.acquiredElapsed = now.elapsed;
+      else Object.assign(handle, privateLockPath(lockPath, handle));
     });
-  } finally { if (made && handle.acquiredElapsed === null) releaseAdmissionLock(handle); }
+  } finally { if (handle.acquiredElapsed === null) releaseAdmissionLock(handle); }
   return handle.acquiredElapsed === null ? null : handle;
 }
 /** Takes the same-host lock, or rejects with code ELOCKTIMEOUT after waitMs. */
@@ -247,7 +247,7 @@ export async function acquireAdmissionLock(path, options = {}, clock = startCloc
   const { staleMs, waitMs } = readTiming(options);
   const [place, deadline] = [privateLockPath(path), clock.sample().elapsed + BigInt(waitMs) * NS_PER_MS];
   for (;;) {
-    recoverLock(privateLockPath(place.lockPath, place).lockPath, clock.sample().wall);
+    recoverLock(place, clock.sample().wall);
     const handle = claimLock(place, staleMs, clock);
     if (handle) return handle;
     const left = deadline - clock.sample().elapsed;
@@ -259,10 +259,12 @@ export async function acquireAdmissionLock(path, options = {}, clock = startCloc
 export function releaseAdmissionLock(handle) {
   if (handle.fd !== null) fs.closeSync(handle.fd);
   handle.fd = null;
-  unlessRaced(() => fs.unlinkSync(handle.claimPath));
-  unlessRaced(() => fs.rmdirSync(handle.lockPath));
+  // Whatever replaced the lock stays untouched. Throwing here would hide the caller's own error.
+  const isOwn = () => { try { return isSameLock(handle); } catch { return false; } };
+  unlessRaced(() => isOwn() && fs.unlinkSync(handle.claimPath));
+  unlessRaced(() => isOwn() && fs.rmdirSync(handle.lockPath));
 }
-/** Reads through one checked descriptor. A `missing` value marks a private file that may not exist yet. */
+/** Reads one checked descriptor and returns its stat too. A `missing` value marks a private file that may not exist. */
 function readJson(path, what, missing) {
   let [fd, keys, size] = [null, 0, 0];
   try {
@@ -280,17 +282,21 @@ function readJson(path, what, missing) {
     // JSON.parse keeps only the last of repeated keys, so the text then holds more keys than the value.
     const written = (text.match(/"[^"\\]*(?:\\.[^"\\]*)*"(\s*:)?/g) ?? []).filter((token) => token.endsWith(':'));
     if (written.length !== keys) throw new Error('duplicate JSON key');
-    return value;
+    return { value, stat };
   } catch (error) {
-    if (missing && error.code === 'ENOENT') return missing;
+    if (missing && error.code === 'ENOENT') return { value: missing };
     throw new Error(`cannot read ${what}: ${error.code ?? error.message}`);
   } finally { if (fd !== null) fs.closeSync(fd); }
 }
 function readLedger(handle) {
   privateLockPath(handle.lockPath, handle);
-  let ledger;
-  try { ledger = readJson(handle.ledgerPath, 'admissions', NEW_LEDGER); } catch { /* Damage fails the check below. */ }
-  return isLedger(ledger, validHostName) ? ledger : hold('admissions file is malformed or unsafe');
+  let read = {};
+  try { read = readJson(handle.ledgerPath, 'admissions', NEW_LEDGER); } catch { /* Damage fails the check below. */ }
+  privateLockPath(handle.lockPath, handle);
+  // A swap during the open can show another ledger or none, so the path must still name the opened file.
+  const now = fs.lstatSync(handle.ledgerPath, { throwIfNoEntry: false });
+  if (read.value && (now?.dev !== read.stat?.dev || now?.ino !== read.stat?.ino)) unsafeLock();
+  return isLedger(read.value, validHostName) ? read.value : hold('admissions file is malformed or unsafe');
 }
 /** Advances the floors. A replay is older than them and may add only the ones that restrict later capacity. */
 function reconcile(ledger, { active, fleet, statusAt, pools }) {
@@ -308,10 +314,7 @@ function commitLedger(handle, ledger, checkWindow) {
   const text = JSON.stringify(ledger);
   if (!isLedger(ledger, validHostName) || text.length > MAX_JSON_BYTES) hold('local admission capacity limit reached');
   fs.writeFileSync(handle.fd, text); // Never by path, which could recreate a claim that was recovered.
-  const rename = () => {
-    privateLockPath(handle.lockPath, handle);
-    fs.renameSync(handle.claimPath, handle.ledgerPath);
-  };
+  const rename = () => isSameLock(handle) && fs.renameSync(handle.claimPath, handle.ledgerPath);
   if (!ownsLock(handle, checkWindow()) || !unlessRaced(rename)) hold('admission lock expired before recording');
 }
 /** Admits one wave under the same-host lock and records it. All evidence is judged by the time of this call. */
@@ -330,8 +333,7 @@ export async function scheduleReadOnlySpread(input, options) {
       const evidenceLeft = BigInt(evidence.validUntil - clock.receipt) * NS_PER_MS - elapsed;
       const launchLeft = BigInt(admissionTtlMs) * NS_PER_MS - (elapsed - handle.acquiredElapsed);
       const left = picked && launchLeft < evidenceLeft ? launchLeft : evidenceLeft;
-      const until = left < NS_PER_MS ? 0 : wall + Number(left / NS_PER_MS);
-      const admittedUntil = Math.min(picked ? expiresAt : evidence.validUntil, until);
+      const admittedUntil = Math.min(picked ? expiresAt : evidence.validUntil, wall + Number(left / NS_PER_MS));
       return admittedUntil > wall ? { wall, elapsed, admittedUntil } : hold('evidence or launch window expired');
     };
     try {
@@ -347,7 +349,6 @@ export async function scheduleReadOnlySpread(input, options) {
     return plan.action === 'pick' ? { ...plan, admitted: true, admittedUntil: checkWindow().admittedUntil } : plan;
   } catch (error) { return holdInstead(request, error); }
 }
-
 const FILES = { request: 'request', fleetReport: 'fleet-report', quotaStatus: 'quota-file', activeRuns: 'active-file' };
 const HELP = `Usage: read-only-spread.mjs --request FILE --fleet-report FILE --quota-file FILE --active-file FILE
 Spreads shared read-only workers. Launches nothing, grants no authority. Rerun with fresh evidence for deferred workers.
@@ -381,7 +382,7 @@ async function main(options, { XDG_STATE_HOME, HOME } = process.env) {
   const input = { fleetStartedAt: options.fleetStartedAt };
   for (const [key, flag] of Object.entries(FILES)) {
     if (!options[flag]) throw new Error(`--${flag} is required`);
-    input[key] = readJson(options[flag], flag);
+    input[key] = readJson(options[flag], flag).value;
     validateReadOnlyRequest(input.request); // The request comes first, before any evidence file or lock is touched.
   }
   // A relative state directory would give each working directory its own lock.
