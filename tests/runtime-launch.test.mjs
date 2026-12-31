@@ -401,17 +401,21 @@ test('unusable default cards fall back, malformed explicit files stop as input e
 test('a quota change after the first read cannot change a later candidate', t => {
   const { run, scores, save, events } = fixture(t);
   save(scores, cards());
-  const preload = `
-    import fs from 'node:fs';
-    import { syncBuiltinESMExports } from 'node:module';
-    const original = fs.readFileSync;
-    fs.readFileSync = (path, ...args) => {
-      const result = original(path, ...args);
-      if (path === ${JSON.stringify(events)}) fs.writeFileSync(path, '[]');
-      return result;
-    };
-    syncBuiltinESMExports();`;
-  const result = run(driver, 0, ['--import', 'data:text/javascript,' + encodeURIComponent(preload)]);
-  assert.equal(result.delegateArgs.target.model, opus);
-  assert.equal(run(driver).unknownPools.length, 3);
+  for (const later of [[], usage('exhausted', 'exhausted', 'exhausted')]) {
+    save(events, usage());
+    const preload = `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const original = fs.readFileSync;
+      fs.readFileSync = (path, ...args) => {
+        const result = original(path, ...args);
+        if (path === ${JSON.stringify(events)}) fs.writeFileSync(path, JSON.stringify(${JSON.stringify(later)}));
+        return result;
+      };
+      syncBuiltinESMExports();`;
+    const result = run(driver, 0, ['--import', 'data:text/javascript,' + encodeURIComponent(preload)]);
+    assert.equal(result.delegateArgs.target.model, opus);
+    if (later.length) assert.equal(run(driver, 2).pools.claude.state, 'exhausted');
+    else assert.equal(run(driver).unknownPools.length, 3);
+  }
 });
