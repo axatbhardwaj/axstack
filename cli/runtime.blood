@@ -132,6 +132,9 @@ priv fn load_problem(message: str, home: str) -> Option<str> {
         if message == "${pool}ENOENT\n" { return .Some("missing routing pool") }
         if message == "${read}invalid JSON or UTF-8\n" { return .Some("invalid fleet manifest") }
         if message == "${pool}invalid JSON or UTF-8\n" { return .Some("invalid routing pool") }
+        let size_error = "file is over 64 KiB or changed while reading"
+        if message == "${read}$size_error\n" { return .Some("fleet manifest is over 64 KiB or changed while reading") }
+        if message == "${pool}$size_error\n" { return .Some("routing pool is over 64 KiB or changed while reading") }
         for kind in ["file", "directory"] {
             if message == "${read}unsafe $kind, use --fleet for intentional links\n" {
                 return .Some("cannot safely read fleet manifest")
@@ -144,8 +147,16 @@ priv fn load_problem(message: str, home: str) -> Option<str> {
     .None
 }
 
-priv fn script_failure(flag: str, home: str, message: str) -> str {
-    if message.len() <= 512 {
+priv fn script_failure(flag: str, home: str, stderr: [u8]) -> str {
+    // The quota repair details after the first line can contain private paths.
+    let repair_line = "axstack-quota: holds unknown, repair needed.\n"
+    if flag == "--quota-script" && std.bytes.common_prefix_len(stderr, repair_line) == repair_line.len() {
+        return "$flag: manual holds are unknown. Use the quota script's repair command to fix the quota cache."
+    }
+    if stderr.len() <= 512 {
+        let message = try { std.bytes.to_str(stderr)? } catch {
+            std.Malformed { .. } => return "$flag did not exit successfully"
+        }
         if flag == "--quota-script"
             && message == "axstack-quota: --cache-file must differ from --settings, --usage-file, --threads and T3 Antigravity cache\n" {
             return "$flag: keep the quota cache separate from other inputs"
@@ -223,10 +234,7 @@ priv fn script_json<T: std.Json>(
     if output.truncated { fail InputError { message: "$flag output exceeded the 1 MiB limit" } }
     let no_host = flag == "--load-script" && output.status == (std.sys.Exit.Code { code: 2 })
     if !no_host && output.status != (std.sys.Exit.Code { code: 0 }) {
-        let detail = try { output.stderr.to_str()? } catch {
-            std.Malformed { .. } => fail InputError { message: "$flag did not exit successfully" }
-        }
-        fail InputError { message: script_failure(flag, home, detail) }
+        fail InputError { message: script_failure(flag, home, output.stderr) }
     }
     let raw = try { output.stdout.to_str()? } catch {
         std.Malformed { .. } => fail InputError { message: "Invalid UTF-8 in $flag output" }
