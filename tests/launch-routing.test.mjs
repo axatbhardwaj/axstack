@@ -24,10 +24,12 @@ const source = (dispatches = [], launches = [], overrides) => ({
   id: marker, read, dispatches, launches, ...overrides,
 });
 const sample = (...coordinators) => ({ format: 'axstack-launch-routing/1', coordinators });
-const noRun = 'complete record, no dispatcher run found';
+const noRun = 'complete record, no dispatcher run found for that role';
 
-function run(args, status = 0, flags = []) {
-  const result = spawnSync(process.execPath, [...flags, script, ...args], { encoding: 'utf8' });
+function run(args, status = 0, flags = [], timeout) {
+  const result = spawnSync(process.execPath, [...flags, script, ...args], {
+    encoding: 'utf8', timeout, killSignal: 'SIGKILL',
+  });
   assert.ifError(result.error);
   const { stdout, stderr } = result;
   assert.doesNotMatch(stdout + stderr, new RegExp(marker));
@@ -64,7 +66,7 @@ function check(output) {
   assert.deepEqual(data.headlines, {
     'Departures with no stated purpose': bypassed + overridden
       - stated.bypassed['on purpose'] - stated.overridden['on purpose'],
-    'Complete record, no dispatcher run found': reasons[noRun],
+    'Complete record, no dispatcher run found for that role': reasons[noRun],
     'Record incomplete': reasons['record incomplete'],
   });
   return data;
@@ -169,6 +171,15 @@ test('newest differing pick is consumed first even within one shell call', (t) =
   assert.equal(data.followed, 1);
 });
 
+test('higher order wins when both picks in one call differ from the launch', (t) => {
+  const { report } = fixture(t);
+  const newer = { ...target, model: 'newer' };
+  const data = report(source([dispatch(1), dispatch(1, { order: 1, picks: [newer] })], [
+    launch(2, { requested: { ...newer, effort: 'different' } }),
+  ]));
+  assert.equal(data.differences.effort, 1);
+});
+
 test('exact picks outrank newer alternatives and use the newest exact seat', (t) => {
   const { report } = fixture(t);
   const alternative = { ...target, model: 'other' };
@@ -262,6 +273,16 @@ test('a shared child creates one conflict but obscures a pick in each affected c
   assert.equal(data.reasons['earlier launch unclear'], 2);
 });
 
+test('a retry with conflicting roles obscures an exact match for either role', (t) => {
+  const { report } = fixture(t);
+  const other = 'axstack-driver';
+  const data = report(source([dispatch(1), dispatch(2, { role: other })], [
+    launch(3), launch(4, { role: other, child: launch(3).child }), launch(5), launch(6, { role: other }),
+  ]));
+  assert.equal(data.reasons['records conflict'], 1);
+  assert.equal(data.reasons['earlier launch unclear'], 2);
+});
+
 test('a cut before the launch hides a possible run, a later cut does not', (t) => {
   const { report } = fixture(t);
   for (const cut of [[], [1], [3]]) {
@@ -269,6 +290,81 @@ test('a cut before the launch hides a possible run, a later cut does not', (t) =
     assert.equal(data.reasons['record incomplete'], Number(cut[0] === 1));
     assert.equal(data.reasons[noRun], Number(cut[0] !== 1));
   }
+});
+
+test('a cut in the matching shell command hides a possible later decision', (t) => {
+  const { report } = fixture(t);
+  const sampleAt = (position) => report(source([dispatch(10)], [launch(11)], { read: { ...read, cut: [position] } }));
+  assert.equal(sampleAt(10).reasons['record incomplete'], 1);
+  assert.equal(sampleAt(9).followed, 1);
+});
+
+test('hidden decisions after a pick obscure an exact match, earlier ones do not', (t) => {
+  const { report } = fixture(t);
+  const future = '2026-01-01T00:01:00.000Z';
+  for (const hidden of [null, { result: 'cut', picks: [] }, { role: null }, { at: future }]) {
+    for (const position of [1, 3]) {
+      const runs = [dispatch(2)];
+      if (hidden) runs.push(dispatch(position, hidden));
+      const data = report(source(runs, [launch(4)], { read: { ...read, cut: hidden ? [] : [position] } }));
+      assert.equal(data.reasons['record incomplete'], Number(position === 3));
+      assert.equal(data.followed, Number(position === 1));
+    }
+  }
+});
+
+test('a newer hold makes an exact match uncertain even in the same shell call', (t) => {
+  const { report } = fixture(t);
+  const held = { result: 'held', picks: [] };
+  for (const hold of [dispatch(2, held), dispatch(1, { ...held, order: 1 })]) {
+    const data = report(source([dispatch(1), hold], [launch(3)]));
+    assert.equal(data.reasons['later hold unclear'], 1);
+  }
+});
+
+test('a newer hold takes priority over an open differing pick and leaves it unused', (t) => {
+  const { report } = fixture(t);
+  const held = { result: 'held', picks: [] };
+  const different = { requested: { ...target, model: 'different' } };
+  for (const hold of [dispatch(2, held), dispatch(1, { ...held, order: 1 })]) {
+    const runs = [dispatch(1), hold, dispatch(4, { picks: [different.requested] })];
+    const data = report(source(runs, [
+      launch(3, different), launch(5, different), launch(6, { requested: { ...target, effort: 'low' } }),
+    ]));
+    assert.equal(data.differences['launched despite a hold'], 1);
+    assert.equal(data.followed, 1);
+    assert.equal(data.differences.effort, 1);
+  }
+});
+
+test('an earlier hold, another role, a different pick or an error preserves an exact match', (t) => {
+  const { report } = fixture(t);
+  const held = { result: 'held', picks: [] };
+  for (const other of [
+    dispatch(1, held), dispatch(2, held), dispatch(3, { ...held, role: 'axstack-driver' }),
+    dispatch(3, { picks: [{ ...target, model: 'different' }] }), dispatch(3, { result: 'error', picks: [] }),
+  ]) {
+    assert.equal(report(source([dispatch(2, { order: 1 }), other], [launch(4)])).followed, 1);
+  }
+});
+
+test('a later hold replaces an error until a newer pick is used', (t) => {
+  const { report } = fixture(t);
+  const data = report(source([
+    dispatch(1, { result: 'error', picks: [] }), dispatch(2, { result: 'held', picks: [] }), dispatch(4),
+  ], [launch(3), launch(5), launch(6, { requested: { ...target, model: 'different' } })]));
+  assert.equal(data.differences['launched despite a hold'], 1);
+  assert.equal(data.followed, 1);
+  assert.equal(data.reasons['picks already used'], 1);
+});
+
+test('a later expired hold cannot replace an in-window error', (t) => {
+  const { report } = fixture(t);
+  const later = '2026-01-01T00:31:00.000Z';
+  const data = report(source([
+    dispatch(1, { at: later, result: 'error', picks: [] }), dispatch(2, { result: 'held', picks: [] }),
+  ], [launch(3, { at: later })]));
+  assert.equal(data.reasons['dispatcher run failed'], 1);
 });
 
 test('a newer pick or hold supersedes a failed dispatcher run', (t) => {
@@ -282,8 +378,8 @@ test('a newer pick or hold supersedes a failed dispatcher run', (t) => {
   assert.equal(data.differences['launched despite a hold'], 1);
 
   const exact = report(source(runs, [launch(3, different), launch(5)]));
-  assert.equal(exact.followed, 1);
-  assert.equal(exact.reasons['picks already used'], 1);
+  assert.equal(exact.reasons['later hold unclear'], 1);
+  assert.equal(exact.differences.model, 1);
 });
 
 test('a pick in the same shell call cannot supersede a dispatcher error in either order', (t) => {
@@ -373,7 +469,7 @@ test('text and JSON report the same totals under read-only permissions', (t) => 
   assert.equal(data.differences.model, 1);
   const text = run(['--input', file], 0, flags);
   assert.ok(text.includes(data.note));
-  assert.match(text, /Departures with no stated purpose.*Complete record, no dispatcher run found.*Record incomplete/);
+  assert.match(text, /Departures with no stated purpose.*Complete record, no dispatcher run found for that role.*Record incomplete/);
   const rows = text.trim().split('\n').map((line) => line.split(' | '));
   function counts(cells) {
     return Object.fromEntries(cells.map((cell) => {
@@ -402,6 +498,33 @@ test('rejects a reversed read interval even with no events', (t) => {
 test('rejects a launch above the read interval', (t) => {
   const file = fixture(t).write(sample(source([], [launch(101)])));
   assert.equal(run(['--input', file], 1), '--input 1: coordinators[].launches[].position\n');
+});
+
+test('rejects two launches at one position in either file order', (t) => {
+  const { write } = fixture(t);
+  const launches = [launch(1), launch(1, { child: 'another' })];
+  for (const order of [launches, launches.toReversed()]) {
+    const file = write(sample(source([], order)));
+    assert.equal(run(['--input', file], 1), '--input 1: coordinators[].launches[].position\n');
+  }
+});
+
+test('rejects dispatches and launches below the read interval', (t) => {
+  const { write } = fixture(t);
+  const bounds = { read: { ...read, from: 2 } };
+  const runFile = write(sample(source([dispatch(1)], [], bounds)));
+  const launchFile = write(sample(source([], [launch(1)], bounds)));
+  assert.equal(run(['--input', runFile], 1), '--input 1: coordinators[].dispatches[].position\n');
+  assert.equal(run(['--input', launchFile], 1), '--input 1: coordinators[].launches[].position\n');
+});
+
+test('rejects a named pipe without waiting for a writer', (t) => {
+  const pipe = join(fixture(t).dir, 'pipe');
+  const result = spawnSync('mkfifo', [pipe]);
+  if (result.error?.code === 'ENOENT') return t.skip('mkfifo unavailable');
+  assert.ifError(result.error);
+  assert.equal(result.status, 0);
+  assert.equal(run(['--input', pipe], 1, [], 3000), '--input 1: file\n');
 });
 
 test('refuses a symlink to a valid input', (t) => {
