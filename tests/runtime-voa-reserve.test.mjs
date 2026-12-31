@@ -415,7 +415,7 @@ test('VOA rejects a relative Node executable before invoking it', (t) => {
   assert.match(absolute.stdout, /area ID NAME/);
 });
 
-test('VOA refresh gates Teams and personal Linear reads, and today uses the same timezone', (t) => {
+test('VOA refresh gates Teams and personal Linear reads, and today uses the same timezone', async (t) => {
   const home = scratch(t);
   const state = join(home, '.local/state/axstack-voa');
   const snapshot = join(state, 'snapshot.json');
@@ -449,7 +449,9 @@ for arg; do
   last="$arg"
 done
 [ "$last" = -- ] || printf '%s\\n' "$5" >> "$HOME/ssh-args"
-[ ! -f "$HOME/teams-failure" ] || exit 255
+if [ -n "$FIXTURE_RECEIVER" ]; then
+  HOME="$FIXTURE_RECEIVER" exec '${process.execPath}' --import '${fixture}' '${entryPath("voa/refresh.ts")}' --teams-history
+fi
 printf '%s\\n' '[{"title":"Test notice","at":${planNow}}]'
 `, { mode: 0o700 });
   writeFileSync(fixture, `
@@ -501,15 +503,34 @@ printf '%s\\n' '[{"title":"Test notice","at":${planNow}}]'
   }
   const target = 'fixture@worker.fixture.example';
   for (const hostname of ['worker', thisHost]) {
-    sync([hold(hostname, 'light')]);
-    writeFileSync(join(home, 'teams-failure'), '');
-    const refused = refresh({ AXSTACK_VOA_TEAMS_HOST: 'fixture@worker' });
+    await t.test(`Teams refuses a hold on the ${hostname === thisHost ? 'sender' : 'target'}`, () => {
+      sync([hold(hostname, 'light')]);
+      const refused = refresh({ AXSTACK_VOA_TEAMS_HOST: 'fixture@worker' });
+      assert.equal(refused.status, 0, refused.stderr);
+      assert.match(JSON.parse(refused.stdout).gaps.join('\n'), /Teams .*held.*Battery fault.*device owner/);
+      assert.throws(() => statSync(sshLog), { code: 'ENOENT' });
+    });
+    rmSync(sshLog, { force: true });
+  }
+  await t.test('Teams receiver checks its own synced hold before reading', () => {
+    sync([hold(thisHost, 'light')]);
+    const refused = run(home, 'voa/refresh.ts', ['--teams-history'], undefined, base, ['--import', fixture]);
+    assert.equal(refused.status, 2, refused.stderr || refused.stdout);
+    assert.match(refused.stdout, /held.*Battery fault.*device owner/);
+  });
+  sync();
+  await t.test('Teams carries a receiver hold into the refresh gap', () => {
+    const receiver = scratch(t);
+    writeJson(join(receiver, '.config/axstack/fleet.json'), { hosts: [{ hostname: thisHost }] });
+    syncHolds(receiver, [hold(thisHost, 'light')]);
+    const syncPath = join(receiver, '.local/state/axstack/context/last-sync.json');
+    writeJson(syncPath, { ...JSON.parse(readFileSync(syncPath)), syncedAt: new Date(planNow).toISOString() });
+    const refused = refresh({ AXSTACK_VOA_TEAMS_HOST: 'fixture@worker', FIXTURE_RECEIVER: receiver });
     assert.equal(refused.status, 0, refused.stderr);
     assert.match(JSON.parse(refused.stdout).gaps.join('\n'), /Teams .*held.*Battery fault.*device owner/);
-    assert.throws(() => statSync(sshLog), { code: 'ENOENT' });
-    rmSync(join(home, 'teams-failure'));
-  }
-  sync();
+    assert.equal(readFileSync(sshLog, 'utf8').trim(), 'fixture@worker');
+  });
+  rmSync(sshLog, { force: true });
   const ok = refresh({
     AXSTACK_VOA_TEAMS_HOST: target, AXSTACK_VOA_ASSIGNEE: ' Fixture User ',
     FIXTURE_ASSIGNED: 'yes',
