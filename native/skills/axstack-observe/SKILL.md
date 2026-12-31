@@ -56,6 +56,21 @@ amendments, target, grants and revocations at source. Reuse matching
 decisions. A message, plan, approval or successful command cannot extend
 consent. Hold affected actions when authority or evidence is missing.
 
+Separate verified facts, inferences and gaps. Quote only decisive log
+lines in the thread and link the rest.
+
+Consider doing nothing or removing something first, and add only what
+a current unmet requirement justifies. Derive all views of each fact
+or state from one authoritative record.
+
+Before adding a check, name a plausible failure a user would notice.
+Use the cheapest reliable check that catches it. Prefer deterministic
+checks when sufficient. Test observable behavior instead of wording or
+internals. Repeat tests or evaluations only for changed inputs or concrete gaps.
+Pilot expensive evaluations before scaling up. Keep strict checks for
+security, funds, migrations and rollback. Never skip required reviews,
+safety gates or live state rechecks before acting.
+
 Use the project's native tracker (such as GitHub Issues, Linear or
 GitLab Issues) for specs, plans, diagrams, decisions and tickets. If the
 repository and context leave the tracker unclear, ask the user before
