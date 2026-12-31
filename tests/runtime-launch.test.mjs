@@ -374,6 +374,33 @@ describe('launch helper', { concurrency: 2 }, () => {
     assert.equal((await run([...driver, '--security'])).rule, 'security');
   });
 
+  test('security explains a hold only when the same choice would otherwise launch', async t => {
+    const { run, live, save } = fixture(t);
+    const caps = capabilities();
+    for (const model of caps.providers[1].models) model.options[0].values = ['medium'];
+    save(live, caps);
+    for (const model of [opus, sonnet]) {
+      const args = [...driver, ...user(model), '--capabilities', live];
+      assert.equal((await run(args)).delegateArgs.target.options.effort, 'medium');
+      const held = await run([...args, '--security'], 2);
+      assert.equal(held.rule, undefined);
+      assert.match(held.reason, /effort=high/);
+      assert.match(held.reason, /--security/);
+    }
+  });
+
+  test('security gets no credit when the named reviewer is blocked either way', async t => {
+    const { run, live, save, events } = fixture(t);
+    const args = [...reviewer, ...user(sol), '--capabilities', live];
+    await run(args);
+    const held = await run([...args, '--security'], 2);
+    assert.match(held.reason, /outside reviewer/i);
+    assert.equal(held.reason.match(/security/gi)?.length, 1);
+    save(events, usage('exhausted'));
+    await run(args, 2);
+    assert.doesNotMatch((await run([...args, '--security'], 2)).reason, /security/i);
+  });
+
   test('a driver near the pace boundary keeps its behind pool despite a better healthy score', async t => {
     const { run, events, scores, save } = fixture(t);
     const readings = usage('ok', 'ok', 'exhausted');
@@ -822,12 +849,13 @@ describe('launch helper', { concurrency: 2 }, () => {
   });
 
   for (const option of ['--usage-file', '--settings']) {
-    test(`damaged ${option} takes precedence over task and purpose holds`, async t => {
+    test(`damaged ${option} takes precedence over task, purpose and early reviewer holds`, async t => {
       const { run, dir, events } = fixture(t);
       const path = option === '--usage-file' ? events : join(dir, 'settings');
       const extra = option === '--usage-file' ? [] : [option, path];
       writeFileSync(path, '{');
-      for (const args of [[...role('driver'), ...task('unknown')], [...driver, '--purpose', 'unknown']]) {
+      for (const args of [[...role('driver'), ...task('unknown')], [...driver, '--purpose', 'unknown'],
+        [...role('reviewer'), ...task('other')], [...reviewer, '--round', '3']]) {
         assert.match(await run([...args, ...extra], 1), /invalid JSON/i);
       }
     });
