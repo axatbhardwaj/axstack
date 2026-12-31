@@ -89,6 +89,7 @@ const task = name => ['--task', name];
 const driver = [...role('driver'), ...task('coding_bugfix')];
 const user = model => ['--user-model', model];
 const writer = ['--author-lab', 'google'];
+const unused = /Task type is not used for this role/;
 const reviewer = [...role('reviewer'), ...task('other'), ...writer];
 
 // Each case owns its files. Run at most two CLI processes concurrently.
@@ -138,20 +139,24 @@ describe('launch helper', { concurrency: 2 }, () => {
           assert.equal(code, replay.code);
           assert.equal(code, ['exhausted', 'throttled'].includes(state) ? 2 : 0);
           assert.equal(result.pools.google.state, state);
-          if (code === 2) { noSettings(result); continue; }
+          if (code === 2) {
+            noSettings(result);
+            assert.equal(result.reason, replay.result.reason);
+            continue;
+          }
           assert.deepEqual(result.delegateArgs, replay.result.delegateArgs);
           assert.equal(result.role, 'axstack-' + name);
           if (state !== 'ok') {
             assert.notEqual(result.rule, 'strength');
             assert.equal(result.taskUsed, false);
-            assert.match(result.reason, /no healthy/i);
+            assert.match(result.reason, name === 'driver' ? /no healthy/i : unused);
           }
           if (purposes.includes(type)) {
             assert.equal(replay.result.purpose, type);
             const without = await dispatch(parseArgs([...args.slice(0, -2), ...role(name), ...extra]));
             const changed = result.delegateArgs.target.model !== without.result.target.model;
             assert.equal(result.purposeChanged, changed);
-            if (state === 'ok') assert.equal(result.taskUsed, changed);
+            assert.equal(result.taskUsed, name === 'driver' && state === 'ok' && changed);
           }
           if (state === 'unknown') assert.deepEqual(result.unknownPools.sort(), ['claude', 'google', 'openai']);
         }
@@ -216,7 +221,9 @@ describe('launch helper', { concurrency: 2 }, () => {
     await run([...author, '--lab', 'claude'], 2);
     assert.match((await run([...author, '--purpose', 'complex'], 2)).reason, /fixed/);
     const peer = await run([...role('reviewer'), '--purpose', 'peer']);
-    assert.equal(peer.taskUsed, true);
+    assert.equal(peer.purposeChanged, true);
+    assert.equal(peer.taskUsed, false);
+    assert.match(peer.reason, unused);
     assert.equal((await run([...driver, '--security', '--lab', 'claude'])).delegateArgs.target.options.effort, 'high');
     const second = await run([...role('author'), ...task('coding_bugfix'), '--author-lab', opus]);
     assert.equal(second.delegateArgs.target.model, opus);
@@ -285,16 +292,21 @@ describe('launch helper', { concurrency: 2 }, () => {
 
   test('every role honors an eligible user choice with the required effort', async t => {
     const { run, live, save, scores } = fixture(t);
-    save(scores, cards());
     for (const [name, extra, model, effort] of [
       ['driver', [], neon, 'high'], ['author', [], sol, 'high'], ['reviewer', writer, fable, 'high'],
       ['verifier', ['--mode', 'video'], astra, 'high'], ['sweeper', [], astra, 'medium'],
     ]) {
-      const result = await run([...role(name), ...extra, ...task('coding_bugfix'), ...user(model), '--capabilities', live]);
-      assert.equal(result.rule, 'user');
-      assert.equal(result.taskUsed, false);
-      assert.equal(result.delegateArgs.target.model, model);
-      assert.deepEqual(Object.values(result.delegateArgs.target.options), [effort]);
+      const query = [...role(name), ...extra, ...task('coding_bugfix'), ...user(model), '--capabilities', live];
+      for (const available of [true, false]) {
+        if (available) save(scores, cards());
+        else rmSync(scores);
+        const result = await run(query);
+        assert.equal(result.rule, 'user');
+        assert.equal(result.taskUsed, false);
+        assert.match(result.reason, /user.*task type had no influence/i);
+        assert.equal(result.delegateArgs.target.model, model);
+        assert.deepEqual(Object.values(result.delegateArgs.target.options), [effort]);
+      }
     }
   });
 
@@ -463,7 +475,7 @@ describe('launch helper', { concurrency: 2 }, () => {
         continue;
       }
       assert.deepEqual(result.delegateArgs, expected.result.delegateArgs);
-      assert.match(result.reason, /no healthy/i);
+      assert.match(result.reason, name === 'driver' ? /no healthy/i : unused);
       assert.doesNotMatch(result.reason, /judgment/i);
     }
   });
@@ -486,28 +498,71 @@ describe('launch helper', { concurrency: 2 }, () => {
     await run([...role('sweeper'), '--purpose', 'maintenance', '--tokens', '90000'], 2);
   });
 
-  test('explicit cards must be usable even for a role that never ranks models', async t => {
-    const { run, save, scores } = fixture(t);
-    for (const [name, extra] of [['author', []], ['reviewer', writer], ['sweeper', []], ['verifier', ['--mode', 'video']]]) {
+  test('unreadable quota follows the dispatcher for the named model in every role', async t => {
+    const { run, args, live, save, events } = fixture(t);
+    save(events, []);
+    for (const [name, extra, model, lab] of [
+      ['driver', [], opus, 'claude'], ['author', [], sol, 'openai'], ['reviewer', writer, astra, 'openai'],
+      ['verifier', ['--mode', 'video'], astra, 'openai'], ['sweeper', [], neon, 'google'],
+    ]) {
+      const flags = [...role(name), ...extra, '--capabilities', live];
+      const ordinary = await dispatch(parseArgs([...args, ...flags]), { onlyLab: lab });
+      const result = await run([...flags, ...task('coding_bugfix'), ...user(model)], ordinary.code);
+      assert.deepEqual(result.delegateArgs, ordinary.result.delegateArgs);
+      assert.equal(result.delegateArgs.target.model, model);
+      assert.ok(result.unknownPools.includes(lab));
+    }
+  });
+
+  test('an invalid named file takes precedence over an unknown task', async t => {
+    const { run, scores } = fixture(t);
+    assert.match(await run([...role('driver'), ...task('unknown'), '--cards', scores], 1), /missing/);
+  });
+
+  test('each bad named file is an error while default files preserve role picks', async t => {
+    const { args, run, save, scores } = fixture(t);
+    for (const [name, extra] of [['driver', []], ['author', []], ['reviewer', writer], ['sweeper', []],
+      ['verifier', ['--mode', 'video']]]) {
       const flags = [...role(name), ...extra];
+      const expected = (await dispatch(parseArgs([...args, ...flags]))).result;
       const query = [...flags, ...task('coding_bugfix')];
       const explicit = [...query, '--cards', scores];
-      rmSync(scores, { force: true });
-      const usual = await run(query);
-      assert.match(await run(explicit, 1), /--cards/);
-      writeFileSync(scores, '{');
-      assert.match(await run(explicit, 1), /--cards/);
-      save(scores, { ...cards(), snapshot_date: '2021-03-01' });
-      assert.match(await run(explicit, 1), /--cards/);
-      save(scores, cards());
-      const valid = await run(explicit);
-      assert.deepEqual(valid.delegateArgs, usual.delegateArgs);
-      assert.equal(valid.reason, usual.reason);
-      assert.equal(valid.taskUsed, false);
-      assert.match(valid.reason, /role.*task|task.*role/i);
-      await run([...flags, ...task('unknown')], 2);
+      const unknown = await run([...flags, ...task('unknown')], 2);
+      assert.ok(strengths.every(type => unknown.acceptedTasks.includes(type)));
+      for (const [fault, cause] of [['missing', /missing/], ['unreadable', /readable/], ['damaged', /JSON/], ['old', /stale/]]) {
+        rmSync(scores, { force: true });
+        if (fault === 'unreadable') { save(scores, cards()); chmodSync(scores, 0); }
+        if (fault === 'damaged') writeFileSync(scores, '{');
+        if (fault === 'old') save(scores, { ...cards(), snapshot_date: '2021-03-01' });
+        assert.match(await run(explicit, 1), cause);
+        const usual = await run(query);
+        assert.deepEqual(usual.delegateArgs, expected.delegateArgs);
+        assert.equal(usual.taskUsed, false);
+        if (name === 'driver') {
+          assert.match(usual.reason, /scores unavailable/i);
+          const { providerInstanceId, model, options } = expected.target;
+          for (const type of ['coding_bugfix', 'writing_comms']) {
+            const thread = await run([...flags, ...task(type), '--launch', 'thread']);
+            assert.deepEqual(thread.modelSelection, { instanceId: providerInstanceId, model, options });
+            assert.equal(thread.reason, usual.reason);
+            assert.equal(thread.taskUsed, false);
+          }
+          const writing = await run([...flags, ...task('writing_comms')]);
+          assert.deepEqual(writing.delegateArgs, expected.delegateArgs);
+          assert.equal(writing.reason, usual.reason);
+          assert.equal(writing.taskUsed, false);
+        } else {
+          assert.match(usual.reason, unused);
+          assert.doesNotMatch(usual.reason, /scores/i);
+          rmSync(scores, { force: true });
+          save(scores, cards());
+          const valid = await run(explicit);
+          assert.deepEqual(valid.delegateArgs, usual.delegateArgs);
+          assert.equal(valid.reason, usual.reason);
+          assert.equal(valid.taskUsed, false);
+        }
+      }
     }
-    await run([...role('driver'), ...task('unknown')], 2);
   });
 
   test('unusable default cards fall back, malformed explicit files stop as input errors', async t => {
@@ -621,7 +676,8 @@ test('unranked roles ignore every default strength and still validate explicit f
         assert.deepEqual(result.delegateArgs, expected.delegateArgs);
         assert.deepEqual(thread.result.modelSelection, { instanceId: providerInstanceId, model, options });
         assert.equal(result.taskUsed, false);
-        assert.match(result.reason, /role.*task|task.*role/i);
+        assert.match(result.reason, unused);
+        assert.doesNotMatch(result.reason, /scores/i);
         reason ??= result.reason;
         assert.equal(result.reason, reason);
         assert.equal(thread.result.reason, reason);
