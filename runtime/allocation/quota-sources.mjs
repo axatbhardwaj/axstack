@@ -90,7 +90,7 @@ function summarySource({ hub, agy }) {
 
 /** Probe live/fixture quota inputs and read initial cache state outside any lock.
  * @param {{ settings?: any, settingsPath?: string, agySettingsPath?: string, usage?: any[] | null, cachePath?: string | null, noCache?: boolean, readOnly?: boolean,
- *   readingClock?: boolean, now: number }} o */
+ *   readingClock?: boolean, outlook?: boolean, now: number }} o */
 export async function probeQuota(o) {
   const warnings = [];
   let initialCache = null;
@@ -242,6 +242,8 @@ export function finalizeQuota(probe, authoritative, holds, extraWarnings = []) {
     inventory: effectiveInventory,
     cohorts,
     readingClock: o.readingClock,
+    // Restored rows already carry hashed keys. Live identities must be hashed exactly once.
+    outlook: o.outlook ? { series: cleanAuth?.series, keyOf: (a) => cached.includes(a) ? a.id : accountKey(a) } : undefined,
   });
   const supersededLabs = new Set();
   if (authoritative) {
@@ -249,7 +251,7 @@ export function finalizeQuota(probe, authoritative, holds, extraWarnings = []) {
       const lab = LAB_OF[d];
       const reconciled = reconcileDriverPool(
         d, pools[lab], authoritative, accounts, o.now, resolvedHolds[lab] ?? null,
-        { live: o.usage == null, readingClock: o.readingClock, keyOf: accountKey },
+        { live: o.usage == null, readingClock: o.readingClock, outlook: o.outlook, keyOf: accountKey },
       );
       pools[lab] = reconciled.pool;
       if (reconciled.superseded) supersededLabs.add(lab);
@@ -271,7 +273,7 @@ export function finalizeQuota(probe, authoritative, holds, extraWarnings = []) {
 
 /** readingClock adds pools[lab].oldestCheckedAt for quota status only, so that other callers keep their output bytes.
  * @param {{ settings?: any, settingsPath?: string, agySettingsPath?: string, usage?: any[] | null, cachePath?: string | null, noCache?: boolean, readOnly?: boolean,
- *   readingClock?: boolean, now: number }} o */
+ *   readingClock?: boolean, outlook?: boolean, now: number }} o */
 export async function gather(o) {
   const probe = await probeQuota(o);
   const extraWarnings = [];
