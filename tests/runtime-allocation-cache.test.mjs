@@ -361,6 +361,7 @@ for (const [label, raw, expected] of [
   const r = call(repair);
   assert.equal(r.status, 0);
   for (const part of expected) assert.ok(r.stdout.includes(part), part + ' missing from ' + r.stdout);
+  if (['no key', 'damaged key'].includes(label)) assert.match(r.stdout, /holds key.*unrecognized|could not identify.*holds key/i);
   assert.match(r.stdout, /Unproven.*miss holds.*whole file.*before releasing/s);
   assert.ok(r.stdout.includes(cache));
   assert.doesNotMatch(r.stdout, /unreadable|private|last|[\x00-\x09\x0b-\x1f\x7f-\x9f]/);
