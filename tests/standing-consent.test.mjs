@@ -3,7 +3,7 @@ import childProcess, { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import os, { tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +13,7 @@ import { packetScope } from '../runtime/review/packet.mjs';
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const bytes = value => Buffer.from(JSON.stringify(value));
 const repository = 'example-owner/example-site';
+const cli = fileURLToPath(new URL('../runtime/review/facts.mjs', import.meta.url));
 const url = `https://github.com/${repository}/pull/7`;
 const workflow = '.github/workflows/build.yml';
 const files = { [workflow]: 'build', 'next.config.ts': 'config', 'build.lock': Buffer.from([0, 255, 10]) };
@@ -128,6 +129,42 @@ test('absent and unmatched grants preserve defaults without network reads', () =
   assert.deepEqual(calls, []);
 });
 
+const defaults = { 'below-staging': { status: 'pass', evidence: { effect: 'below-staging' } }, live: original('live') };
+for (const [value, expected] of Object.entries(defaults)) {
+  for (const link of ['directory', 'ancestor']) {
+    test(`${value} keeps defaults only for an absent file under a linked ${link}`, () => {
+      const { dir, consent, effect, calls } = fixture();
+      const nested = link === 'ancestor' ? 'config' : '';
+      mkdirSync(join(dir, nested), { recursive: true, mode: 0o700 });
+      symlinkSync(dir, dir + '-link');
+      consent.policyPath = join(dir + '-link', nested, 'policy.json');
+      writeFileSync(join(dir, nested, 'policy.json'), bytes(policy(grant)), { mode: 0o600 });
+      assert.equal(effect(value).status, 'unknown');
+      rmSync(join(dir, nested, 'policy.json'));
+      assert.deepEqual(effect(value), expected);
+      assert.deepEqual(calls, []);
+    });
+  }
+
+  test(`${value} keeps defaults without a PR after validating the policy`, () => {
+    const { save, effect, calls } = fixture();
+    save('{');
+    assert.equal(effect(value, { pr: null }).status, 'unknown');
+    save(bytes(policy(grant)));
+    assert.deepEqual(effect(value, { pr: null }), expected);
+    assert.deepEqual(calls, []);
+  });
+
+  test(`${value} holds a supplied PR with an absent or malformed URL`, () => {
+    const { pr, effect, calls } = fixture();
+    delete pr.url;
+    assert.equal(effect(value).status, 'unknown');
+    pr.url = url + '?invalid';
+    assert.equal(effect(value).status, 'unknown');
+    assert.deepEqual(calls, []);
+  });
+}
+
 test('listed branches cannot be downgraded, even with expired consent or case variation', () => {
   const { save, calls, effect, pr } = fixture();
   pr.url = url.replace(repository, repository.toUpperCase());
@@ -138,9 +175,6 @@ test('listed branches cannot be downgraded, even with expired consent or case va
   assert.match(effect().evidence.reason, /expir/i);
   delete pr.baseRefName;
   assert.equal(effect('below-staging').status, 'unknown');
-  pr.url += '?invalid';
-  assert.equal(effect('below-staging').status, 'unknown');
-  assert.equal(effect().status, 'unknown');
   assert.deepEqual(calls, []);
 });
 
@@ -247,16 +281,17 @@ test('API failure, timeout, malformed JSON and invalid bytes are private and unk
   }
 });
 
-test('the default reader uses only timed GET requests to github.com', t => {
+test('the default reader uses timed GETs and discards output on failure or timeout', t => {
   const { consent, effect } = fixture();
   const read = consent.readGithub;
   delete consent.readGithub;
   const spawn = childProcess.spawnSync;
   const requests = [];
+  let failure;
   const stub = t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
     if (command === 'git') return spawn(command, args, options);
     requests.push({ command, args, options });
-    return { status: 0, stdout: read(args.at(-1)) };
+    return { status: 0, signal: null, stdout: read(args.at(-1)), stderr: Buffer.alloc(0), ...failure };
   });
   syncBuiltinESMExports();
   try {
@@ -266,6 +301,16 @@ test('the default reader uses only timed GET requests to github.com', t => {
       assert.equal(command, 'gh');
       assert.deepEqual(args.slice(0, -1), ['api', '--hostname', 'github.com', '--method', 'GET']);
       assert.ok(options.timeout > 0 && !options.shell);
+    }
+    for (failure of [
+      { status: 1, stderr: Buffer.from('private diagnostic') },
+      { status: null, signal: 'SIGTERM', error: Object.assign(Error('private timeout'), { code: 'ETIMEDOUT' }) },
+    ]) {
+      requests.length = 0;
+      const result = effect();
+      assert.equal(requests.length, 1);
+      assert.equal(result.status, 'unknown');
+      assert.doesNotMatch(JSON.stringify(result), /private|example-site/i);
     }
   } finally {
     stub.mock.restore();
@@ -333,18 +378,53 @@ test('a grant added in the checkout cannot authorize the change', () => {
   assert.deepEqual(calls, []);
 });
 
-test('default policy follows the OS account home and ignores the environment', t => {
-  const { dir, consent, effect } = fixture();
-  const home = join(dir, '.config', 'axstack');
-  mkdirSync(home, { recursive: true, mode: 0o700 });
-  renameSync(consent.policyPath, join(home, 'standing-consent.json'));
-  t.mock.method(os, 'userInfo', () => ({ homedir: dir }));
-  delete consent.policyPath;
-  assert.equal(effect('below-staging').status, 'fail');
+function runCli(value, withPr = false) {
+  const { dir, pr } = fixture();
+  const decoy = join(dir, 'decoy');
+  for (const home of [dir, decoy]) {
+    const config = join(home, '.config', 'axstack');
+    mkdirSync(config, { recursive: true, mode: 0o700 });
+    writeFileSync(join(config, 'standing-consent.json'), home === dir ? bytes(policy(grant)) : '{', { mode: 0o600 });
+  }
+  const preload = join(dir, 'preload.mjs');
+  writeFileSync(preload, `
+    import os from 'node:os';
+    import child from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    os.userInfo = () => ({ homedir: import.meta.dirname });
+    const spawn = child.spawnSync;
+    child.spawnSync = (command, ...args) => {
+      if (command === 'gh') process.exit(99);
+      return spawn(command, ...args);
+    };
+    syncBuiltinESMExports();
+  `);
+  const args = ['--import', preload, cli, '--repo', repo, '--base', base, '--head', safe, '--effect', value, '--json'];
+  if (withPr) {
+    const file = join(dir, 'pr.json');
+    writeFileSync(file, bytes(pr));
+    args.push('--pr-file', file);
+  }
+  const result = childProcess.spawnSync(process.execPath, args, {
+    encoding: 'utf8', env: { PATH: process.env.PATH, HOME: decoy, GIT_CONFIG_NOSYSTEM: '1' },
+  });
+  assert.ok([0, 2].includes(result.status), result.stderr);
+  return { code: result.status, effect: JSON.parse(result.stdout).terms.effect };
+}
+
+test('the CLI reads the OS account policy even with a conflicting HOME', () => {
+  const { effect } = runCli('below-staging', true);
+  assert.equal(effect.status, 'fail');
+  assert.equal(effect.evidence.policySha256, sha(bytes(policy(grant))));
 });
 
+for (const [value, expected] of Object.entries(defaults)) {
+  test(`CLI without --pr-file keeps the ${value} default with an installed grant`, () => {
+    assert.deepEqual(runCli(value), { code: value === 'live' ? 2 : 0, effect: expected });
+  });
+}
+
 test('help contains a usable fictional policy and explains the trust boundary', () => {
-  const cli = fileURLToPath(new URL('../runtime/review/facts.mjs', import.meta.url));
   const help = execFileSync(process.execPath, [cli, '--help'], { encoding: 'utf8' });
   assert.match(help, /same OS account/);
   assert.match(help, /GitHub secret/);
