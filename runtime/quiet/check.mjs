@@ -26,11 +26,12 @@ const QUIET_HELP = `Quiet checker v4 — offline facts for the persistent Review
       Both must return <1000 rows. Compare only returned heads, never invent missing OIDs.
     inventory: {args,value} from t3_thread_list. Include subagents, projectId or allProjects,
       all pages merged through nextCursor:null, no filters except the exact five busy statuses.
-    self: t3_thread_read of this Captain with limit >= 1 and runLimit 50.
+    self: required t3_thread_read of this Captain with limit >= 1 and runLimit 50.
     schedules: list_scheduled_tasks for the project without a task ID filter.
-    ancestors: thread ID to t3_thread_read for the Vice Captain, each non-closed Commander,
-      every job and recorded parent (Captain uses self), and missing parents recursively to roots.
-      Preserve status, projectId, parentThreadId and archived even for settled children.
+    ancestors: thread ID to t3_thread_read for the Vice Captain, each Commander unless closed
+      without a job for its PR, every job and recorded parent (Captain uses self), and missing
+      parents recursively to roots. Preserve status, projectId, parentThreadId and archived
+      on every read, including self and settled children.
     Preserve raw results, MCP structuredContent or JSON text content.
   --continuity FILE  Active UTF-8 progress.md, at most 262,144 bytes (256 KiB) inclusive.
     In order: ## Lane state, ## Open holds, ## Watermarks, ## Last pass.
@@ -288,7 +289,7 @@ export function parseContinuity(file) {
     gate: fields.get('Quiet gate'), full: fields.get('Last full pass') };
 }
 
-function inventory(snapshot, thread) {
+function inventory(snapshot) {
   const call = snapshot?.args, value = nativeValue(snapshot?.value);
   const rows = value?.threads;
   if (!usable(snapshot) || snapshot.hasMore || !object(call) || !Array.isArray(rows) || value.hasMore || value.nextCursor !== null ||
@@ -322,9 +323,6 @@ function inventory(snapshot, thread) {
   }
   const current = byId.get(value.currentThreadId);
   if (!current) return { error: 'current thread absent from inventory' };
-  if (thread?.threadId === current.threadId && (thread.parentThreadId ?? null) !== current.parentThreadId) {
-    return { error: 'conflicting Captain parent' };
-  }
   return { byId, current, global };
 }
 
@@ -335,6 +333,9 @@ function identity(input, list, thread, lane) {
     return unknown('missing or invalid lane, repository or unsettled Captain readback');
   }
   const { current } = list;
+  if (thread.threadId === current.threadId && (thread.parentThreadId ?? null) !== current.parentThreadId) {
+    return unknown('conflicting Captain parent');
+  }
   const evidence = { repository: input.repository, currentThreadId: current.threadId, projectId: current.projectId,
     selfThreadId: thread.threadId, selfProjectId: thread.projectId, captain: lane.captain, project: lane.project };
   if ([current, thread].some(row => row.threadId !== lane.captain || row.projectId !== lane.project)) {
@@ -350,7 +351,8 @@ const compatibleStatus = (a, b) => a === b ||
 
 export function readback(raw, id, project) {
   const row = nativeValue(raw)?.thread;
-  if (usable(row) && nonempty(id) && row.threadId === id && row.projectId === project &&
+  if (usable(row) && nonempty(id) && row.threadId === id && nonempty(row.projectId) &&
+      (project === null || row.projectId === project) &&
       (row.parentThreadId == null || nonempty(row.parentThreadId)) &&
       knownStatus(row.status) && typeof row.archived === 'boolean') return row;
 }
@@ -383,42 +385,46 @@ function ownership(record, graph, active) {
 }
 
 function archiveConflict(existing, parent) {
-  if (parent.archived === undefined) return false;
   return (existing.archived !== undefined && existing.archived !== parent.archived) ||
     (existing.archivedAt !== undefined && (existing.archivedAt !== null) !== parent.archived);
 }
 
-function membership(list, ancestors, record) {
+function membership(list, { ancestors, self }, record) {
   const { lane, vice, commanders, jobs } = record;
   if (list.error) return { error: list.error };
   if (!lane || !vice || !commanders || !jobs || !object(ancestors)) return { error: 'missing structural ownership evidence' };
-  const required = new Set([vice.threadId, ...commanders.map(c => c.parent),
-    ...commanders.filter(c => c.state !== 'closed').map(c => c.threadId), ...jobs.map(j => j.threadId)]);
-  required.delete(lane.captain);
-  const roots = new Set([lane.captain, ...required, ...commanders.map(c => c.threadId)]);
-  const graph = new Map(list.byId), archivedReads = new Set();
-  const missing = [...required].filter(id => !Object.hasOwn(ancestors, id));
-  for (const [id, raw] of Object.entries(ancestors)) {
-    const parent = nativeValue(raw)?.thread;
-    if (required.has(id)) {
-      if (!readback({ thread: parent }, id, lane.project)) missing.push(id);
-      else if (parent.archived) archivedReads.add(id);
+  const jobPRs = new Set(jobs.map(j => j.pr));
+  const required = new Set([lane.captain, vice.threadId, ...commanders.map(c => c.parent),
+    ...commanders.filter(c => c.state !== 'closed' || jobPRs.has(c.pr)).map(c => c.threadId), ...jobs.map(j => j.threadId)]);
+  const roots = new Set([...required, ...commanders.map(c => c.threadId)]);
+  const graph = new Map(list.byId), archivedReads = new Set(), missing = new Set();
+  let conflict;
+  for (const id of required) {
+    if (id !== lane.captain && !Object.hasOwn(ancestors, id)) {
+      missing.add(id);
+      if (graph.get(id)?.projectId !== lane.project) graph.delete(id);
     }
+  }
+  for (const [id, raw] of [[lane.captain, self], ...Object.entries(ancestors)]) {
+    // Only unrecorded ancestors in a global inventory may belong to another project.
+    const project = list.global && !roots.has(id) ? null : lane.project;
+    const parent = readback(raw, id, project);
     const existing = graph.get(id);
-    if (!usable(parent) || !nonempty(id) || parent.threadId !== id || !nonempty(parent.projectId) ||
-        (!list.global && parent.projectId !== list.current.projectId) ||
-        (parent.parentThreadId != null && !nonempty(parent.parentThreadId)) ||
-        (existing && (!compatibleStatus(existing.status, parent.status) || existing.projectId !== parent.projectId ||
-          existing.parentThreadId !== (parent.parentThreadId ?? null) || archiveConflict(existing, parent)))) {
-      return { error: 'missing or conflicting ancestor readback', threadId: id };
+    if (!parent || (existing && (!compatibleStatus(existing.status, parent.status) || existing.projectId !== parent.projectId ||
+        existing.parentThreadId !== (parent.parentThreadId ?? null) || archiveConflict(existing, parent)))) {
+      if (existing) conflict ??= id;
+      missing.add(id);
+      graph.delete(id);
+      continue;
     }
+    if (parent.archived) archivedReads.add(id);
     // A busy observation at either instant precludes quiet, even if the other has already settled.
     graph.set(id, { ...parent,
       status: existing && !busy.has(parent.status) ? existing.status : parent.status });
   }
   // Walk each path once, including above recorded roots. A registered owner
-  // cannot hide a cycle or substitute for an omitted busy thread's parent.
-  const members = new Set(), resolved = new Set(), unresolved = new Set();
+  // cannot hide a cycle or substitute for a missing parent.
+  const members = new Set(), resolved = new Set();
   for (const row of graph.values()) {
     const path = new Set();
     let id = row.threadId;
@@ -427,16 +433,12 @@ function membership(list, ancestors, record) {
       path.add(id);
       id = graph.get(id).parentThreadId;
     }
-    let inLane = members.has(id);
-    const missing = id != null && (!graph.has(id) || unresolved.has(id));
+    if (id != null && !graph.has(id)) missing.add(id);
+    let inLane = members.has(id) || roots.has(id);
     for (const child of [...path].reverse()) {
-      if (missing) unresolved.add(child);
       if (roots.has(child)) inLane = true;
       if (inLane) members.add(child);
       resolved.add(child);
-    }
-    if (unresolved.has(row.threadId) && row.status !== 'idle' && !terminal.has(row.status)) {
-      return { error: 'unresolved ancestry', threadId: row.threadId };
     }
   }
   const active = [], uncertain = [];
@@ -449,7 +451,8 @@ function membership(list, ancestors, record) {
   const replaceable = [vice.threadId, ...commanders.filter(c => c.state === 'idle').map(c => c.threadId)];
   const archived = replaceable.filter(id => archivedReads.has(id));
   const evidence = { total: list.byId.size, members: [...members] };
-  if (missing.length) return { error: 'missing or invalid required readback', missing, active, archived };
+  if (missing.size) return { error: conflict ? 'missing or conflicting ancestor readback' : 'missing or invalid required readback',
+    threadId: conflict, missing: [...missing], active, archived };
   return { active, uncertain, archived, evidence: { ...evidence, ...ownership(record, graph, active) } };
 }
 
@@ -607,19 +610,19 @@ function pendingWork(record) {
   return Object.values(counts).some(Boolean) ? fail('unresolved work', counts) : pass(counts);
 }
 
-function quietFacts(args) {
+export function quietFacts(args) {
   const inputFile = readFile(args['--input']);
   const input = readInput(inputFile);
   const record = parseContinuity(readFile(args['--continuity'], continuityCap));
   const observedAt = args['--now'], now = time(observedAt);
   const age = now - time(input.observedAt), fresh = age >= 0 && age <= 300000;
   const observation = { inputSha256: inputFile.sha256, collectedAt: input.observedAt, ageSeconds: age / 1000 };
-  const self = nativeValue(input.self), list = inventory(input.inventory, self?.thread);
+  const self = nativeValue(input.self), list = inventory(input.inventory);
   const found = discovery(input, fresh, now);
   const elapsed = now - time(record.full);
   const full = { lastFullPass: record.full, ageSeconds: elapsed / 1000 };
   const runs = sequence(self, record, now);
-  const members = membership(list, input.ancestors, record);
+  const members = membership(list, input, record);
   const terms = [];
   const add = (id, result) => terms.push({ id, ...result });
   add('observations', fresh ? pass(observation) : unknown(input.error ?? 'invalid or stale observation time', observation));
