@@ -61,7 +61,7 @@ function pace(w, now) {
   const quotaPressure = timed
     ? (remaining / Math.max((reset - now) / 3_600_000, 0.1 * spanHours)) / (100 / spanHours)
     : remaining / 50;
-  return { used, remaining, elapsed, timed, quotaPressure };
+  return { used, remaining, elapsed, timed, quotaPressure, reset, span };
 }
 
 export function paceAccount(account, now) {
@@ -86,7 +86,9 @@ export function paceAccount(account, now) {
     sessionRemaining: session[0]?.remaining ?? null,
     viable: applicable.every((w) => w.used < 99) && opus.every((w) => w.used < 100),
     timed: weekly[0].timed,
-    weeklyResetAt: weekly[0].timed ? weeklyRaw[0].resetsAt : null,
+    weeklyResetAt: weekly[0].timed ? new Date(weekly[0].reset).toISOString() : null,
+    weeklyStartMs: weekly[0].timed ? weekly[0].reset - weekly[0].span : null,
+    expiredResetMs: weekly[0].reset <= now ? weekly[0].reset : null,
     stale: account.stale === true,
     fable: fable && { used: fable.used, elapsed: fable.elapsed },
   };
