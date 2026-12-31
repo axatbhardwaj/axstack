@@ -104,10 +104,10 @@ The older `--exclude-lab` declares a writer and retains its aliases.
 Scout keeps medium even with that scoring override.
 
 For paced choices, measured pools lead. Within the picker's scaled 0.06
-band the role preference wins, then task score (strength, index, cost and
-pressure), then weighted quota share and stable lab order. Task score can
-therefore change the order of otherwise unpreferred seats. Fixed sweeps
-ignore scores. An explicit unknown with zero known and viable accounts,
+band the role preference wins, then task fit (strength, index and cost),
+then weighted quota share and stable lab order. Pressure sets the band.
+The reported `score` and `selected_score` still include the pressure bonus,
+so a lower reported score can rank first. Fixed sweeps ignore scores. An explicit unknown with zero known and viable accounts,
 null readings and no block can supply a fallback. Its quota fields stay
 null. Missing pools, stale data and manual holds never qualify.
 
