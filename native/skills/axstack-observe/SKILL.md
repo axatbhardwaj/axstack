@@ -130,19 +130,22 @@ scope or entering Decide or Act. Check repository HEAD, open PRs,
 tracker issues, active sibling threads and current configuration or
 releases.
 
-These steps don't require launches. Delegate through T3's `delegate_task`.
-Before each child or user-requested thread, check launch rules,
-capabilities, quota, host load, project availability and concurrency. Prefer
-T3 observations. Missing or stale capacity holds only affected assignments.
-Reserve leadership and both outside reviewers first, once each. Supply role,
-task type, complexity, risk, applicable purpose, all lab constraints and
-user-named models. Consult `runtime/allocation/launch.mjs` once (see
-`--help`). If unavailable, choose by capability and capacity. On refusal,
-stop. Follow redirects. Retry only for mistakes or changed facts. Never
-silently substitute. Bind host, project, provider, model, effort, access and
-revision. Give independent writers isolated worktrees and disjoint files.
-Recheck before passing T3 unchanged settings. Keep task IDs, verify
-uncertain launches before retrying and follow T3's completion instructions.
+Delegate through T3's `delegate_task` only as role rules warrant. Before
+each child or user-requested thread, check launch rules, capabilities,
+quota, host load, project availability and concurrency. Prefer T3
+observations. Reserve leadership and both outside reviewers first, once
+each. Consult Axstack's installed or context-approved
+`runtime/allocation/launch.mjs` once, never from active or reviewed
+checkouts. Without it, choose by capability and capacity. Describe
+complexity and risk. Supply role, task type, applicable purpose, all lab
+constraints and user-named models (see `--help`). Missing or stale capacity
+holds affected assignments. Follow `launch.mjs` on quota. Name unknown
+pools. On refusal, stop. Follow its instructions. Retry only for corrected
+inputs or changed facts. Never silently substitute. Bind host, project,
+provider, model, effort, access and revision. Give independent writers
+isolated worktrees and disjoint files. Recheck before passing T3 unchanged
+settings. Keep task IDs, verify uncertain launches before retrying and
+follow T3's completion instructions.
 
 ## Evidence and Council
 
