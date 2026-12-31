@@ -256,7 +256,7 @@ describe('launch helper', { concurrency: 2 }, () => {
       assert.equal(conflict.replay, undefined);
       assert.match(conflict.reason, /writing labs/);
     }
-    assert.match((await run([...author, '--purpose', 'complex'], 2)).reason, /fixed/);
+    assert.match((await run([...author, '--purpose', 'complex'], 2)).reason, /fixed.*complex.*purpose.*writing lab.*google/);
     const peer = await run([...role('reviewer'), ...task('other'), '--purpose', 'peer']);
     assert.equal(peer.purposeChanged, true);
     assert.match(peer.purposeReason, /made.*possible/i);
@@ -542,8 +542,9 @@ describe('launch helper', { concurrency: 2 }, () => {
     await refuse(reviewer, neon, /writer/);
     await refuse([...reviewer, '--exclude', 'claude'], opus, /excluded/);
     await refuse([...role('author'), ...task('other'), ...writer], astra, /writing/);
-    await refuse([...role('author'), ...task('other'), '--purpose', 'complex'], sol, /fixed/);
-    await refuse([...role('verifier'), ...task('other'), '--mode', 'video'], opus, /fixed/);
+    await refuse([...role('author'), ...task('other'), '--purpose', 'complex'], sol, /fixed.*complex.*purpose/);
+    await refuse([...role('sweeper'), ...task('other'), '--purpose', 'maintenance', '--tokens', '2880'], opus, /fixed.*maintenance.*purpose/);
+    await refuse([...role('verifier'), ...task('other'), '--mode', 'video'], opus, /fixed.*verifier.*role/);
     await refuse([...driver, '--lab', 'claude'], astra, /lab/);
     await refuse([...reviewer, '--round', '3'], astra, /cap/);
     await refuse([...reviewer, '--security', '--capabilities', live], sol, /security/);
