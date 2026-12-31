@@ -765,3 +765,14 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
                     status = json.loads(self.cli("status", "--quota-json", path))
                     self.assertEqual(status["should_wake"], bool(destinations))
                     self.assertEqual(status["hot"], gated["hot"])
+
+    def test_invalid_idle_type_only_skips_its_row(self):
+        for state in ("ok", "exhausted"):
+            with self.subTest(state=state):
+                data = quota("google")
+                data["pools"]["google"]["state"] = state
+                rows = [dict(CHAT | SAFE, threadId=str(i), updatedAt=value)
+                        for i, value in enumerate((None, 42, {}))]
+                result = self.plan(rows + [CHAT | SAFE], data=data)
+                self.assertEqual([m["threadId"] for m in result["moves"]], ["chat"])
+                self.assertEqual([s["reason"] for s in result["skipped"]], ["unknown-idle-age"] * 3)
