@@ -93,6 +93,38 @@ priv fn require_path(flag: str, path: str) needs { std.sys.Fs } fails { InputErr
 // Leave time for the scheduler to observe the exit status before its 60-second cutoff.
 priv const SCRIPT_TIMEOUT_NS: u64 = 45_000_000_000
 
+// Unlike saved snapshots, a live exit-2 report must explain why
+// no host was picked. Unreachable hosts have no headroom reading.
+@derive(std.Json, Copy)
+priv struct HostAvailability {
+    eligible: bool
+    reachable: bool
+    headroom: Option<bool> = .None
+}
+
+@derive(std.Json)
+priv struct NoHostReport {
+    recommendation: std.json.Value
+    noHeadroom: str
+    hosts: Vec<HostAvailability>
+}
+
+priv fn check_no_host(label: str, raw: str) fails { InputError } {
+    let report = parse_input<NoHostReport>(label, raw)?
+    if !report.recommendation.is_null() || report.noHeadroom.trim().is_empty() {
+        fail InputError { message: "Invalid no-host report from $label" }
+    }
+    for i in 0..report.hosts.len() {
+        let host = report.hosts[i]
+        if host.reachable && host.headroom.is_none() {
+            fail InputError { message: "Missing headroom in $label" }
+        }
+        if host.eligible && host.reachable && host.headroom == .Some(true) {
+            fail InputError { message: "$label reported an available host with exit 2" }
+        }
+    }
+}
+
 priv fn script_json<T: std.Json>(
     node: str, flag: str, script: str, args: Vec<str>,
 ) -> T needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InputError } {
@@ -123,12 +155,14 @@ priv fn script_json<T: std.Json>(
     }
     if output.timed_out { fail InputError { message: "$label timed out" } }
     if output.truncated { fail InputError { message: "$label output exceeded the capture limit" } }
-    if output.status != (std.sys.Exit.Code { code: 0 }) {
+    let no_host = flag == "--load-script" && output.status == (std.sys.Exit.Code { code: 2 })
+    if !no_host && output.status != (std.sys.Exit.Code { code: 0 }) {
         fail InputError { message: "$label did not exit successfully" }
     }
     let raw = try { output.stdout.to_str()? } catch {
         std.Malformed { .. } => fail InputError { message: "Invalid UTF-8 in $label output" }
     }
+    if no_host { check_no_host(label, raw)? }
     parse_input<T>(label, raw)?
 }
 
