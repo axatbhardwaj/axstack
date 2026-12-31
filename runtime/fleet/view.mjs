@@ -2,6 +2,7 @@
 // Adapted from Axstack 12.0.0, src/fleet-view.js. Copyright (c) 2026 Axat Bhardwaj (MIT, see LICENSE).
 import { readSnapshot, textField, time } from './snapshot.mjs';
 import { classify, TASK_CLASSES } from './host-placement.mjs';
+import { hostDecision, readHolds } from './holds.mjs';
 
 const help = `Usage:
   node view.mjs --snapshot FILE [--task CLASS] [--host NAME] [--now ISO] [--max-age SECONDS] [--json]
@@ -49,8 +50,15 @@ function hostName(card) {
   return typeof card.host === 'string' && card.host !== '' ? card.host : '_invalid';
 }
 
-function hostRows(card, observation, { tasks, nowMs, maxAgeMs }) {
+function withheldRows(host, tasks, holds, { probe, hold, reason }) {
+  const state = holds.state === 'unknown' || (!hold && probe === 'none') ? 'unknown' : 'excluded';
+  return tasks.map(task => ({ host, task, state, reason, ...(hold && { hold }) }));
+}
+
+function hostRows(card, observation, { tasks, nowMs, maxAgeMs }, holds) {
   const host = hostName(card);
+  const decision = hostDecision(holds, host);
+  if (!decision.offer) return withheldRows(host, tasks, holds, decision);
   const rows = [];
   for (const task of tasks) {
     let input;
@@ -73,10 +81,19 @@ export function main(args) {
   try {
     const opts = options(args);
     const { hosts = [] } = readSnapshot(opts.snapshot);
+    // The snapshot clock only applies to its observations.
+    const holds = readHolds();
     const rows = [];
     for (const { card, observation } of hosts) {
       if (opts.host && card.host !== opts.host) continue;
-      rows.push(...hostRows(card, observation, opts));
+      rows.push(...hostRows(card, observation, opts, holds));
+    }
+    if (opts.host && rows.length === 0) {
+      const [, name] = /^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?([^@]+)$/.exec(opts.host) ?? [];
+      const decision = hostDecision(holds, name);
+      if (decision.hold || holds.state === 'unknown') {
+        rows.push(...withheldRows(opts.host, opts.tasks, holds, decision));
+      }
     }
     if (opts.json) console.log(JSON.stringify({ rows }));
     else for (const { host, task, state, reason } of rows) {
