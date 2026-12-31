@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { syncHolds } from './fleet-holds.test.mjs';
+import { hold, syncHolds, thisHost } from './fleet-holds.test.mjs';
 
 function scratch(t) {
   const home = mkdtempSync(join(tmpdir(), 'axstack-voa-reserve-'));
@@ -432,8 +432,24 @@ test('VOA refresh gates Teams and personal Linear reads, and today uses the same
   mkdirSync(fakeBin);
   const sshLog = join(home, 'ssh-args');
   const fixture = join(home, 'executor.mjs');
+  writeJson(join(home, '.config/axstack/fleet.json'), {
+    tailnet: 'fixture.example', hosts: [{ hostname: 'worker' }, { hostname: thisHost }],
+  });
+  const sync = (holds = []) => {
+    syncHolds(home, holds);
+    // Refresh uses a fixed clock for feed dates. Keep its context sync on that clock too.
+    const path = join(home, '.local/state/axstack/context/last-sync.json');
+    writeJson(path, { ...JSON.parse(readFileSync(path)), syncedAt: new Date(planNow).toISOString() });
+  };
+  sync();
   writeFileSync(join(fakeBin, 'ssh'), `#!/bin/sh
-printf '%s\\n' "$5" >> "$HOME/ssh-args"
+last=
+for arg; do
+  [ "$last" != -- ] || { printf '%s\\n' "$arg" >> "$HOME/ssh-args"; break; }
+  last="$arg"
+done
+[ "$last" = -- ] || printf '%s\\n' "$5" >> "$HOME/ssh-args"
+[ ! -f "$HOME/teams-failure" ] || exit 255
 printf '%s\\n' '[{"title":"Test notice","at":${planNow}}]'
 `, { mode: 0o700 });
   writeFileSync(fixture, `
@@ -483,8 +499,19 @@ printf '%s\\n' '[{"title":"Test notice","at":${planNow}}]'
     assert.equal(JSON.parse(readFileSync(snapshot, 'utf8')).slices[0].checkpoints[0].mine, false);
     assert.throws(() => statSync(sshLog), { code: 'ENOENT' });
   }
+  const target = 'fixture@worker.fixture.example';
+  for (const hostname of ['worker', thisHost]) {
+    sync([hold(hostname, 'light')]);
+    writeFileSync(join(home, 'teams-failure'), '');
+    const refused = refresh({ AXSTACK_VOA_TEAMS_HOST: 'fixture@worker' });
+    assert.equal(refused.status, 0, refused.stderr);
+    assert.match(JSON.parse(refused.stdout).gaps.join('\n'), /Teams .*held.*Battery fault.*device owner/);
+    assert.throws(() => statSync(sshLog), { code: 'ENOENT' });
+    rmSync(join(home, 'teams-failure'));
+  }
+  sync();
   const ok = refresh({
-    AXSTACK_VOA_TEAMS_HOST: 'fixture@worker', AXSTACK_VOA_ASSIGNEE: ' Fixture User ',
+    AXSTACK_VOA_TEAMS_HOST: target, AXSTACK_VOA_ASSIGNEE: ' Fixture User ',
     FIXTURE_ASSIGNED: 'yes',
   });
   assert.equal(ok.status, 0, ok.stderr);
