@@ -179,7 +179,8 @@ function unlessRaced(run) {
   try { return run() !== false; }
   catch (error) { if (['ENOENT', 'EEXIST', 'ENOTEMPTY', 'ENOTDIR'].includes(error.code)) return false; throw error; }
 }
-const unsafeLock = () => refuse('--lock-dir needs a path in a private directory without symbolic links');
+const unsafeLock = () => refuse('--lock-dir needs an absolute path in a private directory without symbolic links');
+const absolutePath = (path) => (isText(path) && isAbsolute(path) ? resolve(path) : unsafeLock());
 /** Returns the directory's stat, if it exists. Throws for a link, a file, or a directory that others can change. */
 function checkDirectory(path, isPrivate) {
   const stat = fs.lstatSync(path, { throwIfNoEntry: false });
@@ -195,7 +196,7 @@ function ensureDirectory(path, isPrivate, known) {
 }
 /** Returns the lock path, its identity and its parent's. A `known` parent must be unchanged. It has the ledger. */
 function privateLockPath(path, known) {
-  const lockPath = resolve(isText(path) ? path : '/');
+  const lockPath = absolutePath(path);
   const parent = dirname(lockPath);
   const { dev, ino } = ensureDirectory(parent, true, known);
   const moved = known && (dev !== known.dev || ino !== known.ino);
@@ -204,10 +205,8 @@ function privateLockPath(path, known) {
   return { lockPath, dev, ino, lockDev, lockIno };
 }
 /** Whether the known lock directory is still in place. Throws if its parent moved or either is now unsafe. */
-function isSameLock(known) {
-  const { lockDev, lockIno } = privateLockPath(known.lockPath, known);
-  return lockIno !== undefined && lockDev === known.lockDev && lockIno === known.lockIno;
-}
+const isSameLock = (known) => { const { lockDev, lockIno } = privateLockPath(known.lockPath, known);
+  return lockIno !== undefined && lockDev === known.lockDev && lockIno === known.lockIno; };
 /** Unlinks expired claims by their unique names, then the directory if it is empty. A live claim keeps it. */
 const recoverLock = (place, wall) => unlessRaced(() => {
   const found = privateLockPath(place.lockPath, place);
@@ -246,19 +245,19 @@ function claimLock({ lockPath, dev, ino }, staleMs, clock) {
 export async function acquireAdmissionLock(path, options = {}, clock = startClock(options)) {
   const { staleMs, waitMs } = readTiming(options);
   const [place, deadline] = [privateLockPath(path), clock.sample().elapsed + BigInt(waitMs) * NS_PER_MS];
-  for (;;) {
-    recoverLock(place, clock.sample().wall);
+  const within = () => { const now = clock.sample(); return now.elapsed < deadline ? now
+    : hold('admission lock timed out', { code: 'ELOCKTIMEOUT' }); };
+  for (let retry = false; ; retry = true) {
+    recoverLock(place, (retry ? within() : clock.sample()).wall);
+    if (retry) within();
     const handle = claimLock(place, staleMs, clock);
     if (handle) return handle;
-    const left = deadline - clock.sample().elapsed;
-    if (left <= 0n) hold('admission lock timed out', { code: 'ELOCKTIMEOUT' });
-    await sleep(Math.min(Number(left / NS_PER_MS) + 1, 10 + Math.random() * 30));
+    await sleep(Math.min(Number((deadline - within().elapsed) / NS_PER_MS) + 1, 10 + Math.random() * 30));
   }
 }
 /** Removes only the caller's own unused claim, then the directory if no successor's claim is inside. */
 export function releaseAdmissionLock(handle) {
-  if (handle.fd !== null) fs.closeSync(handle.fd);
-  handle.fd = null;
+  if (handle.fd !== null) { fs.closeSync(handle.fd); handle.fd = null; }
   // Whatever replaced the lock stays untouched. Throwing here would hide the caller's own error.
   const isOwn = () => { try { return isSameLock(handle); } catch { return false; } };
   unlessRaced(() => isOwn() && fs.unlinkSync(handle.claimPath));
@@ -272,12 +271,10 @@ function readJson(path, what, missing) {
     const stat = fs.fstatSync(fd);
     const unsafe = missing && (stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0);
     if (unsafe || !stat.isFile()) throw new Error('expected a regular file with safe access');
-    const buffer = Buffer.alloc(MAX_JSON_BYTES + 1);
-    for (let bytes = 1; bytes > 0 && size < buffer.length; size += bytes) {
-      bytes = fs.readSync(fd, buffer, size, buffer.length - size, null);
-    }
+    const buf = Buffer.alloc(MAX_JSON_BYTES + 1);
+    for (let n = 1; n > 0 && size < buf.length; size += n) n = fs.readSync(fd, buf, size, buf.length - size, null);
     if (size > MAX_JSON_BYTES) throw new Error(`larger than ${MAX_JSON_BYTES} bytes`);
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, size));
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(buf.subarray(0, size));
     const value = JSON.parse(text, (_, v) => { keys += record(v) ? Object.keys(v).length : 0; return v; });
     // JSON.parse keeps only the last of repeated keys, so the text then holds more keys than the value.
     const written = (text.match(/"[^"\\]*(?:\\.[^"\\]*)*"(\s*:)?/g) ?? []).filter((token) => token.endsWith(':'));
@@ -320,10 +317,11 @@ function commitLedger(handle, ledger, checkWindow) {
 /** Admits one wave under the same-host lock and records it. All evidence is judged by the time of this call. */
 export async function scheduleReadOnlySpread(input, options) {
   const [{ admissionTtlMs }, clock, request] = [readTiming(options), startClock(options), readRequest(input)];
+  const lockPath = absolutePath(own(options, 'lockPath'));
   const { workers, policy: { workerLoadCost: loadCost, workerMemGib: memCost } } = request;
   try {
     const evidence = readEvidence(input, request, clock.receipt);
-    const handle = await acquireAdmissionLock(own(options, 'lockPath'), options, clock);
+    const handle = await acquireAdmissionLock(lockPath, options, clock);
     const lockedAt = clock.receipt + Number((handle.acquiredElapsed + NS_PER_MS - 1n) / NS_PER_MS);
     const expiresAt = Math.min(lockedAt + admissionTtlMs, evidence.validUntil);
     let plan;
@@ -371,6 +369,7 @@ function parseOptions(args) {
   const wrong = tokens.find(({ name, value }, at) => value === '' || tokens.findIndex((t) => t.name === name) < at);
   if (wrong) throw new Error(`duplicate or empty --${wrong.name}`);
   if (values.now && !values['dry-run']) throw new Error('--now requires --dry-run');
+  if (values['lock-dir'] !== undefined) absolutePath(values['lock-dir']);
   const number = (flag) => (/^\d+$/.test(values[flag]) ? Number(values[flag]) : values[flag]);
   const [now, fleetStartedAt] = ['now', 'fleet-started-at'].map((flag) => values[flag] && instant(number(flag)));
   if (Number.isNaN(now) || Number.isNaN(fleetStartedAt)) throw new Error('--now and --fleet-started-at need a time');
