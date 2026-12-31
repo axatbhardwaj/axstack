@@ -102,6 +102,7 @@ test('live grant clears only the effect term and keeps all Ready checks', () => 
   for (const [term, changes] of [
     ['outside-review', { evidence: { ...evidence, reviews: ['first'] } }],
     ['checks', { pr: { ...pr, checks: [] } }],
+    ['checks', { pr: { ...pr, checks: [...pr.checks, { status: 'completed', conclusion: 'failure' }] } }],
     ['ci-fresh', { pr: { ...pr, ciRuns: [] } }],
     ['feedback', { pr: { ...pr, unresolvedThreads: 1 } }],
     ['stop-paths', { stops: ['page.txt'] }],
@@ -194,6 +195,23 @@ test('permissions, ownership, file type and directory links are enforced before 
   mkdirSync(file);
   held();
   assert.deepEqual(calls, []);
+});
+
+for (const [label, sha] of [['stale', 'a'.repeat(40)], ['absent', undefined]]) {
+  test(`the verified current tip takes precedence over a PR base SHA that is ${label}`, () => {
+    const { effect, responses: [, pull] } = fixture();
+    pull.base.sha = sha;
+    assert.equal(effect().status, 'pass');
+  });
+}
+
+test('a moved current tip holds consent even when the PR base SHA matches', () => {
+  const { effect, responses: [, pull, tip] } = fixture();
+  assert.equal(pull.base.sha, base);
+  tip.object.sha = safe;
+  const result = effect();
+  assert.equal(result.status, 'fail');
+  assert.equal(result.evidence.reason, 'base branch tip mismatch');
 });
 
 test('GitHub mismatch fails and partial responses stay unknown', () => {
