@@ -1,0 +1,128 @@
+namespace axstack
+
+@derive(std.Json, Copy)
+pub struct FableState {
+    used: Option<f64> = .None
+    elapsed: Option<f64> = .None
+    autoOk: bool = false
+    councilOk: bool = false
+}
+
+@derive(std.Json)
+pub struct PoolState {
+    lab: str
+    driver: str = ""
+    knownAccounts: i64 = 0
+    viableAccounts: i64 = 0
+    degraded: bool = false
+    historicalBlock: bool = false
+    hold: Option<str> = .None
+    stale: bool = false
+    quotaPressure: Option<f64> = .None
+    remaining: Option<f64> = .None
+    sessionRemaining: Option<f64> = .None
+    fable: Option<FableState> = .None
+    state: str = "unknown"
+}
+
+@derive(std.Json)
+pub struct QuotaPools {
+    claude: Option<PoolState> = .None
+    openai: Option<PoolState> = .None
+    google: Option<PoolState> = .None
+}
+
+@derive(std.Json)
+pub struct QuotaReport {
+    action: str = ""
+    now: str = ""
+    source: str = ""
+    pools: QuotaPools
+}
+
+@derive(std.Json)
+pub struct HostLoad {
+    host: str
+    role: str = ""
+    priority: i64 = 99
+    inPool: bool = false
+    eligible: bool = false
+    reachable: bool = false
+    headroom: bool = false
+    pressure: f64 = 1.0
+    loadCap: f64 = 0.5
+    rank: Option<i64> = .None
+    reason: str = ""
+}
+
+@derive(std.Json)
+pub struct LoadReport {
+    generatedAt: str = ""
+    localHost: str = ""
+    hosts: Vec<HostLoad>
+}
+
+pub const HARD_MIN_REMAINING_PCT: f64 = 5.0
+
+pub fn pool_for_lab(report: QuotaReport, lab: str) -> Option<view PoolState> {
+    let c = canonical_lab(lab)
+    if c == "claude" {
+        if report.pools.claude is .Some(p) { return .Some(p) }
+        return .None
+    }
+    if c == "openai" {
+        if report.pools.openai is .Some(p) { return .Some(p) }
+        return .None
+    }
+    if c == "google" {
+        if report.pools.google is .Some(p) { return .Some(p) }
+        return .None
+    }
+    .None
+}
+
+/// Hard fail-closed quota check: returns .None if eligible, or .Some(reason) if blocked.
+pub fn quota_block_reason(pool: PoolState, dispatch_model_id: str) -> Option<str> {
+    if pool.hold is .Some(_) {
+        return .Some("lab_on_hold")
+    }
+    if pool.viableAccounts <= 0 {
+        return .Some("no_viable_accounts")
+    }
+    let st = std.text.ascii_lower_str(pool.state)
+    if st == "exhausted"
+        || st == "blocked"
+        || st == "hold"
+        || st == "unavailable"
+        || st == "reserve"
+        || st == "throttled"
+        || st == "unknown"
+    {
+        return .Some("pool_state_$st")
+    }
+    if pool.stale {
+        return .Some("pool_stale")
+    }
+    if pool.quotaPressure.is_none() {
+        return .Some("quota_pressure_unknown")
+    }
+    if pool.remaining is .Some(rem) {
+        if rem <= HARD_MIN_REMAINING_PCT {
+            return .Some("remaining_below_floor")
+        }
+    } else {
+        return .Some("remaining_unknown")
+    }
+    if pool.sessionRemaining is .Some(srem) {
+        if srem <= HARD_MIN_REMAINING_PCT {
+            return .Some("session_remaining_below_floor")
+        }
+    }
+    if dispatch_model_id.starts_with("claude-fable") {
+        let .Some(fable) = pool.fable else { return .Some("fable_quota_unknown") }
+        if !fable.autoOk || fable.used.is_none() {
+            return .Some("fable_auto_blocked")
+        }
+    }
+    .None
+}
