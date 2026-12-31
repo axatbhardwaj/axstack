@@ -117,7 +117,7 @@ function readFleet(home) {
 
 // Read the exact bytes with the installed hold reader in an isolated profile.
 // This neither edits the live profile nor lets its previous digest vouch for new bytes.
-function stagedDecision(text, digest, snapshot, fleet, localHost) {
+function stagedDecision(text, digest, snapshot, fleet, localHost, now = Date.now()) {
   const home = mkdtempSync(join(realpathSync(tmpdir()), 'axstack-hold-validate-'));
   try {
     const put = (path, value) => {
@@ -130,24 +130,45 @@ function stagedDecision(text, digest, snapshot, fleet, localHost) {
     put(`${STATE}/source.json`, JSON.stringify({ version: 1, repo: snapshot.record,
       commit: snapshot.revision, previousCommit: null,
       files: { 'core.md': sha256(snapshot.sources.get('core.md')), [RECORD]: digest } }));
-    put(`${STATE}/last-sync.json`, JSON.stringify({ version: 1, commit: snapshot.revision, syncedAt: nowIso(Date.now()) }));
-    return readHolds({ home, localHost });
+    put(`${STATE}/last-sync.json`, JSON.stringify({ version: 1, commit: snapshot.revision, syncedAt: nowIso(now) }));
+    return readHolds({ home, localHost, now });
   } finally { rmSync(home, { recursive: true, force: true }); }
 }
 
-function inspectRecord(text, snapshot, fleet, localHost, label) {
+const truncated = (warnings) => warnings.some((warning) => /^\.\.\. and \d+ more hold warnings$/.test(warning));
+
+function entryWarnings(text, digest, snapshot, fleet, localHost, decision, warnings) {
+  if (!truncated(warnings)) return warnings;
+  // The reader has already resolved each entry to one clear name. Recognize
+  // retired names and use a time before any review could be past, so the
+  // warning limit cannot hide invalid entries behind informational warnings.
+  const hosts = decision.hosts.map(({ host }) => ({ hostname: host }));
+  const manifest = JSON.stringify({ hosts, ...(fleet.tailnet && { tailnet: fleet.tailnet }) });
+  const earlier = Date.parse('0000-01-01T00:00:00Z');
+  const strict = stagedDecision(text, digest, snapshot, { ...fleet, text: manifest }, localHost, earlier);
+  insist(strict.state === 'valid', 'Hold entry warnings could not be verified.');
+  return holdWarnings(strict);
+}
+
+function inspectRecord(text, snapshot, fleet, localHost, label, writing = true) {
   insist(typeof text === 'string', `The ${label} hold record is missing.`);
   const digest = sha256(text);
   const decision = stagedDecision(text, digest, snapshot, fleet, localHost);
   const warnings = holdWarnings(decision);
-  insist(decision.state === 'valid', `The ${label} hold record was refused by the hold reader.`);
+  insist(decision.state === 'valid', `The ${label} hold record was refused by the hold reader. Hold state unknown.`);
   insist(!warnings.some((warning) => warning.startsWith('the default fleet manifest')), 'The default fleet manifest is invalid.');
-  // The reader can safely enforce corrupt entries as full holds. A writer must
-  // refuse them, including when a truncated warning list conceals an error.
-  const invalid = warnings.find((warning) => /counts as fully held because|more hold warnings/.test(warning));
-  insist(!invalid, `The ${label} hold record has invalid or unverified entries${invalid ? `: ${invalid}` : ''}.`);
+  const entries = entryWarnings(text, digest, snapshot, fleet, localHost, decision, warnings);
+  const corrupt = new Set(entries.flatMap((warning) => /^([a-z0-9-]+) counts as fully held because /.exec(warning)?.slice(1) ?? []));
+  const incomplete = truncated(entries);
+  if (writing && (corrupt.size || incomplete)) {
+    const example = entries.find((warning) => warning.includes('counts as fully held because'));
+    throw new Error(`The ${label} hold record has invalid or unverified entries${example ? `: ${example}` : ''}.`);
+  }
   const { body } = frontMatter(text, ['when', 'inline']);
-  const { holds } = JSON.parse(body);
+  // Show the reader's full-hold fallback for a damaged host. Raw invalid
+  // entries cannot supply display values, including their review date.
+  const holds = incomplete ? [] : JSON.parse(body).holds.filter((entry) => !corrupt.has(entryHost(entry, fleet)));
+  holds.push(...decision.hosts.filter(({ host }) => incomplete || corrupt.has(host)));
   return { text, holds, digest, decision, warnings };
 }
 
@@ -275,7 +296,8 @@ function statuses(home, fleet, localHost, record, stamp, committed) {
   const rows = new Map(fleet.hosts.map(({ host, role }) => [host, {
     host, role, contact: contactDecision(decision, READ.purpose, host), holds: [],
   }]));
-  if (!rows.has(localHost)) rows.set(localHost, { host: localHost, contact: { allowed: false }, holds: [] });
+  if (!rows.has(localHost)) rows.set(localHost, { host: localHost,
+    contact: contactDecision(decision, READ.purpose, localHost), holds: [] });
   for (const hold of holds) {
     const host = entryHost(hold, fleet);
     if (!rows.has(host)) rows.set(host, { host, contact: { allowed: false }, holds: [] });
@@ -291,16 +313,16 @@ function statuses(home, fleet, localHost, record, stamp, committed) {
     const here = host === localHost;
     const contactable = here || contact.allowed;
     const confirmed = here ? localEnforced : localEnforced && contact.allowed && enforced(runRemote(home, host, READ, record), digest);
-    return { host, contactable, holds, confirmed, full: !here && contact.hold?.kind === 'full' };
+    return { host, contactable, holds, confirmed, here, full: contact.hold?.kind === 'full' };
   });
   const changed = localEnforced && readHolds({ home }).record !== digest;
   if (changed) warning = 'The local hold record changed during status collection.';
   const overdue = Date.now() - Date.parse(stamp.committedAt) >= PENDING_FOR;
-  const hosts = observed.map(({ host, contactable, holds, confirmed, full }) => {
+  const hosts = observed.map(({ host, contactable, holds, confirmed, here, full }) => {
     let status = overdue ? 'overdue' : 'pending';
-    if (full && overdue) status = UNCONFIRMED_FULL;
+    if (confirmed) status = changed ? 'unconfirmed: record changed during status collection' : 'enforced';
+    else if (full && overdue) status = here ? 'unconfirmed: local hold readback failed' : UNCONFIRMED_FULL;
     else if (!contactable && !full) status = 'unconfirmed: host outside the fleet manifest';
-    else if (confirmed) status = changed ? 'unconfirmed: record changed during status collection' : 'enforced';
     return { host, status, contactable, holds };
   });
   return { schemaVersion: 1, ...stamp, record: digest, committed, warning, warnings, hosts };
@@ -315,8 +337,9 @@ function display(report, json) {
   for (const warning of [report.warning, ...report.warnings].filter(Boolean)) console.log(warning);
   for (const { host, status, holds } of report.hosts) {
     console.log(`${host}: ${status}`);
-    for (const { kind, reason, setBy, role, reviewAt, clearWhen } of holds) {
-      console.log(`  ${kind} hold by ${setBy} (${role}), review ${reviewAt}: ${reason}. Clear when ${clearWhen}.`);
+    for (const { kind, reason, setBy, role, reviewAt, clearWhen, source } of holds) {
+      console.log(setBy ? `  ${kind} hold by ${setBy} (${role}), review ${reviewAt}: ${reason}. Clear when ${clearWhen}.`
+        : `  ${kind} hold from ${source}: ${reason}.`);
     }
   }
 }
@@ -333,8 +356,8 @@ function main(args) {
   insist(localHost, 'The local machine name could not be confirmed.');
   const fleet = readFleet(home);
   const snapshot = readSource(home);
-  let record = inspectRecord(snapshot.sources.get(RECORD), snapshot, fleet, localHost, 'existing');
   const writing = request.action !== 'list';
+  let record = inspectRecord(snapshot.sources.get(RECORD), snapshot, fleet, localHost, 'existing', writing);
   let stamp;
   if (writing) {
     const text = changedRecord(record, request, fleet);
