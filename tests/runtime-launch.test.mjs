@@ -1,0 +1,374 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { capabilityMismatch, dispatch, parseArgs } from '../runtime/allocation/dispatch.mjs';
+import { MODEL_IDS } from '../runtime/allocation/quota-pick.mjs';
+
+const script = fileURLToPath(new URL('../runtime/allocation/launch.mjs', import.meta.url));
+const { astra, sol, opus, neon, sonnet, fable } = MODEL_IDS;
+const strengths = ['coding_bugfix', 'agentic_terminal', 'frontend_ui_design', 'deep_reasoning_math',
+  'long_context', 'research_factuality', 'writing_comms'];
+const now = '2026-03-01T10:00:00Z';
+const reset = '2026-03-04T22:00:00Z';
+const checked = state => state === 'stale' ? '2026-03-01T09:49:00Z' : now;
+const used = state => ({ behind: 82, reserve: 94, exhausted: 100 }[state] ?? 43);
+const session = state => state === 'throttled' ? 95 : 20;
+
+function usage(openai = 'ok', claude = 'ok', google = 'ok') {
+  const account = (driver, state) => ({
+    driver, id: 'demo', usageLimits: { checkedAt: checked(state), windows: [
+      { kind: 'weekly', windowDurationMins: 10080, usedPercent: used(state),
+        resetsAt: state === 'estimated' ? undefined : reset },
+      { kind: 'session', windowDurationMins: 300, usedPercent: session(state) },
+    ] },
+  });
+  return [{ kind: 'cliproxy', accounts: [
+    ...(openai === 'unknown' ? [] : [account('codex', openai)]),
+    ...(claude === 'unknown' ? [] : [account('claudeAgent', claude)]),
+  ] }, ...google === 'unknown' ? [] : [{ kind: 'antigravity', checkedAt: checked(google), buckets: [
+    { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 1 - used(google) / 100, reset_time: reset },
+    { id: 'gemini-5h', window: '5h', remaining_fraction: 1 - session(google) / 100 },
+  ] }]];
+}
+
+function cards() {
+  const models = {};
+  for (const [id, code, writing] of [[astra, 43, 42], [sol, 41, 47], [opus, 89, 39], [neon, 55, 96]]) {
+    models[id.replace('5-6', '5.6')] = { dispatch_model_id: id,
+      domain_strengths_0_100: Object.fromEntries(strengths.map(s => [s, s === 'writing_comms' ? writing : code])) };
+  }
+  return { snapshot_date: '2026-02-28', models };
+}
+
+function capabilities() {
+  const provider = (driverKind, id, models) => ({
+    providerInstanceId: driverKind, driverKind, canRunChildTask: true, canRunCrossProviderChildTask: true,
+    models: models.map(model => ({ id: model, options: [{ id, values: ['medium', 'high'] }] })),
+  });
+  return { providers: [provider('codex', 'reasoningEffort', [astra, sol]),
+    provider('claudeAgent', 'effort', [opus, fable, sonnet]), provider('antigravity', 'thought_level', [neon])] };
+}
+
+function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'task-pick-'));
+  t.after(() => rmSync(dir, { force: true, recursive: true }));
+  const config = join(dir, 'axstack');
+  mkdirSync(config);
+  const scores = join(config, 'model_cards.json');
+  const save = (path, data) => { writeFileSync(path, JSON.stringify(data), { mode: 0o600 }); return path; };
+  const events = save(join(dir, 'usage'), usage());
+  const live = save(join(dir, 'providers'), capabilities());
+  const args = ['--usage-file', events, '--now', now, '--json'];
+  function run(query, code = 0, imports = []) {
+    const { status, stdout, stderr } = spawnSync(process.execPath, [...imports, script, ...args, ...query], {
+      encoding: 'utf8', env: { HOME: dir, XDG_CONFIG_HOME: dir },
+    });
+    assert.equal(status, code, query.join(' ') + '\n' + (stderr || stdout));
+    if (code === 1) { assert.equal(stdout, ''); return stderr; }
+    const result = JSON.parse(stdout);
+    assert.equal(result.grantsAuthority, false);
+    if (code === 2) noSettings(result);
+    return result;
+  }
+  return { args, dir, events, live, scores, run, save };
+}
+
+function noSettings(result) {
+  assert.equal(result.action, 'held');
+  assert.doesNotMatch(JSON.stringify(result), /"(delegateArgs|modelSelection|target|options|providerInstanceId|instanceId|usualModel)":/);
+}
+
+const role = name => ['--role', 'axstack-' + name];
+const task = name => ['--task', name];
+const driver = [...role('driver'), ...task('coding_bugfix')];
+const user = model => ['--user-model', model];
+const writer = ['--author-lab', 'google'];
+const reviewer = [...role('reviewer'), ...task('other'), ...writer];
+
+test('a command returns the dispatcher binding for each launch and effort key', t => {
+  const { run, live, save } = fixture(t);
+  for (const [lab, provider, model, key, effort] of [
+    ['openai', 'codex', astra, 'reasoningEffort', 'high'],
+    ['claude', 'claudeAgent', opus, 'effort', 'medium'],
+    ['google', 'antigravity', neon, 'thought_level', 'high'],
+  ]) {
+    const caps = capabilities();
+    save(live, caps);
+    const query = [...driver, '--lab', lab, '--capabilities', live];
+    const sub = run(query);
+    const thread = run([...query, '--launch', 'thread']);
+    const target = { providerInstanceId: provider, model, options: { [key]: effort } };
+    assert.deepEqual(sub.delegateArgs, { role: 'general', isolation: 'worktree', target });
+    assert.equal(capabilityMismatch(caps, target, provider), null);
+    assert.deepEqual(thread.modelSelection, { instanceId: provider, model, options: target.options });
+    assert.match(thread.warning, /worktree/);
+    assert.ok(!thread.delegateArgs && !sub.modelSelection && thread.capabilitiesChecked);
+    caps.providers.find(p => p.driverKind === provider).models[0].options[0].id = 'wrong';
+    save(live, caps);
+    assert.match(run(query, 2).reason, new RegExp(key));
+  }
+  assert.match(run([...role('author'), ...task('other'), '--launch', 'thread']).warning, /worktree/);
+});
+
+test('each role and task replays against dispatch across five quota states', async t => {
+  const { planLaunch } = await import('../runtime/allocation/launch.mjs');
+  const { args, events, scores, save, dir } = fixture(t);
+  const providerInstances = Object.fromEntries(capabilities().providers.map(({ driverKind }) =>
+    [driverKind, { driver: driverKind, enabled: true }]));
+  args.push('--settings', save(join(dir, 'settings'), { providerInstances }), '--cards', save(scores, cards()));
+  for (const state of ['ok', 'behind', 'unknown', 'exhausted', 'throttled']) {
+    save(events, usage(state, state, state));
+    for (const [name, extra, purposes] of [
+      ['driver', [], ['performance', 'investigation']], ['author', [], ['performance', 'investigation', 'complex']],
+      ['reviewer', writer, ['peer']], ['sweeper', [], ['maintenance']], ['verifier', ['--mode', 'device'], []],
+    ]) {
+      for (const type of [...strengths, 'other', ...purposes]) {
+        const flags = type === 'maintenance' ? ['--tokens', '2880'] : [];
+        const { code, result } = await planLaunch([...args, ...role(name), ...extra, ...task(type), ...flags]);
+        const { argv, onlyLab } = result.replay;
+        const replay = await dispatch(parseArgs(argv), { onlyLab });
+        assert.equal(code, replay.code);
+        assert.equal(code, ['exhausted', 'throttled'].includes(state) ? 2 : 0);
+        assert.equal(result.pools.google.state, state);
+        if (code === 2) { noSettings(result); continue; }
+        assert.deepEqual(result.delegateArgs, replay.result.delegateArgs);
+        assert.equal(result.role, 'axstack-' + name);
+        if (purposes.includes(type)) assert.equal(replay.result.purpose, type);
+        if (state !== 'ok') assert.equal(result.taskUsed, false);
+        if (state === 'unknown') assert.deepEqual(result.unknownPools.sort(), ['claude', 'google', 'openai']);
+      }
+    }
+  }
+});
+
+test('different strengths change a lower preference only with a clear advantage', t => {
+  const { run, scores, save } = fixture(t);
+  const writing = [...role('driver'), ...task('writing_comms')];
+  for (const query of [driver, writing]) {
+    const result = run(query);
+    assert.equal(result.delegateArgs.target.model, astra);
+    assert.equal(result.rule, 'role');
+    assert.equal(result.taskUsed, false);
+    assert.match(result.reason, /missing/);
+    assert.equal(run([...query, ...user(opus)]).taskUsed, false);
+  }
+  const file = cards();
+  save(scores, file);
+  for (const [query, model] of [[driver, opus], [writing, neon]]) {
+    const result = run(query);
+    assert.equal(result.delegateArgs.target.model, model);
+    assert.equal(result.taskUsed, true);
+    assert.equal(result.rule, 'strength');
+    assert.match(result.reason, /judg/i);
+  }
+  assert.equal(run([...role('sweeper'), ...task('coding_bugfix')]).delegateArgs.target.model, opus);
+  file.models[astra].domain_strengths_0_100.coding_bugfix = 88;
+  save(scores, file);
+  assert.equal(run(driver).delegateArgs.target.model, astra);
+});
+
+test('scores cannot displace the user, a fixed requirement, security or writing restrictions', t => {
+  const { run, scores, save } = fixture(t);
+  save(scores, cards());
+  for (const [args, model, rule] of [
+    [[...driver, ...user(neon)], neon, 'user'],
+    [[...role('author'), ...task('coding_bugfix'), '--purpose', 'complex'], astra, 'fixed'],
+    [[...role('verifier'), ...task('coding_bugfix'), '--mode', 'video'], astra, 'fixed'],
+    [[...role('reviewer'), ...task('coding_bugfix'), ...writer, '--security'], astra, 'security'],
+    [[...role('author'), ...task('coding_bugfix'), '--author-lab', astra], sol, 'writer'],
+  ]) {
+    const result = run(args);
+    assert.equal(result.delegateArgs.target.model, model);
+    assert.equal(result.rule, rule);
+    assert.equal(result.taskUsed, false);
+    assert.ok(result.reason);
+  }
+  const outside = run([...role('reviewer'), ...task('coding_bugfix'), '--author-lab', opus]);
+  assert.equal(outside.delegateArgs.target.model, neon);
+  const author = [...role('author'), ...task('other'), ...writer];
+  run([...author, '--author-lab', 'claude'], 2);
+  run([...author, '--lab', 'claude'], 2);
+  run([...author, '--purpose', 'complex'], 2);
+});
+
+test('unhealthy or uncertain pools cannot win on scores, including an uncertain usual pick', t => {
+  const { run, events, scores, save } = fixture(t);
+  const file = cards();
+  file.models[neon].domain_strengths_0_100.coding_bugfix = 41;
+  save(scores, file);
+  for (const state of ['behind', 'estimated', 'stale', 'unknown', 'reserve', 'exhausted', 'throttled']) {
+    save(events, usage('ok', state));
+    const pick = run(driver);
+    const pool = pick.pools.claude;
+    if (state === 'estimated') assert.equal(pool.pressureEstimated, true);
+    else if (state === 'stale') assert.equal(pool.stale, true);
+    else assert.equal(pool.state, state);
+    assert.equal(pick.delegateArgs.target.model, astra);
+    assert.equal(pick.taskUsed, false);
+  }
+  save(events, usage('estimated'));
+  assert.equal(run(driver).delegateArgs.target.model, astra);
+  save(events, [{ error: 'hub unavailable' }, { kind: 'antigravity', error: 'unavailable' }]);
+  assert.equal(run(driver).unknownPools.length, 3);
+});
+
+test('user choices behind pace and with unknown quota follow the same lab as dispatch', async t => {
+  const { run, args, live, events, save } = fixture(t);
+  for (const state of ['behind', 'unknown']) {
+    save(events, usage('ok', state));
+    const query = [...driver, '--capabilities', live];
+    assert.notEqual(run(query).delegateArgs.target.model, opus);
+    const picked = run([...query, ...user(opus)]);
+    const expected = await dispatch(parseArgs([...args, ...role('driver'), '--lab', 'claude', '--capabilities', live]));
+    assert.deepEqual(picked.delegateArgs, expected.result.delegateArgs);
+    assert.equal(picked.pools.claude.state, state);
+    assert.equal(picked.unknownPools.includes('claude'), state === 'unknown');
+    assert.equal(picked.rule, 'user');
+  }
+});
+
+test('unusual choices take effort from the role even when its usual model is absent', t => {
+  const { run, live, save } = fixture(t);
+  const ordinary = [...role('author'), ...task('other')];
+  assert.equal(run([...ordinary, ...user(sol)]).capabilitiesChecked, false);
+  for (const [query, model, key, usual] of [
+    [ordinary, astra, 'reasoningEffort', sol], [ordinary, sonnet, 'effort', sol],
+    [reviewer, fable, 'effort', astra], [reviewer, sol, 'reasoningEffort', astra],
+  ]) {
+    const picked = run([...query, ...user(model), '--capabilities', live]);
+    assert.equal(picked.usualModel, usual);
+    assert.equal(picked.rule, 'user');
+    assert.equal(picked.delegateArgs.target.model, model);
+    assert.deepEqual(picked.delegateArgs.target.options, { [key]: 'high' });
+    assert.equal(picked.capabilitiesChecked, true);
+    if (model === sol) assert.match(picked.warning, /outside/);
+    else assert.equal(picked.warning, undefined);
+  }
+  const caps = capabilities();
+  caps.providers[1].models = caps.providers[1].models.filter(m => m.id === sonnet);
+  save(live, caps);
+  assert.equal(run([...ordinary, ...user(sonnet), '--capabilities', live]).delegateArgs.target.model, sonnet);
+});
+
+test('a refused choice names its own cause and cannot supply a substitute', t => {
+  const { run, dir, live, events, save } = fixture(t);
+  function refuse(query, model, reason) {
+    const result = run([...query, ...user(model)], 2);
+    assert.equal(result.requestedModel, model);
+    assert.match(result.reason, reason);
+  }
+  for (const state of ['reserve', 'throttled', 'exhausted']) {
+    save(events, usage(state));
+    refuse(driver, astra, new RegExp(state));
+  }
+  save(events, usage());
+  const cache = save(join(dir, 'cache'), { version: 1, accounts: {}, holds: { openai: reset } });
+  refuse([...driver, '--cache-file', cache], astra, /manual/);
+  refuse(reviewer, neon, /writer/);
+  refuse([...reviewer, '--exclude', 'claude'], opus, /excluded/);
+  refuse([...role('author'), ...task('other'), ...writer], astra, /writing/);
+  refuse([...role('author'), ...task('complex')], sol, /fixed/);
+  refuse([...role('verifier'), ...task('other'), '--mode', 'video'], opus, /fixed/);
+  refuse([...driver, '--lab', 'claude'], astra, /lab/);
+  refuse([...reviewer, '--round', '3'], astra, /cap/);
+  refuse([...reviewer, '--security', '--capabilities', live], sol, /security/);
+  refuse([...role('reviewer'), ...task('other')], astra, /author-lab/);
+  refuse(driver, 'unmapped-model', /quota.*independen/);
+  refuse(driver, sonnet, /--capabilities/);
+  const query = [...driver, '--capabilities', live];
+  refuse(query, 'gpt-71-astra', /lacks model/);
+  const caps = capabilities();
+  caps.providers[0].models = [];
+  save(live, caps);
+  refuse(query, astra, /lacks model/);
+  caps.providers[1].canRunChildTask = false;
+  save(live, caps);
+  refuse(query, sonnet, /canRunChildTask/);
+  caps.providers[1].canRunChildTask = true;
+  caps.providers[1].models.find(m => m.id === sonnet).options[0].values = ['high'];
+  save(live, caps);
+  refuse(query, sonnet, /effort=medium/);
+  refuse([...reviewer, '--exclude', 'openai', '--exclude', 'claude'], astra, /excluded/);
+});
+
+test('invalid inputs and ignored dispatcher options never appear to succeed', t => {
+  const { run, live, save } = fixture(t);
+  for (const bad of [role('driver'), [...role('author'), ...task('peer')],
+    [...role('author'), ...task('unknown')], [...driver, '--lab', 'claude', '--lab', 'openai'],
+    [...driver, ...writer], [...driver, '--round', '2'], [...driver, '--mode', 'browser'],
+    [...driver, '--tokens', '13'], [...driver, '--exclude', 'openai'], [...reviewer, '--lab', 'openai'],
+    [...role('sweeper'), ...task('other'), '--lab', 'google'], [...role('sweeper'), ...task('maintenance')],
+    [...driver, '--launch', 'session'], [...driver, '--task', 'other'], [...driver, '--now', now]]) run(bad, 1);
+  for (const flags of [role('owner'), role('scout'), ['--race', 'budget'], ['--classify', live], ['--council']]) {
+    assert.match(run(flags, 1), /dispatch/);
+  }
+  save(live, { providers: [null] });
+  run([...reviewer, '--round', '5', '--capabilities', live], 1);
+  const after = run([...reviewer, '--round', '5', '--after-council']);
+  assert.equal(after.delegateArgs.role, 'review');
+  run([...role('sweeper'), '--purpose', 'maintenance', '--tokens', '90000'], 2);
+});
+
+test('unusable default cards fall back, malformed explicit files stop as input errors', t => {
+  const { run, dir, scores, save } = fixture(t);
+  const explicit = [...driver, '--cards', scores];
+  function fallback() {
+    const result = run(driver);
+    assert.equal(result.rule, 'role');
+    assert.equal(result.delegateArgs.target.model, astra);
+    assert.equal(result.taskUsed, false);
+    assert.match(result.reason, /cards/);
+    run(explicit, 1);
+  }
+  fallback();
+  mkdirSync(scores);
+  fallback();
+  rmSync(scores, { recursive: true });
+  symlinkSync(save(join(dir, 'source'), cards()), scores);
+  fallback();
+  rmSync(scores);
+  for (const data of ['{', Buffer.from([255]), 'null', '[]', '{}', '"text"']) {
+    writeFileSync(scores, data);
+    fallback();
+  }
+  for (const snapshot_date of [undefined, '', '  ', '2026-02-29', '2026-03-02', '2024-01-01']) {
+    save(scores, { ...cards(), snapshot_date });
+    fallback();
+  }
+  const file = cards();
+  file.models.same = file.models[astra];
+  save(scores, file);
+  fallback();
+  for (const value of [undefined, null, '91', -2, 101, true]) {
+    const data = cards();
+    data.models[astra].domain_strengths_0_100.coding_bugfix = value;
+    save(scores, data);
+    fallback();
+  }
+  const empty = cards();
+  empty.models[astra].domain_strengths_0_100.coding_bugfix = 0;
+  save(scores, empty);
+  assert.equal(run(explicit).rule, 'role');
+});
+
+test('a quota change after the first read cannot change a later candidate', t => {
+  const { run, scores, save, events } = fixture(t);
+  save(scores, cards());
+  const preload = `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const original = fs.readFileSync;
+    fs.readFileSync = (path, ...args) => {
+      const result = original(path, ...args);
+      if (path === ${JSON.stringify(events)}) fs.writeFileSync(path, '[]');
+      return result;
+    };
+    syncBuiltinESMExports();`;
+  const result = run(driver, 0, ['--import', 'data:text/javascript,' + encodeURIComponent(preload)]);
+  assert.equal(result.delegateArgs.target.model, opus);
+  assert.equal(run(driver).unknownPools.length, 3);
+});
