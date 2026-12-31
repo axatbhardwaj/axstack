@@ -51,6 +51,11 @@ function remote(sources) {
 }
 
 function fixture(t) {
+  const limit = process.env.AXSTACK_CONTEXT_TOKEN_LIMIT;
+  if (limit !== undefined) {
+    delete process.env.AXSTACK_CONTEXT_TOKEN_LIMIT;
+    t.after(() => { process.env.AXSTACK_CONTEXT_TOKEN_LIMIT = limit; });
+  }
   const home = mkdtempSync(join(realpathSync(tmpdir()), 'context-sync-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   function put(path, text) {
