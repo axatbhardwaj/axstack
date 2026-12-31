@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { capabilityMismatch, dispatch, instantOf, parseArgs, readInputs } from './dispatch.mjs';
 import { DRIVERS, LABS } from './quota-pace.mjs';
 import { catalogReason, labOf, preferredLab, PURPOSES, REVIEWER_MODELS } from './quota-pick.mjs';
-import { compare, readScores, scorePolicy, strengths } from './task-strength.mjs';
+import { compare, hasHealthyPool, readScores, scorePolicy, strengths } from './task-strength.mjs';
 
 const roles = ['axstack-driver', 'axstack-author', 'axstack-reviewer', 'axstack-verifier', 'axstack-sweeper'];
 const redirect = 'Use dispatch.mjs for owners, scouts, Councils, races and classification.';
@@ -37,7 +37,7 @@ function parse(argv) {
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i];
     if (['--race', '--council', '--classify'].includes(key)) throw Error(redirect);
-    if (!['--launch', '--task', '--cards', '--user-model'].includes(key)) {
+    if (!['--launch', '--task', '--purpose', '--cards', '--user-model'].includes(key)) {
       args.push(key);
       continue;
     }
@@ -55,12 +55,17 @@ function parse(argv) {
   });
   const task = local['--task'];
   const accepted = [...strengths, 'other', ...purposes];
-  const purpose = args.includes('--purpose') ? args[args.indexOf('--purpose') + 1] : undefined;
-  if ((!purpose && !task) || (task && !accepted.includes(task)) || (purpose && !purposes.includes(purpose))) {
-    throw Error(`Expected --task for ${role}: ${accepted.join('|')}`);
-  }
+  const purpose = local['--purpose'];
+  if (!purpose && !task) throw Error(`Expected --task for ${role}: ${accepted.join('|')}`);
+  const invalid = (task && !accepted.includes(task)) || (purpose && !purposes.includes(purpose));
   if (purposes.includes(task)) args.push('--purpose', task);
+  if (purposes.includes(purpose)) args.push('--purpose', purpose);
   const flags = parseArgs(args);
+  if (invalid) {
+    return { hold: { role, task: task ?? purpose, purpose, requestedModel: local['--user-model'],
+      acceptedTasks: accepted, acceptedPurposes: purposes, capabilitiesChecked: Boolean(flags['--capabilities']),
+      reason: `Unsupported task or purpose for ${role}` } };
+  }
   const author = role === 'axstack-author';
   const reviewer = role === 'axstack-reviewer';
   for (const [option, applies] of [
@@ -107,9 +112,10 @@ function refusal(answer, lab) {
 async function named(request, ordinary, query, fixed, pin) {
   const { flags, model, reviewer } = request;
   const { capabilities, dirCatalogs } = query.inputs();
+  const offers = capabilities?.providers.filter(p => p.models.some(m => m.id === model));
+  if (offers?.length === 0) return { hold: 'The model does not exist in the supplied T3 list.' };
   let lab;
   try { lab = labOf(model); } catch {
-    const offers = capabilities?.providers.filter(p => p.models.some(m => m.id === model));
     if (offers?.length === 1) lab = LABS.find(key => DRIVERS[key] === offers[0].driverKind);
     if (!lab) return { hold: 'provider unclear or unsupported, cannot check quota or reviewer independence' };
   }
@@ -122,7 +128,9 @@ async function named(request, ordinary, query, fixed, pin) {
   if (answer.action !== 'pick') return { hold: fixed ? 'fixed role requirement: ' + refusal(answer, lab) : refusal(answer, lab) };
   const unusual = answer.target.model !== model;
   if (fixed && unusual) return { hold: 'conflicts with the fixed role model' };
-  if (unusual && !capabilities) return { hold: 'unusual model, supply the live T3 list with --capabilities' };
+  if (unusual && !capabilities) return {
+    hold: 'This role normally uses another model. Supply --capabilities to verify the model and required effort in T3.',
+  };
   const target = { ...answer.target, model };
   const [key, effort] = Object.entries(target.options)[0];
   const error = (capabilities && capabilityMismatch(capabilities, target, DRIVERS[lab]))
@@ -139,8 +147,13 @@ function summary(pools = {}) {
   return { pools: Object.fromEntries(states), unknownPools: states.filter(([, p]) => p.state === 'unknown').map(([lab]) => lab) };
 }
 
+function held(details) {
+  return { code: 2, result: { ...details, action: 'held', taskUsed: false, grantsAuthority: false } };
+}
+
 export async function planLaunch(argv) {
   const request = parse(argv);
+  if (request.hold) return held(request.hold);
   const { flags, author, task, launch, model, path } = request;
   const { role } = flags;
   const now = flags['--now'] ? instantOf(flags['--now']).s * 1000 : Date.now();
@@ -152,16 +165,16 @@ export async function planLaunch(argv) {
   const ordinary = await query.ask(writer);
   const base = { role, task, requestedModel: model, capabilitiesChecked: Boolean(flags['--capabilities']),
     grantsAuthority: false, ...summary(ordinary.pools) };
-  const hold = reason => ({ code: 2, result: { ...base, action: 'held', reason, taskUsed: false,
-    replay: model ? undefined : ordinary.replay } });
+  const hold = reason => held({ ...base, reason, replay: model ? undefined : ordinary.replay });
   if (!ordinary.pools) return hold(ordinary.reason);
   if (writer && (new Set(writers).size > 1 || (flags['--lab'] && flags['--lab'] !== writer))) {
     return hold('conflicting writing labs');
   }
   const purpose = flags['--purpose'];
   const fixed = role === 'axstack-verifier' || purpose === 'complex' || purpose === 'maintenance';
+  const healthyChoice = !model && ordinary.action === 'pick' && await hasHealthyPool(ordinary, query.ask, pin);
   let answer = ordinary;
-  let rule = 'role';
+  let rule = fixed ? 'fixed' : writer ? 'writer' : pin ? 'lab' : flags['--security'] ? 'security' : 'role';
   let reason;
   let choice;
   if (model) {
@@ -171,25 +184,25 @@ export async function planLaunch(argv) {
     rule = 'user';
     reason = 'user requested this model, the role sets its effort';
   } else if (ordinary.action !== 'pick') {
-    const why = refusal(ordinary, pin);
-    return hold(fixed ? `fixed role requirement${writer ? ' in writing lab ' + writer : ''}: ${why}` : why);
-  } else if (fixed || pin || flags['--security']) {
-    rule = fixed ? 'fixed' : writer ? 'writer' : pin ? 'lab' : 'security';
+    const why = fixed && writer ? `fixed role requirement in writing lab ${writer}: ` : '';
+    return hold(why + ordinary.reason);
+  } else if (!healthyChoice) {
+    reason = 'No healthy eligible pool remained for task scoring. Keeping the dispatcher choice.';
+  } else if (rule !== 'role') {
     reason = `${rule} requirement takes precedence over scores (${ordinary.reason})`;
   } else if (strengths.includes(task)) {
     const compared = await compare(ordinary, cards ?? readScores(null, task, now), query.ask);
     if (compared.answer) { answer = compared.answer; rule = 'strength'; }
-    reason = `${compared.reason}. ${scorePolicy}`;
+    reason = compared.reason;
   } else {
     reason = purpose ? `dispatcher purpose ${purpose}` : 'no matching strength requested';
   }
   if (answer.action !== 'pick') return hold(refusal(answer, answer.replay.onlyLab));
-  let taskUsed = rule === 'strength';
-  if (task === purpose && !model) {
-    taskUsed = await query.purposeChanged(answer);
-    if (!taskUsed) reason += '. The same role binding wins without the purpose.';
-  }
-  const result = { ...base, action: 'pick', rule, reason, taskUsed,
+  // A mandatory purpose can still set the dispatch binding when scoring is unavailable.
+  const purposeChanged = task === purpose && !model ? await query.purposeChanged(answer) : undefined;
+  if (healthyChoice && purposeChanged === false) reason += '. The same role binding wins without the purpose.';
+  const taskUsed = rule === 'strength' || (healthyChoice && purposeChanged === true);
+  const result = { ...base, action: 'pick', rule, reason, taskUsed, purposeChanged,
     dispatchReason: answer.reason, replay: answer.replay, usualModel: choice?.usualModel, warning: choice?.warning };
   const target = choice?.target ?? answer.target;
   if (launch === 'subagent') {
