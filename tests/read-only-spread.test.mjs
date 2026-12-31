@@ -32,58 +32,48 @@ const counted = (read) => {
   return Object.assign(get, { calls: 0 });
 };
 const withGetter = (object, key, get) => Object.defineProperty(object, key, { get, enumerable: true });
+// Arrays that pass a type and length check although their contents or methods are not plain stored data.
+const alteredLists = (items, get) => Object.entries({
+  'own includes': withIncludes([...items], () => true),
+  'only holes': new Array(items.length),
+  'no prototype': Object.setPrototypeOf([...items], null),
+  'getter element': withGetter([...items], 0, get),
+});
 
 test('reserve and fleet expose the same 17 placement exports', () => {
   assert.equal(PLACEMENT_EXPORTS.length, 17);
   assert.deepEqual(Object.keys(fleetCapacity).sort(), PLACEMENT_EXPORTS);
   assert.deepEqual(Object.keys(reserve), Object.keys(fleetCapacity));
-  for (const name of PLACEMENT_EXPORTS) {
-    assert.equal(reserve[name], fleetCapacity[name], name);
-  }
+  for (const name of PLACEMENT_EXPORTS) assert.equal(reserve[name], fleetCapacity[name], name);
 });
 
 test('fleet re-exports the shared policy values instead of copies', () => {
   const shared = Object.keys(policy).filter((name) => Object.hasOwn(fleetCapacity, name));
   assert.deepEqual(shared.sort(), SHARED_EXPORTS);
-  for (const name of shared) {
-    assert.equal(fleetCapacity[name], policy[name], name);
-  }
+  for (const name of shared) assert.equal(fleetCapacity[name], policy[name], name);
 });
 
 test('stateful placement limits keep their values and cannot be changed', () => {
   const { remoteWriters, ...maximums } = policy.STATEFUL_PLACEMENT_LIMITS;
   assert.equal(remoteWriters, false);
   assert.deepEqual(Object.entries(maximums), [
-    ['maxPlacementWorkersPerHost', 1],
-    ['maxPlacementWorkersFleet', 2],
-    ['maxTotalActiveRunsPerLab', 4],
-    ['maxTotalActiveRunsPerSharedPool', 4],
+    ['maxPlacementWorkersPerHost', 1], ['maxPlacementWorkersFleet', 2],
+    ['maxTotalActiveRunsPerLab', 4], ['maxTotalActiveRunsPerSharedPool', 4],
   ]);
   assert.ok(Object.isFrozen(policy.STATEFUL_PLACEMENT_LIMITS));
   assert.throws(() => { policy.STATEFUL_PLACEMENT_LIMITS.remoteWriters = true; }, TypeError);
 });
 
 test('freshness windows and size bounds keep their values', () => {
-  assert.equal(policy.FLEET_MAX_AGE_MS, 120_000);
-  assert.equal(policy.TRANSFER_MAX_AGE_MS, 60_000);
-  assert.equal(policy.QUOTA_MAX_AGE_MS, 90_000);
-  assert.equal(policy.AGY_QUOTA_MAX_AGE_MS, 390_000);
-  assert.equal(policy.CLOCK_WIDTH_MS, 1000);
-  assert.equal(policy.MAX_PLACEMENT_HOSTS, 64);
+  const limits = { FLEET_MAX_AGE_MS: 120_000, TRANSFER_MAX_AGE_MS: 60_000, QUOTA_MAX_AGE_MS: 90_000,
+    AGY_QUOTA_MAX_AGE_MS: 390_000, CLOCK_WIDTH_MS: 1000, MAX_PLACEMENT_HOSTS: 64 };
+  for (const [name, value] of Object.entries(limits)) assert.equal(policy[name], value, name);
 });
 
 test('shared tables are frozen, including each class fact list', () => {
-  const tables = [
-    policy.ACTIVE_PLACEMENT_STATUSES,
-    policy.TERMINAL_PLACEMENT_STATUSES,
-    policy.QUOTA_DRIVERS,
-    policy.LABS,
-    policy.CLASS_FACTS,
-    ...Object.values(policy.CLASS_FACTS),
-  ];
-  for (const table of tables) {
-    assert.ok(Object.isFrozen(table), JSON.stringify(table));
-  }
+  const tables = [policy.ACTIVE_PLACEMENT_STATUSES, policy.TERMINAL_PLACEMENT_STATUSES, policy.QUOTA_DRIVERS,
+    policy.LABS, policy.CLASS_FACTS, ...Object.values(policy.CLASS_FACTS)];
+  for (const table of tables) assert.ok(Object.isFrozen(table), JSON.stringify(table));
   assert.deepEqual(policy.LABS, ['openai', 'claude', 'google', 'grok']);
 });
 
@@ -95,20 +85,10 @@ test('active and terminal statuses are disjoint, and terminal matches the idle c
 
 test('fleet and reserve resolve every model to the same family', () => {
   const families = [
-    ['gemini-4-neon', 'google'],
-    ['gemini-helium', 'google'],
-    ['gemini-4-hydrogen', 'google'],
-    ['claude-opus-5-6', 'claude'],
-    ['claude-sonnet-5-6', 'claude'],
-    ['gpt-6.3-astra', 'codex'],
-    ['grok-4', 'grok'],
-    ['unknown-model', null],
-    ['', null],
-    [null, null],
-    [undefined, null],
-    [42, null],
-    [{ model: 'gpt-6.3-astra' }, null],
-    [['claude-opus-5-6'], null],
+    ['gemini-4-neon', 'google'], ['gemini-helium', 'google'], ['gemini-4-hydrogen', 'google'],
+    ['claude-opus-5-6', 'claude'], ['claude-sonnet-5-6', 'claude'], ['gpt-6.3-astra', 'codex'], ['grok-4', 'grok'],
+    ['unknown-model', null], ['', null], [null, null], [undefined, null], [42, null],
+    [{ model: 'gpt-6.3-astra' }, null], [['claude-opus-5-6'], null],
   ];
   for (const [model, family] of families) {
     assert.equal(fleetModelFamily(model), family, `fleet: ${String(model)}`);
@@ -143,9 +123,7 @@ test('a placement policy needs exact keys and unique, known hosts', () => {
     'unknown local origin': placementPolicy({ localOnlyOrigins: ['worker-c'] }),
     'unknown closed-lid host': placementPolicy({ closedLidHosts: ['worker-c'] }),
   };
-  for (const candidate of valid) {
-    assert.equal(policy.validPlacementPolicy(candidate), true);
-  }
+  for (const candidate of valid) assert.equal(policy.validPlacementPolicy(candidate), true);
   for (const [reason, candidate] of Object.entries(invalid)) {
     assert.equal(policy.validPlacementPolicy(candidate), false, reason);
   }
@@ -224,6 +202,7 @@ test('a placement policy rejects getters without calling them', () => {
   }
 });
 
+const peerPolicy = () => ({ hosts: ['fixture', 'compute'], localOnlyOrigins: [], closedLidHosts: [] });
 // An unattended peer route that a plain, unrestricted policy admits. Its lid is open, so a closed-lid rule blocks it.
 function peerPlacement(now) {
   const local = { host: 'fixture', environmentId: 'fixture-env', projectId: 'project', checkoutPath: '/fixture' };
@@ -278,7 +257,7 @@ test('route expiry, class checks and ranking hold when a host list is altered', 
       placementPolicy).reasons.length === 0,
     ranking: rankPlacement({ ...capacity, evidence, localHost: 'fixture', now, placementPolicy }).recommendation?.host,
   });
-  const plain = { hosts: ['fixture', 'compute'], localOnlyOrigins: [], closedLidHosts: [] };
+  const plain = peerPolicy();
   assert.deepEqual(admissions(plain), { expiry: true, classes: true, ranking: 'compute' });
 
   const altered = {
@@ -296,14 +275,37 @@ test('route expiry, class checks and ranking hold when a host list is altered', 
   }
 });
 
+test('class checks and clock brackets hold when an evidence array is altered', () => {
+  const now = 100_000;
+  const { evidence, live, route } = peerPlacement(now);
+  const reasons = (accepts, denies) => fleetCapacity.checkLiveTaskClasses(
+    { ...route, fleet: { ...route.fleet, policy: { state: 'observed', accepts, denies } } },
+    evidence.work, 'fixture', live.live.classObservations, now, peerPolicy(),
+  ).reasons;
+  const unverified = ['host class eligibility unverified: unattended'];
+  assert.deepEqual(reasons(['unattended'], []), []);
+  assert.deepEqual(reasons(withIncludes(['gpu'], () => true), []), unverified, 'accepts');
+  assert.deepEqual(reasons(['unattended'], withIncludes(['unattended'], () => false)), unverified, 'denies');
+
+  const get = counted(() => route.clockBrackets[0]);
+  assert.equal(fleetCapacity.peerClock(route.clockBrackets, now)?.through, now - 10);
+  for (const [reason, brackets] of alteredLists(route.clockBrackets, get)) {
+    assert.equal(fleetCapacity.peerClock(brackets, now), null, reason);
+  }
+  assert.equal(get.calls, 0);
+});
+
+test('capacity accounting holds on revoked live evidence', () => {
+  const { proxy, revoke } = Proxy.revocable({}, {});
+  revoke();
+  assert.deepEqual(fleetCapacity.accountLiveCapacity({ live: proxy }, 100_000, placementPolicy()),
+    { hold: 'sole authorized placement origin or grant unverified', slots: [], pools: [], fleet: null });
+});
+
 test('host names are short lowercase labels with no trailing newline', () => {
-  for (const name of ['a', '0', 'worker-a', 'a'.repeat(63)]) {
-    assert.equal(policy.validPlacementHost(name), true, name);
-  }
+  for (const name of ['a', '0', 'worker-a', 'a'.repeat(63)]) assert.equal(policy.validPlacementHost(name), true, name);
   const invalid = ['', '-worker', 'Worker', 'worker_a', 'worker.a', 'worker-a\n', 'a'.repeat(64), null, undefined, 7];
-  for (const name of invalid) {
-    assert.equal(policy.validPlacementHost(name), false, String(name));
-  }
+  for (const name of invalid) assert.equal(policy.validPlacementHost(name), false, String(name));
 });
 
 test('uniqueHosts rejects sparse holes, duplicates and oversized lists', () => {
@@ -335,9 +337,7 @@ test('record helpers read own properties of plain objects only', () => {
   const inherited = Object.create({ host: 'worker-a' });
   class Host { host = 'worker-a'; }
 
-  for (const value of [{}, { host: 'worker-a' }, bare]) {
-    assert.equal(policy.record(value), true);
-  }
+  for (const value of [{}, { host: 'worker-a' }, bare]) assert.equal(policy.record(value), true);
   const bareArray = Object.setPrototypeOf([], null);
   for (const value of [null, undefined, 'host', 1, [], bareArray, new Map(), new Host(), inherited]) {
     assert.equal(policy.record(value), false);
@@ -347,9 +347,7 @@ test('record helpers read own properties of plain objects only', () => {
   assert.equal(policy.own(bare, 'host'), 'worker-a');
   const notOwned = [[inherited, 'host'], [new Host(), 'host'], [{}, 'toString'], [null, 'host'], [[1], '0'],
     [{ 1: 'worker-a' }, 1]];
-  for (const [value, key] of notOwned) {
-    assert.equal(policy.own(value, key), undefined, String(key));
-  }
+  for (const [value, key] of notOwned) assert.equal(policy.own(value, key), undefined, String(key));
 
   assert.equal(policy.exact({ host: 'worker-a', lab: 'claude' }, ['lab', 'host']), true);
   assert.equal(policy.exact(bare, ['host']), true);
@@ -367,9 +365,7 @@ test('exact needs a plain list of distinct string keys and no extra keys', () =>
     ['a', 'a'], ['a', 1], ['a', , ], 'ab', undefined, Object.setPrototypeOf(['a', 'b'], null),
     Object.defineProperty(['a', 'c'], 'every', { value: () => true }),
   ];
-  for (const [index, keys] of invalid.entries()) {
-    assert.equal(policy.exact(value, keys), false, `list ${index}`);
-  }
+  for (const [index, keys] of invalid.entries()) assert.equal(policy.exact(value, keys), false, `list ${index}`);
   assert.equal(policy.exact({ 1: 'worker-a' }, [1]), false, 'numeric key');
   const extraHidden = Object.defineProperty({ host: 'worker-a' }, 'lab', { value: 'claude' });
   assert.equal(policy.exact(extraHidden, ['host']), false, 'extra non-enumerable key');
@@ -391,10 +387,14 @@ test('bounded accepts only arrays up to the limit', () => {
   assert.equal(policy.bounded([], 0), true);
   assert.equal(policy.bounded([1, 2], 2), true);
   assert.equal(policy.bounded([1, 2, 3], 2), false);
-  for (const value of ['ab', { length: 1 }, new Set(), null, undefined]) {
-    assert.equal(policy.bounded(value, 2), false);
-  }
+  for (const value of ['ab', { length: 1 }, new Set(), null, undefined]) assert.equal(policy.bounded(value, 2), false);
   for (const max of [null, undefined, -1, NaN, 1.5, Infinity, '1']) {
     assert.equal(policy.bounded([], max), false, String(max));
   }
+});
+
+test('bounded rejects altered arrays without calling a getter', () => {
+  const get = counted(() => { throw new Error('getter called'); });
+  for (const [reason, list] of alteredLists(['a'], get)) assert.equal(policy.bounded(list, 1), false, reason);
+  assert.equal(get.calls, 0);
 });
