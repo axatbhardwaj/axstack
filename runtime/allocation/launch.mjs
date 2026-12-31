@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { capabilityMismatch, dispatch, instantOf, parseArgs, readInputs } from './dispatch.mjs';
 import { DRIVERS, LABS } from './quota-pace.mjs';
 import { catalogReason, labOf, preferredLab, PURPOSES, REVIEWER_MODELS } from './quota-pick.mjs';
-import { compare, hasHealthyPool, poolCondition, readScores, scorePolicy, strengths } from './task-strength.mjs';
+import { compare, hasHealthyPool, readScores, scorePolicy, strengths } from './task-strength.mjs';
 
 const roles = ['axstack-driver', 'axstack-author', 'axstack-reviewer', 'axstack-verifier', 'axstack-sweeper'];
 const redirect = 'Use dispatch.mjs for owners, scouts, Councils, races and classification.';
@@ -65,6 +65,9 @@ function parse(argv) {
   if (purposes.includes(task)) args.push('--purpose', task);
   if (purposes.includes(purpose)) args.push('--purpose', purpose);
   const flags = parseArgs(args);
+  const path = local['--cards'];
+  const now = flags['--now'] ? instantOf(flags['--now']).s * 1000 : Date.now();
+  const cards = path ? readScores(path, task ?? purpose, now) : null;
   if (invalid) {
     return { hold: { role, task: task ?? purpose, purpose, requestedModel: local['--user-model'],
       acceptedTasks: accepted, acceptedPurposes: purposes, capabilitiesChecked: Boolean(flags['--capabilities']),
@@ -80,7 +83,7 @@ function parse(argv) {
     if (args.includes(option) && !applies) throw Error(`${option} has no effect on this request`);
   }
   return { flags, args, author, reviewer, launch, task: task ?? purpose,
-    model: local['--user-model'], path: local['--cards'] };
+    model: local['--user-model'], cards, now };
 }
 
 // Each question uses the original parse and one lazy read. Dispatch checks
@@ -158,10 +161,9 @@ function held(details) {
 export async function planLaunch(argv) {
   const request = parse(argv);
   if (request.hold) return held(request.hold);
-  const { flags, author, task, launch, model, path } = request;
+  const { flags, author, task, launch, model, cards, now } = request;
   const { role } = flags;
-  const now = flags['--now'] ? instantOf(flags['--now']).s * 1000 : Date.now();
-  const cards = path ? readScores(path, task, now) : null;
+  const driver = role === 'axstack-driver';
   const writers = flags['--author-lab'];
   const writer = author ? writers[0] : undefined;
   const pin = writer || flags['--lab'];
@@ -176,7 +178,7 @@ export async function planLaunch(argv) {
   }
   const purpose = flags['--purpose'];
   const fixed = role === 'axstack-verifier' || purpose === 'complex' || purpose === 'maintenance';
-  const healthyChoice = !model && ordinary.action === 'pick' && await hasHealthyPool(ordinary, query.ask, pin);
+  const healthyChoice = driver && !model && ordinary.action === 'pick' && await hasHealthyPool(ordinary, query.ask, pin);
   let answer = ordinary;
   let rule = fixed ? 'fixed' : writer ? 'writer' : pin ? 'lab' : flags['--security'] ? 'security' : 'role';
   let reason;
@@ -186,15 +188,15 @@ export async function planLaunch(argv) {
     if (choice.hold) return hold(choice.hold);
     answer = choice.answer;
     rule = 'user';
-    reason = 'user requested this model, the role sets its effort';
+    reason = 'The user chose this model. The role sets the effort. Task type had no influence.';
   } else if (ordinary.action !== 'pick') {
     const why = fixed && writer ? `fixed role requirement in writing lab ${writer}: ` : '';
     return hold(why + ordinary.reason);
-  } else if (role !== 'axstack-driver') {
-    reason = `The dispatcher decides for ${role}. This role does not use task scores.`;
+  } else if (!driver) {
+    reason = 'Task type is not used for this role. The dispatcher chooses the model and effort.';
     if (purpose) reason += ` Dispatcher purpose: ${purpose}.`;
   } else if (!healthyChoice) {
-    reason = poolCondition(ordinary);
+    reason = 'No healthy eligible pool remained. Task type had no influence.';
   } else if (rule !== 'role') {
     reason = `${rule} requirement takes precedence over scores (${ordinary.reason})`;
   } else if (strengths.includes(task)) {
@@ -205,7 +207,6 @@ export async function planLaunch(argv) {
     reason = purpose ? `Dispatcher purpose: ${purpose}.` : 'No matching strength requested.';
   }
   if (answer.action !== 'pick') return hold(refusal(answer, answer.replay.onlyLab));
-  if (!model && !healthyChoice) reason += ' No healthy eligible pool remained for task scoring.';
   // A mandatory purpose can still set the dispatch binding when scoring is unavailable.
   const purposeChanged = task === purpose && !model ? await query.purposeChanged(answer) : undefined;
   if (healthyChoice && purposeChanged === false) reason += ' The same role binding wins without the purpose.';
