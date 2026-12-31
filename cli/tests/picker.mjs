@@ -140,6 +140,13 @@ add('sweep-fallback', 'sweeper', ['claude', 'openai']);
 add('sweep-match', 'sweeper', ['claude', 'openai'], { flags: ['--lab', 'claude'] });
 add('sweep-behind', 'sweeper', [], { accounts: labs.map(lab => account(lab, 70, 100)) });
 add('sweep-mixed', 'sweeper', [], { accounts: [account('google', 70, 100), account('openai', 30)] });
+// With neutral cards Claude's larger share breaks the tie even though
+// Google has slightly higher pressure. Check both the pick and the tail.
+for (const used of [99.5, 30]) {
+  add('driver-share-openai-used-' + used, 'driver', [], {
+    accounts: [account('claude', 32), account('openai', used), account('google', 30)],
+  });
+}
 add('driver-inside-scaled-band', 'driver', [], { accounts: [account('openai', 34), account('google', 30)] });
 add('driver-outside-band', 'driver', [], { accounts: [account('openai', 50), account('google', 30)] });
 add('driver-pin-blocked', 'driver', ['google'], { flags: ['--lab', 'openai'] });
