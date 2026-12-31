@@ -1,4 +1,4 @@
-import { locateInstructionBlock } from './instructions.js';
+import { locateInstructionBlock, stripRetiredRouting } from './instructions.js';
 import { PROFILE, requireSafe } from './context-files.js';
 
 // Reserve Axstack comments except known metadata, because a misspelled
@@ -12,10 +12,16 @@ export function profileText(files, name) {
   return text;
 }
 
-export function projectContext(text, core, legacy) {
+// Historical v1 snapshots still need the original marker checks without migration.
+function validateUnmanaged(text) {
   const routing = locateInstructionBlock(text);
   requireSafe((text.match(marker)?.length ?? 0) === (routing ? 2 : 0));
   if (routing) requireSafe(routing.block.endsWith('<!-- axstack:end -->'));
+}
+
+export function projectContext(input, core, legacy) {
+  const text = stripRetiredRouting(input);
+  validateUnmanaged(text);
   const body = core.endsWith('\n') ? core : `${core}\n`;
   const block = `<!-- axstack-context:begin v1 -->\n${body}<!-- axstack-context:end -->\n`;
   if (!text) return block;
@@ -36,7 +42,7 @@ const end = '<!-- axstack-context:end -->\n';
 
 export function splitContext(text, separator) {
   if (separator === null || !text.includes(begin)) {
-    projectContext(text, 'check', null);
+    validateUnmanaged(text);
     return null;
   }
   requireSafe(['', '\n', '\n\n'].includes(separator));
@@ -49,19 +55,20 @@ export function splitContext(text, separator) {
   const body = text.slice(start + begin.length, finish);
   requireSafe(body.endsWith('\n') && !body.match(marker));
   // Validate both halves independently to reject nesting inside routing.
-  projectContext(prefix, 'check', null);
-  projectContext(suffix, 'check', null);
+  validateUnmanaged(prefix);
+  validateUnmanaged(suffix);
   requireSafe(prefix.endsWith(separator));
   return { prefix, suffix, block: text.slice(start, finish + end.length) };
 }
 
 export function projectFile(before, owner, verb, core, legacy) {
-  const text = before?.text ?? '';
+  const input = before?.text ?? '';
+  const text = verb === 'install' ? stripRetiredRouting(input) : input;
   const current = splitContext(text, owner?.separator ?? null);
   const block = core && projectContext('', core, null);
   if (current) {
     if (current.block !== owner.block) return { status: 'locally modified' };
-    const status = current.block === block ? 'current' : 'outdated';
+    const status = current.block === block && text === input ? 'current' : 'outdated';
     if (verb === 'uninstall') {
       const prefix = current.prefix.slice(0, current.prefix.length - owner.separator.length);
       return { status, separator: null, text: prefix + current.suffix };
