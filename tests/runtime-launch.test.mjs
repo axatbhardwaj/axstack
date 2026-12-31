@@ -385,7 +385,7 @@ describe('launch helper', { concurrency: 2 }, () => {
       const held = await run([...args, '--security'], 2);
       assert.equal(held.rule, undefined);
       assert.match(held.reason, /effort=high/);
-      assert.match(held.reason, /--security/);
+      assert.match(held.reason, /[^.!?][.!?]\s+--security/);
     }
   });
 
@@ -395,6 +395,7 @@ describe('launch helper', { concurrency: 2 }, () => {
     await run(args);
     const held = await run([...args, '--security'], 2);
     assert.match(held.reason, /outside reviewer/i);
+    assert.match(held.reason, /[^.!?][.!?]\s+--security/);
     assert.equal(held.reason.match(/security/gi)?.length, 1);
     save(events, usage('exhausted'));
     await run(args, 2);
