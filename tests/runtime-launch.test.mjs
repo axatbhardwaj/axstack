@@ -82,7 +82,7 @@ function fixture(t) {
   const providerInstances = Object.fromEntries(capabilities().providers.map(({ driverKind }) =>
     [driverKind, { driver: driverKind, enabled: true }]));
   const local = [...args, '--settings', save(join(dir, 'settings'), { providerInstances })];
-  return { args, local, dir, events, live, scores, run, save };
+  return { args: local, dir, events, live, scores, run, save };
 }
 
 function noSettings(result) {
@@ -129,7 +129,7 @@ describe('launch helper', { concurrency: 2 }, () => {
 
   test('each role and task replays against dispatch across five quota states', async t => {
     const { planLaunch } = await import('../runtime/allocation/launch.mjs');
-    const { local: args, events, scores, save } = fixture(t);
+    const { args, events, scores, save } = fixture(t);
     args.push('--cards', save(scores, cards()));
     for (const state of ['ok', 'behind', 'unknown', 'exhausted', 'throttled']) {
       save(events, usage(state, state, state));
@@ -289,7 +289,7 @@ describe('launch helper', { concurrency: 2 }, () => {
       assert.equal(result.taskUsed, false);
       assert.match(result.reason, cause);
     }
-    for (const [base, best, next, cause] of [[43, 89, 89, /equal/], [83, 89, 60, /lead/],
+    for (const [base, best, next, cause] of [[43, 89, 89, /equal/i], [83, 89, 60, /lead/],
       [0, 89, 60, /usable/], [43, 0, 0, /usable/]]) {
       for (const card of Object.values(file.models)) {
         const id = card.dispatch_model_id;
@@ -404,7 +404,7 @@ describe('launch helper', { concurrency: 2 }, () => {
 
   test('no provider establishes the lab of an unrecognised model', async t => {
     const { planLaunch } = await import('../runtime/allocation/launch.mjs');
-    const { local, live, save } = fixture(t);
+    const { args: local, live, save } = fixture(t);
     for (const provider of capabilities().providers) {
       for (const model of ['claude-opus-next', 'gpt-next-astra', 'future-variant']) {
         provider.models.push({ id: model, options: provider.models[0].options });
@@ -427,7 +427,7 @@ describe('launch helper', { concurrency: 2 }, () => {
 
   test('a foreign listing never changes the model lab or authorises use of a different pool', async t => {
     const { planLaunch } = await import('../runtime/allocation/launch.mjs');
-    const { local, live, save } = fixture(t);
+    const { args: local, live, save } = fixture(t);
     const labs = ['openai', 'claude', 'google'];
     for (const [i, model] of [astra, opus, neon].entries()) {
       for (const [j, listingLab] of labs.entries()) {
@@ -588,6 +588,9 @@ describe('launch helper', { concurrency: 2 }, () => {
     }
     assert.match(await reason('foreign-model'), /provider.*other.*quota.*independen/i);
     assert.match(await reason('claude-haiku-8'), /provider.*other.*quota.*independen/i);
+    delete caps.providers.at(-1).driverKind;
+    save(live, caps);
+    assert.match(await reason('foreign-model'), /provider.*other.*quota.*independen/i);
     const effort = await reason(sonnet);
     assert.match(effort, /effort=medium/);
     assert.doesNotMatch(effort, /does not exist/);
@@ -738,7 +741,7 @@ describe('launch helper', { concurrency: 2 }, () => {
 // Keep the temporary config root isolated from the concurrent commands above.
 test('each role validates named files and only drivers use the usual scores', async t => {
   const { planLaunch } = await import('../runtime/allocation/launch.mjs');
-  const { local, run, dir, scores, save } = fixture(t);
+  const { args: local, run, dir, scores, save } = fixture(t);
   const previous = process.env.XDG_CONFIG_HOME;
   process.env.XDG_CONFIG_HOME = dir;
   t.after(() => {
