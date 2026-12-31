@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { syncHolds } from './fleet-holds.test.mjs';
+import { hold, syncHolds, thisHost } from './fleet-holds.test.mjs';
 
 function scratch(t) {
   const home = mkdtempSync(join(tmpdir(), 'axstack-voa-reserve-'));
@@ -415,7 +415,7 @@ test('VOA rejects a relative Node executable before invoking it', (t) => {
   assert.match(absolute.stdout, /area ID NAME/);
 });
 
-test('VOA refresh gates Teams and personal Linear reads, and today uses the same timezone', (t) => {
+test('VOA refresh gates Teams and personal Linear reads, and today uses the same timezone', async (t) => {
   const home = scratch(t);
   const state = join(home, '.local/state/axstack-voa');
   const snapshot = join(state, 'snapshot.json');
@@ -432,9 +432,45 @@ test('VOA refresh gates Teams and personal Linear reads, and today uses the same
   mkdirSync(fakeBin);
   const sshLog = join(home, 'ssh-args');
   const fixture = join(home, 'executor.mjs');
+  const receiver = join(scratch(t), 'receiver home');
+  const install = join(receiver, '.local/share/agent-ops');
+  const legacyRefresh = join(install, 'current/voa/refresh.ts');
+  const reader = join(install, 'current/fleet/holds.mjs');
+  const legacyLog = join(receiver, 'legacy-refresh-invoked');
+  const history = join(receiver, '.local/state/omarchy/notifications/history.json');
+  const historyLog = join(receiver, 'history-reads');
+  mkdirSync(dirname(legacyRefresh), { recursive: true });
+  mkdirSync(dirname(reader), { recursive: true });
+  symlinkSync(process.execPath, join(install, 'node'));
+  // Detect any legacy invocation without running the old refresh.
+  writeFileSync(legacyRefresh, `
+    import { writeFileSync } from 'node:fs';
+    writeFileSync(process.env.HOME + '/legacy-refresh-invoked', 'called');
+    process.exitCode = 57;
+  `);
+  writeJson(join(receiver, '.config/axstack/fleet.json'), { hosts: [{ hostname: thisHost }] });
+  writeJson(history, [{ app: 'Teams for Linux', summary: 'Test notice', body: 'From the receiver', ts: planNow / 1000 }]);
+  syncHolds(receiver);
+  writeJson(join(home, '.config/axstack/fleet.json'), {
+    tailnet: 'fixture.example', hosts: [{ hostname: 'worker' }, { hostname: thisHost }],
+  });
+  const sync = (holds = []) => {
+    syncHolds(home, holds);
+    // Refresh uses a fixed clock for feed dates. Keep its context sync on that clock too.
+    const path = join(home, '.local/state/axstack/context/last-sync.json');
+    writeJson(path, { ...JSON.parse(readFileSync(path)), syncedAt: new Date(planNow).toISOString() });
+  };
+  sync();
   writeFileSync(join(fakeBin, 'ssh'), `#!/bin/sh
-printf '%s\\n' "$5" >> "$HOME/ssh-args"
-printf '%s\\n' '[{"title":"Test notice","at":${planNow}}]'
+while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
+[ "$#" -eq 3 ] || exit 255
+printf '%s\\n' "$2" >> "$HOME/ssh-args"
+cd "$FIXTURE_RECEIVER" || exit 255
+HOME="$FIXTURE_RECEIVER" exec /bin/sh -c "$3"
+`, { mode: 0o700 });
+  writeFileSync(join(fakeBin, 'jq'), `#!/bin/sh
+printf '%s\\n' "$3" >> "$HOME/history-reads"
+PATH="$FIXTURE_SYSTEM_PATH" exec jq "$@"
 `, { mode: 0o700 });
   writeFileSync(fixture, `
     Date.now = () => ${planNow};
@@ -465,7 +501,8 @@ printf '%s\\n' '[{"title":"Test notice","at":${planNow}}]'
     };
   `);
   const base = {
-    PATH: fakeBin, AXSTACK_VOA_TIMEZONE: 'America/Los_Angeles',
+    PATH: fakeBin, FIXTURE_RECEIVER: receiver, FIXTURE_SYSTEM_PATH: process.env.PATH,
+    AXSTACK_VOA_TIMEZONE: 'America/Los_Angeles',
     AXSTACK_VOA_LINEAR_CONNECTION: 'fixture_conn', AXSTACK_VOA_LINEAR_TEAM_ID: teamId,
     AXSTACK_VOA_CALENDAR_CONNECTION: 'fixture_conn',
   };
@@ -483,15 +520,49 @@ printf '%s\\n' '[{"title":"Test notice","at":${planNow}}]'
     assert.equal(JSON.parse(readFileSync(snapshot, 'utf8')).slices[0].checkpoints[0].mine, false);
     assert.throws(() => statSync(sshLog), { code: 'ENOENT' });
   }
+  const target = 'fixture@worker.fixture.example';
+  for (const hostname of ['worker', thisHost]) {
+    await t.test(`Teams refuses a hold on the ${hostname === thisHost ? 'sender' : 'target'}`, () => {
+      sync([hold(hostname, 'light')]);
+      const refused = refresh({ AXSTACK_VOA_TEAMS_HOST: 'fixture@worker' });
+      assert.equal(refused.status, 0, refused.stderr);
+      assert.match(JSON.parse(refused.stdout).gaps.join('\n'), /Teams .*held.*Battery fault.*device owner/);
+      assert.throws(() => statSync(sshLog), { code: 'ENOENT' });
+    });
+    rmSync(sshLog, { force: true });
+  }
+  sync();
+  const checkReceiver = () => {
+    assert.equal(readFileSync(sshLog, 'utf8'), 'fixture@worker\n');
+    assert.throws(() => statSync(legacyLog), { code: 'ENOENT' }, 'SSH ran the installed legacy refresh');
+  };
+  const receiverRefuses = async (label, expectedGap) => {
+    await t.test(label, () => {
+      const refused = refresh({ AXSTACK_VOA_TEAMS_HOST: target });
+      assert.equal(refused.status, 0, refused.stderr);
+      checkReceiver();
+      assert.match(JSON.parse(refused.stdout).gaps.join('\n'), expectedGap);
+      assert.throws(() => statSync(historyLog), { code: 'ENOENT' });
+    });
+    rmSync(sshLog, { force: true });
+    rmSync(legacyLog, { force: true });
+  };
+  await receiverRefuses('Teams refuses a receiver without the reader', /Teams .*hold state unknown/);
+  copyFileSync(entryPath('fleet/holds.mjs'), reader);
+  syncHolds(receiver, [hold(thisHost, 'light')]);
+  await receiverRefuses('Teams refuses a lightly held receiver before reading history',
+    /Teams .*held.*Battery fault.*source: device owner/);
+  syncHolds(receiver);
   const ok = refresh({
-    AXSTACK_VOA_TEAMS_HOST: 'fixture@worker', AXSTACK_VOA_ASSIGNEE: ' Fixture User ',
+    AXSTACK_VOA_TEAMS_HOST: target, AXSTACK_VOA_ASSIGNEE: ' Fixture User ',
     FIXTURE_ASSIGNED: 'yes',
   });
   assert.equal(ok.status, 0, ok.stderr);
-  assert.equal(readFileSync(sshLog, 'utf8').trim(), 'fixture@worker');
+  checkReceiver();
+  assert.equal(readFileSync(historyLog, 'utf8'), history + '\n');
   const saved = readFileSync(snapshot, 'utf8');
   const { feeds, slices } = JSON.parse(saved);
-  assert.equal(feeds.Teams[0].title, 'Test notice');
+  assert.deepEqual(feeds.Teams, [{ title: 'Test notice', detail: 'From the receiver', at: planNow, rank: 5 }]);
   assert.deepEqual(feeds.Calendar, []);
   assert.deepEqual(feeds.Linear.map(({ title, rank }) => [title, rank]), [['EX-42 · Release', 4]]);
   assert.equal(slices[0].checkpoints[0].mine, true);

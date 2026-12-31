@@ -325,6 +325,8 @@ test('monitor builds and reads a wait record for a configured host label', (t) =
 
 test('monitor ssh-argv requires a private non-symlink binding for the requested host', (t) => {
   const dir = workspace(t);
+  syncHolds(dir);
+  jsonFile(join(dir, '.config/axstack/fleet.json'), { hosts: [{ hostname: owner.host }] });
   const path = jsonFile(join(dir, 'settings.json'), {
     waitReadback: {
       [owner.host]: {
@@ -336,15 +338,15 @@ test('monitor ssh-argv requires a private non-symlink binding for the requested 
   });
   const invoke = (host, binding = path) => run('monitor/wait.mjs', [
     'ssh-argv', '--host', host, '--binding', binding, '--thread', owner.threadId, '--run', 'run-1',
-  ]);
+  ], { env: { HOME: dir, PATH: dir } });
   const valid = invoke(owner.host);
   assert.equal(valid.status, 0, valid.stderr || valid.stdout);
   const plan = JSON.parse(valid.stdout);
   assert.equal(plan.environmentId, owner.environmentId);
-  assert.deepEqual(plan.argv.slice(0, 2), ['ssh', '-T']);
-  assert.ok(plan.argv.includes('StrictHostKeyChecking=yes'));
-  assert.ok(plan.argv.includes('ClearAllForwardings=yes'));
-  assert.deepEqual(plan.argv.slice(-3, -1), ['--', 'operator@worker-1']);
+  assert.equal(plan.argv[0], process.execPath);
+  assert.ok(plan.argv.includes('ssh-read'));
+  assert.ok(plan.argv.includes(path));
+  assert.ok(!plan.argv.includes('operator@worker-1'));
 
   const symlink = join(dir, 'settings-link.json');
   symlinkSync(path, symlink);
@@ -371,7 +373,8 @@ test('monitor health needs ownership evidence from an explicitly selected manife
   const dir = workspace(t);
   const manifest = { version: 1, workflows: {} };
   const path = jsonFile(join(dir, 'workflows.json'), manifest);
-  const invoke = (...args) => run('monitor/observe.mjs', ['--base-dir', dir, ...args], { env: { PATH: dir } });
+  syncHolds(dir);
+  const invoke = (...args) => run('monitor/observe.mjs', ['--base-dir', dir, ...args], { env: { HOME: dir, PATH: dir } });
   const configured = invoke('--manifest-file', path);
   assert.equal(configured.status, 0, configured.stderr);
   assert.deepEqual(JSON.parse(configured.stdout).manifest, manifest);
@@ -433,12 +436,19 @@ test('monitor health verifies expected host coverage', async (t) => {
   });
 });
 
-test('monitor watchdog uses the repository monitor commands', () => {
-  const watchdog = readFileSync(new URL('monitor/watchdog.txt', runtime), 'utf8');
-  assert.match(watchdog, /`node runtime\/monitor\/observe\.mjs`/);
-  assert.match(watchdog, /`node runtime\/monitor\/health\.mjs --input -`/);
-  assert.match(watchdog, /`--manifest-file`/);
-  assert.doesNotMatch(watchdog, /~\/\.local\/share\/agent-ops/);
+test('VOA rejects a legacy wait plan that contains SSH arguments', async t => {
+  const { readback } = await import(new URL('monitor/voa.mjs', runtime));
+  const result = await readback({ mode: 'send-check', bindingPath: join(workspace(t), 'binding'),
+    deadlineAt: deadline, owner: { ...owner, latestRunId: 'run-1' } }, {
+    now: () => Date.parse(now),
+    planSpawn: () => ({ exitCode: 0, stdout: JSON.stringify({
+      host: owner.host, environmentId: owner.environmentId, allowedHelperPaths: ['/fixture/wait.mjs'],
+      argv: ['ssh', 'reader@worker-1'], timeoutMs: 10000, maxStdoutBytes: 65536,
+    }) }),
+    run: () => assert.fail('VOA must not run a raw SSH plan'),
+  });
+  assert.equal(state(result, 'plan'), 'fail');
+  assert.equal(result.waitRecord, null);
 });
 
 const idleThread = {

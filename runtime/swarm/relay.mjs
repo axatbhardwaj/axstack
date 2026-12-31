@@ -3,6 +3,8 @@ import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { ContactRefused, contactDecision, kernelHostName, PURPOSES, readHolds, sshArgs } from '../fleet/holds.mjs';
 import { gitArgv } from '../review/git-argv.mjs';
 import { failure, parseBoardArgs, readPayload, runBoard } from './board.mjs';
 import { isFullGitSha } from './citations.mjs';
@@ -15,11 +17,11 @@ const help = `Usage: node runtime/swarm/relay.mjs COMMAND [options]
   send --host HOST --board BOARD --remote-relay RELAY [--remote-node NODE] read [flags]
   send --host HOST --board BOARD --remote-relay RELAY [--remote-node NODE] post (--stdin | --json PAYLOAD)
   send --host HOST --forced-command [--board BOARD] (read [flags] | post (--stdin | --json PAYLOAD))
-  digest --repo DIR [--host HOST]
+  digest --repo DIR [--host HOST [--remote-relay RELAY] [--remote-node NODE]]
   verify-digest --before FILE --after FILE [--expected-head SHA] [--require-clean | --allow-dirty]
 Serve reaches only the named existing board, which must pin a revision, and takes
 each payload on stdin with a requestId. Send adds a requestId and retries lost
-connections safely.
+connections safely. Remote digest uses the relay at this script's path by default.
 Use --forced-command when the server's authorized key runs serve with
 --from-ssh-original-command. Digest checks need a clean checkout by default.
 Exit 0 success, 2 rejected or failed.`;
@@ -61,8 +63,20 @@ function originalCommand() {
   return command.split(' ');
 }
 
+const relayPurpose = PURPOSES.sharedBoardRelay;
+const maxSshOutput = 64 * 1024 * 1024;
+function refused(reason) {
+  return new ContactRefused(`${reason}. Save your findings locally and finish or stop cleanly.`);
+}
+
+function requireReceiver() {
+  const contact = contactDecision(readHolds(), relayPurpose, kernelHostName());
+  if (!contact.allowed) throw refused(contact.reason);
+}
+
 async function serve(args) {
   const { f, rest } = takeFlags(args, ['--board'], ['--from-ssh-original-command']);
+  requireReceiver();
   const board = activeBoard(f['--board']);
   const forced = f['--from-ssh-original-command'];
   if (forced && rest.length) throw Error('unexpected arguments');
@@ -98,9 +112,16 @@ function ssh({ host, sshBin = 'ssh', connectTimeout = 10 }, command, input = '')
     throw Error('invalid connect timeout');
   }
   // The board lock can take 30 seconds. Allow for it, but never wait forever on a dead connection.
-  const result = spawnSync(sshBin, ['-o', 'BatchMode=yes', '-o', `ConnectTimeout=${connectTimeout}`,
-    '-o', 'ClearAllForwardings=yes', '-o', 'ForwardAgent=no', '-o', 'ForwardX11=no', '-T', '--', host, command],
-  { input, maxBuffer: 64 * 1024 * 1024, timeout: (connectTimeout + 60) * 1000 });
+  let args;
+  try {
+    args = sshArgs(host, relayPurpose, { flags: ['-T'], command: [command],
+      options: ['BatchMode=yes', `ConnectTimeout=${connectTimeout}`,
+        'ClearAllForwardings=yes', 'ForwardAgent=no', 'ForwardX11=no'] });
+  } catch (error) {
+    if (error instanceof ContactRefused) throw refused(error.message);
+    throw error;
+  }
+  const result = spawnSync(sshBin, args, { input, maxBuffer: maxSshOutput, timeout: (connectTimeout + 60) * 1000 });
   if (result.status === 255 || result.error?.code === 'ETIMEDOUT') {
     throw Object.assign(Error('SSH connection failed'), { retryable: true });
   }
@@ -124,8 +145,10 @@ function relayCommand({ board, remoteRelay, remoteNode, forcedCommand }, [comman
 }
 
 function callRelay({ board, remoteRelay, remoteNode, forcedCommand, ...connection }, args, input) {
-  const { status, stdout } = ssh(connection,
-    relayCommand({ board, remoteRelay, remoteNode, forcedCommand }, args), input);
+  return relayResponse(ssh(connection, relayCommand({ board, remoteRelay, remoteNode, forcedCommand }, args), input));
+}
+
+function relayResponse({ status, stdout }) {
   let result;
   try { result = JSON.parse(decode(stdout)); } catch { throw Error('invalid relay response'); }
   if (status !== 0 || !result || result.ok === false) {
@@ -246,12 +269,20 @@ function checkoutDigest(repo, run) {
 }
 
 export function captureCheckoutDigest(repo) {
-  return checkoutDigest(repo, ([command, ...args]) =>
-    spawnSync(command, args, { stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: Infinity }));
+  return digestAt(repo, Infinity);
 }
 
-export async function captureRemoteCheckoutDigest({ repo, ...connection }) {
-  return checkoutDigest(repo, words => ssh(connection, quoted(words)));
+function digestAt(repo, maxBuffer) {
+  return checkoutDigest(repo, ([command, ...args]) =>
+    spawnSync(command, args, { stdio: ['ignore', 'pipe', 'pipe'], maxBuffer }));
+}
+
+export async function captureRemoteCheckoutDigest({ repo, remoteRelay = fileURLToPath(import.meta.url), remoteNode, ...connection }) {
+  const node = remoteNode === undefined ? 'node' : assertSafePath(remoteNode);
+  const command = quoted([node, assertSafePath(remoteRelay), 'digest-read', '--repo', assertSafePath(repo)]);
+  const digest = relayResponse(ssh(connection, command));
+  if (!validDigest(digest)) throw Error('checkout state unavailable');
+  return digest;
 }
 
 const validDigest = d => isFullGitSha(d?.head)
@@ -273,10 +304,17 @@ export function verifyCheckoutDigest(before, after, { expectedHead, requireClean
 }
 
 function digest(args) {
-  const { f, rest } = takeFlags(args, ['--repo', '--host']);
+  const { f, rest } = takeFlags(args, ['--repo', '--host', '--remote-relay', '--remote-node']);
+  if (rest.length || (!f['--host'] && (f['--remote-relay'] || f['--remote-node']))) throw Error('unexpected arguments');
+  return f['--host'] ? captureRemoteCheckoutDigest({ host: f['--host'], repo: f['--repo'],
+    remoteRelay: f['--remote-relay'], remoteNode: f['--remote-node'] }) : captureCheckoutDigest(f['--repo']);
+}
+
+function digestRead(args) {
+  const { f, rest } = takeFlags(args, ['--repo']);
   if (rest.length) throw Error('unexpected arguments');
-  return f['--host'] ? captureRemoteCheckoutDigest({ host: f['--host'], repo: f['--repo'] })
-    : captureCheckoutDigest(f['--repo']);
+  requireReceiver();
+  return digestAt(f['--repo'], maxSshOutput);
 }
 
 function verifyDigest(args) {
@@ -290,7 +328,7 @@ function verifyDigest(args) {
 
 if (import.meta.main) {
   const [command, ...args] = process.argv.slice(2);
-  const commands = { serve, send, digest, 'verify-digest': verifyDigest };
+  const commands = { serve, send, digest, 'digest-read': digestRead, 'verify-digest': verifyDigest };
   if (command === '--help' && !args.length) console.log(help);
   else {
     let result;

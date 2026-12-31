@@ -81,19 +81,31 @@ function localPlan(input, owner) {
     ...workspace(owner), ...(input.stateDir === undefined ? [] : ['--state-dir', input.stateDir])],
   timeoutMs: 10000, maxStdoutBytes: 65536 };
 }
-// The ssh-argv plan the installed helper prints from the private binding for the named owner thread and run.
-// Planner failures stay report-only, and planning spends the same pass budget.
+function contactRefusal(receipt, host) {
+  const refusal = receipt?.schemaVersion === 1 && receipt.host === host && Array.isArray(receipt.terms)
+    && receipt.terms.find(entry => entry?.term === 'contact' && entry.state === 'fail'
+      && typeof entry.evidence === 'string' && entry.evidence.length <= 2048);
+  return refusal ? refusal.evidence : null;
+}
+
+// The installed helper either issues a deferred plan or reports why contact was refused.
 function remotePlan(input, owner, remaining, spawn) {
-  if (!absolute(input.bindingPath) || !(remaining > 0)) return null;
-  let plan = null;
+  if (!absolute(input.bindingPath) || !(remaining > 0)) return {};
+  const flags = ['--host', owner.host, '--binding', input.bindingPath, '--thread', owner.threadId,
+    '--run', owner.latestRunId, ...workspace(owner)];
   try {
-    const out = spawn([process.execPath, HELPER, 'ssh-argv', '--host', owner.host, '--binding',
-      input.bindingPath, '--thread', owner.threadId, '--run', owner.latestRunId, ...workspace(owner)],
-    { cwd: '/', stdin: 'ignore', stdout: 'pipe', stderr: 'ignore', timeout: Math.min(10000, remaining) });
-    plan = out.exitCode === 0 ? JSON.parse(out.stdout.toString()) : null;
-  } catch { plan = null; }
-  return isObj(plan) && plan.host === owner.host && plan.environmentId === owner.environmentId && strings(plan.argv)
-    && Number.isInteger(plan.timeoutMs) && Number.isInteger(plan.maxStdoutBytes) ? plan : null;
+    const out = spawn([process.execPath, HELPER, 'ssh-argv', ...flags],
+      { cwd: '/', stdin: 'ignore', stdout: 'pipe', stderr: 'ignore', timeout: Math.min(10000, remaining) });
+    const plan = JSON.parse(out.stdout.toString());
+    if (out.exitCode === 2) return { refused: contactRefusal(plan, owner.host) };
+    if (out.exitCode !== 0 || !isObj(plan) || plan.host !== owner.host || plan.environmentId !== owner.environmentId
+        || !strings(plan.argv) || !Number.isInteger(plan.timeoutMs) || !Number.isInteger(plan.maxStdoutBytes)) return {};
+    const [node, helper, command, expect, fingerprint, ...args] = plan.argv;
+    if (node === process.execPath && helper === HELPER && command === 'ssh-read' && expect === '--expect'
+        && /^[a-f0-9]{64}$/.test(fingerprint ?? '') && args.length === flags.length
+        && args.every((value, i) => value === flags[i])) return { plan };
+  } catch { /* The planner did not return a usable receipt. */ }
+  return {};
 }
 // A caller's saved plan only ever confirms the derived one; any differing field holds.
 const confirms = (saved, plan) => saved === undefined || (isObj(saved)
@@ -147,9 +159,9 @@ export async function readback(input, { run = boundedRun, now = Date.now, planSp
   ];
   const result = (waitRecord = null) => ({ schemaVersion: 1, terms, waitRecord });
   if (terms.some((entry) => entry.state !== 'pass')) return result();
-  const plan = remote ? remotePlan(request, owner, remaining, planSpawn) : localPlan(request, owner);
+  const { plan, refused } = remote ? remotePlan(request, owner, remaining, planSpawn) : { plan: localPlan(request, owner) };
   terms.push(term('plan', plan && confirms(request.plan, plan) ? 'pass' : 'fail',
-    remote ? 'derived by wait.mjs ssh-argv from the private binding' : 'derived local wait.mjs read'));
+    refused ?? (remote ? 'derived by wait.mjs ssh-argv from the private binding' : 'derived local wait.mjs read')));
   if (terms.at(-1).state !== 'pass') return result();
   const left = deadline - now(); // planning may have used the budget
   terms.push(term('transport-budget', left > 0 ? 'pass' : 'fail', `${left} ms left before the read`));
@@ -160,10 +172,12 @@ export async function readback(input, { run = boundedRun, now = Date.now, planSp
   } catch { out = { exitCode: null, stdout: null }; }
   const readAt = now();
   let envelope = null;
-  try { envelope = out?.exitCode === 0 && out.stdout ? JSON.parse(out.stdout.toString()) : null; } catch { envelope = null; }
-  const ok = readAt < deadline && envelopeOk(envelope) && validRecord(envelope.record) && envelope.host === owner.host
+  try { envelope = out?.stdout ? JSON.parse(out.stdout.toString()) : null; } catch { envelope = null; }
+  const denied = remote && out?.exitCode === 2 && contactRefusal(envelope, owner.host);
+  const ok = readAt < deadline && out?.exitCode === 0 && envelopeOk(envelope) && validRecord(envelope.record) && envelope.host === owner.host
     && sameRun(envelope, envelope.record) && envelope.record.runId === owner.latestRunId;
-  terms.push(term('readback', ok ? 'pass' : 'unknown', `exit ${out?.exitCode ?? 'none'}; complete helper envelope before the deadline ${ok}`));
+  terms.push(term('readback', ok ? 'pass' : 'unknown',
+    denied || `exit ${out?.exitCode ?? 'none'}; complete helper envelope before the deadline ${ok}`));
   return result(ok ? { ...envelope, readAt: new Date(readAt).toISOString(),
     destinationHost: owner.host, destinationEnvironmentId: owner.environmentId } : null);
 }

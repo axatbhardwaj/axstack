@@ -6,6 +6,7 @@ import { journalPolicy, journalRegistration } from './lib/health-journal.mjs';
 import { dueSlot, object, runChecks, runInventory, term, timestamp, word } from './lib/health-runs.mjs';
 import { validHostName } from './lib/observations.mjs';
 import { validateWorkflowManifest, workflowVersions } from './lib/workflow-contract.mjs';
+import { reportedHold } from './sweep-read.mjs';
 
 function manifestEntries(manifest) {
   try {
@@ -63,26 +64,46 @@ function workflowHealth(host, identity, inventory, registered, now, localCatalog
   } };
 }
 
-function hostHealth(host, now) {
+function hostHealth(host, now, priorHold) {
   const reachable = host.reachable === true;
   const identities = manifestEntries(host.manifest);
   const inventory = runInventory(host);
   const registered = reachable ? registryIndex(host.registry) : null;
   const workflows = (identities ?? []).sort().map((identity) => workflowHealth(host, identity, inventory, registered, now,
     Object.hasOwn(host, 'catalog') ? host.catalog : workflowVersions(catalog)));
+  // A missing observation cannot clear an unknown state from the last report.
+  const hold = reportedHold(host.hold) ?? (priorHold?.state === 'unknown' ? priorHold : null);
+  const holdReason = hold?.state === 'held' ? `held (${hold.kind}): ${hold.reason}; source: ${hold.source}`
+    : hold?.state === 'unknown' ? `${hold.reason}; source: ${hold.source}` : null;
+  const unavailable = holdReason ?? 'host unreachable';
   return {
     host: host.host,
     source: word(host.evidence) ? host.evidence : null,
+    ...(hold && { hold }),
     checks: {
       ownership: reachable && identities ? term('pass', { owned: identities.length })
-        : term('unknown', reachable ? 'manifest unavailable or unreadable' : 'host unreachable'),
+        : term('unknown', reachable ? 'manifest unavailable or unreadable' : unavailable),
       inventory: inventory.complete.running && inventory.complete.waiting && inventory.complete.paused
         ? term('pass', { runs: inventory.runs.length })
-        : term('unknown', reachable ? 'T3 active run inventory is incomplete' : 'host unreachable'),
-      loader: loaderCheck(host.registry?.definition?.problem, reachable),
+        : term('unknown', reachable ? 'T3 active run inventory is incomplete' : unavailable),
+      loader: !reachable && holdReason ? term('unknown', holdReason) : loaderCheck(host.registry?.definition?.problem, reachable),
     },
     workflows,
   };
+}
+
+function holdAlerts(hosts, prior) {
+  const groups = new Map();
+  for (const { host, hold } of hosts) {
+    const before = prior.get(host);
+    if (!hold || (hold.state === 'unknown') === (before?.state === 'unknown')) continue;
+    const state = hold.state === 'unknown' ? 'started' : 'cleared';
+    const { reason, source } = state === 'started' ? hold : before;
+    const key = JSON.stringify([state, reason, source]);
+    if (!groups.has(key)) groups.set(key, { state, hosts: [], reason, source });
+    groups.get(key).hosts.push(host);
+  }
+  return [...groups.values()];
 }
 
 export async function runWorkflowHealth(path) {
@@ -93,7 +114,10 @@ export async function runWorkflowHealth(path) {
       new Set(input.hosts.map((row) => row.host)).size !== input.hosts.length) {
     throw new Error('health requires a zoned observation time and distinct valid host names in hosts');
   }
-  const hosts = input.hosts.map((host) => hostHealth(host, now));
+  const previous = input.previous?.hosts;
+  const prior = new Map((Array.isArray(previous) ? previous : [])
+    .filter(row => validHostName(row?.host)).map(row => [row.host, reportedHold(row.hold)]));
+  const hosts = input.hosts.map(host => hostHealth(host, now, prior.get(host.host)));
   const expected = Array.isArray(input.expectedHosts) ? new Set(input.expectedHosts) : null;
   let coverage = term('unknown', 'expectedHosts must be a nonempty list of distinct valid host names');
   if (expected?.size && expected.size === input.expectedHosts.length && expected.values().every(validHostName)) {
@@ -101,11 +125,11 @@ export async function runWorkflowHealth(path) {
     const missing = [...expected].filter((host) => !observed.has(host));
     const unexpected = [...observed].filter((host) => !expected.has(host));
     coverage = term(missing.length || unexpected.length ? 'unknown' : 'pass', { missing, unexpected });
-    for (const host of missing) hosts.push(hostHealth({ host }, now));
+    for (const host of missing) hosts.push(hostHealth({ host }, now, prior.get(host)));
   }
-  console.log(JSON.stringify({ at: input.at, coverage, hosts }, null, 2));
+  console.log(JSON.stringify({ at: input.at, coverage, hosts, holdAlerts: holdAlerts(hosts, prior) }, null, 2));
   const incomplete = (checks) => Object.values(checks).some((check) => check.status === 'unknown');
-  if (coverage.status === 'unknown' || hosts.some((row) => incomplete(row.checks) ||
+  if (coverage.status === 'unknown' || hosts.some((row) => row.hold?.state === 'unknown' || incomplete(row.checks) ||
       row.workflows.some((workflow) => incomplete(workflow.checks)))) process.exitCode = 2;
 }
 
@@ -113,6 +137,7 @@ if (import.meta.main) await workflowOptions(['input'], `Usage: node runtime/moni
 Input must include a zoned observation time (at), a hosts array, and a nonempty
 expectedHosts array of distinct valid host names. For complete coverage, supply one
 observation for each expected host. Missing hosts are reported as unknown.
+Pass the last report in previous to report changes to unknown hold state.
 Read-only. Exit 0 complete, 1 invalid invocation or malformed observations,
 2 incomplete evidence, including missing or invalid expectedHosts or unexpected hosts.`,
   ({ input }) => runWorkflowHealth(input));

@@ -1,10 +1,12 @@
 import { runSync } from './lib/process.mjs';
 import { createHash } from 'node:crypto';
 // Read-only wait-record fact helper (read), hardened SSH readback plan helper (ssh-argv) and Wait v2 printer (build).
-import { constants, closeSync, fstatSync, lstatSync, openSync, readdirSync, readlinkSync, readSync, realpathSync,
+import { accessSync, constants, closeSync, fstatSync, lstatSync, openSync, readdirSync, readlinkSync, readSync, realpathSync,
   statSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, delimiter, dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ContactRefused, contactDecision, holdWarnings, PURPOSES, readHolds, sshArgs } from '../fleet/holds.mjs';
 import { parseRequest } from './lib/forge-collect.mjs';
 import { gitArgv, gitEnv } from './lib/git-argv.mjs';
 import { validHostName } from './lib/observations.mjs';
@@ -45,16 +47,14 @@ read (fact) finds the one progress.md whose "## Wait" v2 record belongs to --thr
 ssh-argv (plan) reads waitReadback[--host] from the --binding JSON file (regular, O_NOFOLLOW, this uid,
   no group/world permission bits) and prints {schemaVersion:1, host, environmentId, allowedHelperPaths, argv,
   timeoutMs:10000, maxStdoutBytes:65536, terms}. Run argv directly with cwd / and no shell.
+  The deferred ssh-read invocation checks the private binding, confirmed identity and current holds again.
   --host     DNS name of at most 63 characters, with an entry in waitReadback. Each dot-separated
              label matches ^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$
   --binding  absolute path; entry {sshTarget, environmentId, nodePath, installedMonitorDir, installedMonitorDirs, stateDir}
              sshTarget ^[a-z0-9_-]+@[a-z0-9.-]+$; installedMonitorDirs is a non-empty list of every installed
              monitor directory, each ^/[A-Za-z0-9._/-]+$ with no ".." segment; installedMonitorDir is one of them
-  argv       ssh -T with BatchMode=yes, StrictHostKeyChecking=yes, IdentitiesOnly=yes, ConnectTimeout=5,
-             ConnectionAttempts=1, ServerAliveInterval=2, ServerAliveCountMax=2, ControlMaster=no,
-             ControlPath=none, ClearAllForwardings=yes, PermitLocalCommand=no, RemoteCommand=none, SendEnv=-*,
-             then -- <sshTarget> "cd / && /usr/bin/env -i PATH=/usr/bin:/bin '<nodePath>'
-             '<installedMonitorDir>/wait.mjs' read --state-dir '<stateDir>' --thread ... --run ...".
+  ssh-read executes one hardened SSH read of the installed wait.mjs for the same host, thread and run.
+           A refused plan or invocation prints terms explaining why contact is unavailable.
 
 "## Wait" record (one fenced JSON block, schemaVersion 2, at most 16 KiB, 16 levels deep and 16,384 values, every string
   at most 1024 chars):
@@ -98,7 +98,7 @@ build (printer) turns typed facts into one "## Wait" v2 section and prints it, s
   "structure size" (over 16,384 values), "record over 16 KiB" and the fixed input phrases; never an input value or key
   name. The output never grants authority.
 
-Side effects: none. read-only; keeps no state; runs read-only git rev-parse for --workspace; never uses SSH.
+Read-only. Keeps no state. Uses git rev-parse for --workspace and makes one SSH read only in ssh-read.
 Exit codes: 0 one match with all 7 terms pass (ssh-argv: valid plan), 1 usage or runtime error,
   2 hold or incomplete (any non-pass term, 0 or >1 matches, indeterminate claim, scan cap, invalid input).
 `;
@@ -551,8 +551,8 @@ function readCommand(o, print) {
 }
 
 // ---- WR-6: ssh-argv -------------------------------------------------------------------------
-const SSH_OPTIONS = ['BatchMode=yes', 'StrictHostKeyChecking=yes', 'IdentitiesOnly=yes', 'ConnectTimeout=5', 'ConnectionAttempts=1',
-  'ServerAliveInterval=2', 'ServerAliveCountMax=2', 'ControlMaster=no', 'ControlPath=none', 'ClearAllForwardings=yes',
+const SSH_OPTIONS = ['BatchMode=yes', 'StrictHostKeyChecking=yes', 'IdentitiesOnly=yes', 'ConnectTimeout=5',
+  'ServerAliveInterval=2', 'ServerAliveCountMax=2', 'ClearAllForwardings=yes',
   'PermitLocalCommand=no', 'RemoteCommand=none', 'SendEnv=-*'];
 function readBinding(path) {
   let fd;
@@ -569,12 +569,25 @@ function readBinding(path) {
     closeSync(fd);
   }
 }
-function sshArgvCommand(o, print) {
-  for (const flag of ['--host', '--binding', '--thread', '--run']) if (!(flag in o)) throw new Usage(`ssh-argv needs ${flag}`);
+function sshExecutable() {
+  for (const dir of (process.env.PATH ?? '/usr/bin:/bin').split(delimiter)) {
+    const path = resolve(dir, 'ssh');
+    try {
+      if (!statSync(path).isFile()) continue;
+      accessSync(path, constants.X_OK);
+      return path;
+    } catch { /* Continue the PATH search. */ }
+  }
+  throw new Error('SSH executable unavailable');
+}
+
+function sshArgvCommand(o, print, execute) {
+  for (const flag of ['--host', '--binding', '--thread', '--run']) if (!(flag in o)) throw new Usage(`wait readback needs ${flag}`);
   const host = o['--host'];
   const hold = (terms) => { print({ schemaVersion: 1, host, terms }); return 2; };
   const bad = [['--host', validHostName(host)], ['--binding', validAbs(o['--binding'])], ['--thread', validId(o['--thread'])],
-    ['--run', validId(o['--run'])], ['--workspace', !('--workspace' in o) || validAbs(o['--workspace'])]]
+    ['--run', validId(o['--run'])], ['--workspace', !('--workspace' in o) || validAbs(o['--workspace'])],
+    ['--expect', !execute || /^[a-f0-9]{64}$/.test(o['--expect'] ?? '')]]
     .filter(([, ok]) => !ok).map(([flag]) => flag);
   if (bad.length) return hold([term('inputs', 'fail', `invalid ${bad.join(', ')}`), term('binding', 'unknown', 'not read'), term('entry', 'unknown', 'not read')]);
   const inputs = term('inputs', 'pass', 'host, binding path, thread, run and workspace match their allowlists');
@@ -595,9 +608,39 @@ function sshArgvCommand(o, print) {
   const remote = [`cd / && /usr/bin/env -i PATH=/usr/bin:/bin ${q(e.nodePath)} ${q(`${e.installedMonitorDir}/wait.mjs`)} read`,
     `--state-dir ${q(e.stateDir)} --thread ${q(o['--thread'])} --run ${q(o['--run'])}`,
     ...('--workspace' in o ? [`--workspace ${q(o['--workspace'])}`] : [])].join(' ');
-  print({ schemaVersion: 1, host, environmentId: e.environmentId, allowedHelperPaths: dirs.map((d) => `${d}/wait.mjs`),
-    argv: ['ssh', '-T', ...SSH_OPTIONS.flatMap((opt) => ['-o', opt]), '--', e.sshTarget, remote], timeoutMs: 10000, maxStdoutBytes: 65536,
-    terms: [inputs, binding, term('entry', 'pass', `waitReadback.${host} valid; installedMonitorDir is listed`)] });
+  const allowedHelperPaths = dirs.map(d => `${d}/wait.mjs`);
+  const terms = [inputs, binding, term('entry', 'pass', `waitReadback.${host} valid; installedMonitorDir is listed`)];
+  const purpose = PURPOSES.waitCheck;
+  const snapshot = readHolds();
+  const refused = (reason) => hold([...terms, term('contact', 'fail', reason)]);
+  const target = contactDecision(snapshot, purpose, e.sshTarget);
+  const label = contactDecision(snapshot, purpose, host);
+  const denied = [target, label].find(decision => !decision.allowed);
+  if (denied) return refused(snapshot.state === 'unknown'
+    ? `${holdWarnings(snapshot).at(-1)}; source: context sync` : denied.reason);
+  if (label.address !== target.address) return refused('label and SSH target must name the same confirmed host');
+
+  const fingerprint = createHash('sha256')
+    .update(JSON.stringify([e.environmentId, allowedHelperPaths, target.target, target.address, remote])).digest('hex');
+  if (execute) {
+    if (fingerprint !== o['--expect']) return refused('wait readback binding or host address changed');
+    const executable = sshExecutable();
+    let args;
+    try {
+      args = sshArgs(e.sshTarget, purpose, { flags: ['-T'], options: SSH_OPTIONS, command: [remote],
+        expectedAddress: label.address });
+    } catch (error) {
+      if (!(error instanceof ContactRefused)) throw error;
+      return refused(error.message);
+    }
+    // Replace the helper so the caller's timeout and output limits apply directly to SSH.
+    process.execve(executable, ['ssh', ...args], process.env);
+    throw new Error('could not start SSH');
+  }
+  const argv = [process.execPath, fileURLToPath(import.meta.url), 'ssh-read', '--expect', fingerprint,
+    ...Object.entries(o).flat()];
+  print({ schemaVersion: 1, host, environmentId: e.environmentId, allowedHelperPaths,
+    argv, timeoutMs: 10000, maxStdoutBytes: 65536, terms });
   return 0;
 }
 
@@ -709,9 +752,11 @@ function buildCommand(args, io) {
   }
 }
 
+const READBACK_FLAGS = ['--host', '--binding', '--thread', '--run', '--workspace'];
 const FLAGS = {
   read: ['--thread', '--run', '--workspace', '--state-dir', '--host-for-test'],
-  'ssh-argv': ['--host', '--binding', '--thread', '--run', '--workspace'],
+  'ssh-argv': READBACK_FLAGS,
+  'ssh-read': [...READBACK_FLAGS, '--expect'],
 };
 function parse(sub, argv) {
   const options = {};
@@ -733,7 +778,7 @@ export function main(argv, io = { stdout: (t) => process.stdout.write(t), stderr
     if (sub === 'build') return buildCommand(argv.slice(1), io);
     if (!FLAGS[sub]) throw new Usage(`pass read or ssh-argv; use --help`);
     const options = parse(sub, argv.slice(1));
-    return sub === 'read' ? readCommand(options, print) : sshArgvCommand(options, print);
+    return sub === 'read' ? readCommand(options, print) : sshArgvCommand(options, print, sub === 'ssh-read');
   } catch (error) {
     io.stderr(`wait-record error: ${error.message}\n`);
     return 1;
