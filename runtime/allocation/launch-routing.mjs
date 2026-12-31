@@ -21,8 +21,10 @@ Coordinator id and child match ^[a-z0-9-]{1,40}$. Coordinator ids must be unique
 Give distinct children unique ids across all files. The same id always counts as one child.
 Use UTC times with milliseconds as shown. Positions and order are nonnegative integers.
 Keep positions within from through to inclusive. Each dispatch position/order pair is unique per coordinator.
-List every launch and dispatcher run from "from" through "to". Omit runs refused for a nonexistent role.
-Launch positions must be unique within a coordinator. The collector judges each launch's role.
+List every launch and dispatcher run from "from" through "to". List a race plan once per role it names.
+Omit runs refused for a nonexistent role, saved evidence checks (--evidence) and classification (--classify).
+Launch positions must be unique within a coordinator and cannot overlap a dispatcher run or read.cut.
+This includes failed launches. The collector judges each launch's role.
 Collectors must list in read.cut the position of every shell command they could not read in full.
 Dispatch role is null or ${ROLES.join('|')}.
 result is pick|held|error|cut. Use "cut" when the dispatcher result was not fully visible.
@@ -31,6 +33,7 @@ Launch role also allows lane-vote|other. child may be null. outcome is started|f
 stated is null or brief|role-rule|review-rule|own-choice. returned is null or shaped like requested.
 Use stated only when the record says where the model came from. A purpose alone means null.
 Both settings objects use the pick fields, each a nonblank string or null. Returned values fill gaps.
+For both picks and launches, provider is the T3 provider instance ID (providerInstanceId).
 
 Count each child once at its first position. Exclude failed launches and report them separately.
 The latest call includes every run for that role at the last shell position before the launch.
@@ -135,14 +138,15 @@ function load(path, coordinators) {
     requireField(from <= to, 'coordinators[].read.to');
     requireField(cut.every(inside), 'coordinators[].read.cut[]');
     const seen = new Set();
+    const positions = new Set(cut);
     for (const run of c.dispatches) {
       requireField(inside(run.position), 'coordinators[].dispatches[].position');
+      positions.add(run.position);
       const key = run.position + '/' + run.order;
       requireField(!seen.has(key), 'coordinators[].dispatches[].order');
       seen.add(key);
       requireField((run.result === 'pick') === (run.picks.length > 0), 'coordinators[].dispatches[].picks');
     }
-    const positions = new Set();
     for (const { position } of c.launches) {
       requireField(inside(position) && !positions.has(position), 'coordinators[].launches[].position');
       positions.add(position);
@@ -234,9 +238,7 @@ function sharedPicks(followed) {
     const { copies } = group[0];
     const times = group.map(({ launch }) => Date.parse(launch.at)).sort((a, b) => a - b);
     beyond += Math.max(0, times.length - copies);
-    const perPick = Math.ceil(times.length / copies);
-    if (perPick < most) continue;
-    if (perPick > most) { most = perPick; within = 0; }
+    most = Math.max(most, Math.ceil(times.length / copies));
     for (let i = 0, j = 0; j < times.length; j++) {
       while (times[j] - times[i] > 10 * 60000) i++;
       within = Math.max(within, Math.ceil((j - i + 1) / copies));
@@ -245,7 +247,7 @@ function sharedPicks(followed) {
   return {
     'Launches beyond the first per pick, at least': beyond,
     'Most launches from one pick, at least': most,
-    'Of those, started within 10 minutes, at least': within,
+    'Most launches from one pick within 10 minutes, at least': within,
   };
 }
 
