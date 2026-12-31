@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
-  realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+  realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -163,6 +163,27 @@ test('recovery leaves a board untouched when an earlier record is corrupt', (t) 
   }
 });
 
+test('recovery validates every complete record before it truncates a partial one', (t) => {
+  const row = (seq, extra) => JSON.stringify({ seq, ts: 'now', type: 'msg', ...lead, ...extra }) + '\n';
+  const same = { requestId: 'same' };
+  const cases = [[localRoots, row(7), /invalid sequence/],
+    [localRoots, row(1, same) + row(2, same), /duplicate requestId/],
+    [undefined, row(1, { ...same, rev: laterSha }), /revision/]];
+  for (const [source, records, reason] of cases) {
+    const b = board(tempDirectory(t), source);
+    appendFileSync(b.path, records + '{"seq":9,"ts"');
+    const bytes = readFileSync(b.path);
+    assert.match(b.run('read', [], 2).reason, reason);
+    assert.match(b.post({ ...lead, requestId: 'next' }, 2).reason, reason);
+    assert.deepEqual(readFileSync(b.path), bytes);
+  }
+  const b = board(tempDirectory(t), localRoots);
+  const bytes = Buffer.from(readFileSync(b.path, 'utf8').replace('"version":1', '"version":2') + '{"seq":1');
+  writeFileSync(b.path, bytes);
+  assert.match(b.run('read', [], 2).reason, /metadata/);
+  assert.deepEqual(readFileSync(b.path), bytes);
+});
+
 test('revision-pinned init needs a full commit, a repository and an outside board', (t) => {
   const dir = tempDirectory(t);
   const init = (args, status) => cli('board.mjs', ['init', join(dir, 'b.ndjson'), ...args,
@@ -187,7 +208,8 @@ test('pinned citations are checked in memory whatever the checkout holds', (t) =
   const b = board(dir);
   const before = [readdirSync(repo), readdirSync(join(repo, '.git')), readdirSync(dir)];
   // The caller stands in another directory and the worktree no longer has the quote.
-  assert.deepEqual(b.post(finding, 0, { cwd: scratch, env: { TMPDIR: scratch } }), { ok: true, seq: 1 });
+  assert.deepEqual(b.post({ ...finding, requestId: 'one' }, 0,
+    { cwd: scratch, env: { TMPDIR: scratch } }), { ok: true, seq: 1 });
   assert.deepEqual(readdirSync(scratch), []);
   assert.deepEqual([readdirSync(repo), readdirSync(join(repo, '.git')), readdirSync(dir)], before);
   assert.equal(b.run('read').messages[0].path, 'src/evidence.txt');
@@ -223,10 +245,24 @@ test('a pinned board refuses stale or missing revisions', (t) => {
   const clear = { from: 's2', kind: 'clear', text: 'Nothing found.' };
   for (const msg of [clear, { ...clear, rev: laterSha }, { ...clear, rev: rev.slice(0, 12) },
     { ...finding, rev: undefined }, { ...finding, rev: laterSha }, { ...lead, rev: laterSha },
-    { ...lead, path: cited.path }, { ...finding, path: join(repo, cited.path) }]) b.post(msg, 2);
+    { ...lead, path: cited.path }, { ...finding, path: join(repo, cited.path) }]) {
+    assert.match(b.post({ ...msg, requestId: 'stale' }, 2).reason, /revision|repo-relative/);
+  }
   assert.equal(b.lines(), 0);
-  assert.deepEqual(b.post({ ...clear, rev }), { ok: true, seq: 1 });
-  assert.deepEqual(b.post({ ...lead, rev }), { ok: true, seq: 2 });
+  assert.deepEqual(b.post({ ...clear, rev, requestId: 'clear' }), { ok: true, seq: 1 });
+  assert.deepEqual(b.post({ ...lead, rev, requestId: 'lead' }), { ok: true, seq: 2 });
+});
+
+test('a pinned board refuses every kind of post without a requestId', (t) => {
+  const b = board(tempDirectory(t));
+  assert.deepEqual(b.post({ ...lead, requestId: 'first' }), { ok: true, seq: 1 });
+  for (const msg of [finding, { from: 's2', kind: 'clear', text: 'Nothing found.', rev }, lead,
+    { from: 's1', kind: 'question', text: 'Which release?' },
+    { from: 's2', kind: 'reply', replyTo: 1, text: 'Latest.' },
+    { from: 's1', kind: 'correction', replyTo: 1, ...cited }]) {
+    assert.match(b.post(msg, 2).reason, /pinned board posts require a requestId/, msg.kind);
+  }
+  assert.equal(b.lines(), 1);
 });
 
 test('the relay serves only reads and identified posts on its pinned board', (t) => {
@@ -270,6 +306,23 @@ test('the relay serves only reads and identified posts on its pinned board', (t)
   assert.deepEqual(readdirSync(dir), before);
 });
 
+test('a requested board path never reveals what exists on the Commander host', (t) => {
+  const dir = tempDirectory(t);
+  const b = board(dir);
+  const [exposed, other, link] = ['exposed', 'other', 'link'].map(name => join(dir, name));
+  writeFileSync(exposed, '', { mode: 0o644 });
+  writeFileSync(other, readFileSync(b.path), { mode: 0o600 });
+  symlinkSync(b.path, link);
+  for (const path of [join(dir, 'missing'), join(dir, 'missing/board'), exposed, other, link, dir, '../board', 'x']) {
+    for (const command of ['read', 'post']) {
+      const expected = { ok: false, reason: 'only the active board is allowed' };
+      assert.deepEqual(cli('relay.mjs', ['serve', '--board', b.path, command, path], { status: 2 }), expected);
+      assert.deepEqual(cli('relay.mjs', ['serve', '--board', b.path, '--from-ssh-original-command'],
+        { status: 2, env: { SSH_ORIGINAL_COMMAND: `${command} ${path}` } }), expected);
+    }
+  }
+});
+
 test('a forced SSH command is split without a shell and refuses metacharacters', (t) => {
   const dir = tempDirectory(t);
   const b = board(dir);
@@ -286,17 +339,25 @@ test('a forced SSH command is split without a shell and refuses metacharacters',
   assert.equal(existsSync(join(dir, 'packet.json')), false);
 });
 
-function stubSsh(dir) {
+// The stub stands in for sshd. It runs the client's command, or its own forced command for one board.
+function stubSsh(dir, { forcedBoard, setup = '' } = {}) {
   const [bin, log, drop] = ['ssh', 'ssh.log', 'drop'].map(name => join(dir, name));
+  const run = forcedBoard ? `SSH_ORIGINAL_COMMAND="$cmd" '${process.execPath}' '${runtime('relay.mjs')}' \\
+  serve --board '${forcedBoard}' --from-ssh-original-command` : 'sh -c "$cmd"';
   // While the drop marker exists, the remote command completes but its response is lost.
   writeFileSync(bin, `#!/bin/sh
 printf '%s\\n' "$@" >> '${log}'
 for cmd; do :; done
-if [ -e '${drop}' ]; then rm '${drop}'; sh -c "$cmd" >/dev/null; exit 255; fi
-exec sh -c "$cmd"
+${setup}
+run() { ${run}; }
+if [ -e '${drop}' ]; then rm '${drop}'; run >/dev/null; exit 255; fi
+run
 `, { mode: 0o755 });
   return { sshBin: bin, log, drop };
 }
+
+const sshOptions = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3', '-o', 'ClearAllForwardings=yes',
+  '-o', 'ForwardAgent=no', '-o', 'ForwardX11=no', '-T', '--'];
 
 test('an SSH retry after a lost response stores one record that readers see', async (t) => {
   const { deterministicRequestId, remotePost, remoteRead } = await loadRelay();
@@ -308,8 +369,7 @@ test('an SSH retry after a lost response stores one record that readers see', as
   writeFileSync(drop, '');
   assert.deepEqual(await remotePost({ ...remote, message: finding }), { ok: true, seq: 1, deduplicated: true });
   const logged = readFileSync(log, 'utf8');
-  assert.deepEqual(logged.split('\n').slice(0, 7),
-    ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3', '-T', '--', 'scout@worker-1']);
+  assert.deepEqual(logged.split('\n').slice(0, sshOptions.length + 1), [...sshOptions, 'scout@worker-1']);
   assert.equal(logged.match(/BatchMode/g).length, 2);
   assert.equal(logged.includes(finding.claim), false);
 
@@ -325,7 +385,8 @@ test('an SSH retry after a lost response stores one record that readers see', as
   await assert.rejects(remotePost({ ...remote, message: lead, retries: 0 }), { retryable: true });
   await assert.rejects(remotePost({ ...remote, message: { ...finding, rev: laterSha } }), /revision/);
   const calls = readFileSync(log, 'utf8');
-  for (const change of [{ host: '-oProxyCommand=x' }, { host: 'a b' }, { host: 'a;b' }, { board: 'board.ndjson' },
+  for (const change of [{ host: '-oProxyCommand=x' }, { host: '-user@worker-1' },
+    { host: '.user@worker-1' }, { host: 'a b' }, { host: 'a;b' }, { board: 'board.ndjson' },
     { board: '/a/../b' }, { remoteRelay: '/a\nb' }, { remoteNode: '/a\0b' }, { connectTimeout: '1 -v' }]) {
     await assert.rejects(remoteRead({ ...remote, ...change }));
     await assert.rejects(remotePost({ ...remote, ...change, message: lead }));
@@ -339,6 +400,46 @@ test('an SSH retry after a lost response stores one record that readers see', as
   assert.equal(cli('relay.mjs', [...send, 'post', '--stdin'], { env, input: JSON.stringify(finding) }).seq, 1);
   assert.equal(cli('relay.mjs', [...send, 'read', '--kind', 'lead'], { env }).messages.length, 1);
   cli('relay.mjs', [...send, 'freeze'], { env, status: 2 });
+});
+
+test('the client works through a server that forces its own relay command', async (t) => {
+  const { remotePost, remoteRead } = await loadRelay();
+  const dir = tempDirectory(t);
+  const b = board(dir);
+  const { sshBin, log, drop } = stubSsh(dir, { forcedBoard: b.path });
+  const remote = { host: 'scout@worker-1', forcedCommand: true, sshBin, connectTimeout: 3 };
+  const commands = () => (existsSync(log) ? readFileSync(log, 'utf8') : '').split([...sshOptions, ''].join('\n'))
+    .slice(1).map(call => call.trimEnd().split('\n').slice(1).join('\n'));
+  writeFileSync(drop, '');
+  assert.deepEqual(await remotePost({ ...remote, message: finding }), { ok: true, seq: 1, deduplicated: true });
+  assert.deepEqual(await remotePost({ ...remote, board: b.path, message: lead }), { ok: true, seq: 2 });
+  assert.equal((await remoteRead(remote)).messages.length, 2);
+  const filtered = await remoteRead({ ...remote, board: b.path, since: 1, kind: 'lead', forSlice: 's2' });
+  assert.equal(filtered.messages.length, 1);
+  assert.deepEqual(commands(), ['post --stdin', 'post --stdin', `post ${b.path} --stdin`, 'read',
+    `read ${b.path} --since 1 --kind lead --for s2`]);
+
+  const send = ['send', '--host', 'worker-1', '--forced-command'];
+  const env = { PATH: `${dir}:${process.env.PATH}` };
+  assert.equal(cli('relay.mjs', [...send, 'post', '--stdin'], { env, input: JSON.stringify(finding) }).seq, 1);
+  assert.equal(cli('relay.mjs', [...send, '--board', b.path, 'read', '--kind', 'lead'], { env }).messages.length, 1);
+  assert.match(cli('relay.mjs', [...send, '--board', join(dir, 'other'), 'read'], { env, status: 2 }).reason,
+    /only the active board/);
+  const calls = readFileSync(log, 'utf8');
+  for (const conflict of [{ remoteRelay: runtime('relay.mjs') }, { remoteNode: process.execPath }]) {
+    await assert.rejects(remoteRead({ ...remote, ...conflict }), /forced command/);
+    await assert.rejects(remotePost({ ...remote, ...conflict, message: lead }), /forced command/);
+  }
+  for (const flag of ['--remote-relay', '--remote-node']) {
+    assert.match(cli('relay.mjs', [...send, flag, '/bin/x', 'read'], { env, status: 2 }).reason, /forced command/);
+  }
+  for (const path of ['', 'board', '/a b', "/a'b", '/a/../b']) {
+    await assert.rejects(remoteRead({ ...remote, board: path }), /safe absolute path/);
+  }
+  await assert.rejects(remoteRead({ ...remote, forcedCommand: false }), /safe absolute path/);
+  cli('relay.mjs', [...send, 'freeze'], { env, status: 2 });
+  assert.equal(readFileSync(log, 'utf8'), calls, 'rejected input must never reach ssh');
+  assert.equal(b.lines(), 2);
 });
 
 test('concurrent posts with one requestId append one record', async (t) => {
@@ -355,13 +456,17 @@ test('concurrent posts with one requestId append one record', async (t) => {
   assert.equal(b.lines(), 1);
 });
 
+function newCheckout(dir, name = 'checkout') {
+  const checkout = join(dir, name);
+  git(dir, 'init', '-q', '-b', 'main', checkout);
+  writeFileSync(join(checkout, 'a.txt'), `${name}\n`);
+  return { checkout, head: commitAll(checkout, 'first') };
+}
+
 test('checkout digests expose dirty files, new refs and a moved HEAD', async (t) => {
   const { captureCheckoutDigest, captureRemoteCheckoutDigest, verifyCheckoutDigest } = await loadRelay();
   const dir = tempDirectory(t);
-  const checkout = join(dir, 'checkout');
-  git(dir, 'init', '-q', '-b', 'main', checkout);
-  writeFileSync(join(checkout, 'a.txt'), 'a\n');
-  const head = commitAll(checkout, 'first');
+  const { checkout, head } = newCheckout(dir);
   const before = captureCheckoutDigest(checkout);
   assert.equal(before.head, head);
   assert.equal(before.dirty, false);
@@ -381,11 +486,8 @@ test('checkout digests expose dirty files, new refs and a moved HEAD', async (t)
   assert.equal(verifyCli(0).ok, true);
 
   writeFileSync(join(checkout, 'untracked.txt'), 'x\n');
-  assert.deepEqual(verify().diffs, ['statusSha256', 'digest']);
+  assert.deepEqual(verify().diffs, ['statusSha256', 'worktreeSha256', 'digest']);
   assert.equal(verifyCli(2).ok, false);
-  const dirty = captureCheckoutDigest(checkout);
-  assert.equal(verifyCheckoutDigest(dirty, dirty).ok, true);
-  assert.equal(verifyCheckoutDigest(dirty, dirty, { requireClean: true }).ok, false);
   rmSync(join(checkout, 'untracked.txt'));
   git(checkout, 'branch', 'extra');
   assert.deepEqual(verify().diffs, ['refsSha256', 'digest']);
@@ -394,10 +496,143 @@ test('checkout digests expose dirty files, new refs and a moved HEAD', async (t)
   git(checkout, 'commit', '-q', '--allow-empty', '-m', 'moved');
   assert.ok(verify().diffs.includes('head'));
 
-  for (const bad of [null, {}, { ...before, digest: '0'.repeat(64) }, { ...before, dirty: true }]) {
+  for (const bad of [null, {}, { ...before, digest: '0'.repeat(64) }, { ...before, dirty: true },
+    { ...before, headRef: undefined }, { ...before, headRef: 'main' }, { ...before, headRef: 'refs/heads/a\n' },
+    { ...before, worktreeSha256: undefined }, { ...before, worktreeSha256: 'x' }]) {
     assert.equal(verifyCheckoutDigest(bad, bad).ok, false);
   }
   assert.throws(() => captureCheckoutDigest(join(dir, 'missing')));
+});
+
+test('a digest check needs a clean checkout unless the caller allows a dirty one', async (t) => {
+  const { captureCheckoutDigest, verifyCheckoutDigest } = await loadRelay();
+  const dir = tempDirectory(t);
+  const { checkout } = newCheckout(dir);
+  writeFileSync(join(checkout, 'untracked.txt'), 'x\n');
+  const dirty = captureCheckoutDigest(checkout);
+  assert.match(verifyCheckoutDigest(dirty, dirty).reason, /not clean/);
+  assert.match(verifyCheckoutDigest(dirty, dirty, { expectedHead: dirty.head }).reason, /not clean/);
+  assert.equal(verifyCheckoutDigest(dirty, dirty, { requireClean: false }).ok, true);
+  const file = join(dir, 'digest.json');
+  writeFileSync(file, JSON.stringify(dirty));
+  const verify = (flags, status) =>
+    cli('relay.mjs', ['verify-digest', '--before', file, '--after', file, ...flags], { status });
+  assert.match(verify([], 2).reason, /not clean/);
+  assert.match(verify(['--require-clean'], 2).reason, /not clean/);
+  assert.equal(verify(['--allow-dirty'], 0).ok, true);
+  assert.match(verify(['--allow-dirty', '--require-clean'], 2).reason, /either/);
+});
+
+test('checkout digests expose a branch switch or detached HEAD at the same commit', async (t) => {
+  const { captureCheckoutDigest, verifyCheckoutDigest } = await loadRelay();
+  const { checkout } = newCheckout(tempDirectory(t));
+  git(checkout, 'branch', 'other');
+  git(checkout, 'branch', 'main\u00a0');
+  const before = captureCheckoutDigest(checkout);
+  assert.equal(before.headRef, 'refs/heads/main');
+  for (const [args, headRef] of [[['checkout', '-q', 'other'], 'refs/heads/other'],
+    [['checkout', '-q', 'main\u00a0'], 'refs/heads/main\u00a0'], [['checkout', '-q', '--detach'], null]]) {
+    git(checkout, ...args);
+    const moved = captureCheckoutDigest(checkout);
+    assert.equal(moved.headRef, headRef);
+    assert.deepEqual(verifyCheckoutDigest(before, moved).diffs, ['headRef', 'digest']);
+    assert.equal(verifyCheckoutDigest(moved, moved).ok, true);
+  }
+});
+
+test('local and remote digests expose edits to files that were already dirty', async (t) => {
+  const { captureCheckoutDigest, captureRemoteCheckoutDigest, verifyCheckoutDigest } = await loadRelay();
+  const dir = tempDirectory(t);
+  const { checkout } = newCheckout(dir);
+  const { sshBin, log } = stubSsh(dir);
+  const at = name => Buffer.concat([Buffer.from(checkout + '/'), Buffer.from(name)]);
+  const capture = async () => {
+    const local = captureCheckoutDigest(checkout);
+    assert.deepEqual(await captureRemoteCheckoutDigest({ host: 'worker-1', repo: checkout, sshBin }), local);
+    return local;
+  };
+  const outside = join(dir, 'outside.txt');
+  writeFileSync(outside, 'secret\n');
+  symlinkSync(outside, at('link'));
+  symlinkSync(join(dir, 'missing'), at('dangling'));
+  const names = ['-n', 'new\nline', `quote'"$(id)`, 'café', Buffer.from([0x66, 0xff]), 'y', 'z'];
+  for (const name of names) writeFileSync(at(name), Buffer.from([0, 0xff, 0x0a, 0x0a]));
+  writeFileSync(at('a.txt'), Buffer.from([0x61, 0, 0xff]));
+  let last = await capture();
+  assert.equal(last.dirty, true);
+  const changes = [() => writeFileSync(at('a.txt'), Buffer.from([0x61, 0, 0xfe])),
+    () => { rmSync(at('link')); symlinkSync(join(dir, 'missing'), at('link')); },
+    // Move bytes between two files, so that joining names and contents would hide the edit.
+    ...['z\0', 'file\0z\0'].flatMap(name => [['1', `2${name}3`], [`1${name}2`, '3']])
+      .map(([y, z]) => () => { writeFileSync(at('y'), y); writeFileSync(at('z'), z); }),
+    ...names.map(name => () => writeFileSync(at(name), 'edited\n'))];
+  for (const [i, change] of changes.entries()) {
+    change();
+    const next = await capture();
+    assert.deepEqual(verifyCheckoutDigest(last, next).diffs, ['worktreeSha256', 'digest'], String(i));
+    last = next;
+  }
+  // A link counts as its target name, so that nothing outside the checkout is read.
+  rmSync(at('link'));
+  symlinkSync(outside, at('link'));
+  last = await capture();
+  writeFileSync(outside, 'changed\n');
+  assert.deepEqual(await capture(), last);
+  const calls = readFileSync(log, 'utf8').match(/BatchMode/g).length;
+  await capture();
+  assert.equal(readFileSync(log, 'utf8').match(/BatchMode/g).length, calls + 1);
+
+  // Git reports a nested repository only by name, so its contents cannot be compared.
+  newCheckout(checkout, 'nested');
+  assert.throws(() => captureCheckoutDigest(checkout), /unavailable/);
+  await assert.rejects(captureRemoteCheckoutDigest({ host: 'worker-1', repo: checkout, sshBin }), /unavailable/);
+});
+
+test('a remote digest ignores the Git environment of the remote account', async (t) => {
+  const { captureCheckoutDigest, captureRemoteCheckoutDigest } = await loadRelay();
+  const dir = tempDirectory(t);
+  const { checkout } = newCheckout(dir);
+  const { checkout: decoy } = newCheckout(dir, 'decoy');
+  writeFileSync(join(checkout, 'a.txt'), 'edited\n');
+  const expected = captureCheckoutDigest(checkout);
+  const hijacks = { GIT_DIR: join(decoy, '.git'), GIT_WORK_TREE: decoy, GIT_INDEX_FILE: join(decoy, '.git/index'),
+    GIT_COMMON_DIR: join(decoy, '.git'), GIT_OBJECT_DIRECTORY: join(decoy, '.git/objects'),
+    GIT_NAMESPACE: 'decoy', GIT_CONFIG_PARAMETERS: `'core.worktree'='${decoy}'`,
+    GIT_EXTERNAL_DIFF: '/bin/true', GIT_TRACE: '1' };
+  const config = { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.worktree', GIT_CONFIG_VALUE_0: decoy };
+  for (const ambient of [...Object.entries(hijacks).map(entry => Object.fromEntries([entry])), hijacks, config]) {
+    const setup = Object.entries(ambient).map(([k, v]) => `export ${k}="${v}"`).join('\n');
+    const { sshBin } = stubSsh(dir, { setup });
+    assert.deepEqual(await captureRemoteCheckoutDigest({ host: 'worker-1', repo: checkout, sshBin }), expected, setup);
+  }
+});
+
+test('digests accept only the canonical top directory of a checkout', async (t) => {
+  const { captureCheckoutDigest, captureRemoteCheckoutDigest } = await loadRelay();
+  const dir = tempDirectory(t);
+  const { checkout } = newCheckout(dir);
+  mkdirSync(join(checkout, 'sub'));
+  const alias = join(dir, 'alias');
+  symlinkSync(checkout, alias);
+  const linkedDir = join(dir, 'linked');
+  symlinkSync(dir, linkedDir);
+  const { sshBin } = stubSsh(dir);
+  const refuse = async (path) => {
+    await assert.rejects(captureRemoteCheckoutDigest({ host: 'worker-1', repo: path, sshBin }), path);
+    assert.throws(() => captureCheckoutDigest(path), path);
+  };
+  for (const path of [alias, join(linkedDir, 'checkout'), join(checkout, 'sub'), join(checkout, 'a.txt'),
+    join(dir, 'missing'), dir, `${checkout}/`, 'checkout', `${dir}/$(id)`]) await refuse(path);
+  // Repository settings must not point the digest at another, clean directory.
+  const decoy = join(dir, 'decoy');
+  mkdirSync(decoy);
+  writeFileSync(join(decoy, 'a.txt'), 'checkout\n');
+  git(checkout, 'config', 'core.worktree', decoy);
+  await refuse(checkout);
+  git(checkout, 'config', '--unset', 'core.worktree');
+  assert.equal(captureCheckoutDigest(checkout).dirty, false);
+  renameSync(checkout, join(dir, 'moved'));
+  await refuse(checkout);
 });
 
 test('freeze produces a verified packet from a pinned board', (t) => {
@@ -405,7 +640,7 @@ test('freeze produces a verified packet from a pinned board', (t) => {
   const b = board(dir);
   b.post({ ...finding, requestId: 'one' });
   b.post({ ...finding, requestId: 'two' });
-  b.post({ from: 's2', kind: 'clear', text: 'Nothing found.', rev });
+  b.post({ from: 's2', kind: 'clear', text: 'Nothing found.', rev, requestId: 'three' });
   const out = join(dir, 'packet.json');
   const receipt = b.run('freeze', ['--out', out]);
   const data = readFileSync(out);
@@ -416,5 +651,5 @@ test('freeze produces a verified packet from a pinned board', (t) => {
   assert.deepEqual(packet.coverage.findingSlices, ['s1']);
   assert.deepEqual(packet.coverage.clearSlices, ['s2']);
   assert.deepEqual(packet.messages.map(m => [m.kind, m.rev, m.requestId]),
-    [['finding', rev, 'one'], ['clear', rev, undefined]]);
+    [['finding', rev, 'one'], ['clear', rev, 'three']]);
 });
