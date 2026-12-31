@@ -110,8 +110,23 @@ export function createBoard(file, meta) {
   createPrivate(file, JSON.stringify(meta) + '\n');
 }
 
-function privateBoard(stat) {
+export function privateBoard(stat) {
   return stat.isFile() && stat.nlink === 1 && stat.uid === process.getuid() && (stat.mode & 0o777) === 0o600;
+}
+
+// A crash mid-append leaves bytes after the last newline, possibly inside a character.
+// Drop them only once every complete record parses. Call this under the board lock.
+function recoverRecords(fd) {
+  const raw = fs.readFileSync(fd);
+  const end = raw.lastIndexOf(0x0a) + 1;
+  if (!end) throw Error('incomplete board record');
+  const text = new TextDecoder('utf-8', { fatal: true }).decode(raw.subarray(0, end));
+  const records = text.slice(0, -1).split('\n').map(line => JSON.parse(line));
+  if (end < raw.length) {
+    fs.ftruncateSync(fd, end);
+    fs.fsyncSync(fd);
+  }
+  return records;
 }
 
 export function withBoard(file, run) {
@@ -121,10 +136,7 @@ export function withBoard(file, run) {
   try {
     const current = fs.fstatSync(fd);
     if (!privateBoard(current) || current.dev !== stat.dev || current.ino !== stat.ino) throw Error('board changed');
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(fd));
-    if (!text.endsWith('\n')) throw Error('incomplete board record');
-    const records = text.slice(0, -1).split('\n').map(line => JSON.parse(line));
-    return run(records, line => {
+    return run(recoverRecords(fd), line => {
       const prevSize = fs.fstatSync(fd).size;
       try {
         write(fd, line + '\n');
