@@ -59,8 +59,8 @@ build/axstack candidates --config paths.json --pressure-only --gate
   opts into a wider set outside the picker's table.
 - `status` reports quota availability and pools under pressure.
 - `candidates` only plans moves. It never switches a thread. Without
-  `--include-ordinary-chats` there are no moves. Managed owners and drivers
-  stay protected. Use `--protected FILE` for additional protected IDs.
+  `--include-ordinary-chats` there are no moves. See Planner inputs for
+  how to protect managed owners and drivers.
 - `candidates --pressure-only` checks pools without reading chats. Repeat
   `--exclude-destination LAB` in either mode to rule out receiving labs.
   Chats can still move away from those labs.
@@ -79,6 +79,14 @@ Use `--min-idle-mins` to wait longer. The default cooldown after a switch
 is 180 minutes, or 30 minutes for a blocked pool.
 The cooldown applies only when `--state` names the history file
 written by `candidates record`.
+
+T3 list rows omit `role`. Add `role` with the value `axstack-owner` or
+`axstack-driver` to each managed chat. Without it, only a protected
+title prefix or an entry in `--protected FILE` protects that chat.
+
+The file accepts an array of entries or `{"protected":[...]}`.
+Each entry needs a nonempty `threadId`. Omit `environmentId` to match
+that thread in every environment. The planner trims both IDs.
 
 Supply `queuedRunCount` and `pendingRequestCount` as nonnegative integers,
 `scheduled` as a boolean and `activeRunId` as a string or explicit null
