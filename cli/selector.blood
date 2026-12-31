@@ -30,6 +30,7 @@ pub struct DeviceDecision {
     selected_host_alias: Option<str> = .None
     pressure: Option<f64> = .None
     eligible_hosts: Vec<str> = []
+    held_hosts: Vec<HeldHost> = []
     reason: str = ""
 }
 
@@ -206,7 +207,7 @@ priv fn weighted_strength_fit(ds: DomainStrengths, strength: StrengthPred) -> f6
     domain_strength_value(ds, strength.primary)
 }
 
-/// Return ALL real names mapped to a neutral host alias (plus the neutral alias itself).
+/// Resolve every name mapped to the alias, or use the name as given.
 priv fn reverse_alias_matches(neutral_host: str, aliases: Map<str, str>) -> Vec<str> {
     let out: Vec<str> = []
     let keys = aliases.keys_view()
@@ -227,6 +228,7 @@ pub fn pick_device(
     placement: HostPlacementPred,
     load: Option<LoadReport>,
     aliases: Map<str, str>,
+    holds: FleetHoldCheck,
 ) -> DeviceDecision {
     if placement.status != "advisory_ready" {
         return DeviceDecision {
@@ -247,21 +249,38 @@ pub fn pick_device(
         }
     }
 
+    let .Some(open) = holds.report else {
+        return DeviceDecision {
+            status: "hold_unknown_host_holds",
+            reason: holds.reason.clone(),
+        }
+    }
     let mapped_eligible: Vec<str> = []
+    let mapped_aliases = Map.new<str, Option<str>>()
     for i in 0..eligible_neutral.len() {
-        let names = reverse_alias_matches(eligible_neutral[i], aliases)
+        let alias = eligible_neutral[i]
+        let names = reverse_alias_matches(alias, aliases)
         for m in 0..names.len() {
-            if !contains_str(mapped_eligible, names[m]) {
-                mapped_eligible.push(names[m].clone())
+            let name = names[m]
+            if contains_str(open.offerable, name) && !mapped_aliases.contains(name) {
+                mapped_eligible.push(name.clone())
+                mapped_aliases.insert(name.clone(), .Some(alias.clone()))
             }
+        }
+    }
+    if mapped_eligible.is_empty() {
+        return DeviceDecision {
+            status: "hold_no_offerable_host",
+            reason: "No capable host is confirmed and free of holds.",
         }
     }
 
     let .Some(load_rep) = load else {
+        let chosen = mapped_eligible[0].clone()
         return DeviceDecision {
             status: "selected_without_live_load",
-            selected_host: .Some(mapped_eligible[0].clone()),
-            selected_host_alias: .Some(eligible_neutral[0].clone()),
+            selected_host: .Some(chosen.clone()),
+            selected_host_alias: mapped_aliases.get(chosen) ?? .None,
             eligible_hosts: mapped_eligible,
             reason: "Selected highest-priority capable host (live load.mjs not supplied).",
         }
@@ -276,19 +295,7 @@ pub fn pick_device(
         if !h.eligible || !h.reachable || !h.headroom {
             continue
         }
-        let matched_alias: Option<str> = .None
-        for k in 0..eligible_neutral.len() {
-            if eligible_neutral[k] == h.host {
-                matched_alias = .Some(eligible_neutral[k].clone())
-                break
-            }
-            let candidates_for_alias = reverse_alias_matches(eligible_neutral[k], aliases)
-            if contains_str(candidates_for_alias, h.host) {
-                matched_alias = .Some(eligible_neutral[k].clone())
-                break
-            }
-        }
-        let .Some(alias_hit) = matched_alias else { continue }
+        let .Some(alias_hit) = mapped_aliases.get(h.host) ?? .None else { continue }
 
         let (priority, _) = h.settings()
         // The fleet already ranks ties using CPU, disk and memory.
@@ -324,9 +331,13 @@ pub fn select_route(
     quota: QuotaReport,
     load: Option<LoadReport>,
     aliases: Map<str, str>,
+    holds: FleetHoldCheck,
     policy: SwitchPolicy,
 ) -> SwitchDecision {
-    let device = pick_device(pred.host_placement, load, aliases)
+    let device = pick_device(pred.host_placement, load, aliases, holds)
+    if holds.report is .Some(report) {
+        device.held_hosts = report.hosts.clone()
+    }
 
     let .Some(norm_role) = normalize_role(policy.role) else {
         return SwitchDecision {
@@ -481,7 +492,7 @@ pub fn select_route(
         }
     }
 
-    let device_hold = device.status == "hold_no_capable_host" || device.status == "hold_no_healthy_host"
+    let device_hold = device.status.starts_with("hold_")
     let top_model = candidates[0].model_id.clone()
     let top_card = candidates[0].card_id.clone()
     let top_effort = candidates[0].effort.clone()
@@ -493,7 +504,7 @@ pub fn select_route(
     SwitchDecision {
         status: if device_hold { "hold_device" } else { "ok" },
         reason: if device_hold {
-            "Model passed quota gates, but device placement held (no capable/healthy host)."
+            "Model passed quota gates, but device placement is on hold."
         } else {
             "Selected highest strength-fit model passing hard live quota gates."
         },
@@ -636,6 +647,15 @@ priv fn fixture_pred(primary: str, tier: str, placement_status: str) -> RouterPr
     }
 }
 
+priv fn fixture_holds(names: Vec<str>) -> FleetHoldCheck {
+    FleetHoldCheck {
+        report: .Some(FleetHolds {
+            schemaVersion: 1, state: "valid", record: .None, syncedAt: .None,
+            hosts: [], offerable: names.clone(),
+        }),
+    }
+}
+
 test "real quota.mjs JSON with null quotaPressure and null fable.used decodes cleanly" {
     let json_claude_exh = r#"{"action":"status","now":"2026-12-30T21:41:24Z","source":"fixture","pools":{"claude":{"lab":"claude","driver":"claudeAgent","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":0,"quotaPressure":null,"remaining":0,"fable":null,"state":"exhausted"},"openai":{"lab":"openai","driver":"codex","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":1.5,"remaining":60,"fable":null,"state":"ok"},"google":{"lab":"google","driver":"antigravity","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":1,"quotaPressure":1,"remaining":55,"fable":null,"state":"ok"}}}"#
     let q_exh = std.json.decode<QuotaReport>(json_claude_exh)?
@@ -645,6 +665,7 @@ test "real quota.mjs JSON with null quotaPressure and null fable.used decodes cl
         q_exh,
         .None,
         Map.new<str, str>(),
+        fixture_holds(["host-worker-gpu", "host-worker-test"]),
         SwitchPolicy { role: "driver" },
     )
     assert d_failover.status == "ok"
@@ -660,6 +681,7 @@ test "real quota.mjs JSON with null quotaPressure and null fable.used decodes cl
         q_all,
         .None,
         Map.new<str, str>(),
+        fixture_holds(["host-worker-gpu", "host-worker-test"]),
         SwitchPolicy {},
     )
     assert d_hold.status == "hold"
@@ -673,6 +695,7 @@ test "real quota.mjs JSON with null quotaPressure and null fable.used decodes cl
         q_nf,
         .None,
         Map.new<str, str>(),
+        fixture_holds(["host-worker-gpu", "host-worker-test"]),
         SwitchPolicy { allow_expanded_models: true },
     )
     assert d_nf.status == "ok"
@@ -689,6 +712,7 @@ test "higher quotaPressure is rewarded (Axstack surplus semantics)" {
         std.json.decode<QuotaReport>(q_low_json)?,
         .None,
         Map.new<str, str>(),
+        fixture_holds(["host-worker-gpu", "host-worker-test"]),
         SwitchPolicy { role: "driver" },
     )
     let d_high = select_route(
@@ -697,6 +721,7 @@ test "higher quotaPressure is rewarded (Axstack surplus semantics)" {
         std.json.decode<QuotaReport>(q_high_json)?,
         .None,
         Map.new<str, str>(),
+        fixture_holds(["host-worker-gpu", "host-worker-test"]),
         SwitchPolicy { role: "driver" },
     )
     assert d_low.selected_model == .Some("gpt-6.3-astra")
@@ -715,6 +740,7 @@ test "exact quota-pick.mjs role table: scout, sweeper, author, owner 0.60x floor
         std.json.decode<QuotaReport>(q_ok)?,
         .None,
         Map.new<str, str>(),
+        fixture_holds(["host-worker-gpu", "host-worker-test"]),
         SwitchPolicy { role: "scout", security: true },
     )
     assert d_scout.status == "ok"
@@ -729,6 +755,7 @@ test "exact quota-pick.mjs role table: scout, sweeper, author, owner 0.60x floor
         std.json.decode<QuotaReport>(q_oai_only)?,
         .None,
         Map.new<str, str>(),
+        fixture_holds(["host-worker-gpu", "host-worker-test"]),
         SwitchPolicy { role: "sweeper" },
     )
     assert d_sweep_oai.status == "ok"
@@ -755,6 +782,7 @@ test "exact quota-pick.mjs role table: scout, sweeper, author, owner 0.60x floor
         std.json.decode<QuotaReport>(q_owner_low_claude)?,
         .None,
         Map.new<str, str>(),
+        fixture_holds(["host-worker-gpu", "host-worker-test"]),
         SwitchPolicy { role: "owner" },
     )
     assert d_owner.status == "ok"
@@ -768,6 +796,7 @@ test "exact quota-pick.mjs role table: scout, sweeper, author, owner 0.60x floor
         std.json.decode<QuotaReport>(q_ok)?,
         .None,
         Map.new<str, str>(),
+        fixture_holds(["host-worker-gpu", "host-worker-test"]),
         SwitchPolicy { role: "verifier", verifier_mode: "browser" },
     )
     assert d_ver_fe.status == "ok"
@@ -780,6 +809,7 @@ test "exact quota-pick.mjs role table: scout, sweeper, author, owner 0.60x floor
         std.json.decode<QuotaReport>(q_oai_only)?,
         .None,
         Map.new<str, str>(),
+        fixture_holds(["host-worker-gpu", "host-worker-test"]),
         SwitchPolicy { role: "verifier", verifier_mode: "browser" },
     )
     assert d_ver_hold.status == "hold"
@@ -792,6 +822,7 @@ test "exact quota-pick.mjs role table: scout, sweeper, author, owner 0.60x floor
         std.json.decode<QuotaReport>(q_ok)?,
         .None,
         Map.new<str, str>(),
+        fixture_holds(["host-worker-gpu", "host-worker-test"]),
         SwitchPolicy { role: "verifier", verifier_mode: "video" },
     )
     assert d_ver_vid.status == "ok"
@@ -805,6 +836,7 @@ test "exact quota-pick.mjs role table: scout, sweeper, author, owner 0.60x floor
         std.json.decode<QuotaReport>(q_ok)?,
         .None,
         Map.new<str, str>(),
+        fixture_holds(["host-worker-gpu", "host-worker-test"]),
         SwitchPolicy { role: "scout", security: true, allow_expanded_models: true },
     )
     assert d_scout_exp.status == "ok"
@@ -821,6 +853,7 @@ test "reviewer enforces exact model IDs, rejects invented IDs, and holds without
         std.json.decode<QuotaReport>(q_ok)?,
         .None,
         Map.new<str, str>(),
+        fixture_holds(["host-worker-gpu", "host-worker-test"]),
         SwitchPolicy { role: "Reviewer" },
     )
     assert d_no_excl.status == "hold"
@@ -839,6 +872,7 @@ test "reviewer enforces exact model IDs, rejects invented IDs, and holds without
         std.json.decode<QuotaReport>(q_ok)?,
         .None,
         Map.new<str, str>(),
+        fixture_holds(["host-worker-gpu", "host-worker-test"]),
         SwitchPolicy { role: "Reviewer", excluded_labs: ["claude", "openai"] },
     )
     assert d_rev.status == "ok"
@@ -855,6 +889,7 @@ test "unknown tier holds fail-closed, multiple aliases match, and device holds e
         std.json.decode<QuotaReport>(q_ok)?,
         .None,
         Map.new<str, str>(),
+        fixture_holds(["host-worker-gpu", "host-worker-test"]),
         SwitchPolicy {},
     )
     assert d_bad_tier.status == "hold"
@@ -884,6 +919,7 @@ test "unknown tier holds fail-closed, multiple aliases match, and device holds e
         std.json.decode<QuotaReport>(q_ok)?,
         .Some(live_load),
         aliases,
+        fixture_holds(["worker-a", "worker-b"]),
         SwitchPolicy {},
     )
     assert d_host.status == "ok"
@@ -904,6 +940,7 @@ test "unknown tier holds fail-closed, multiple aliases match, and device holds e
         std.json.decode<QuotaReport>(q_ok)?,
         .Some(dead_load),
         aliases,
+        fixture_holds(["worker-a", "worker-b"]),
         SwitchPolicy {},
     )
     assert d_dev_hold.status == "hold_device"
