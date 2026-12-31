@@ -20,6 +20,7 @@ NOW = "2026-01-01T05:00:00Z"
 LABS = ("claude", "openai", "google")
 SAFETY_FIELDS = dict(queuedRunCount=0, scheduled=False, pendingRequestCount=0, activeRunId=None)
 SAFE = dict(SAFETY_FIELDS, providerInstanceId="antigravity")
+LINK = dict(host="forge.example", repository="org/project", number=7, watching=False)
 CHAT = dict(threadId="chat", environmentId="env-1", title="Draft notes", status="idle",
             model="gemini-4-neon", providerInstanceId="antigravity", updatedAt="2026-01-01T04:00:00Z")
 
@@ -48,10 +49,13 @@ FIELDS = {
         "readOnly": (False, OMITTED), "waitingForInput": (False, OMITTED),
         "blockedOnThreadWait": (False, OMITTED), "pendingBackgroundTasks": ([], OMITTED),
         "pullRequestCount": (1, REQUIRED),  # required with a list
-        "pullRequests": ([{"watching": False}], REQUIRED),  # required with links
+        "pullRequests": ([LINK], REQUIRED),  # required with links
         "openPullRequestCount": (0, OMITTED),
     },
-    "PullRequest": {"watching": (False, REQUIRED)},
+    "PullRequest": {
+        "host": (LINK["host"], REQUIRED), "repository": (LINK["repository"], REQUIRED),
+        "number": (LINK["number"], REQUIRED), "watching": (False, REQUIRED),
+    },
     "PoolState": {
         "lab": ("google", REQUIRED), "state": ("ok", REQUIRED),
         "driver": ("antigravity", PACED), "knownAccounts": (1, PACED),
@@ -983,10 +987,10 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
                 self.assertEqual(skip["reason"], "unknown-current-lab")
 
     def test_incomplete_links(self):
-        clear = {"watching": False}
+        clear = LINK
         for change in [
             {"pullRequestCount": 1}, {"pullRequests": []}, {"pullRequests": [clear]},
-            {"pullRequestCount": 1, "pullRequests": [clear, clear]},
+            {"pullRequestCount": 1, "pullRequests": [clear, dict(clear, number=8)]},
             {"pullRequestCount": 2, "pullRequests": [clear]},
             {"pullRequestCount": 1, "pullRequests": [{}]},
             {"pullRequestCount": 0, "openPullRequestCount": 1},
@@ -1005,18 +1009,18 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
     def test_thread_inputs(self):
         listing = {k: v for k, v in CHAT.items() if k != "environmentId"}
         read = dict(listing, activeRunId=None, pendingRequestCount=0)
-        clear = {"watching": False, "state": "closed"}
-        opened = dict(clear, state="open")
+        closed = [dict(LINK, number=n, state="closed") for n in range(1, 4)]
+        opened = [dict(LINK, number=n, state="open") for n in range(1, 15)]
         for raw, reason, complete, movable in [
             ({"threads": [listing]}, "missing-safety-fields", {}, True),
             ({"thread": read}, "missing-safety-fields", {}, True),
             ({"thread": dict(read, **SAFE, pullRequestCount=3)}, "missing-safety-fields",
-             {"pullRequests": [clear] * 3, "pullRequestCount": 3}, True),
+             {"pullRequests": closed, "pullRequestCount": 3}, True),
             ({"thread": dict(read, **SAFE, pullRequestCount=14, openPullRequestCount=14,
-                             pullRequests=[opened] * 5)}, "missing-safety-fields",
-             {"pullRequests": [opened] * 14, "pullRequestCount": 14}, True),
+                             pullRequests=opened[:5])}, "missing-safety-fields",
+             {"pullRequests": opened, "pullRequestCount": 14}, True),
             ({"thread": dict(read, **SAFE, pullRequestCount=2,
-                             pullRequests=[clear, dict(clear, watching=True)])},
+                             pullRequests=[closed[0], dict(closed[1], watching=True)])},
              "busy-queued-or-watched", {}, False),
             ({"thread": dict(read, **SAFE, delegatedFrom={"environmentId": "elsewhere", "threadId": "parent"})},
              "subagent-or-child", {}, False),
@@ -1272,13 +1276,38 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
         self.assertEqual([m["threadId"] for m in result["moves"]], ["2"])
         self.assertEqual([s["reason"] for s in result["skipped"]], ["protected"] * 2)
 
+    def test_pull_request_identities(self):
+        row = dict(CHAT | SAFE, pullRequestCount=2)
+        for other in (dict(LINK, host="other.example"), dict(LINK, repository="org/other"),
+                      dict(LINK, number=8)):
+            with self.subTest(other=other):
+                plan = self.plan([dict(row, pullRequests=[LINK, other])])
+                self.assertEqual(len(plan["moves"]), 1)
+
+        invalid = [LINK, dict(LINK, host="FORGE.example"), dict(LINK, repository="Org/Project"),
+                   dict(LINK, host=" forge.example ", repository=" org/project ")]
+        for field in ("host", "repository", "number"):
+            invalid.append({k: v for k, v in LINK.items() if k != field})
+            for value in (None, "", " ", False, [], {}):
+                invalid.append(LINK | {field: value})
+        invalid.extend(dict(LINK, number=n) for n in (0, -1, "7", True, 1.5))
+        for other in invalid:
+            with self.subTest(other=other):
+                plan = self.plan([dict(row, pullRequests=[LINK, other])])
+                self.assertEqual(plan["moves"], [])
+                skip, = plan["skipped"]
+                self.assertEqual((skip["reason"], skip["missing_fields"]),
+                                 ("missing-safety-fields", ["pullRequests"]))
+
     def test_pull_request_watches(self):
-        clear = {"watching": False, "number": 7}
+        clear = LINK
         for requests, reason in [
             ([clear, {"watching": True}], "busy-queued-or-watched"),
             ([{}, {"watching": True}], "busy-queued-or-watched"),
+            ([clear, clear, {"watching": True}], "busy-queued-or-watched"),
+            ([clear, dict(clear, watching=True)], "busy-queued-or-watched"),
             *[(value, "missing-safety-fields") for value in
-              (None, {}, [{}], [None], [{"watching": None}], [{"watching": 1}])],
+              (None, {}, [{}], [None], [dict(clear, watching=None)], [dict(clear, watching=1)])],
         ]:
             with self.subTest(requests=requests):
                 row = CHAT | SAFE
