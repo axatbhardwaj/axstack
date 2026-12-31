@@ -281,3 +281,42 @@ test('killing repair at each write boundary never exposes an empty cache to disp
     }
   }
 });
+
+test('damage after cache refresh still prevents the final timer settings rename', t => {
+  const { call, cache, settings, seed } = fixture(t);
+  const original = bytes(settings);
+  for (const action of ["fs.unlinkSync('cache')", "fs.writeFileSync('cache','{')"]) {
+    seed({ ...healthy, holds: {} });
+    stopped(call(timer, { hook: after('renameSync', 'args[1]===' + json(cache), action) }), timer);
+    assert.equal(bytes(settings), original);
+  }
+});
+
+test('early role holds also stop on damage without probing live inputs', t => {
+  const { call, seed } = fixture(t);
+  seed('{');
+  for (const cmd of ['quota pick --role axstack-reviewer', 'dispatch --role axstack-reviewer',
+    'dispatch --race standard --round 100', 'launch --role axstack-reviewer --task other']) {
+    stopped(call(cmd, { offline: false }), cmd);
+  }
+});
+
+test('healthy lock contention stays a warning and cannot free a held lab', t => {
+  const { call, cache, seed } = fixture(t);
+  seed(healthy);
+  fs.mkdirSync(cache + '.lock');
+  const r = call(pick);
+  assert.equal(r.status, 2);
+  assert.deepEqual(JSON.parse(call('quota status').stdout).warnings, ['quota cache locked']);
+  assert.equal(bytes(cache), json(healthy));
+});
+
+test('a repair cannot mistake an incomplete private copy for a saved original', t => {
+  const { call, cache, seed, dir } = fixture(t);
+  seed('{');
+  const r = call(apply + answers, { hook: after('openSync', "args[1]==='wx'", "process.kill(process.pid,'SIGKILL')") });
+  assert.equal(r.signal, 'SIGKILL');
+  assert.equal(bytes(cache), '{');
+  assert.ok(!fs.readdirSync(dir).some(name => name.startsWith('cache.original-')));
+  stopped(call(dispatch));
+});
