@@ -51,6 +51,10 @@ export const READ_ONLY_SPREAD_POLICY = Object.freeze({
   maxAdmissionTtlMs: 3_600_000, maxLockStaleMs: 3_600_000, maxLockWaitMs: 300_000,
   maxTimestampMs: 253_402_300_799_999, maxAdmissions: 6400, maxActiveRuns: 6400,
 });
+const LIMITS = READ_ONLY_SPREAD_POLICY; // Each duration below has its flag, minimum, maximum and default.
+export const TIMING = { staleMs: ['lock-stale-ms', 1, LIMITS.maxLockStaleMs, LIMITS.defaultLockStaleMs],
+  waitMs: ['lock-wait-ms', 0, LIMITS.maxLockWaitMs, LIMITS.defaultLockWaitMs],
+  admissionTtlMs: ['admission-ttl-ms', 1, LIMITS.maxAdmissionTtlMs, LIMITS.defaultAdmissionTtlMs] };
 /** Made for each request, so that a caller who changes one validated policy cannot change the next one. */
 export const defaultSpreadPolicy = () => ({ overflowHosts: [], hostWorkerCaps: {}, maxFleetAgeMs: FLEET_MAX_AGE_MS,
   waveSize: READ_ONLY_SPREAD_POLICY.waveSize, workerLoadCost: READ_ONLY_SPREAD_POLICY.defaultWorkerLoadCost,
@@ -150,8 +154,8 @@ export function instant(value) {
 export const invalidField = (value, checks) => Object.keys(value)
   .find((key) => !Object.hasOwn(checks, key) || !checks[key](value[key]));
 export const upTo = (max) => (v) => positive(v) && v <= max;
-export const mapOf = (validKey, validValue) => (v) => record(v) && uniqueHosts(Object.keys(v), validKey)
-  && Object.values(v).every(validValue);
+export const mapOf = (validKey, validValue) => (v) => record(v) && exact(v, Reflect.ownKeys(v))
+  && uniqueHosts(Object.keys(v), validKey) && Object.keys(v).every((key) => validValue(own(v, key)));
 export const isLab = (v) => LABS.includes(v);
 export const SHARED_FIELDS = { role: (v) => typeof v === 'string', isolation: (v) => v === 'shared',
   remoteWriters: (v) => v === false, purpose: (v) => typeof v === 'string', peerReview: (v) => typeof v === 'boolean' };
@@ -165,7 +169,8 @@ export const POOL_FIELDS = {
   oldestCheckedAt: (v) => v == null || instant(v) >= 0 };
 // Check each field before comparing two of them, because comparing a plain object with a number throws.
 export const isPoolReading = (pool, lab) => own(pool, 'lab') === lab
-  && Object.entries(POOL_FIELDS).every(([key, check]) => check(pool[key])) && pool.viableAccounts <= pool.knownAccounts;
+  && Object.entries(POOL_FIELDS).every(([key, check]) => readable(pool, key) && check(own(pool, key)))
+  && own(pool, 'viableAccounts') <= own(pool, 'knownAccounts');
 
 /** Own-PR reviewers stay local, so axstack-reviewer needs a peer marker, and no marker may contradict another. */
 export function isReadOnlyRole(role, given = {}) {
@@ -181,14 +186,13 @@ export function isReadOnlyRole(role, given = {}) {
 
 /** Concurrent read-only runs that one quota pool may hold. Unproven, stale or blocked pools hold none. */
 export function poolConcurrencyCeiling(pool, overrideCap) {
-  const limits = READ_ONLY_SPREAD_POLICY;
   const [state, remaining, viable, known] = ['state', 'remaining', 'viableAccounts', 'knownAccounts']
     .map((key) => own(pool, key));
   if (own(pool, 'hold') !== null || own(pool, 'stale') !== false || !['ok', 'behind'].includes(state)) return 0;
   if (!positive(remaining) || remaining > 100) return 0;
   if (!count(viable) || !count(known) || viable < 1 || known < viable) return 0;
-  const perAccount = state === 'behind' ? limits.behindRunsPerViableAccount : limits.runsPerViableAccount;
-  const cap = viable === 1 ? limits.singleAccountPoolCap : limits.maxPoolCeiling;
+  const perAccount = state === 'behind' ? LIMITS.behindRunsPerViableAccount : LIMITS.runsPerViableAccount;
+  const cap = viable === 1 ? LIMITS.singleAccountPoolCap : LIMITS.maxPoolCeiling;
   const calculated = Math.min(cap, viable * perAccount);
   if (overrideCap === undefined) return calculated;
   return count(overrideCap) && overrideCap > 0 ? Math.min(calculated, overrideCap) : 0;
@@ -241,14 +245,13 @@ const isAdmission = (v, isHost) => exact(v, ['host', 'lab', 'loadCost', 'memCost
   && isLab(v.lab) && positive(v.loadCost) && positive(v.memCost) && isMs(v.expiresAt);
 /** Checks recorded admissions. Each lab keeps one time floor for every pool ceiling from zero to the maximum. */
 export function isLedger(v, isHost) {
-  const [maxRows, size] = [READ_ONLY_SPREAD_POLICY.maxAdmissions, READ_ONLY_SPREAD_POLICY.maxPoolCeiling + 1];
+  const [maxRows, size] = [LIMITS.maxAdmissions, LIMITS.maxPoolCeiling + 1];
   const isFloors = (list) => bounded(list, size) && list.length === size && list.every(isMs);
   return exact(v, Object.keys(NEW_LEDGER))
     && [v.activeFloor, v.fleetFloor, v.quotaFloor].every(isMs) && mapOf(isLab, isFloors)(v.quotaFloors)
     && bounded(v.admissions, maxRows) && v.admissions.every((row) => isAdmission(row, isHost));
 }
-export const floorsOf = (quotaFloors, lab) => quotaFloors[lab]
-  ?? Array(READ_ONLY_SPREAD_POLICY.maxPoolCeiling + 1).fill(0);
+export const floorsOf = (quotaFloors, lab) => quotaFloors[lab] ?? Array(LIMITS.maxPoolCeiling + 1).fill(0);
 /** Raises the floors of each pool. A replay may add only the ones that restrict later capacity. */
 export function raiseFloors(quotaFloors, { statusAt, pools }, replayed) {
   const raised = pools.map(({ lab, ceiling, checkedAt }) => {
