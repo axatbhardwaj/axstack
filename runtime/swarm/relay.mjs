@@ -17,8 +17,9 @@ const help = `Usage: node runtime/swarm/relay.mjs COMMAND [options]
   send --host HOST --forced-command [--board BOARD] (read [flags] | post (--stdin | --json PAYLOAD))
   digest --repo DIR [--host HOST]
   verify-digest --before FILE --after FILE [--expected-head SHA] [--require-clean | --allow-dirty]
-Serve reaches only the named existing board and takes each payload on stdin with
-a requestId. Send adds a requestId and retries lost connections safely.
+Serve reaches only the named existing board, which must pin a revision, and takes
+each payload on stdin with a requestId. Send adds a requestId and retries lost
+connections safely.
 Use --forced-command when the server's authorized key runs serve with
 --from-ssh-original-command. Digest checks need a clean checkout by default.
 Exit 0 success, 2 rejected or failed.`;
@@ -71,11 +72,13 @@ async function serve(args) {
   if (flags.length && !flags[0].startsWith('--') && flags.shift() !== board) {
     throw Error('only the active board is allowed');
   }
-  if (command === 'read') return runBoard(parseBoardArgs(['read', board, ...flags]));
+  if (command === 'read') {
+    return runBoard(parseBoardArgs(['read', board, ...flags]), null, { requirePinned: true });
+  }
   if (flags.length && flags.join(' ') !== '--stdin') throw Error('post accepts only --stdin');
   const msg = readPayload({ '--stdin': true });
   if (!msg?.requestId) throw Error('relay posts require a requestId');
-  return runBoard({ command, file: board }, msg);
+  return runBoard({ command, file: board }, msg, { requirePinned: true });
 }
 
 const sorted = (_, value) => value && typeof value === 'object' && !Array.isArray(value)
@@ -197,6 +200,9 @@ repo=$1
 mark=$2
 g() { ${gitArgv().join(' ')} -C "$repo" "$@"; }
 end() { printf "%s" "$mark"; }
+changes() {
+  g diff "$@" HEAD --binary --full-index --no-color --no-ext-diff --no-textconv --no-renames --ignore-submodules=none
+}
 [ -d "$repo" ] || exit 1
 [ ! -L "$repo" ] || exit 1
 [ "$(cd -P -- "$repo" && pwd -P)" = "$repo" ] || exit 1
@@ -208,7 +214,9 @@ g symbolic-ref -q HEAD || [ $? -eq 1 ]
 end
 g status --porcelain=v1 -z --untracked-files=all --ignore-submodules=none
 end
-g diff HEAD --binary --full-index --no-color --no-ext-diff --no-textconv --no-renames --ignore-submodules=none
+changes --cached
+end
+changes
 # If the listing fails, pass on a directory name, which the reader rejects.
 { g ls-files -z --others --exclude-standard || printf "/\\0"; } | xargs -0 sh -c "$3" sh
 end
@@ -223,12 +231,14 @@ function checkoutDigest(repo, run) {
   // Latin-1 keeps every byte, so that the text can be split and turned back into the same bytes.
   const sections = error || status !== 0 ? []
     : stdout.toString('latin1').split(mark).map(section => Buffer.from(section, 'latin1'));
-  if (sections.length !== 6 || sections[5].length) throw Error('checkout state unavailable');
-  const [headLine, refLine, statusBytes, worktree, refs] = sections;
+  if (sections.length !== 7 || sections[6].length) throw Error('checkout state unavailable');
+  const [headLine, refLine, statusBytes, index, worktree, refs] = sections;
   // Drop only Git's newline, because a branch name may end in Unicode whitespace.
   const [head, headRef] = [headLine, refLine].map(line => decode(line).replace(/\n$/, ''));
+  // Hash staged and working content apart, so that bytes cannot move between them unseen.
+  const contents = index.length || worktree.length ? `${sha256(index)}\n${sha256(worktree)}` : '';
   const state = { head, headRef: headRef || null,
-    dirty: statusBytes.length > 0, statusSha256: sha256(statusBytes), worktreeSha256: sha256(worktree),
+    dirty: statusBytes.length > 0, statusSha256: sha256(statusBytes), worktreeSha256: sha256(contents),
     refsSha256: sha256(refs) };
   const result = { ...state, digest: combine(state) };
   if (!validDigest(result)) throw Error('checkout state unavailable');
