@@ -477,6 +477,22 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(move["to_lab"], dest)
                 self.assertEqual(move["modelSelection"], owner(dest))
 
+    def test_cost_decides_ranking(self):
+        cards = json.loads(CARDS.read_text())
+        models = ["gpt-6.3-astra", "gemini-4-neon"]
+        cards["models"] = {name: cards["models"][name] for name in models}
+        for costs, expected in [((1, 2), models), ((2, 1), models[::-1])]:
+            with self.subTest(costs=costs):
+                for card, cost in zip(cards["models"].values(), costs):
+                    card["domain_strengths_0_100"]["coding_bugfix"] = 50
+                    for variant in card["variants"]:
+                        variant.update(aa_index_v5_1_1=50, aa_cost_per_task_usd=cost)
+                result = json.loads(self.cli("route", "--cards", self.write("cards", cards),
+                                             "--quota-json", self.quota, "--role", "driver",
+                                             "--strength", "coding_bugfix", "--tier", "standard"))
+                self.assertEqual(result["selected_model"], expected[0])
+                self.assertEqual([c["model_id"] for c in result["ranked_candidates"]], expected)
+
     def test_route_cards_and_direct_input(self):
         args = ["route", "--quota-json", self.quota]
         self.cli(*args, code=1, error="build_model_cards.py --fetch")
@@ -1066,6 +1082,16 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
         if opt_in:
             args.append("--include-ordinary-chats")
         return json.loads(self.cli(*args))
+
+    def test_negative_offset_at_idle_limit(self):
+        for second, moves in [("00", 1), ("01", 0)]:
+            with self.subTest(second=second):
+                utc = self.plan([dict(CHAT | SAFE, updatedAt=f"2026-01-01T04:00:{second}Z")])
+                local = self.plan([dict(CHAT | SAFE, updatedAt=f"2025-12-31T23:00:{second}-05:00")])
+                self.assertEqual(local, utc)
+                self.assertEqual(len(utc["moves"]), moves)
+                self.assertEqual([s["reason"] for s in utc["skipped"]],
+                                 [] if moves else ["warm-cache-dwell"])
 
     def test_fractional_idle_time(self):
         for updated, now, reason in [
@@ -1926,6 +1952,24 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
                 self.assertEqual(hot["reason"], reason)
                 self.assertEqual(hot["allowed_destinations"], destinations)
                 self.assertEqual(hot["no_destination_reason"], unavailable)
+
+    def test_destination_pressure_floor(self):
+        data = quota("google")
+        del data["pools"]["openai"]
+        for pressure, eligible in [(0.5999, False), (0.60, True), (0.6001, True)]:
+            with self.subTest(pressure=pressure):
+                data["pools"]["claude"]["quotaPressure"] = pressure
+                gate = json.loads(self.cli("candidates", "--pressure-only", "--gate",
+                                           "--quota-json", self.write("q", data), code=0 if eligible else 3))
+                plan = self.plan([CHAT | SAFE], data=data)
+                self.assertEqual(gate["hot"], plan["hot"])
+                hot, = gate["hot"]
+                self.assertEqual(hot["reason"], "session-5h-below-threshold")
+                self.assertIs(gate["should_wake"], eligible)
+                self.assertIs(plan["should_wake"], eligible)
+                expected = ["claude"] if eligible else []
+                self.assertEqual(hot["allowed_destinations"], expected)
+                self.assertEqual([m["to_lab"] for m in plan["moves"]], expected)
 
     def test_destination_gate_matches_plan(self):
         for shape, excluded, destinations in [
