@@ -10,18 +10,24 @@ bounded implementation request, ticket or approved plan. Verify the original
 intent, success criteria, execution authority, dependencies and isolated branch.
 Reuse prior evidence. A clear small request can supply the plan and proof.
 
-For substantial work, check the research, agreed scope and reviewed design
-and plan. Get both outside families' input and reserve fresh reviewers.
+For substantial work, check the research, agreed scope and reviewed
+design and plan. Get both outside families' input and reserve required
+fresh
+[outside reviewers](../axstack-observe/SKILL.md#evidence-and-council).
 Route missing facts to Observe, scope decisions to Orient and unresolved
 design to Decide. Keep unrelated work moving.
 
 ## Deliver and prove
 
-Choose workers by capability and quota. Keep one writing family per PR
-so both outside families can review. For delegated multi-file PRs or
-tickets, the Commander assigns disjoint file sets. Workers from that family
-implement independent slices in parallel with isolated worktrees, ports
-and test data. Preserve existing work, notices and controls.
+Choose workers by capability and quota, planning writer and reviewer
+together before editing or repairs. Keep one writing family per PR so
+the required outside labs can review (both outside families by default,
+or one under
+[Observe's fallback](../axstack-observe/SKILL.md#evidence-and-council)).
+For delegated multi-file PRs or tickets, the Commander assigns disjoint
+file sets. Workers from that family implement independent slices in
+parallel with isolated worktrees, ports and test data. Preserve
+existing work, notices and controls.
 
 If parallel slices share a new or changed interface, commit the
 interface and its contract tests to the integration branch as a
@@ -35,8 +41,10 @@ glue edits to a worker from the writing family. A merge proven edit-free
 not count as authorship. Any conflict resolution or glue edit adds the
 editing family to the writing set. If edit-free merge proof is missing
 or fails, count the merging family as a writer too. Hold until the
-review requirements can be met. Obtain fresh blind reviews from both
-outside families on the exact integrated head.
+review requirements can be met, or report the real block if no
+independent seat remains. Obtain fresh blind reviews from the required
+outside labs on the exact integrated head (both outside families by
+default, or one under Observe's quota fallback).
 
 **Optimization swarm.** Split only the build work. One writing family
 builds distinct candidates in parallel in isolated worktrees. Each worker
@@ -52,8 +60,9 @@ baseline and repeat all earlier measurements.
 Keep only correct candidates whose gains exceed noise. Drop the rest.
 Combine compatible winners and measure again against the baseline,
 because gains can overlap. Keep the best single winner if the combination
-fails either check or gains less. Get fresh blind reviews from both
-outside families on the result you keep.
+fails either check or gains less. Get fresh blind reviews from the
+required outside labs (both outside families by default, or one under
+Observe's quota fallback) on the result you keep.
 
 Prefer direct code over single-use wrappers and comments that restate
 the code. Remove replaced paths once no live or external caller needs
@@ -90,16 +99,20 @@ Run applicable build, lint, format, tests and delivery checks. Mark
 unavailable checks and simulated results explicitly. Never treat a green
 command as proof of the underlying effect.
 
-For substantial or sensitive work, freeze the base, head, diff and proof.
-Have fresh reviewers from both outside families compare that same result
-with the original request, amendments, research, requirements, spec and plan.
-Have them judge added checks by the shared rules.
-Exclude every lab that wrote, repaired or edited the change during
-integration, including any lab whose edit-free merge proof is missing
-or failed. Verify
+For substantial or sensitive work, freeze the base, head, diff and
+proof. Have fresh high-effort blind reviewers from the required outside
+labs (both outside families by default, or one under Observe's quota
+fallback) compare that same result with the original request,
+amendments, research, requirements, spec and plan. Have them judge added
+checks by the shared rules. Exclude every lab that wrote, repaired or
+edited the change during integration, even for discarded work, including
+any lab whose edit-free merge proof is missing or failed. Report the
+real block if no independent seat remains. Verify
 [all review attempts](../axstack-observe/SKILL.md#evidence-and-council)
-and require both approvals. After repairs rerun affected checks and obtain
-fresh reviews of the new head. Follow project review rules for smaller work.
+and require both approvals by default, or one under the verified quota
+fallback (a missing lab never erases dissent). After repairs rerun
+affected checks and obtain fresh review of the new head. Follow project
+review rules for smaller work.
 
 Report the result, proof, limits, rollback and owner of open work. Stop at
 the authorized boundary. Check targets, downstream effects, protections and
