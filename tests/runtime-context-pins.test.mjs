@@ -21,8 +21,23 @@ function fixture(t) {
   mkdirSync(join(root, 'scripts'));
   copyFileSync(script, program);
   cpSync(runtime, dir, { recursive: true });
-  const run = () => spawnSync(process.execPath, [program], { cwd: dir, encoding: 'utf8' });
+  const run = (...args) => spawnSync(process.execPath, [program, ...args], { cwd: dir, encoding: 'utf8' });
   return { dir, run };
+}
+
+for (const args of [['--root', 'missing'], ['--check'], ['other-checkout']]) {
+  test(`pin CLI rejects ${args.join(' ')} before reading the package`, t => {
+    const { dir, run } = fixture(t);
+    function expectUsage() {
+      const result = run(...args);
+      assert.equal(result.status, 2);
+      assert.equal(result.stdout, '');
+      assert.match(result.stderr, /^Usage: .*pin-context-sync-workflow\.mjs\n$/);
+    }
+    expectUsage();
+    rmSync(join(dir, 'src'), { recursive: true });
+    expectUsage();
+  });
 }
 
 test('pins use stable package-relative paths, sorted keys and exact disk bytes', t => {
