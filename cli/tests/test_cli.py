@@ -523,10 +523,19 @@ class CliTests(unittest.TestCase):
                                "eligible_hosts": hosts},
         })
 
+    def sync_holds(self, hosts):
+        """Write a default manifest and a freshly synced record without holds."""
+        script = "import {syncHolds} from '%s'; syncHolds(process.argv[1]);"
+        script %= (ROOT.parent / "tests/fleet-holds.test.mjs").as_uri()
+        subprocess.run([str(self.node), "--input-type=module", "-e", script, str(self.tmp)], check=True, timeout=30)
+        self.write(".config/axstack/fleet.json", {"hosts": [{"hostname": h, "role": "worker"} for h in hosts]}).chmod(0o600)
+
     def ranked_load(self, pool):
         module = ROOT.parent / "runtime/fleet/ranking.mjs"
+        self.sync_holds(["preferred", "spare", "offline", "outside", "busy", "disk"])
         script = self.write("rank.mjs", """
 import {rankHosts} from %s;
+import {readHolds} from %s;
 const sample = {
   ok: true, cpus: 4, load: [1, 1, 1],
   memTotalBytes: 8 * 2**30, memAvailableBytes: 4 * 2**30,
@@ -535,6 +544,7 @@ const hosts = ['preferred', 'spare', 'offline', 'outside', 'busy', 'disk'];
 console.log(JSON.stringify(rankHosts({
   manifest: hosts.map(hostname => ({hostname})),
   pool: %s,
+  holds: readHolds(),
   hostPriority: ['preferred'], loadCaps: {spare: 1},
   maxLoad: 1, minMemGib: 1, maxIops: 1000,
   samples: {
@@ -543,7 +553,7 @@ console.log(JSON.stringify(rankHosts({
     busy: {...sample, load: [8, 8, 8]},
   },
 })));
-""" % (json.dumps(module.as_uri()), json.dumps(pool)))
+""" % (json.dumps(module.as_uri()), json.dumps(module.with_name("holds.mjs").as_uri()), json.dumps(pool)))
         return json.loads(subprocess.check_output(
             [self.node, script], cwd=self.tmp, env=self.env))
 
@@ -603,11 +613,8 @@ writeFileSync(1, %s);
                  script, code=1, error="--load-script")
         # Match the local probe exactly, without invoking SSH.
         host = Path("/proc/sys/kernel/hostname").read_text().strip().split(".")[0]
-        config = self.tmp / ".config/axstack"
-        config.mkdir(parents=True)
-        self.write(config / "fleet.json",
-                   {"hosts": [{"hostname": host, "role": "worker"}]})
-        self.write(config / "fleet-routing.json", {"pool": []})
+        self.sync_holds([host])
+        self.write(".config/axstack/fleet-routing.json", {"pool": []})
         self.check_no_host(script, host)
 
     def test_busy_load(self):
