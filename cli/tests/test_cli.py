@@ -489,50 +489,181 @@ class CliTests(unittest.TestCase):
                     self.cli(*args, "--cards", self.write("bad.json", cards), code=1, error=key)
         self.cli(*args, "--cards", CARDS, "--role", "scout", "--mode", "video", code=1, error="--mode")
 
-    def test_ranked_load(self):
+    def prediction(self, hosts):
+        return self.write("prediction", {
+            "owner": {"label": "unknown", "prob": 1},
+            "workload_flags": {},
+            "task_strength": {"primary": "coding_bugfix",
+                              "probs": {"coding_bugfix": 1}},
+            "difficulty_tier": {"label": "standard",
+                                "effective": "standard"},
+            "host_placement": {"status": "advisory_ready",
+                               "eligible_hosts": hosts},
+        })
+
+    def ranked_load(self, pool):
         module = ROOT.parent / "runtime/fleet/ranking.mjs"
-        script = self.write("load.mjs", """
+        script = self.write("rank.mjs", """
 import {rankHosts} from %s;
 const sample = {
   ok: true, cpus: 4, load: [1, 1, 1],
   memTotalBytes: 8 * 2**30, memAvailableBytes: 4 * 2**30,
 };
-const hosts = ['preferred', 'spare', 'offline', 'outside'];
+const hosts = ['preferred', 'spare', 'offline', 'outside', 'busy', 'disk'];
 console.log(JSON.stringify(rankHosts({
   manifest: hosts.map(hostname => ({hostname})),
-  pool: ['preferred', 'spare', 'offline'],
+  pool: %s,
   hostPriority: ['preferred'], loadCaps: {spare: 1},
-  maxLoad: 1, minMemGib: 1,
+  maxLoad: 1, minMemGib: 1, maxIops: 1000,
   samples: {
-    preferred: sample, outside: sample,
-    spare: {...sample, load: [0, 0, 0]},
+    preferred: sample, outside: sample, spare: sample,
+    disk: {...sample, load: [0, 0, 0], diskIops: 900},
+    busy: {...sample, load: [8, 8, 8]},
   },
 })));
-""" % json.dumps(module.as_uri()))
-        report = subprocess.check_output([self.node, script], text=True)
-        load = self.write("load.json", report)
+""" % (json.dumps(module.as_uri()), json.dumps(pool)))
+        return json.loads(subprocess.check_output(
+            [self.node, script], cwd=self.tmp, env=self.env))
+
+    def stand_in(self, output, ending):
+        return self.write("helper.mjs", """
+import {writeFileSync} from 'node:fs';
+writeFileSync(1, %s);
+%s
+""" % (json.dumps(output), ending))
+
+    def test_ranked_load(self):
+        report = self.ranked_load(["preferred", "spare", "offline", "disk"])
+        self.assertEqual([h["host"] for h in report["hosts"][:3]],
+                         ["preferred", "spare", "disk"])
+        self.assertGreater(report["hosts"][1]["pressure"],
+                           report["hosts"][2]["pressure"])
         args = ["route", "--cards", CARDS, "--quota-json", self.quota]
         for hosts, expected in [
-            (["outside", "offline", "spare", "preferred"], "preferred"),
-            (["outside", "offline", "spare"], "spare"),
+            (["outside", "offline", "disk", "spare", "preferred"], "preferred"),
+            (["outside", "offline", "disk", "spare"], "spare"),
         ]:
-            pred = self.write("prediction", {
-                "owner": {"label": "unknown", "prob": 1},
-                "workload_flags": {},
-                "task_strength": {"primary": "coding_bugfix",
-                                  "probs": {"coding_bugfix": 1}},
-                "difficulty_tier": {"label": "standard",
-                                    "effective": "standard"},
-                "host_placement": {"status": "advisory_ready",
-                                   "eligible_hosts": hosts},
-            })
-            for flags in (["--load-json", load],
+            pred = self.prediction(hosts)
+            script = self.stand_in(json.dumps(report), "process.exitCode = 0")
+            for flags in (["--load-json", self.write("load.json", report)],
                           ["--live-load", "--node", self.node,
                            "--load-script", script]):
                 with self.subTest(hosts=hosts, flag=flags[0]):
                     raw = self.cli(*args, "--router-json", pred, *flags)
                     device = json.loads(raw)["device"]
                     self.assertEqual(device["selected_host"], expected)
+        # Even a saved report out of order must honor explicit priority.
+        report["hosts"].reverse()
+        pred = self.prediction(["spare", "preferred"])
+        raw = self.cli(*args, "--router-json", pred,
+                       "--load-json", self.write("reversed", report))
+        self.assertEqual(json.loads(raw)["device"]["selected_host"], "preferred")
+
+    def check_no_host(self, script, host, report=None):
+        args = ["route", "--cards", CARDS, "--quota-json", self.quota]
+        for flags, code, status in [
+            (["--strength", "coding_bugfix"], 0, "ok"),
+            (["--router-json", self.prediction([host])], 2, "hold_device"),
+        ]:
+            with self.subTest(mode=flags[0]):
+                live = self.cli(*args, *flags, "--live-load", "--node",
+                                self.node, "--load-script", script, code=code)
+                self.assertEqual(json.loads(live)["status"], status)
+                if report is not None:
+                    saved = self.cli(*args, *flags, "--load-json",
+                                     self.write("load.json", report), code=code)
+                    self.assertEqual(json.loads(live), json.loads(saved))
+
+    def test_real_load(self):
+        script = ROOT.parent / "runtime/fleet/load.mjs"
+        self.cli("route", "--cards", CARDS, "--quota-json", self.quota,
+                 "--live-load", "--node", self.node, "--load-script",
+                 script, code=1, error="--load-script")
+        # Match the local probe exactly, without invoking SSH.
+        host = Path("/proc/sys/kernel/hostname").read_text().strip().split(".")[0]
+        config = self.tmp / ".config/axstack"
+        config.mkdir(parents=True)
+        self.write(config / "fleet.json",
+                   {"hosts": [{"hostname": host, "role": "worker"}]})
+        self.write(config / "fleet-routing.json", {"pool": []})
+        self.check_no_host(script, host)
+
+    def test_busy_load(self):
+        report = self.ranked_load(["busy", "offline"])
+        self.assertIsNone(report["recommendation"])
+        self.assertFalse(report["hosts"][0]["headroom"])
+        script = self.stand_in(json.dumps(report), "process.exitCode = 2")
+        self.check_no_host(script, "busy", report)
+        # Headroom alone never makes an unreachable host available.
+        offline = next(h for h in report["hosts"] if h["host"] == "offline")
+        offline["headroom"] = True
+        script = self.stand_in(json.dumps(report), "process.exitCode = 2")
+        self.check_no_host(script, "offline", report)
+
+    def test_bad_load_ending(self):
+        report = self.ranked_load(["busy"])
+        text = json.dumps(report)
+        missing = dict(report)
+        del missing["recommendation"]
+        conflict = deepcopy(report)
+        conflict["hosts"].append(dict(report["hosts"][0], host="free", headroom=True))
+        incomplete = deepcopy(report)
+        del incomplete["hosts"][0]["headroom"]
+        for name, output in [
+            ("empty", ""), ("partial", text[:-1]), ("invalid", "not json"),
+            ("no hosts", '{"recommendation":null,"noHeadroom":"busy"}'),
+            ("bad hosts", json.dumps(dict(report, hosts=[{}]))),
+            ("missing", json.dumps(missing)),
+            ("incomplete", json.dumps(incomplete)),
+            ("no reason", json.dumps(dict(report, noHeadroom=None))),
+            ("recommended", json.dumps(dict(report, recommendation={"host": "busy"}))),
+            ("available", json.dumps(conflict)),
+        ]:
+            with self.subTest(name=name):
+                self.reject_load(output, "process.exitCode = 2")
+        for ending in ["process.exitCode = 1", "process.exitCode = 3",
+                       "process.exitCode = 9", "await new Promise(() => {})",
+                       "process.kill(process.pid, 'SIGTERM')"]:
+            with self.subTest(ending=ending):
+                self.reject_load(text, ending)
+
+    def reject_load(self, output, ending):
+        script = self.stand_in(output, ending)
+        self.cli("route", "--cards", CARDS, "--quota-json", self.quota,
+                 "--live-load", "--node", self.node, "--load-script",
+                 script, code=1, error="--load-script")
+
+    def test_real_quota(self):
+        script = ROOT.parent / "runtime/allocation/quota.mjs"
+        flags = ["--node", self.node, "--quota-script", script]
+        for name, path in [("empty", None), ("settings", ".t3/userdata/settings.json"),
+                           ("cache", ".cache/axstack/quota.json")]:
+            home = self.tmp / name
+            home.mkdir()
+            self.env["HOME"] = str(home)
+            if path:
+                (home / path).parent.mkdir(parents=True)
+                self.write(home / path, "{")
+            for args in [["status"], ["candidates", "--pressure-only", "--gate"],
+                         ["candidates", "--threads", self.threads]]:
+                with self.subTest(home=name, args=args):
+                    result = json.loads(self.cli(*args, *flags, code=2))
+                    self.assertEqual(result["status"], "hold_unknown_quota")
+                    self.assertFalse(result["should_wake"])
+        # The real script rejects a cache that aliases its settings.
+        home = self.tmp / "cache"
+        self.env["HOME"] = str(home)
+        settings = home / ".t3/userdata/settings.json"
+        settings.parent.mkdir(parents=True)
+        os.link(home / ".cache/axstack/quota.json", settings)
+        self.cli("status", *flags, code=1, error="--quota-script")
+
+    def test_bad_quota_ending(self):
+        for code in (1, 2):
+            with self.subTest(code=code):
+                script = self.stand_in(json.dumps(quota()), f"process.exitCode = {code}")
+                self.cli("status", "--node", self.node, "--quota-script",
+                         script, code=1, error="--quota-script")
 
     def test_gate_in_minimal_shell(self):
         for name, data, code in [
@@ -1077,7 +1208,12 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
     def test_missing_state(self):
         args = ["candidates", "--threads", self.threads, "--quota-json", self.quota]
         expected = self.cli(*args)
-        self.cli(*args, "--state", self.state, code=1, error='{"history":{}}')
+        message = f'Missing --state file {self.state}. For a new history create it with {{"history":{{}}}}'
+        self.cli(*args, "--state", self.state, code=1, error=message)
+        for flags in ([], ["--gate"]):
+            with self.subTest(flags=flags):
+                self.cli("candidates", "--pressure-only", *flags, "--quota-json",
+                         self.quota, "--state", self.state, code=1, error=message)
         self.assertFalse(self.state.exists())
         self.write("state.json", {"history": {}})
         self.assertEqual(self.cli(*args, "--state", self.state), expected)
