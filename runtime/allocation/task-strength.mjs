@@ -40,8 +40,7 @@ function scoresOf(cards, task, now) {
     const values = card?.domain_strengths_0_100;
     if (typeof id !== 'string' || !id.trim() || !object(values)) throw Error('invalid model entry');
     if (scores.has(id)) throw Error('duplicate dispatch model');
-    const required = strengths.includes(task) ? [task] : strengths;
-    if (required.some(key => !Number.isFinite(values[key]) || values[key] < 0 || values[key] > 100)) {
+    if (strengths.some(key => !Number.isFinite(values[key]) || values[key] < 0 || values[key] > 100)) {
       throw Error('missing or invalid strength');
     }
     scores.set(id, values[task]);
@@ -56,7 +55,8 @@ export function readScores(path, task, now) {
     const cards = readFile(path ?? join(config, 'axstack', 'model_cards.json'));
     return { scores: scoresOf(cards, task, now) };
   } catch (error) {
-    const why = error.code === 'ENOENT' ? 'missing' : error.code ? 'unreadable' : error.message;
+    const why = error.code === 'ENOENT' ? 'missing' : error.code === 'ELOOP' ? 'symbolic link'
+      : error.code ? 'unreadable' : error.message;
     if (path) throw Error(`--cards: ${why}`);
     return { reason: `Scores unavailable (model_cards.json in the Axstack config directory, ${why}).` };
   }
@@ -67,55 +67,43 @@ function healthy(pool) {
     && pool.pressureEstimated === false;
 }
 
-function poolCondition({ lab, pools }) {
+export function poolCondition({ lab, pools }) {
   const pool = pools[lab];
-  const condition = pool.stale ? 'stale' : pool.state !== 'ok' ? pool.state
-    : pool.pressureEstimated ? 'based on estimated pressure' : 'missing a reliable measurement';
-  return `The usual ${lab} pool is ${condition}.`;
+  if (healthy(pool)) return '';
+  const facts = [pool.state !== 'ok' && pool.state, pool.stale && 'stale',
+    pool.partial ? 'partially read' : pool.degraded && 'degraded', pool.pressureEstimated && 'based on estimated pressure'];
+  return ` The usual ${lab} pool is ${facts.filter(Boolean).join(', ') || 'missing a reliable measurement'}.`;
 }
 
-// A fresh reading in a barred lab cannot establish that the role has a healthy choice.
-async function hasHealthyPool({ pools, lab }, ask, pin) {
-  if (healthy(pools[lab])) return true;
-  if (pin) return false;
-  for (const [other, pool] of Object.entries(pools)) {
-    if (healthy(pool) && (await ask(other)).action === 'pick') return true;
-  }
-  return false;
-}
-
-export async function driverChoice(ordinary, { rule, task, ask, readCards }) {
-  const keep = reason => ({ answer: ordinary, rule, reason });
-  if (rule === 'fixed') return keep('The purpose fixes the model and leaves no choice for the task type.');
-  const healthyChoice = await hasHealthyPool(ordinary, ask, rule === 'lab');
-  const unscored = task === 'other' ? 'The task type other has no score.' : '';
-  if (!healthyChoice) return keep(`No healthy eligible pool remained. ${unscored}`.trim());
-  if (unscored) return keep(unscored);
-  if (rule !== 'role') return keep(`${rule} requirement takes precedence over scores (${ordinary.reason}).`);
-  const { answer, reason } = await compare(ordinary, readCards(), ask);
-  return answer ? { answer, rule: 'strength', reason } : keep(reason);
-}
-
-export async function compare(ordinary, cards, ask) {
+export async function driverChoice(ordinary, { rule, task, ask, readCards, security, fixed }) {
   const { lab, pools, target } = ordinary;
-  if (!healthy(pools[lab])) return { reason: poolCondition(ordinary) };
+  const keep = reason => ({ answer: ordinary, rule, reason: (reason + poolCondition(ordinary)).trim() });
+  if (fixed) return keep(`The model is fixed by ${fixed.by}, leaving no choice for the task type.`);
   const alternatives = [];
-  for (const [other, pool] of Object.entries(pools)) {
-    if (lab === other || !healthy(pool)) continue;
-    const answer = await ask(other);
-    if (answer.action === 'pick') alternatives.push(answer);
+  if (rule !== 'lab') {
+    for (const [other, pool] of Object.entries(pools)) {
+      if (lab === other || !healthy(pool)) continue;
+      const answer = await ask(other);
+      if (answer.action === 'pick') alternatives.push(answer);
+    }
   }
-  if (!alternatives.length) return { reason: 'No other allowed pool is healthy.' };
-  const { scores } = cards;
-  if (!scores) return cards;
+  const usualHealthy = healthy(pools[lab]);
+  const none = !usualHealthy && !alternatives.length ? ' No healthy eligible pool remained.' : '';
+  if (task === 'other') return keep('The task type other has no score.' + none);
+  if (rule === 'lab') return keep('The lab was specified.' + none);
+  if (!usualHealthy) return keep(none);
+  if (!alternatives.length) return keep('No other allowed pool is healthy.');
+  if (security) return { answer: ordinary, rule: 'security', reason: 'The dispatcher chose the model.' };
+  const { scores, reason } = readCards();
+  if (!scores) return keep(reason);
   // Zero can mean no benchmark data. It cannot establish a lead in either direction.
   const baseline = scores.get(target.model);
-  if (!baseline) return { reason: 'No usable strength for the usual model.' };
+  if (!baseline) return keep('No usable strength for the usual model.');
   const [best, next] = alternatives.map(answer => ({ answer, score: scores.get(answer.target.model) }))
     .filter(entry => entry.score).sort((a, b) => b.score - a.score);
-  if (!best) return { reason: 'No other eligible model has a usable strength.' };
-  if (baseline > best.score) return { reason: 'The available scores agree with the ordinary pick.' };
-  if (best.score < baseline + margin) return { reason: `No strength clears the required lead. ${scorePolicy}` };
-  if (next?.score === best.score) return { reason: 'Equal leading strengths.' };
-  return { answer: best.answer, reason: `Strength ${best.score} over ${baseline} for ${target.model}. ${scorePolicy}` };
+  if (!best) return keep('No other eligible model has a usable strength.');
+  if (baseline > best.score) return keep('The available scores agree with the ordinary pick.');
+  if (best.score < baseline + margin) return keep(`No strength clears the required lead. ${scorePolicy}`);
+  if (next?.score === best.score) return keep('Equal leading strengths.');
+  return { answer: best.answer, rule: 'strength', reason: `Strength ${best.score} over ${baseline} for ${target.model}. ${scorePolicy}` };
 }
