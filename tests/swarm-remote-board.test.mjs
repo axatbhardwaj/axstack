@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import * as citations from '../runtime/swarm/citations.mjs';
+import { hold, syncHolds, thisHost } from './fleet-holds.test.mjs';
 
 // Loaded per test, so that a missing relay fails only the checks that need it.
 const loadRelay = () => import('../runtime/swarm/relay.mjs');
@@ -39,6 +40,14 @@ function commitAll(repo, message) {
 // One pinned commit serves every citation check. Its worktree then moves on.
 const shared = temp();
 after(() => rmSync(shared, { recursive: true, force: true }));
+function relayHome(home) {
+  syncHolds(home);
+  writeFileSync(join(home, '.config/axstack/fleet.json'), JSON.stringify({
+    hosts: ['worker-1', thisHost].map(hostname => ({ hostname })), tailnet: 'fixture.example',
+  }), { mode: 0o600 });
+  return home;
+}
+process.env.HOME = relayHome(join(shared, 'home'));
 const repo = join(shared, 'repo');
 mkdirSync(join(repo, 'src'), { recursive: true });
 git(shared, 'init', '-q', '-b', 'main', repo);
@@ -408,7 +417,7 @@ test('a forced SSH command is split without a shell and refuses metacharacters',
 });
 
 // The stub stands in for sshd. It runs the client's command, or its own forced command for one board.
-function stubSsh(dir, { forcedBoard, setup = '' } = {}) {
+function stubSsh(dir, { forcedBoard, setup = '', home = process.env.HOME } = {}) {
   const [bin, log, drop] = ['ssh', 'ssh.log', 'drop'].map(name => join(dir, name));
   const run = forcedBoard ? `SSH_ORIGINAL_COMMAND="$cmd" '${process.execPath}' '${runtime('relay.mjs')}' \\
   serve --board '${forcedBoard}' --from-ssh-original-command` : 'sh -c "$cmd"';
@@ -416,6 +425,7 @@ function stubSsh(dir, { forcedBoard, setup = '' } = {}) {
   writeFileSync(bin, `#!/bin/sh
 printf '%s\\n' "$@" >> '${log}'
 for cmd; do :; done
+export HOME='${home}'
 ${setup}
 run() { ${run}; }
 if [ -e '${drop}' ]; then rm '${drop}'; run >/dev/null; exit 255; fi
@@ -424,8 +434,10 @@ run
   return { sshBin: bin, log, drop };
 }
 
-const sshOptions = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3', '-o', 'ClearAllForwardings=yes',
-  '-o', 'ForwardAgent=no', '-o', 'ForwardX11=no', '-T', '--'];
+const sshOptions = ['-T', ...['HostName=worker-1.fixture.example', 'ProxyJump=none', 'ProxyCommand=none',
+  'ControlMaster=no', 'ControlPath=none', 'CanonicalizeHostname=no', 'ConnectionAttempts=1']
+  .flatMap(option => ['-o', option]), '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3', '-o', 'ClearAllForwardings=yes',
+  '-o', 'ForwardAgent=no', '-o', 'ForwardX11=no', '--'];
 
 test('an SSH retry after a lost response stores one record that readers see', async (t) => {
   const { deterministicRequestId, remotePost, remoteRead } = await loadRelay();
@@ -532,6 +544,73 @@ test('the relay refuses a board without a pinned revision in both SSH modes', (t
     }
   }
   assert.deepEqual(b.post(lead), { ok: true, seq: 1 });
+});
+
+test('a held sender refuses relay reads, posts and remote checkout digest before SSH', async t => {
+  const { remoteRead, remotePost } = await loadRelay();
+  const dir = tempDirectory(t);
+  const b = board(dir);
+  const { sshBin, log } = stubSsh(dir);
+  const home = relayHome(join(dir, 'sender'));
+  syncHolds(home, [hold(thisHost, 'light')]);
+  const original = process.env.HOME;
+  process.env.HOME = home;
+  try {
+    const remote = { host: 'worker-1', board: b.path, remoteRelay: runtime('relay.mjs'),
+      remoteNode: process.execPath, sshBin };
+    const refusal = /held.*Battery fault.*device owner.*save.*findings locally.*finish or stop cleanly/i;
+    await assert.rejects(remoteRead(remote), refusal);
+    await assert.rejects(remotePost({ ...remote, message: lead }), refusal);
+    const digest = cli('relay.mjs', ['digest', '--repo', repo, '--host', 'worker-1'],
+      { status: 2, env: { PATH: `${dir}:${process.env.PATH}` } });
+    assert.match(digest.reason, refusal);
+    assert.equal(existsSync(log), false);
+    assert.equal(b.lines(), 0);
+  } finally { process.env.HOME = original; }
+});
+
+for (const forcedCommand of [false, true]) {
+  test(`a held receiver refuses read and post without retry (forced: ${forcedCommand})`, async t => {
+    const { remotePost, remoteRead } = await loadRelay();
+    const dir = tempDirectory(t);
+    const b = board(dir);
+    const home = relayHome(join(dir, 'receiver'));
+    syncHolds(home, [hold(thisHost, 'light')]);
+    const { sshBin, log } = stubSsh(dir, { forcedBoard: forcedCommand ? b.path : undefined, home });
+    const remote = { host: 'worker-1', board: b.path, sshBin, ...(forcedCommand ? { forcedCommand }
+      : { remoteRelay: runtime('relay.mjs'), remoteNode: process.execPath }) };
+    const refusal = /held.*Battery fault.*device owner.*save.*findings locally.*finish or stop cleanly/i;
+    await assert.rejects(remoteRead(remote), refusal);
+    await assert.rejects(remotePost({ ...remote, message: lead }), refusal);
+    assert.equal(readFileSync(log, 'utf8').match(/BatchMode/g).length, 2);
+    assert.equal(b.lines(), 0);
+    if (!forcedCommand) {
+      const digest = cli('relay.mjs', ['digest', '--repo', repo, '--host', 'worker-1'],
+        { status: 2, env: { PATH: `${dir}:${process.env.PATH}` } });
+      assert.match(digest.reason, refusal);
+    }
+  });
+}
+
+test('relay rechecks holds before retrying a failed connection', async t => {
+  const { remotePost } = await loadRelay();
+  const dir = tempDirectory(t);
+  const b = board(dir);
+  const home = relayHome(join(dir, 'sender'));
+  const next = join(dir, 'next');
+  syncHolds(next, [hold('worker-1', 'light')]);
+  const { sshBin, log } = stubSsh(dir, { home, setup: `
+cp -R '${next}/.local' '${home}/'
+cp -R '${next}/.config' '${home}/'
+exit 255` });
+  const original = process.env.HOME;
+  process.env.HOME = home;
+  try {
+    await assert.rejects(remotePost({ host: 'worker-1', board: b.path, remoteRelay: runtime('relay.mjs'),
+      remoteNode: process.execPath, sshBin, message: lead, retries: 1 }), /held.*Battery fault.*device owner/);
+    assert.equal(readFileSync(log, 'utf8').match(/BatchMode/g).length, 1);
+    assert.equal(b.lines(), 0);
+  } finally { process.env.HOME = original; }
 });
 
 test('concurrent posts with one requestId append one record', async (t) => {
