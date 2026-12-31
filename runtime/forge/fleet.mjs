@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process';
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs';
-// Pure helpers for axnet-load: probe parsing, ssh arguments, ranking and output.
+import { closeSync, constants, fstatSync, lstatSync, openSync } from 'node:fs';
+import { clip, coverageOf, formatJsonReport, holdWarnings, hostDecision, kernelHostName, loadProbeArgs, noOfferReason, readBounded, sampleFleet } from '../fleet/holds.mjs';
+import { validPlacementPolicy } from '../fleet/placement-capacity.mjs';
+// Pure helpers for axnet-load: probe parsing, ranking and output.
 const FLEET_MAX_AGE_MS = 120_000;
 
 // Read-only probe. Plain `cat` plus `;` runs unchanged under fish, bash and sh.
@@ -15,6 +17,16 @@ const ONE = { num: 1n, den: 1n };
 export const DEFAULT_HOST_PRIORITY = Object.freeze([]);
 export const DEFAULT_LOAD_CAPS = Object.freeze({});
 export const DEFAULT_HOST_CEILINGS = Object.freeze({});
+
+// BigInt throws on a reading that is not finite, and that would hide every other host too.
+function validReadings({ cpus, load, memTotalBytes, memAvailableBytes, diskIops, ioPsi }) {
+  const ok = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+  const triple = (value) => Array.isArray(value) && value.length === 3 && Array.from(value).every(ok);
+  return Number.isSafeInteger(cpus) && cpus > 0 && triple(load)
+    && Number.isSafeInteger(memTotalBytes) && memTotalBytes > 0
+    && Number.isSafeInteger(memAvailableBytes) && memAvailableBytes >= 0 && memAvailableBytes <= memTotalBytes
+    && (diskIops == null || ok(diskIops)) && (ioPsi == null || (triple(ioPsi) && ioPsi.every((v) => v <= 100)));
+}
 
 export function parseProbe(text) {
   const lines = text.split('\n').map((line) => line.trim());
@@ -33,7 +45,7 @@ export function parseProbe(text) {
   if (!cpus) throw new Error('probe output has no nproc CPU count');
   const ioPsi = parseIoPsi(lines);
   const diskIops = parseDiskIops(lines);
-  return {
+  const readings = {
     cpus,
     load: loadLine.split(' ').slice(0, 3).map(Number),
     memTotalBytes: memKb('MemTotal'),
@@ -41,18 +53,20 @@ export function parseProbe(text) {
     diskIops,
     ioPsi,
   };
+  if (!validReadings(readings)) throw new Error('invalid load probe readings');
+  return readings;
 }
 
 const WHOLE_DISK = /^(sd[a-z]+|vd[a-z]+|xvd[a-z]+|nvme\d+n\d+)$/;
 
 function parseIoPsi(lines) {
-  const full = lines.find((line) => /^full\s+avg10=/.test(line));
-  const some = lines.find((line) => /^some\s+avg10=/.test(line));
-  const target = full ?? some;
-  if (!target) return null;
-  const match = target.match(/avg10=(\d+(?:\.\d+)?)\s+avg60=(\d+(?:\.\d+)?)\s+avg300=(\d+(?:\.\d+)?)/);
-  if (!match) return null;
-  return [Number(match[1]), Number(match[2]), Number(match[3])];
+  const found = lines.filter((line) => /^(full|some)\s+avg10=/.test(line)).map((line) => {
+    const match = line.match(/^(full|some)\s+avg10=(\d+(?:\.\d+)?)\s+avg60=(\d+(?:\.\d+)?)\s+avg300=(\d+(?:\.\d+)?)(?:\s+|$)/);
+    const values = match?.slice(2).map(Number);
+    if (!values || values.some((v) => !Number.isFinite(v) || v < 0 || v > 100)) throw new Error('probe output has invalid I/O PSI line');
+    return [match[1], values];
+  });
+  return (found.find(([kind]) => kind === 'full') ?? found[0])?.[1] ?? null;
 }
 
 function parseDiskSnapshot(sectionLines) {
@@ -60,13 +74,17 @@ function parseDiskSnapshot(sectionLines) {
   let ops = 0;
   let devices = 0;
   for (const line of sectionLines) {
-    if (uptime === null && /^\d+(\.\d+)?\s+\d+(\.\d+)?$/.test(line)) {
-      uptime = Number(line.split(/\s+/)[0]);
+    const fields = line ? line.split(/\s+/) : [];
+    if (uptime === null && fields.length === 2) {
+      const [u, idle] = /^\d+(\.\d+)?\s+\d+(\.\d+)?$/.test(line) ? fields.map(Number) : [NaN, NaN];
+      if (!Number.isFinite(u) || !Number.isFinite(idle)) throw new Error('probe output has invalid disk snapshot');
+      uptime = u;
       continue;
     }
-    const fields = line.split(/\s+/);
-    if (fields.length >= 8 && WHOLE_DISK.test(fields[2])) {
-      ops += Number(fields[3]) + Number(fields[7]);
+    if (fields.length >= 3 && WHOLE_DISK.test(fields[2])) {
+      const [r, w] = [fields[3], fields[7]].map((v) => (/^\d+$/.test(v ?? '') ? Number(v) : NaN));
+      if (!Number.isFinite(r) || !Number.isFinite(w) || !Number.isFinite(ops + r + w)) throw new Error('probe output has invalid disk snapshot');
+      ops += r + w;
       devices++;
     }
   }
@@ -82,31 +100,15 @@ function parseDiskIops(lines) {
   if (!first || !second) return null;
   const dt = second.uptime - first.uptime;
   const deltaOps = second.ops - first.ops;
+  if (!Number.isFinite(dt) || !Number.isFinite(deltaOps)) throw new Error('probe output has invalid disk snapshot');
   if (dt <= 0 || deltaOps < 0) return null;
-  return Math.round(deltaOps / dt);
+  const iops = Math.round(deltaOps / dt);
+  if (!Number.isFinite(iops) || iops < 0) throw new Error('probe output has invalid disk snapshot');
+  return iops;
 }
 
 export function validHostName(name) {
   return typeof name === 'string' && HOST_NAME.test(name);
-}
-
-// Non-interactive, bounded and forwarding-free; host keys stay strictly checked by ssh config.
-export function sshArgs(host, connectTimeoutSec) {
-  if (!validHostName(host)) throw new Error(`invalid host name: ${JSON.stringify(host)}`);
-  const options = [
-    'BatchMode=yes',
-    'StrictHostKeyChecking=yes',
-    'UpdateHostKeys=no',
-    `ConnectTimeout=${connectTimeoutSec}`,
-    'ServerAliveInterval=2',
-    'ServerAliveCountMax=2',
-    'ForwardAgent=no',
-    'ForwardX11=no',
-    'ClearAllForwardings=yes',
-    'PermitLocalCommand=no',
-    'RequestTTY=no',
-  ];
-  return ['-n', '-T', ...options.flatMap((option) => ['-o', option]), '--', host, PROBE_COMMAND];
 }
 
 const display = (value) => Number(value.toFixed(3));
@@ -279,7 +281,7 @@ function measure(row, sample, { maxLoad, minMemGib, maxIops = 2000, maxIoPsi = 2
 }
 
 function explain(row) {
-  if (!row.reachable) return `unreachable: ${row.error}`;
+  if (!row.reachable) return row.probe === 'none' ? row.error : `unreachable: ${row.error}`;
   const loadShare = row.loadCap ?? row.ceiling;
   const capNote = loadShare < 1 ? ` (cap ${Math.round(loadShare * 100)}%)` : '';
   const diskFact = row.diskIops !== null ? `, ${row.diskIops} IOPS` : '';
@@ -323,13 +325,14 @@ function validPlacementProbe(sample) {
       && sample.ioPsi.every((value) => value <= 100)));
 }
 
-function measurePlacement(row, sample, check, now, limits) {
+function measurePlacement(row, sample, check, now, limits, holdReason) {
   const reasons = [...(check?.reasons ?? ['missing route evidence'])];
+  if (holdReason) reasons.unshift(holdReason);
   if (!row.inPool) reasons.push('host is outside the routing pool');
   const { sampledAt } = sample;
   if (!row.reachable || !Number.isSafeInteger(sampledAt) || sampledAt < 0
     || sampledAt > now || now - sampledAt >= FLEET_MAX_AGE_MS) {
-    reasons.push('fresh load probe unavailable');
+    if (!holdReason || row.reachable) reasons.push('fresh load probe unavailable');
   }
   if (row.reachable && (row.diskIops === null || row.ioPsiPct === null)) {
     reasons.push('disk IOPS or I/O stall headroom unobserved');
@@ -360,6 +363,7 @@ export function rankHosts({
   hostCeilings = DEFAULT_HOST_CEILINGS,
   hostPriority = DEFAULT_HOST_PRIORITY,
   loadCaps = null,
+  holds,
 }, placement = null) {
   const known = new Set(manifest.map((host) => host.hostname));
   if (placement && known.size !== manifest.length) {
@@ -369,6 +373,7 @@ export function rankHosts({
   const warnings = pool
     .filter((name) => !known.has(name))
     .map((name) => `${name} is in the routing pool but not in the manifest; never recommended`);
+  warnings.unshift(...holdWarnings(holds));
   const priorityList = Array.isArray(hostPriority)
     ? [...new Set(hostPriority.filter((name) => typeof name === 'string' && name.length > 0))]
     : [];
@@ -378,13 +383,16 @@ export function rankHosts({
   const limits = { maxLoad, minMemGib, maxIops, maxIoPsi };
   const rows = manifest.map((entry, order) => {
     const host = entry.hostname;
+    const { probe, offer, reason: holdReason, hold } = hostDecision(holds, host);
     const observed = (Object.hasOwn(samples, host) ? samples[host] : null)
       ?? { ok: false, probe: 'none', error: 'not sampled' };
-    const sample = placement && observed.ok && !validPlacementProbe(observed)
+    // Drop any reading taken before a hold arrived.
+    const sample = probe === 'held' || probe === 'none' ? { ok: false, probe, error: holdReason }
+      : observed.ok && !(validReadings(observed) && (!placement || validPlacementProbe(observed)))
       ? { ...observed, ok: false, error: 'invalid load probe readings' }
       : observed;
     const inPool = poolSet.has(host);
-    const eligible = inPool;
+    const eligible = inPool && offer;
     const ceiling = resolveCeiling(host, hostCeilings);
     if (ceiling < 1) activeCeilings[host] = ceiling;
     const loadCap = resolveLoadCap(host, loadCaps);
@@ -402,14 +410,15 @@ export function rankHosts({
       eligible,
       ceiling,
       loadCap,
-      ineligible: inPool ? null : `not in routing pool (role ${entry.role ?? 'unknown'})`,
+      ineligible: holdReason ?? (inPool ? null : `not in routing pool (role ${entry.role ?? 'unknown'})`),
+      ...(hold && { hold }),
     };
     const result = sample.ok
       ? measure(row, sample, limits, warnings)
-      : { ...row, reachable: false, error: sample.error };
+      : { ...row, reachable: false, headroom: false, error: sample.error };
     if (placement) {
       const check = measurePlacement(result, sample, placement.checks.get(host),
-        placement.now, limits);
+        placement.now, limits, holdReason);
       measured.set(host, check);
       result.eligible = check.reasons.length === 0;
       result.ineligible = check.reasons.length ? check.reasons.join('; ') : null;
@@ -438,7 +447,7 @@ export function rankHosts({
       if (placement) routes.push({ ...measured.get(row.host), rank });
     }
     row.reason = deferred ? 'local fallback deferred while peers are eligible'
-      : explain(row);
+      : hostDecision(holds, row.host).reason ?? explain(row);
     delete row.order;
     delete row.priorityRank;
     delete row.effectiveExact;
@@ -460,13 +469,15 @@ export function rankHosts({
     for (const [host, check] of placement.checks) {
       if (known.has(host)) continue;
       report.excluded.push({ ...check, host, hostHeadroom: null,
-        reasons: [...check.reasons, 'host is outside the fleet manifest'] });
+        reasons: [hostDecision(holds, host).reason ?? [], check.reasons, 'host is outside the fleet manifest'].flat() });
     }
   }
   return {
     hosts: rows,
+    coverage: coverageOf(rows),
+    holds,
     recommendation,
-    noHeadroom,
+    noHeadroom: noHeadroom && noOfferReason(holds, rows, noHeadroom),
     warnings,
     thresholds: {
       maxLoad, minMemGib, maxIops, maxIoPsi,
@@ -502,7 +513,8 @@ function readJson(path, what) {
     const flags = constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW;
     fd = openSync(path, flags);
     if (!fstatSync(fd).isFile()) throw new Error(reason);
-    const bytes = readFileSync(fd);
+    reason = 'file is over 64 KiB or changed while reading';
+    const bytes = readBounded(fd);
     reason = 'invalid JSON or UTF-8';
     return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   } catch (error) {
@@ -524,12 +536,15 @@ function loadConfig() {
   const manifest = fleet.hosts.filter((host) => validHostName(host?.hostname));
   if (manifest.length !== fleet.hosts.length) throw new Error(`fleet manifest ${fleetPath} has an invalid hostname`);
 
-  const known = new Set(manifest.map(({ hostname }) => hostname));
-  const hostPriority = Object.hasOwn(fleet, 'hostPriority') ? fleet.hostPriority : DEFAULT_HOST_PRIORITY;
-  if (!Array.isArray(hostPriority) || !hostPriority.every((host) => known.has(host))
-    || new Set(hostPriority).size !== hostPriority.length) {
-    throw new Error(`fleet manifest ${fleetPath}: hostPriority requires distinct fleet hosts`);
+  const hosts = manifest.map(({ hostname }) => hostname);
+  const known = new Set(hosts);
+  for (const field of ['hostPriority', 'localOnlyOrigins', 'closedLidHosts']) {
+    const list = Object.hasOwn(fleet, field) ? fleet[field] : [];
+    if (!Array.isArray(list) || !list.every((host) => known.has(host)) || new Set(list).size !== list.length) {
+      throw new Error(`fleet manifest ${fleetPath}: ${field} requires distinct fleet hosts`);
+    }
   }
+  const { hostPriority = DEFAULT_HOST_PRIORITY, localOnlyOrigins, closedLidHosts } = fleet;
   function hostLimits(field, fallback, max) {
     if (!Object.hasOwn(fleet, field)) return fallback;
     const limits = fleet[field];
@@ -542,15 +557,10 @@ function loadConfig() {
   }
   const hostCeilings = hostLimits('hostCeilings', DEFAULT_HOST_CEILINGS, 1);
   const loadCaps = hostLimits('loadCaps', DEFAULT_LOAD_CAPS, 10);
-  return { manifest, pool: routing.pool, hostCeilings, loadCaps, hostPriority };
-}
-
-function localHostName() {
-  try {
-    return readFileSync('/proc/sys/kernel/hostname', 'utf8').trim().split('.')[0];
-  } catch {
-    return null;
+  if (localOnlyOrigins && closedLidHosts && !validPlacementPolicy({ hosts, localOnlyOrigins, closedLidHosts })) {
+    throw new Error(`fleet manifest ${fleetPath}: placement requires up to 64 distinct short host names`);
   }
+  return { manifest, pool: routing.pool, hostCeilings, loadCaps, hostPriority };
 }
 
 // Runs one probe, bounded by a hard kill; output is ignored after a timeout.
@@ -558,54 +568,49 @@ async function runProbe(command, timeoutSec) {
   const {stdout, stderr, error} = await new Promise(resolve => {
     const child = execFile(command[0], command.slice(1), {
       timeout: timeoutSec * 1000, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024,
-    }, (error, stdout, stderr) => resolve({stdout, stderr, error}));
+    }, (error, stdout, stderr) => resolve({stdout, stderr,
+      // A subprocess that still holds the pipes at the deadline counts as a timeout.
+      error: error ?? (child.stdout.readableEnded && child.stderr.readableEnded ? null : { killed: true }) }));
     child.stdin?.end();
   });
+  if (error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return { ok: false, error: 'probe output exceeded 1 MiB' };
   if (error?.killed || error?.signal) return { ok: false, error: `timed out after ${timeoutSec}s` };
   const code = error ? error.code : 0;
   if (code !== 0) {
-    const detail = stderr.trim().split('\n').pop() || 'no error output';
+    const detail = clip(stderr.trim().split('\n').pop() || 'no error output', 256);
     return { ok: false, error: `exit ${code}: ${detail}` };
   }
   try {
     return { ok: true, ...parseProbe(stdout) };
   } catch (error) {
-    return { ok: false, error: error.message };
+    return { ok: false, error: clip(error.message, 256) };
   }
 }
 
-async function sample(host, local, timeoutSec) {
+async function sample(host, probe, timeoutSec, settings) {
   const sampledAt = Date.now();
-  const isLocal = host === local;
-  const command = isLocal
+  const command = probe === 'local'
     ? ['sh', '-c', PROBE_COMMAND]
-    : ['ssh', ...sshArgs(host, Math.max(1, Math.min(5, Math.floor(timeoutSec))))];
-  const probe = isLocal ? 'local' : 'ssh';
-  try {
-    const result = await runProbe(command, timeoutSec);
-    return { ...result, probe, sampledAt };
-  } catch (error) {
-    return { ok: false, probe, error: `${probe}: ${error.message}` };
-  }
+    : ['ssh', ...loadProbeArgs(host, timeoutSec, PROBE_COMMAND, settings)];
+  return { ...(await runProbe(command, timeoutSec)), probe, sampledAt };
 }
 
 async function main() {
   if (JSON.stringify(process.argv.slice(2)) !== '["--json","--timeout","4"]') return 1;
   const config = loadConfig();
-  const local = localHostName();
-  const entries = await Promise.all(
-    config.manifest.map(async ({ hostname }) => [hostname, await sample(hostname, local, 4)]),
-  );
+  const local = kernelHostName();
+  const { entries, holds } = await sampleFleet(config.manifest, (host, probe, settings) => sample(host, probe, 4, settings));
   const capacity = {
     ...config,
     samples: Object.fromEntries(entries),
     maxLoad: 0.8,
     minMemGib: 2,
+    holds,
   };
   const now = Date.now();
   const result = rankHosts(capacity);
   const report = { generatedAt: new Date(now).toISOString(), localHost: local, probeCommand: PROBE_COMMAND, ...result };
-  process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  process.stdout.write(formatJsonReport(report));
   return result.recommendation ? 0 : 2;
 }
 
