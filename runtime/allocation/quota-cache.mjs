@@ -232,8 +232,9 @@ function recovery(path, state) {
   const kept = Object.keys(rebalance).length;
   const preview = [
     reason, privateNotice(path),
-    known ? 'Proven holds: ' + JSON.stringify(holds) : 'The tool does not know which labs are on hold.',
-    ...(entries.length > Object.keys(holds).length ? ['The file has unclear hold entries.'] : []),
+    known ? 'Proven holds: ' + JSON.stringify(holds) : 'Manual holds unknown.',
+    ...needed.filter(name => known && Object.hasOwn(data.holds, name)).map(name => 'Unclear hold: ' + name),
+    ...(entries.some(([name]) => !LABS.includes(name)) ? ['The file has an entry for an unknown lab.'] : []),
     'Switches kept: ' + (unknown ? 'unknown' : kept), 'Switches lost: ' + (unknown ? 'unknown' : records.length - kept),
     'Answers needed: ' + (needed.join(', ') || 'none'), decision, warning,
     'Use a future date-time with a zone for each TIME, or replace --hold LAB=TIME with --release LAB.',
