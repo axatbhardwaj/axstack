@@ -126,8 +126,10 @@ for (const [role, flags] of [
   ['reviewer', '--author-lab google --exclude claude --lab openai'],
   ['verifier', '--mode video --lab openai'], ['sweeper', '--purpose maintenance --tokens 80000'],
   ['sweeper', '--purpose maintenance --tokens 80001'], ['scout', '--tokens 80001'],
-]) add(role + ' ' + flags, role, labs, { flags: flags.split(' '), expanded: role !== 'author' || flags.includes('complex') });
+]) add(role + ' ' + flags, role, labs, { flags: flags.split(' '), expanded: true });
 for (const [role, flags] of [
+  ['driver', '--lab google --lab openai'], ['driver', '--purpose performance --purpose investigation'],
+  ['sweeper', '--purpose maintenance --tokens 80001 --tokens 1'],
   ['owner', '--purpose performance'], ['driver', '--purpose peer'], ['driver', '--lab codex'],
   ['author', '--purpose planning'], ['author', '--purpose complex --lab google'],
   ['reviewer', '--author-lab codex'], ['reviewer', '--purpose peer --exclude google --lab google'],
@@ -138,6 +140,7 @@ add('sweep-fallback', 'sweeper', ['claude', 'openai']);
 add('sweep-match', 'sweeper', ['claude', 'openai'], { flags: ['--lab', 'claude'] });
 add('sweep-behind', 'sweeper', [], { accounts: labs.map(lab => account(lab, 70, 100)) });
 add('sweep-mixed', 'sweeper', [], { accounts: [account('google', 70, 100), account('openai', 30)] });
+add('driver-inside-scaled-band', 'driver', [], { accounts: [account('openai', 34), account('google', 30)] });
 add('driver-outside-band', 'driver', [], { accounts: [account('openai', 50), account('google', 30)] });
 add('driver-pin-blocked', 'driver', ['google'], { flags: ['--lab', 'openai'] });
 add('complex-blocked', 'author', ['google'], { flags: ['--purpose', 'complex'] });
