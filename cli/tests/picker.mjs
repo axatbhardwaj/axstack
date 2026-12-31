@@ -1,6 +1,6 @@
 // Use the policy and pacing code from this checkout, including its model IDs.
 import { pacePools } from '../../runtime/allocation/quota-pace.mjs';
-import { pick, COUNCIL_PHASES, bindPinned } from '../../runtime/allocation/quota-pick.mjs';
+import { rebalanceLab, pick, COUNCIL_PHASES, bindPinned } from '../../runtime/allocation/quota-pick.mjs';
 
 const now = Date.parse('2026-01-01T05:00:00Z');
 const iso = t => new Date(t).toISOString();
@@ -79,4 +79,15 @@ for (const lab of labs) {
     }
   }
 }
-console.log(JSON.stringify(cases));
+const partial = pacePools([
+  ...labs.map(lab => account(lab, 30)),
+  { id: 'unread', driver: drivers.google, attempt: { ok: false } },
+], { now });
+const pairs = [];
+for (const lab of labs) {
+  const model = cases.find(c => c.name === `owner-${lab}-false--standard`).allowed[0].model;
+  for (const driver of [...Object.values(drivers), 'renamed', null]) {
+    pairs.push({ lab, model, driver, expected: rebalanceLab(driver, model) ?? null });
+  }
+}
+console.log(JSON.stringify({ cases, partial, pairs }));
