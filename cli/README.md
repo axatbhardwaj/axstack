@@ -39,7 +39,8 @@ The CLI has no default config or runtime paths. Each script has 45 seconds.
 Live reads run `quota.mjs status --json --no-cache`. The script needs
 `HOME` to find its settings. Without it, unknown pools give exit 2.
 For several commands in one pass, save a single reading and supply
-`--quota-json FILE` to each. The report supplies its own clock.
+`--quota-json FILE` to each. Save the complete report, including nulls.
+It supplies its own clock.
 Never reuse it in a later pass. A missing reset time is invisible in
 the pool report. A pool with an unread account starts no moves.
 Use `--load-json FILE` for saved fleet data or `--live-load` to probe.
@@ -68,6 +69,8 @@ build/axstack candidates --config paths.json --pressure-only --gate
   Chats can still move away from those labs.
 - Only `candidates record` writes history. Run it **after verifying a switch**.
   Supply `--now` with a timezone or configure the quota script for its clock.
+  `record` keeps only the history fields it knows and leaves a `.lock` file
+  next to the history file.
 
 ```sh
 build/axstack candidates record --config paths.json --state history.json \
@@ -106,6 +109,8 @@ If a safety value is unknown and all other checks pass, the planner
 skips the row with
 `missing-safety-fields` and lists the names in `missing_fields`.
 
+Copy `title`, `settledAt` and `snoozedUntil` from T3 as sent, including
+nulls. The title must be a nonblank string. A null time means clear.
 T3 may omit `pinned`, `blockedOnThreadWait`, `pendingBackgroundTasks`,
 `parentThreadId`, `relationshipToParent` and `archivedAt` when clear.
 The two parent fields may also be null. A non-null `delegatedFrom` or
