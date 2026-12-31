@@ -12,14 +12,14 @@ pub struct RawThreadRow {
     environmentId: str = ""
     title: str = ""
     status: str = ""
-    role: str = ""
+    role: std.json.Value = .Null
     model: str = ""
     providerInstanceId: std.json.Value = .Null
     delegatedFrom: std.json.Value = .Null
     movedTo: std.json.Value = .Null
     readOnly: std.json.Value = .Bool { value: false }
     waitingForInput: std.json.Value = .Bool { value: false }
-    latestRunId: Option<str> = .None
+    latestRunId: std.json.Value = .Null
     // Distinguish omission (empty source) from a confirmed JSON null.
     @std.Json(raw)
     activeRunId: str = ""
@@ -272,7 +272,7 @@ priv fn state_key(env_id: str, thread_id: str) -> str {
 
 priv fn opt_str_non_empty(v: Option<str>) -> bool {
     if v is .Some(s) {
-        return !s.trim().is_empty()
+        return !s.is_empty()
     }
     false
 }
@@ -567,6 +567,7 @@ priv fn missing_safety_fields(t: RawThreadRow, watched: Option<bool>) -> Vec<str
     if !t.scheduled.is_bool() { fields.push("scheduled") }
     if !t.pendingRequestCount.as_u64().is_some() { fields.push("pendingRequestCount") }
     if t.activeRunId != "null" { fields.push("activeRunId") }
+    if t.latestRunId.as_str().unwrap_or("").trim().is_empty() { fields.push("latestRunId") }
     if !t.pinned.is_bool() { fields.push("pinned") }
     if !t.pendingBackgroundTasks.is_array() { fields.push("pendingBackgroundTasks") }
     if !t.blockedOnThreadWait.is_bool() { fields.push("blockedOnThreadWait") }
@@ -672,9 +673,9 @@ pub fn plan_candidates(
             skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "subagent-or-child" })
             continue
         }
-        let role = normalize_role(t.role).unwrap_or("")
+        let no_role = t.role.is_null() || t.role.as_str() is .Some("")
         if is_protected(protected, env_id, tid) || has_protected_title_prefix(title)
-            || role == "owner" || role == "driver"
+            || !no_role
             || t.scheduled.as_bool() is .Some(true)
         {
             skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "protected" })
@@ -802,7 +803,7 @@ pub fn plan_candidates(
             threadId: tid,
             title,
             expect: MoveExpectation {
-                latestRunId: if t.latestRunId is .Some(rid) { .Some(rid.clone()) } else { .None },
+                latestRunId: t.latestRunId.as_str(),
                 model: t.model.clone(),
                 lab: cur_lab.clone(),
             },
@@ -940,6 +941,7 @@ priv fn fixture_chat(updated: str) -> RawThreadRow {
         updatedAt: .Str { value: updated.clone() },
         scheduled: .Bool { value: false },
         activeRunId: "null",
+        latestRunId: .Str { value: "run-1" },
         pendingRequestCount: std.json.Value.from_i64(0),
         queuedRunCount: std.json.Value.from_i64(0),
     }
