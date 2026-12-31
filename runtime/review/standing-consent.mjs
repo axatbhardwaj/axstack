@@ -122,12 +122,13 @@ function checkGithub(read, entry, number, base, head) {
 
   const pull = get(`/pulls/${number}`);
   requireEvidence(id(pull.number) && ['open', 'closed'].includes(pull.state)
-    && branchName(pull.base?.ref) && githubSha(pull.head?.sha) && githubSha(pull.base.sha));
+    && branchName(pull.base?.ref) && githubSha(pull.head?.sha));
   if (pull.number !== Number(number) || pull.state !== 'open') return 'PR number or state mismatch';
   if (!matches(pull.base.repo) || !matches(pull.head.repo)) return 'PR repository mismatch';
   if (pull.head.sha !== head) return 'PR head mismatch';
-  if (pull.base.ref !== baseBranch || pull.base.sha !== base) return 'PR base mismatch';
+  if (pull.base.ref !== baseBranch) return 'PR base mismatch';
 
+  // The PR's base SHA can lag behind the branch. Verify the current ref directly.
   const tip = get(`/git/ref/heads/${baseBranch}`);
   requireEvidence(typeof tip.ref === 'string' && tip.object?.type === 'commit' && githubSha(tip.object.sha));
   if (tip.ref !== `refs/heads/${baseBranch}` || tip.object.sha !== base) return 'base branch tip mismatch';
