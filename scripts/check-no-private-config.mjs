@@ -3,7 +3,7 @@ import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const scope = ['runtime/', 'scripts/', 'tests/', 'native/'];
+const scope = ['runtime/', 'scripts/', 'tests/', 'native/', 'cli/'];
 const signatures = [
   ['local home path', /\/(?:root\/|home\/[a-z0-9._-]+\/)/i],
   ['private binding', /(?:\.axstack-workflows|[\w.-]+-binding)\.json\b/i],
