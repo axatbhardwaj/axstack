@@ -139,7 +139,11 @@ is checked separately.
 ## Exit codes
 
 Normally 0 means success, 1 means an input or runtime error and 2 means
-a hold, including unknown quota. Without `--gate`, hot and quiet checks
+a hold, including unknown quota. With `--live-load`, a busy fleet puts
+a route that needs a host on hold (`hold_device`, exit 2). Routes that
+need no host are unaffected.
+
+Without `--gate`, hot and quiet checks
 both exit 0. With `--gate` (requires `candidates --pressure-only`), start
 the agent only on 0. The JSON is unchanged.
 
