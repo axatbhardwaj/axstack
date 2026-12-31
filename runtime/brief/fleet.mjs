@@ -1,6 +1,7 @@
 // Adapted from Axstack 12.0.0, scripts/fleet.js. Copyright (c) 2026 Axat Bhardwaj (MIT, see LICENSE).
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { hostDecision, readHolds } from '../fleet/holds.mjs';
 
 const help = `Usage:
   node runtime/brief/fleet.mjs facts --snapshot FILE [--now ISO] [--stale-after SECONDS] [--json]
@@ -180,10 +181,18 @@ function authority(source, threads) {
   return messages.some(text => text.includes(source.quote)) ? pass('verbatim') : fail('quote absent');
 }
 
-function admission({ host, projectPresent, author, reviewer }) {
+function admission({ host, projectPresent, author, reviewer }, holds) {
   if (host === null || host === false || projectPresent === false ||
       [author, reviewer].some(code => code === false || (Number.isInteger(code) && code !== 0))) {
     return fail('host, project or dispatch failed');
+  }
+  if (present(host)) {
+    const [, name] = /^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?([^@]+)$/.exec(host) ?? [];
+    const decision = hostDecision(holds, name);
+    if (!decision.offer) {
+      return holds.state === 'unknown' || decision.reason.startsWith('host identity not confirmed')
+        ? unknown(decision.reason) : fail(decision.reason);
+    }
   }
   return present(host) && projectPresent === true && author === 0 && reviewer === 0
     ? pass(host) : unknown('incomplete placement');
@@ -196,7 +205,7 @@ function holdTerm(hold) {
   return fail((owner ? 'owner ' : 'automatable ') + hold);
 }
 
-function rowTerms(row, data, fresh) {
+function rowTerms(row, data, fresh, holds) {
   const { threadId, statusLine } = row;
   const status = threadId && parseStatus(statusLine);
   const refs = (status?.prs ?? []).map(ref => ({ ...ref, forge: data.prs.find(p => p.url === ref.url) }));
@@ -217,7 +226,7 @@ function rowTerms(row, data, fresh) {
     watch: !wait.length ? na : unwatched ? fail(unwatched) : pass('all watched'),
     relay: !ids.size ? na : pending.length ? fail(pending.join(', ')) : pass('all relayed'),
     authority: authority(row.authority, data.threads),
-    admission: threadId ? na : admission(row.admission ?? {}),
+    admission: threadId ? na : admission(row.admission ?? {}, holds),
     hold: threadId ? holdTerm(status?.hold) : na,
   };
 }
@@ -237,7 +246,8 @@ function facts(opts) {
   const data = readSnapshot(opts.snapshot);
   const observedAt = data.observedAt ?? null;
   const fresh = freshness(observedAt, opts);
-  const rows = data.rows.map(row => ({ id: row.id, terms: rowTerms(row, data, fresh) }));
+  const holds = data.rows.some(row => !row.threadId) ? readHolds() : null;
+  const rows = data.rows.map(row => ({ id: row.id, terms: rowTerms(row, data, fresh, holds) }));
   if (opts.json) console.log(JSON.stringify({ observedAt, rows }));
   else if (!rows.length) console.log('rows n/a');
   else for (const { id, terms } of rows) {
