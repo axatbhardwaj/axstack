@@ -67,6 +67,13 @@ function healthy(pool) {
     && pool.pressureEstimated === false;
 }
 
+export function poolCondition({ lab, pools }) {
+  const pool = pools[lab];
+  const condition = pool.stale ? 'stale' : pool.state !== 'ok' ? pool.state
+    : pool.pressureEstimated ? 'based on estimated pressure' : 'missing a reliable measurement';
+  return `The usual ${lab} pool is ${condition}.`;
+}
+
 // A fresh reading in a barred lab cannot establish that the role has a healthy choice.
 export async function hasHealthyPool({ pools, lab }, ask, pin) {
   if (healthy(pools[lab])) return true;
@@ -79,7 +86,7 @@ export async function hasHealthyPool({ pools, lab }, ask, pin) {
 
 export async function compare(ordinary, cards, ask) {
   const { lab, pools, target } = ordinary;
-  if (!healthy(pools[lab])) return { reason: 'usual pool lacks a fresh healthy measurement' };
+  if (!healthy(pools[lab])) return { reason: poolCondition(ordinary) };
   const { scores } = cards;
   if (!scores) return cards;
   // Zero can mean no benchmark data. It cannot establish a lead in either direction.
