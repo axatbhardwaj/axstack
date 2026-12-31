@@ -170,7 +170,7 @@ class CliTests(unittest.TestCase):
         path.write_text(data if isinstance(data, str) else json.dumps(data))
         return path
 
-    def cli(self, *args, code=0, error=None, shell=False, timeout=10):
+    def cli(self, *args, code=0, error=None, shell=False, timeout=10, hide_path=None):
         command = [self.binary, *args]
         if shell:
             command = ["/bin/sh", "-c", 'exec "$@"', "gate", *command]
@@ -180,6 +180,8 @@ class CliTests(unittest.TestCase):
         if error:
             self.assertIn(error, result.stderr)
             self.assertNotIn("blood failure:", result.stderr)
+            if hide_path:
+                self.assertNotIn(str(hide_path), result.stderr)
         return result.stdout
 
     def test_mypriors_model_cards_contract_and_dispatch_ids(self) -> None:
@@ -653,7 +655,7 @@ writeFileSync(1, %s);
         script = self.stand_in(output, ending)
         self.cli("route", "--cards", CARDS, "--quota-json", self.quota,
                  "--live-load", "--node", self.node, "--load-script",
-                 script, code=1, error="--load-script")
+                 script, code=1, error="--load-script", hide_path=script)
 
     def test_real_quota(self):
         script = ROOT.parent / "runtime/allocation/quota.mjs"
@@ -1015,6 +1017,17 @@ process.exitCode = 1;
                                 "process.exitCode = 1")
             self.assert_failure(self.script_args(flag, script), f"{flag} did not exit successfully")
 
+    def test_script_invalid_bytes(self):
+        for flag in ["--quota-script", "--load-script"]:
+            for stream, ending, message in [
+                ("stderr", 1, f"{flag} did not exit successfully"),
+                ("stdout", 0, f"Invalid UTF-8 in {flag} output"),
+            ]:
+                with self.subTest(flag=flag, stream=stream):
+                    script = self.write("bytes.mjs", f"process.{stream}.write(Buffer.from([255])); "
+                                        f"process.exitCode = {ending}")
+                    self.assert_failure(self.script_args(flag, script), message)
+
     def test_script_output_limit(self):
         limit = 1 << 20
         for flag, data in [("--quota-script", quota("google")), ("--load-script", {"hosts": []})]:
@@ -1099,7 +1112,7 @@ setTimeout(()=>{}, 70000);
 """)
         start = time.monotonic()
         self.cli("candidates", "--pressure-only", "--gate", "--node", self.node,
-                 "--quota-script", script, code=1, error="timed out", timeout=55)
+                 "--quota-script", script, code=1, error="timed out", timeout=55, hide_path=script)
         self.assertTrue(44 <= time.monotonic() - start < 55)
         direct, descendant = json.loads((self.tmp / "pids").read_text())
         for pid in (direct, descendant):
