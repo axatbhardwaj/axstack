@@ -177,6 +177,15 @@ test('a placement policy rejects a required key that is hidden from enumeration'
   }
 });
 
+test('a placement policy checks membership without an overridden includes', () => {
+  const withIncludes = (result) => Object.defineProperty(placementPolicy().hosts, 'includes', { value: () => result });
+  for (const field of ['localOnlyOrigins', 'closedLidHosts']) {
+    const unknown = placementPolicy({ hosts: withIncludes(true), [field]: ['worker-z'] });
+    assert.equal(policy.validPlacementPolicy(unknown), false, field);
+  }
+  assert.equal(policy.validPlacementPolicy(placementPolicy({ hosts: withIncludes(false) })), true);
+});
+
 test('host names are short lowercase labels with no trailing newline', () => {
   for (const name of ['a', '0', 'worker-a', 'a'.repeat(63)]) {
     assert.equal(policy.validPlacementHost(name), true, name);
