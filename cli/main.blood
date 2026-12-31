@@ -283,8 +283,13 @@ priv fn run_route(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Env, st
     }
     let paths = resolve_locations(move flags)?
     if paths.cards.is_empty() {
-        let hint = if paths.config.is_empty() { missing_location("--cards") } else { "Provide --cards or configure cards." }
-        std.sys.Stdio.eprintln("$hint Build them with python3 build_model_cards.py --fetch.")
+        let hint = if paths.config.is_empty() {
+            let message = missing_location("--cards")
+            "$message\n"
+        } else {
+            "Provide --cards or configure cards. "
+        }
+        std.sys.Stdio.eprintln("${hint}Build them with python3 build_model_cards.py --fetch.")
         return 1
     }
     if router_set && direct_set {
