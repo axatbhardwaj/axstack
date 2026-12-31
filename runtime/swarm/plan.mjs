@@ -61,12 +61,7 @@ function schedule(entries, slices) {
 
 export async function plan(argv) {
   const { f, slices, tokens } = parse(argv);
-  const { g: { pools, warnings }, loaded, catalogs } = await readInputs(f);
-  if (warnings?.length) {
-    if (warnings.some(w => /quota cache invalid/i.test(w))) return held('quota cache invalid');
-    if (warnings.some(w => /symlink/i.test(w))) return held('quota cache symlink refused');
-    return held('quota cache unavailable');
-  }
+  const { g: { pools }, loaded, catalogs } = await readInputs(f);
   function bind(key, effort, scope) {
     const c = bindPinned({ key, effort, scope, pools, settings: loaded?.settings, catalogs });
     if (c.action !== 'pick') return { reason: key + ': ' + c.reason };

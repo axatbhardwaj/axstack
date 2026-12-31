@@ -1,6 +1,7 @@
 // Adapted from Axstack 12.0.0, scripts/placement-session.js. Copyright (c) 2026 Axat Bhardwaj (MIT, see LICENSE).
 // Foreground read-only placement guard: one driver process from pre-save recheck to consume.
 import { lstatSync, mkdtempSync, realpathSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { duplicateKeys } from '../allocation/lib/duplicate-keys.mjs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
@@ -90,29 +91,6 @@ function parseArgs(argv) {
     usage('expected the installed sibling fleet/load.mjs');
   }
   return cli;
-}
-
-// Scans text that JSON.parse accepted, because JSON.parse keeps the last duplicate.
-function duplicateKeys(text) {
-  const stack = [];
-  for (let i = 0; i < text.length; i++) {
-    const top = stack.at(-1);
-    if (text[i] === '"') {
-      let end = i + 1;
-      while (text[end] !== '"') end += text[end] === '\\' ? 2 : 1;
-      if (top?.keys && top.expectKey) {
-        const key = JSON.parse(text.slice(i, end + 1));
-        if (top.keys.has(key)) return true;
-        top.keys.add(key);
-        top.expectKey = false;
-      }
-      i = end;
-    } else if (text[i] === '{') stack.push({ keys: new Set(), expectKey: true });
-    else if (text[i] === '[') stack.push({ keys: null });
-    else if (text[i] === '}' || text[i] === ']') stack.pop();
-    else if (text[i] === ',' && top?.keys) top.expectKey = true;
-  }
-  return false;
 }
 
 // Strict UTF-8 JSON without duplicate keys, or undefined.

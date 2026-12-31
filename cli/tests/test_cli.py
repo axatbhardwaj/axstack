@@ -665,8 +665,7 @@ writeFileSync(1, %s);
     def test_real_quota(self):
         script = ROOT.parent / "runtime/allocation/quota.mjs"
         flags = ["--node", self.node, "--quota-script", script]
-        for name, path in [("empty", None), ("settings", ".t3/userdata/settings.json"),
-                           ("cache", ".cache/axstack/quota.json")]:
+        for name, path in [("empty", None), ("settings", ".t3/userdata/settings.json")]:
             home = self.tmp / name
             home.mkdir()
             self.env["HOME"] = str(home)
@@ -679,9 +678,17 @@ writeFileSync(1, %s);
                     result = json.loads(self.cli(*args, *flags, code=2))
                     self.assertEqual(result["status"], "hold_unknown_quota")
                     self.assertFalse(result["should_wake"])
-        # The real script rejects a cache that aliases its settings.
         home = self.tmp / "cache"
         self.env["HOME"] = str(home)
+        cache = home / ".cache/axstack/quota.json"
+        cache.parent.mkdir(parents=True)
+        for damage in ["{", {"version": 1, "accounts": {}, "holds": {"openai": "bad"}}]:
+            self.write(cache, damage)
+            for args in [["status"], ["candidates", "--pressure-only", "--gate"],
+                         ["candidates", "--threads", self.threads], ["route", "--cards", CARDS]]:
+                with self.subTest(damage=damage, args=args):
+                    self.assertEqual(self.cli(*args, *flags, code=1, error="--quota-script"), "")
+        # The real script rejects a cache that aliases its settings.
         settings = home / ".t3/userdata/settings.json"
         settings.parent.mkdir(parents=True)
         os.link(home / ".cache/axstack/quota.json", settings)

@@ -3,6 +3,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { capabilityMismatch, dispatch, instantOf, parseArgs, readInputs } from './dispatch.mjs';
 import { DRIVERS, LABS } from './quota-pace.mjs';
+import { checkEarlyHold } from './quota-cache.mjs';
 import { loadSettings } from './quota-sources.mjs';
 import { catalogReason, labOf, MAINTENANCE_TOKENS, pick, preferredLab, PURPOSES, retirementReason, REVIEWER_MODELS } from './quota-pick.mjs';
 import { driverChoice, poolCondition, readScores, scorePolicy, strengths } from './task-strength.mjs';
@@ -317,7 +318,10 @@ export async function planLaunch(argv) {
     // Early holds skip input reads. A supplied usage snapshot keeps
     // readInputs offline. Otherwise check only the named settings.
     if (request.flags['--usage-file']) await readInputs(request.flags);
-    else if (request.flags['--settings']) loadSettings(request.flags['--settings']);
+    else {
+      if (request.flags['--settings']) loadSettings(request.flags['--settings']);
+      checkEarlyHold(request.flags);
+    }
     if (request.hold) return answer;
   }
   const { code, result } = answer;

@@ -4,7 +4,7 @@
 import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 import { commit } from './default-settings.mjs';
-import { activeHolds, clearHold, defaultCachePath, readCacheState, setHold, updateCache } from './quota-cache.mjs';
+import { activeHolds, checkEarlyHold, clearHold, defaultCachePath, readCacheState, repairCache, setHold, updateCache } from './quota-cache.mjs';
 import { outlookHelp } from './quota-series.mjs';
 import { LABS } from './quota-pace.mjs';
 import { checkRequest, labOf, PHASES, pick, provenanceGap, ROLES } from './quota-pick.mjs';
@@ -21,6 +21,10 @@ Commands:
   default      Saved New-chat default via axstack-owner pacing (Opus medium); dry-run unless --apply
   hold         Treat --lab as exhausted until --until ISO
   clear-hold   Remove the manual hold for --lab
+  repair       Inspect damage without writing. Add --apply to save a private original and replace the cache.
+               Give one --hold LAB=TIME (future date-time with zone) or --release LAB per unproven lab.
+               Only a person may decide release. The tool cannot verify who decides.
+               Deleting the cache loses all holds. A missing file counts as first use.
   spend report  Price-weighted turn spend by work, lab and host from export files (spend --help)
 ${outlookHelp}
 Flags:
@@ -56,7 +60,7 @@ Flags:
   --threshold D       Minimum scaled quotaPressure lead (decimal 0.00..9.99, default 0.40); blocked pools override both guards
   --record            Record planned thread IDs and switch times in the active cache, prune after 7 days
                       (rebalance is read-only by default; --usage-file needs --cache-file to record)
-  --apply | --dry-run Default only; dry-run is the default
+  --apply | --dry-run Default or repair; dry-run is the default
   --until ISO         Hold expiry
 Labs: ${LABS.join('|')}. Effort ceiling high; low and Ultrafast are banned. Sol, Sonnet, Haiku, Terra and
 Helium serve only their scoped roles, Swarm seats or Council proposal seats. Hydrogen remains valid for existing pins.
@@ -66,7 +70,7 @@ Reads: settings, provider catalogs, usage and thread files, quota cache, T3's pu
 (read-only usage endpoints; masked keys resolved in memory, never printed).
 Writes: only the quota cache file (0600, new dirs 0700, sibling .lock dir, atomic, hashed account keys, no emails
 or secrets; skipped by --no-cache and read-only calls; refused when it names --settings, --threads, --usage-file or T3's Antigravity cache;
-refuses to overwrite a corrupt cache file until fixed or removed) and, on default --apply, the global defaultModelSelection in settings (lock + atomic rename).`;
+refuses to overwrite a corrupt cache file except by explicit repair) and, on default --apply, the global defaultModelSelection in settings (lock + atomic rename).`;
 
 const VALUE = ['--settings', '--usage-file', '--cache-file', '--now', '--catalog-dir', '--role', '--lab', '--tokens',
   '--mode', '--current', '--until', '--threads', '--threshold', '--cooldown-mins', '--purpose', '--phase'];
@@ -75,16 +79,18 @@ const BOOL = ['--no-cache', '--json', '--apply', '--dry-run', '--council', '--re
 
 export function parseArgs(argv) {
   const [command, ...rest] = argv;
+  const multi = command === 'repair' ? ['--hold', '--release'] : MULTI;
   const f = { command, '--author-lab': [], '--exclude': [] };
+  if (command === 'repair') Object.assign(f, { '--hold': [], '--release': [] });
   for (let i = 0; i < rest.length; i++) {
     const flag = rest[i];
     if (BOOL.includes(flag)) {
       if (f[flag]) throw Error(`duplicate ${flag}`);
       f[flag] = true;
-    } else if (VALUE.includes(flag) || MULTI.includes(flag)) {
+    } else if (VALUE.includes(flag) || multi.includes(flag)) {
       const value = rest[++i];
       if (value === undefined || value === '' || value.startsWith('--')) throw Error(`missing value for ${flag}`);
-      if (MULTI.includes(flag)) f[flag].push(value);
+      if (multi.includes(flag)) f[flag].push(value);
       else if (Object.hasOwn(f, flag)) throw Error(`duplicate ${flag}`);
       else f[flag] = value;
     } else throw Error(`unknown argument ${flag}`);
@@ -117,7 +123,7 @@ export function parseArgs(argv) {
     throw Error('rebalance flags require rebalance');
   }
   if (f['--record'] && f['--usage-file'] && !f['--cache-file']) throw Error('--record with --usage-file requires --cache-file');
-  if (f['--no-cache'] && (f['--record'] || f.command === 'hold' || f.command === 'clear-hold')) {
+  if (f['--no-cache'] && (f['--record'] || f.command === 'repair' || f.command === 'hold' || f.command === 'clear-hold')) {
     throw Error('--no-cache conflicts with cache-writing commands');
   }
   if (f['--now'] && !Object.hasOwn(f, '--usage-file')) throw Error('--now requires --usage-file');
@@ -206,13 +212,6 @@ function value(f, flag) {
   return f[flag];
 }
 
-function formatCacheError(error, path, command) {
-  if (error?.message === 'quota cache invalid') {
-    return Error(`quota cache invalid (${path}); fix or remove the corrupt cache file before running ${command}`);
-  }
-  return error;
-}
-
 async function resolveBaseInputs(f, required) {
   let loaded = null;
   const settingsPath = value(f, '--settings');
@@ -244,6 +243,7 @@ async function resolveBaseInputs(f, required) {
 
 async function inputs(f, required) {
   const { now, loaded, usage, cachePath, agySettingsPath } = await resolveBaseInputs(f, required);
+  let cachePresent;
   const g = await gather({
     settings: loaded?.settings,
     settingsPath: loaded?.path,
@@ -255,8 +255,9 @@ async function inputs(f, required) {
     readingClock: f.command === 'status',
     outlook: f.command === 'status',
     now,
-  });
-  return { now, loaded, g };
+  }, present => { cachePresent = present; });
+  const verify = () => { if (cachePath) readCacheState(cachePath, cachePresent); };
+  return { now, loaded, g, verify };
 }
 
 async function runRebalance(f) {
@@ -282,35 +283,22 @@ async function runRebalance(f) {
     readingClock: false,
     now,
   });
-  if (probe.initialError) throw formatCacheError(probe.initialError, cachePath, 'rebalance');
 
   let g;
   let result;
   if (record && cachePath) {
-    try {
-      updateCache(cachePath, (disk) => {
-        const merged = mergeProbeIntoDisk(probe, disk, true);
-        const holds = activeHolds(merged, now);
-        g = finalizeQuota(probe, merged, holds);
-        const history = merged.rebalance ?? {};
-        result = planRebalance({ threads, pools: g.pools, settings, catalogs, now, lastSwitched: history, cooldownMs, threshold });
-        const keep = Object.entries(history).filter(([, at]) => Date.parse(at) >= now - 7 * 86400000);
-        const changes = result.switches.map(({ threadId }) => [threadId, new Date(now).toISOString()]);
-        return { ...merged, rebalance: Object.fromEntries([...keep, ...changes]) };
-      }, { requireValid: probe.initialCachePresent });
-    } catch (error) {
-      throw formatCacheError(error, cachePath, 'rebalance');
-    }
+    updateCache(cachePath, (disk) => {
+      const merged = mergeProbeIntoDisk(probe, disk, true);
+      const holds = activeHolds(merged, now);
+      g = finalizeQuota(probe, merged, holds);
+      const history = merged.rebalance ?? {};
+      result = planRebalance({ threads, pools: g.pools, settings, catalogs, now, lastSwitched: history, cooldownMs, threshold });
+      const keep = Object.entries(history).filter(([, at]) => Date.parse(at) >= now - 7 * 86400000);
+      const changes = result.switches.map(({ threadId }) => [threadId, new Date(now).toISOString()]);
+      return { ...merged, rebalance: Object.fromEntries([...keep, ...changes]) };
+    }, { requireValid: probe.initialCachePresent });
   } else if (cachePath) {
-    let state;
-    try {
-      state = readCacheState(cachePath);
-    } catch (error) {
-      throw formatCacheError(error, cachePath, 'rebalance');
-    }
-    if (!state.ok && (!state.missing || probe.initialCachePresent)) {
-      throw formatCacheError(Error(state.error), cachePath, 'rebalance');
-    }
+    const state = readCacheState(cachePath, probe.initialCachePresent);
     const merged = mergeProbeIntoDisk(probe, state.cache, false);
     const holds = activeHolds(merged, now);
     g = finalizeQuota(probe, merged, holds);
@@ -349,14 +337,14 @@ export function decideDefault(settings, pools, catalogs) {
 }
 
 export async function runDefault(f) {
-  const { loaded, g } = await inputs(f, true);
+  const { loaded, g, verify } = await inputs(f, true);
   const dir = loaded.path.slice(0, loaded.path.lastIndexOf('/'));
   const catalogs = loadCatalogs(loaded.settings, f['--catalog-dir'] ?? `${dir}/../caches`);
   /** @type {any} */
   const result = { ...decideDefault(loaded.settings, g.pools, catalogs), ...g,
     mode: f['--apply'] ? 'apply' : 'dry-run' };
   if (result.action === 'update' && f['--apply']) {
-    const status = commit(loaded.path, loaded.original, result.selection);
+    const status = commit(loaded.path, loaded.original, result.selection, verify);
     result.action = status === 'updated' ? 'updated' : 'held';
     if (status !== 'updated') result.reason = status;
   }
@@ -403,6 +391,7 @@ async function run(f) {
       // A reviewer without writer provenance holds before probing, so that no telemetry is read for it.
       const gap = provenanceGap(request);
       if (gap) {
+        checkEarlyHold(f);
         print({ role, action: 'held', reason: gap, excluded: [] });
         return 2;
       }
@@ -417,9 +406,10 @@ async function run(f) {
       print(r);
       return r.action === 'held' ? 2 : 0;
     }
+    case 'repair':
     case 'hold':
     case 'clear-hold': {
-      if (!f['--lab']) throw Error(`${f.command} needs --lab`);
+      if (f.command !== 'repair' && !f['--lab']) throw Error(`${f.command} needs --lab`);
       const path = value(f, '--cache-file') ?? defaultCachePath();
       const settingsPath = value(f, '--settings');
       const agySettingsPath = settingsPath ?? settingsDefault();
@@ -436,13 +426,12 @@ async function run(f) {
         catalogDir: f['--catalog-dir'],
       });
       const now = Date.now();
-      let next;
-      try {
-        next = updateCache(path, (cache) => (f.command === 'hold' ? setHold(cache, f['--lab'], f['--until'], now)
-          : clearHold(cache, f['--lab'])));
-      } catch (error) {
-        throw formatCacheError(error, path, f.command);
+      if (f.command === 'repair') {
+        console.log(repairCache(path, f['--apply'], f['--hold'], f['--release']));
+        return 0;
       }
+      const next = updateCache(path, cache => f.command === 'hold' ? setHold(cache, f['--lab'], f['--until'], now)
+        : clearHold(cache, f['--lab']));
       print({ action: f.command, lab: f['--lab'], holds: next.holds });
       return 0;
     }
