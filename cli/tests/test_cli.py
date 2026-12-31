@@ -767,7 +767,9 @@ writeFileSync(1, %s);
                     self.assertEqual(list(row.values()), [None] * 6)
                     self.assertFalse(result["should_wake"])
         for damage in (dict(projectedExhaustionAt=None), dict(projectedExhaustionAt="bad"),
-                       dict(burnRatePerHour=None), dict(burnRatePerHour=0), dict(burnRatePerHour=-1)):
+                       dict(burnRatePerHour=None), dict(burnRatePerHour=0), dict(burnRatePerHour=-1),
+                       dict(burnRatePerHour=None, runsOutBeforeReset=False),
+                       dict(burnRatePerHour=-1, runsOutBeforeReset=False)):
             with self.subTest(damage=damage):
                 data = quota()
                 data["pools"]["google"].update(warning | damage)
@@ -776,6 +778,20 @@ writeFileSync(1, %s);
                 self.assertIsNone(row["runs_out_before_reset"])
                 self.assertIsNone(row["reason"])
                 self.assertEqual(row["weekly_reset_at"], warning["weeklyResetAt"])
+        for damage in (dict(degraded=True), dict(hold="2026-01-03T00:00:00Z")):
+            with self.subTest(damage=damage):
+                data = quota()
+                data["pools"]["google"].update(damage, pressureEstimated=True)
+                expected = self.plan([CHAT | SAFE], data=data)
+                data["pools"]["google"].update(warning | dict(pressureEstimated=True))
+                result = self.plan([CHAT | SAFE], data=data)
+                expected.pop("quota_outlook")
+                row, = [r for r in result.pop("quota_outlook") if r["lab"] == "google"]
+                self.assertEqual(result, expected)
+                self.assertTrue(row["pressure_estimated"])
+                self.assertEqual(row["weekly_reset_at"], None if "degraded" in damage else warning["weeklyResetAt"])
+                for key in ("burn_rate_per_hour", "projected_exhaustion_at", "runs_out_before_reset", "reason"):
+                    self.assertIsNone(row[key])
         for key in warning:
             with self.subTest(key=key):
                 data = quota()
