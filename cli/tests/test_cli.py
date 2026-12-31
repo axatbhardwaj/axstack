@@ -1,22 +1,80 @@
 """Exercise the release binary with temporary state and synthetic inputs."""
 
+import fcntl
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CARDS = ROOT / "tests/fixtures/cards.json"
 NOW = "2026-01-01T05:00:00Z"
 LABS = ("claude", "openai", "google")
-SAFE = dict(queuedRunCount=0, scheduled=False, pendingRequestCount=0, activeRunId=None)
+SAFETY_FIELDS = dict(queuedRunCount=0, scheduled=False, pendingRequestCount=0, activeRunId=None)
+SAFE = dict(SAFETY_FIELDS, providerInstanceId="antigravity")
 CHAT = dict(threadId="chat", environmentId="env-1", title="Draft notes", status="idle",
-            model="gemini-4-neon", updatedAt="2026-01-01T04:00:00Z")
+            model="gemini-4-neon", providerInstanceId="antigravity", updatedAt="2026-01-01T04:00:00Z")
+
+
+# Each entry has a clear example and the rule for an absent field.
+REQUIRED = "required"
+OMITTED = "T3 omits when clear"
+PACED = "pacePools always writes it"
+FIELDS = {
+    "RawThreadRow": {
+        "threadId": ("chat", REQUIRED), "environmentId": ("env-1", REQUIRED),
+        "status": ("idle", REQUIRED), "updatedAt": (CHAT["updatedAt"], REQUIRED),
+        "model": (CHAT["model"], REQUIRED), "providerInstanceId": ("antigravity", REQUIRED),
+        "activeRunId": (None, REQUIRED), "queuedRunCount": (0, REQUIRED),
+        "pendingRequestCount": (0, REQUIRED), "scheduled": (False, REQUIRED),
+        "title": ("Notes", "optional prefix guard"),
+        "role": ("", "T3 omits roles; protect managed chats separately"),
+        "latestRunId": ("run", "optional expectation"),
+        "seenLabs": ([], "optional handoff hint"),
+        "parentThreadId": (None, OMITTED), "relationshipToParent": (None, OMITTED),
+        "delegatedFrom": (None, OMITTED), "movedTo": (None, OMITTED),
+        "settled": (False, OMITTED), "archived": (False, OMITTED),
+        "snoozed": (False, OMITTED), "settledAt": (None, "optional timestamp"),
+        "archivedAt": ("", OMITTED), "snoozedUntil": (None, "optional timestamp"),
+        "pinned": (False, OMITTED), "pinnedModel": (False, "optional caller pin"),
+        "readOnly": (False, OMITTED), "waitingForInput": (False, OMITTED),
+        "blockedOnThreadWait": (False, OMITTED), "pendingBackgroundTasks": ([], OMITTED),
+        "pullRequestCount": (1, REQUIRED),  # required with a list
+        "pullRequests": ([{"watching": False}], REQUIRED),  # required with links
+        "openPullRequestCount": (0, OMITTED),
+    },
+    "PullRequest": {"watching": (False, REQUIRED)},
+    "PoolState": {
+        "lab": ("google", REQUIRED), "state": ("ok", REQUIRED),
+        "driver": ("antigravity", PACED), "knownAccounts": (1, PACED),
+        "viableAccounts": (1, PACED),  # required only at the destination
+        "degraded": (False, PACED), "stale": (False, PACED), "hold": (None, PACED),
+        "quotaPressure": (1, PACED), "remaining": (60, PACED),
+        "sessionRemaining": (10, PACED), "fable": (None, PACED),
+        "historicalBlock": (False, "pacePools only sets it when blocked"),
+    },
+    "ProtectedRef": {
+        "environmentId": ("env-1", "wildcard when absent"), "threadId": ("other", REQUIRED),
+    },
+    "CandidateStateEnvelope": {"history": ({}, REQUIRED)},
+    "HistoryKey": {"environment::thread": ("env-1::chat", REQUIRED)},
+    "ThreadSwitchHistory": {
+        "lastSwitchedAt": ("2026-01-01T01:00:00Z", REQUIRED),
+        "lastFromLab": ("claude", "optional metadata"), "lastToLab": ("google", "optional metadata"),
+        "switchCount": (1, "optional counter"), "seenLabs": ([], "optional handoff hint"),
+    },
+}
+
+
+def clear(kind):
+    return {name: value for name, (value, _) in FIELDS[kind].items()}
 
 
 def quota(hot=None):
@@ -128,6 +186,7 @@ class CliTests(unittest.TestCase):
             prot_f = tmp_p / "protected.json"
             prot_f.write_text(json.dumps([{"environmentId": "env-1", "threadId": "t-prot"}]), encoding="utf-8")
             state_f = tmp_p / "state.json"
+            state_f.write_text('{"history":{}}')
 
             # 1. --pressure-only gate returns should_wake=true
             gate = subprocess.run([str(axstack_bin), "candidates", "--pressure-only", "--quota-json", str(quota_f)], capture_output=True, text=True, check=True)
@@ -144,7 +203,7 @@ class CliTests(unittest.TestCase):
             pd = json.loads(plan.stdout)
             self.assertEqual(len(pd["moves"]), 2)
             self.assertEqual({m["to_lab"] for m in pd["moves"]}, {"claude", "openai"})
-            self.assertFalse(state_f.exists(), "candidates planner must stay read-only")
+            self.assertEqual(state_f.read_text(), '{"history":{}}')
 
             # 4. `candidates record` writes state and puts t-a into cooldown on next run
             rec = subprocess.run([str(axstack_bin), "candidates", "record", "--state", str(state_f), "--environment", "env-1", "--thread", "t-a", "--from", "google", "--to", "claude", "--now", "2026-12-31T04:30:00Z"], capture_output=True, text=True, check=True)
@@ -295,7 +354,27 @@ class CliTests(unittest.TestCase):
             self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "--pressure-only", "--quota-json", str(quota_f), "--now", "2026-02-31T04:15:00Z"], capture_output=True, text=True, check=False).returncode, 1)
 
     def test_picker_parity(self):
-        cases = json.loads(subprocess.check_output(["node", ROOT / "tests/picker.mjs"]))
+        fixture = json.loads(subprocess.check_output(["node", ROOT / "tests/picker.mjs"]))
+        cases = fixture["cases"]
+        self.assertTrue(fixture["partial"]["google"]["degraded"])
+        for pools in (cases[0]["quota"]["pools"], fixture["partial"]):
+            for pool in pools.values():
+                for field, (_, rule) in FIELDS["PoolState"].items():
+                    if rule == PACED:
+                        self.assertIn(field, pool)
+        for pair in fixture["pairs"]:
+            with self.subTest(pair=pair):
+                row = dict(CHAT | SAFE, model=pair["model"])
+                if pair["driver"] is None:
+                    del row["providerInstanceId"]
+                else:
+                    row["providerInstanceId"] = pair["driver"]
+                plan = self.plan([row], data=quota(pair["lab"]))
+                if pair["expected"]:
+                    self.assertEqual(plan["moves"][0]["from_lab"], pair["expected"])
+                else:
+                    self.assertEqual(plan["moves"], [])
+                    self.assertEqual(plan["skipped"][0]["reason"], "unknown-current-lab")
         self.assertEqual(len(cases), 75)
         for case in cases:
             with self.subTest(case=case["name"]):
@@ -473,9 +552,6 @@ console.log(JSON.stringify(rankHosts({
                 ("--protected", ["candidates", "--threads", self.threads, "--quota-json", self.quota]),
                 ("--state", ["candidates", "--threads", self.threads, "--quota-json", self.quota]),
             ]:
-                # A new state file is initialized on the first confirmed record.
-                if flag == "--state" and not path.exists():
-                    continue
                 with self.subTest(path=path, flag=flag):
                     self.cli(*command, flag, path, code=1, error=flag)
         self.state.write_text("{")
@@ -614,7 +690,7 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
         args = ["candidates", "--include-ordinary-chats", "--threads", self.threads,
                 "--quota-json", self.quota, "--state", self.state, "--max-moves", "1"]
         row = dict(SAFE, threadId="chat", environmentId="env-1", status="idle", latestRunId="run-1",
-                   model="gemini-4-neon", updatedAt="2026-01-01T04:00:00Z")
+                   model="gemini-4-neon", providerInstanceId="antigravity", updatedAt="2026-01-01T04:00:00Z")
         for emergency, before, boundary in [
             (False, "02:00:01", "02:00:00"),
             (True, "04:30:01", "04:30:00"),
@@ -731,24 +807,263 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
         self.assertEqual(skip["reason"], "cooldown")
         self.assertEqual(skip["threadId"], "chat")
 
-    def test_missing_state_notice(self):
-        args = ["candidates", "--threads", self.threads,
-                "--quota-json", self.quota]
+    def test_field_inventory(self):
+        source = (ROOT / "candidates.blood").read_text() + (ROOT / "quota_state.blood").read_text()
+        for kind, fields in FIELDS.items():
+            if kind not in ("PullRequest", "HistoryKey"):
+                body = source.split(f"struct {kind} {{", 1)[1].split("\n}", 1)[0]
+                self.assertEqual(set(re.findall(r"^\s*(\w+):", body, re.M)), set(fields), kind)
+
+    def test_lost_facts(self):
+        def run(*args):
+            result = subprocess.run([self.binary, "candidates", "--quota-json", self.quota, *args],
+                                    env=self.env, text=True, capture_output=True, timeout=10)
+            self.assertIn(result.returncode, (0, 1, 2, 3), result.stderr)
+            return result.returncode, json.loads(result.stdout) if result.stdout else {}
+
+        for gate in (0, 3, 2):
+            for kind, fields in FIELDS.items():
+                for field, (value, rule) in fields.items():
+                    garbled = -1 if type(value) is int else " "
+                    for change in ("clear", "delete", "null", "type", "garble", "typo"):
+                        if change == "clear" and field != "threadId":
+                            continue
+                        with self.subTest(gate=gate, kind=kind, field=field, change=change):
+                            row = clear("RawThreadRow")
+                            ref = clear("ProtectedRef")
+                            entry = clear("ThreadSwitchHistory")
+                            key = clear("HistoryKey")
+                            source = clear("PoolState")
+                            data = quota()
+                            data["pools"]["google"] = source
+                            if gate != 0:
+                                source["sessionRemaining"] = 80
+                            if gate == 2:
+                                for pool in data["pools"].values():
+                                    pool["state"] = "unknown"
+                            state = {"history": {key["environment::thread"]: entry}}
+                            target = {"RawThreadRow": row, "PullRequest": row["pullRequests"][0],
+                                      "PoolState": source, "ProtectedRef": ref,
+                                      "ThreadSwitchHistory": entry, "HistoryKey": key,
+                                      "CandidateStateEnvelope": state}[kind]
+                            if change == "delete":
+                                del target[field]
+                            elif change == "typo":
+                                target[field + "x"] = target.pop(field)
+                            elif change != "clear":
+                                target[field] = {"null": None, "type": [False], "garble": garbled}[change]
+                            if kind == "HistoryKey":
+                                state = {"history": {str(key.get(field, "")): entry}}
+                            self.write("quota.json", data)
+                            code, plan = run("--include-ordinary-chats", "--threads", self.write("rows", [row]),
+                                             "--protected", self.write("refs", [ref]),
+                                             "--state", self.write("state", state))
+                            exit_code, pressure = run("--pressure-only", "--gate")
+                            if change == "clear":
+                                self.assertEqual(exit_code, gate)
+                                self.assertEqual(code, 2 if gate == 2 else 0)
+                                self.assertEqual(len(plan["moves"]), int(gate == 0))
+                            if gate:
+                                self.assertNotEqual(exit_code, 0)
+                            for result in (plan, pressure):
+                                if gate:
+                                    self.assertFalse(result.get("should_wake"))
+                                for item in result.get("hot", []) + result.get("moves", []):
+                                    self.assertFalse(item["emergency"])
+                            required = rule == REQUIRED and change != "clear"
+                            if field == "activeRunId" and change == "null":
+                                required = False  # explicit null is the clear value
+                            self.assertLessEqual(len(plan.get("moves", [])), int(not gate and not required))
+
+    def test_paths_cover_runtime_imports(self):
+        workflow = (ROOT.parent / ".github/workflows/ci.yml").read_text()
+        patterns = re.search(r"([^\s]+)\)\s+cli=true", workflow).group(1).split("|")
+        pending = [ROOT.parent / path for file in (ROOT / "tests").glob("*.*")
+                   if file.suffix in (".mjs", ".py")
+                   for path in re.findall(r"runtime/[\w./-]+\.mjs", file.read_text())]
+        seen = set()
+        while pending:
+            file = pending.pop().resolve()
+            if file in seen:
+                continue
+            seen.add(file)
+            pending.extend(file.parent / name for name in
+                           re.findall(r"""['"](\.{1,2}/[^'"]+\.mjs)['"]""", file.read_text()))
+        self.assertTrue(seen)
+        for file in seen:
+            path = file.relative_to(ROOT.parent).as_posix()
+            self.assertTrue(any(fnmatchcase(path, p) for p in patterns), path)
+        for file in (ROOT.parent / "native").rglob("*"):
+            self.assertFalse(any(fnmatchcase(file.relative_to(ROOT.parent).as_posix(), p)
+                                 for p in patterns), file)
+
+    def test_node_environment(self):
+        keys = ["NODE_OPTIONS", "NODE_COMPILE_CACHE", "NODE_V8_COVERAGE", "NODE_REDIRECT_WARNINGS"]
+        self.env.update(dict.fromkeys(keys, str(self.tmp / "output")))
+        self.env.update(NODE_OPTIONS="--no-warnings", NODE_OPTIONS_EXTRA="keep=me")
+        probe = self.write("probe.mjs", """
+import {writeFileSync} from 'node:fs';
+writeFileSync("env", JSON.stringify(process.env));
+console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
+""")
+        self.cli("status", "--node", self.node, "--quota-script", probe, code=2)
+        env = json.loads((self.tmp / "env").read_text())
+        self.assertEqual(set(keys).intersection(env), set())
+        for key in ("HOME", "PATH", "NODE_OPTIONS_EXTRA"):
+            self.assertEqual(env[key], self.env[key])
+
+    def test_missing_state(self):
+        args = ["candidates", "--threads", self.threads, "--quota-json", self.quota]
         expected = self.cli(*args)
-        for exists in (False, True):
-            if exists:
-                self.write("state.json", {"history": {}})
-            proc = subprocess.run(
-                [self.binary, *args, "--state", self.state],
-                capture_output=True, text=True, check=True,
-                env=self.env)
-            self.assertEqual(proc.stdout, expected)
-            if exists:
-                self.assertEqual(proc.stderr, "")
+        self.cli(*args, "--state", self.state, code=1, error='{"history":{}}')
+        self.assertFalse(self.state.exists())
+        self.write("state.json", {"history": {}})
+        self.assertEqual(self.cli(*args, "--state", self.state), expected)
+
+    def test_history_keys(self):
+        for key in ("", "chat", "::chat", "env::", " env::chat", "env::chat ", "env ::chat", "env:: chat"):
+            for action in (self.record + ["--now", NOW],
+                           ["candidates", "--threads", self.threads, "--state", self.state,
+                            "--quota-json", self.quota]):
+                with self.subTest(key=key, action=action[1]):
+                    self.write("state.json", {"history": {key: {}}})
+                    before = self.state.read_bytes()
+                    self.cli(*action, code=1, error="--state")
+                    self.assertEqual(self.state.read_bytes(), before)
+        self.write("state.json", {"history": {"env-1::chat::more": {"lastSwitchedAt": NOW}}})
+        skip, = self.plan([dict(CHAT | SAFE, threadId="chat::more")], "--state", self.state)["skipped"]
+        self.assertEqual(skip["reason"], "cooldown")
+        self.cli(*self.record, "--now", NOW)
+
+    def test_record_lock(self):
+        with tempfile.TemporaryDirectory(dir=ROOT) as folder:
+            state = Path(folder) / "history"
+            lock = state.with_suffix(".lock")
+            args = [*self.record[:3], state, *self.record[4:], "--now", NOW]
+            with lock.open("w") as held:
+                fcntl.flock(held, fcntl.LOCK_SH)
+                with subprocess.Popen([self.binary, *args], env=self.env, stdout=subprocess.PIPE) as child:
+                    try:
+                        with self.assertRaises(subprocess.TimeoutExpired):
+                            child.wait(timeout=0.25)
+                        self.assertFalse(state.exists())
+                    finally:
+                        fcntl.flock(held, fcntl.LOCK_UN)
+                    self.assertEqual(child.wait(timeout=5), 0)
+            before = state.read_bytes()
+            lock.unlink()
+            lock.symlink_to(state)
+            self.cli(*args, code=1, error="lock")
+            self.assertEqual(state.read_bytes(), before)
+
+    def test_default_cap_and_stale_gate(self):
+        rows = [dict(CHAT | SAFE, threadId=str(i)) for i in range(3)]
+        plan = self.plan(rows)
+        self.assertEqual(len(plan["moves"]), 2)
+        self.assertEqual(plan["skipped"][0]["reason"], "max-moves-reached")
+        data = quota("google")
+        for pool in data["pools"].values():
+            pool["stale"] = True
+        self.cli("candidates", "--pressure-only", "--gate", "--quota-json", self.write("q", data), code=2)
+
+    def test_incomplete_links(self):
+        clear = {"watching": False}
+        for change in [
+            {"pullRequestCount": 1}, {"pullRequests": []}, {"pullRequests": [clear]},
+            {"pullRequestCount": 1, "pullRequests": [clear, clear]},
+            {"pullRequestCount": 2, "pullRequests": [clear]},
+            {"pullRequestCount": 1, "pullRequests": [{}]},
+            {"pullRequestCount": 0, "openPullRequestCount": 1},
+            {"openPullRequestCount": 1},
+            *[{field: bad} for field in ("pullRequestCount", "openPullRequestCount")
+              for bad in (None, False, -1, 0.5, "0", {})],
+        ]:
+            with self.subTest(change=change):
+                skip, = self.plan([CHAT | SAFE | change])["skipped"]
+                self.assertEqual((skip["reason"], skip["missing_fields"]),
+                                 ("missing-safety-fields", ["pullRequests"]))
+        for change in [{}, {"pullRequestCount": 0}, {"pullRequestCount": 0, "pullRequests": []}]:
+            self.assertEqual(len(self.plan([CHAT | SAFE | change])["moves"]), 1)
+
+    def test_thread_inputs(self):
+        listing = {k: v for k, v in CHAT.items() if k != "environmentId"}
+        read = dict(listing, activeRunId=None, pendingRequestCount=0)
+        clear = {"watching": False, "state": "closed"}
+        opened = dict(clear, state="open")
+        for raw, reason, complete, movable in [
+            ({"threads": [listing]}, "missing-safety-fields", {}, True),
+            ({"thread": read}, "missing-safety-fields", {}, True),
+            ({"thread": dict(read, **SAFE, pullRequestCount=3)}, "missing-safety-fields",
+             {"pullRequests": [clear] * 3, "pullRequestCount": 3}, True),
+            ({"thread": dict(read, **SAFE, pullRequestCount=14, openPullRequestCount=14,
+                             pullRequests=[opened] * 5)}, "missing-safety-fields",
+             {"pullRequests": [opened] * 14, "pullRequestCount": 14}, True),
+            ({"thread": dict(read, **SAFE, pullRequestCount=2,
+                             pullRequests=[clear, dict(clear, watching=True)])},
+             "busy-queued-or-watched", {}, False),
+            ({"thread": dict(read, **SAFE, delegatedFrom={"environmentId": "elsewhere", "threadId": "parent"})},
+             "subagent-or-child", {}, False),
+            ({"thread": dict(read, **SAFE, movedTo={"environmentId": "elsewhere", "threadId": "next"})},
+             "inactive", {}, False),
+        ]:
+            with self.subTest(raw=raw):
+                flags = ("--default-environment", "env-1")
+                plan = self.plan(raw, *flags)
+                self.assertEqual(plan["moves"], [])
+                self.assertEqual(plan["skipped"][0]["reason"], reason)
+                row = raw.get("thread", listing) | SAFE | complete
+                self.assertEqual(bool(self.plan([row], *flags)["moves"]), movable)
+
+    def test_pool_inputs(self):
+        for change in [
+            *[{"state": word} for word in ("blocked", "hold", "unavailable", "OK", " ok ", "other")],
+            {"hold": ""}, {"hold": "2026-01-01T04:00:00"}, {"quotaPressure": -1},
+            *[{field: n} for field in ("remaining", "sessionRemaining") for n in (-1, 101)],
+        ]:
+            with self.subTest(change=change):
+                data = quota("google")
+                data["pools"]["google"].update(change)
+                self.assertEqual(self.plan([CHAT | SAFE], data=data)["hot"], [])
+                data["pools"] = {"google": data["pools"]["google"]}
+                path = self.write("q", data)
+                self.cli("candidates", "--pressure-only", "--gate", "--quota-json", path, code=2)
+                self.cli("route", "--cards", CARDS, "--quota-json", path, code=2)
+        for count in (0, None):
+            data = quota()
+            pool = data["pools"]["google"]
+            if count is None:
+                del pool["viableAccounts"]
             else:
-                self.assertFalse(self.state.exists())
-                self.assertEqual(len(proc.stderr.splitlines()), 1)
-                self.assertIn(str(self.state), proc.stderr)
+                pool["viableAccounts"] = count
+            self.assertEqual(self.plan([CHAT | SAFE], data=data)["hot"], [])
+            pool["sessionRemaining"] = 10
+            move, = self.plan([CHAT | SAFE], data=data)["moves"]
+            self.assertFalse(move["emergency"])
+            pool["sessionRemaining"] = 80
+            data["pools"] = {"google": pool}
+            self.cli("route", "--cards", CARDS, "--quota-json", self.write("q", data), code=2)
+
+    def test_degraded_source(self):
+        for change, reason in [
+            ({"state": "exhausted"}, "pool-blocked-exhausted"),
+            ({"sessionRemaining": 10}, "session-5h-below-threshold"),
+            ({"state": "behind", "quotaPressure": 0.5}, "pressure-lead-gap"),
+        ]:
+            with self.subTest(reason=reason):
+                data = quota()
+                data["pools"]["google"].update(change, degraded=True)
+                plan = self.plan([CHAT | SAFE], data=data)
+                self.assertEqual(plan["moves"], [])
+                path = self.write("q", data)
+                gate = json.loads(self.cli("candidates", "--pressure-only", "--gate", "--quota-json", path, code=3))
+                status = json.loads(self.cli("status", "--quota-json", path))
+                for result in (gate, status, plan):
+                    self.assertFalse(result["should_wake"])
+                    hot, = result["hot"]
+                    self.assertEqual(hot["reason"], reason)
+                    self.assertFalse(hot["emergency"])
+                    self.assertEqual(hot["allowed_destinations"], [])
+                    self.assertEqual(hot["no_destination_reason"], "source-partly-unread")
 
     def test_planner_single_destination_under_load(self):
         # The load penalty eventually pushes the score below -1000.
@@ -808,7 +1123,7 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
             ([dict(row, threadId="")], "invalid-row"),
             ([dict(row, status="")], "invalid-row"),
             ([dict(row, environmentId="")], "missing-environment-id"),
-            ([dict(row, model="gpt-6.3-astra")], "current-pool-healthy"),
+            ([dict(row, model="gpt-6.3-astra", providerInstanceId="codex")], "current-pool-healthy"),
             ([dict(row, parentThreadId="parent")], child),
             ([dict(row, relationshipToParent="fork")], child),
             ([row, row], "duplicate-thread"),
@@ -835,9 +1150,9 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
                 self.assertEqual(reasons, [reason] * len(rows))
 
     def test_required_facts(self):
-        for names in [list(SAFE), *([field] for field in SAFE)]:
+        for names in [list(SAFETY_FIELDS), *([field] for field in SAFETY_FIELDS)]:
             with self.subTest(missing=names):
-                row = CHAT | {k: v for k, v in SAFE.items() if k not in names}
+                row = CHAT | {k: v for k, v in SAFETY_FIELDS.items() if k not in names}
                 result = self.plan([row, dict(row | SAFE, threadId="complete")])
                 self.assertEqual([m["threadId"] for m in result["moves"]], ["complete"])
                 skip, = result["skipped"]
@@ -847,8 +1162,8 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
     def test_invalid_facts_are_local_to_one_row(self):
         complete = dict(CHAT | SAFE, parentThreadId=None, relationshipToParent=None,
                         settledAt=None, snoozedUntil=None)
-        for field in [*SAFE, "pinned", "pendingBackgroundTasks", "blockedOnThreadWait",
-                      "pinnedModel", "archivedAt"]:
+        for field in [*SAFETY_FIELDS, "pinned", "pendingBackgroundTasks", "blockedOnThreadWait",
+                      "pinnedModel", "readOnly", "waitingForInput", "archivedAt"]:
             invalid = [None, {}, []] if field == "archivedAt" else [None, "false", {}]
             if field == "activeRunId":
                 invalid = [False, {}, -1]
@@ -866,6 +1181,8 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
     def test_missing_fields_have_last_priority(self):
         busy = "busy-queued-or-watched"
         for field, value, reason in [
+            ("readOnly", True, "inactive"), ("waitingForInput", True, busy),
+            ("delegatedFrom", False, "subagent-or-child"), ("movedTo", {}, "inactive"),
             ("queuedRunCount", 1, busy), ("pendingRequestCount", 1, busy),
             ("activeRunId", "running", busy), ("blockedOnThreadWait", True, busy),
             ("pendingBackgroundTasks", [{"taskId": "job"}], busy),
@@ -889,11 +1206,11 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
         result = self.plan(rows + good)
         self.assertEqual(result["moves"], self.plan(good)["moves"])
         self.assertEqual([m["to_lab"] for m in result["moves"]], ["claude", "openai"])
-        self.assertEqual([s["missing_fields"] for s in result["skipped"]], [list(SAFE)] * 3)
+        self.assertEqual([s["missing_fields"] for s in result["skipped"]], [list(SAFETY_FIELDS)] * 3)
 
     def test_emergency_idle_floor(self):
         data = quota()
-        data["pools"]["google"]["state"] = "blocked"
+        data["pools"]["google"]["state"] = "exhausted"
         for stamp, reason in [("", "unknown-idle-age"), ("invalid", "unknown-idle-age"),
                               ("2026-01-01T05:01:00Z", "future-timestamp"),
                               ("2026-01-01T04:01:00Z", "warm-cache-dwell")]:
@@ -941,7 +1258,7 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
                 row = CHAT | SAFE
                 del row["environmentId"]
                 result = self.plan({"threads": [dict(row, pullRequests=requests),
-                                                dict(row, threadId="clear", pullRequests=[clear])]},
+                                                dict(row, threadId="clear", pullRequestCount=1, pullRequests=[clear])]},
                                    "--default-environment", "env-1")
                 self.assertEqual([m["threadId"] for m in result["moves"]], ["clear"])
                 skip, = result["skipped"]
@@ -951,9 +1268,9 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
 
     def test_guard_hot_sources(self):
         for change in [
-            {"hold": "pause"}, {"viableAccounts": 0},
+            {"hold": "2026-01-02T00:00:00Z"},
             *[{"state": state} for state in
-              ("blocked", "exhausted", "hold", "unavailable", "reserve", "throttled")],
+              ("exhausted", "reserve", "throttled")],
         ]:
             with self.subTest(change=change):
                 data = quota()
@@ -973,8 +1290,8 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
 
     def test_guard_destination_health(self):
         for change in [
-            {"hold": "pause"}, {"stale": True}, {"historicalBlock": True},
-            {"state": "hold"}, {"viableAccounts": 0}, {"quotaPressure": None},
+            {"hold": "2026-01-02T00:00:00Z"}, {"stale": True}, {"historicalBlock": True},
+            {"state": "hold"}, {"state": "OK"}, {"viableAccounts": 0}, {"quotaPressure": None},
             {"remaining": None}, {"sessionRemaining": 24},
         ]:
             with self.subTest(change=change):
@@ -1027,7 +1344,7 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
                     pools["google"]["quotaPressure"] = 0.75
                     pools["claude"]["quotaPressure"] = 1.25
                 elif shape != "session":
-                    pools["google"]["state"] = "blocked"
+                    pools["google"]["state"] = "exhausted"
                 for lab in ("claude", "openai"):
                     if shape == "degraded":
                         pools[lab]["degraded"] = True
