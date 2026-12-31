@@ -1,20 +1,9 @@
 namespace axstack
 
-priv fn run_capture(program: str, argv: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    let cmd = std.sys.command(program)
-    for i in 0..argv.len() {
-        std.sys.arg(mut cmd, argv[i].clone())
-    }
-    cmd.stdout = std.sys.Stream.Capture
-    cmd.stderr = std.sys.Stream.Capture
-    let out = std.sys.Process.run(cmd)?
-    out.stdout
-}
-
 priv fn top_usage() -> str {
     let s = "Usage: axstack <command> [options]\n\n"
     s.push("Commands:\n")
-    s.push("  route        Quota + mypriors strength + live fleet host selector\n")
+    s.push("  route        Quota + model strength + live fleet host selector\n")
     s.push("  candidates   Deterministic mid-thread rebalance planner (read-only; 'candidates record' persists)\n")
     s.push("  status       Live quota pool summary & hot-pool check\n\n")
     s.push("Run `axstack <command> --help` for subcommand options.\n")
@@ -22,18 +11,16 @@ priv fn top_usage() -> str {
 }
 
 priv fn route_usage() -> str {
-    let s = "Usage: axstack route --cards <mypriors_model_cards.json> [options]\n\n"
-    s.push("Input (choose ONE: direct --strength/--tier, OR --router-json FILE, OR --bundle DIR --prompt TEXT):\n")
+    let s = "Usage: axstack route [options]\n\n"
+    s.push("Input (choose ONE: direct --strength/--tier, OR --router-json FILE):\n")
     s.push("  --strength DOMAIN          coding_bugfix|agentic_terminal|frontend_ui_design|deep_reasoning_math|long_context|research_factuality|writing_comms\n")
     s.push("  --tier TIER                light|standard|frontier (default: standard)\n")
     s.push("  --owner LABEL              Optional direct owner label (default: unknown)\n")
-    s.push("  --router-json FILE         4-head ONNX router prediction JSON (or '-' for stdin)\n")
-    s.push("  --bundle DIR               4-head INT8 ONNX bundle dir (requires --prompt)\n")
-    s.push("  --prompt TEXT              Prompt text to classify through --bundle (requires --bundle)\n")
-    s.push("  --eval-python BIN          Python interpreter with onnxruntime (default: python3)\n")
-    s.push("  --eval-script PATH         Path to eval_local.py (default: ./eval_local.py)\n\n")
+    s.push("  --router-json FILE         Router prediction JSON (or '-' for stdin)\n")
+    s.push(location_usage())
+    s.push("  --load-script FILE         Absolute load.mjs path for --live-load\n")
     s.push("Routing options:\n")
-    s.push("  --cards FILE               mypriors_model_cards.json strength/cost matrix (required)\n")
+    s.push("  --cards FILE               Model cards (required by flag or config)\n")
     s.push("  --quota-json FILE          Optional quota.mjs status JSON (default: runs live quota.mjs status --json)\n")
     s.push("  --load-json FILE           Optional load.mjs --json file (default: runs live load.mjs --json when --live-load)\n")
     s.push("  --live-load                Probe live fleet load via load.mjs --json\n")
@@ -52,11 +39,13 @@ priv fn route_usage() -> str {
 
 priv fn candidates_usage() -> str {
     let s = "Usage:\n"
-    s.push("  axstack candidates --pressure-only [--quota-json FILE] [--now ISO]\n")
+    s.push("  axstack candidates --pressure-only [--gate] [--quota-json FILE] [--now ISO]\n")
     s.push("  axstack candidates --threads FILE|- [--default-environment ID] [--protected FILE] [--state FILE] [--quota-json FILE] [options]\n")
     s.push("  axstack candidates record --state FILE --environment ID --thread ID --from LAB --to LAB [--now ISO]\n\n")
+    s.push(location_usage())
     s.push("Options:\n")
     s.push("  --pressure-only            Zero-thread gate check (exits 0 with should_wake=true|false, 2 if quota unknown)\n")
+    s.push("  --gate                     Requires --pressure-only. Exit 0 to wake, 3 if quiet, 2 if unknown, 1 on error.\n")
     s.push("  --threads FILE|-           Raw T3 JSON array, {\"threads\":[...]}, or t3_thread_read {\"thread\":{...}} (or '-' for stdin)\n")
     s.push("  --default-environment ID   Environment ID applied to rows that omit environmentId (e.g. raw t3_thread_list output)\n")
     s.push("  --protected FILE           JSON list or {\"protected\":[...]} of protected {\"environmentId\", \"threadId\"} entries\n")
@@ -70,7 +59,7 @@ priv fn candidates_usage() -> str {
     s.push("  --include-ordinary-chats   Explicit opt-in to consider unpinned ordinary user chats on default models\n")
     s.push("  --help                     Show this help text\n")
     s.push("\nNote: burn-rate projection is not yet emitted by live quota.mjs and is not claimed here.\n")
-    s.push("Exit codes: 0 plan/status ok, 1 validation/parse/clock error, 2 hold (all quota pools unknown).\n")
+    s.push("Exit codes: 0 plan/status ok, 1 validation/parse/clock error, 2 hold (all quota pools unknown), 3 quiet (--gate only).\n")
     s
 }
 
@@ -153,17 +142,6 @@ priv fn is_valid_lab(s: str) -> Option<str> {
     .None
 }
 
-priv fn load_quota(quota_path: str) -> QuotaReport needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
-    let raw = if !quota_path.is_empty() {
-        std.sys.Fs.read_text(quota_path)?
-    } else {
-        let home = std.sys.Env.var("HOME") ?? "."
-        let node_bin = "$home/runtime/node"
-        run_capture(node_bin, ["$home/runtime/current/allocation/quota.mjs", "status", "--json"])?
-    }
-    std.json.decode<QuotaReport>(raw)?
-}
-
 priv fn build_direct_prediction(owner: str, strength: str, tier: str) -> RouterPrediction {
     let probs = Map.new<str, f64>()
     probs.insert(strength.clone(), 1.0)
@@ -176,16 +154,9 @@ priv fn build_direct_prediction(owner: str, strength: str, tier: str) -> RouterP
     }
 }
 
-priv fn run_route(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
+priv fn run_route(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, InputError, std.json.Bad, std.Malformed } {
     let router_path = ""
     let router_set = false
-    let bundle_dir = ""
-    let bundle_set = false
-    let prompt_text = ""
-    let prompt_set = false
-    let eval_python = "python3"
-    let eval_script = "./eval_local.py"
-    let cards_path = ""
     let quota_path = ""
     let load_path = ""
     let aliases_path = ""
@@ -203,10 +174,14 @@ priv fn run_route(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Fs, std
     let direct_set = false
     let excluded_labs: Vec<str> = []
 
+    let flags = Locations {}
     let i = start_idx
     while i < args.len() {
         let a = args[i].clone()
-        if a == "--help" || a == "-h" {
+        if location_flag(a) && i + 1 < args.len() {
+            i += 1
+            set_location(mut flags, a, args[i])?
+        } else if a == "--help" || a == "-h" {
             std.sys.Stdio.write_out(route_usage())?
             return 0
         } else if a == "--router-json" && i + 1 < args.len() {
@@ -217,34 +192,6 @@ priv fn run_route(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Fs, std
                 std.sys.Stdio.eprintln("--router-json value cannot be empty")
                 return 1
             }
-        } else if a == "--bundle" && i + 1 < args.len() {
-            i += 1
-            bundle_dir = args[i].trim()
-            bundle_set = true
-            if bundle_dir.is_empty() {
-                std.sys.Stdio.eprintln("--bundle value cannot be empty")
-                return 1
-            }
-        } else if a == "--prompt" && i + 1 < args.len() {
-            i += 1
-            prompt_text = args[i].trim()
-            prompt_set = true
-            if prompt_text.is_empty() {
-                std.sys.Stdio.eprintln("--prompt value cannot be empty")
-                return 1
-            }
-        } else if a == "--eval-python" && i + 1 < args.len() {
-            i += 1
-            eval_python = args[i].trim()
-            if eval_python.is_empty() { std.sys.Stdio.eprintln("--eval-python value cannot be empty"); return 1 }
-        } else if a == "--eval-script" && i + 1 < args.len() {
-            i += 1
-            eval_script = args[i].trim()
-            if eval_script.is_empty() { std.sys.Stdio.eprintln("--eval-script value cannot be empty"); return 1 }
-        } else if a == "--cards" && i + 1 < args.len() {
-            i += 1
-            cards_path = args[i].trim()
-            if cards_path.is_empty() { std.sys.Stdio.eprintln("--cards value cannot be empty"); return 1 }
         } else if a == "--quota-json" && i + 1 < args.len() {
             i += 1
             quota_path = args[i].trim()
@@ -335,20 +282,13 @@ priv fn run_route(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Fs, std
         std.sys.Stdio.eprintln("--mode is only valid with --role verifier (got --role $role)")
         return 1
     }
-    if cards_path.is_empty() {
-        std.sys.Stdio.eprintln("Provide --cards <mypriors_model_cards.json>.")
-        std.sys.Stdio.write_out(route_usage())?
+    let paths = resolve_locations(move flags)?
+    if paths.cards.is_empty() {
+        std.sys.Stdio.eprintln("Provide --cards or configure cards. Build them with python3 build_model_cards.py --fetch.")
         return 1
     }
-    if bundle_set != prompt_set {
-        std.sys.Stdio.eprintln("--bundle and --prompt must be provided together.")
-        return 1
-    }
-    let mode_count: i64 = (if router_set { 1 } else { 0 })
-        + (if bundle_set { 1 } else { 0 })
-        + (if direct_set { 1 } else { 0 })
-    if mode_count > 1 {
-        std.sys.Stdio.eprintln("Provide only one input mode: --router-json, (--bundle + --prompt), or direct (--strength/--tier/--owner).")
+    if router_set && direct_set {
+        std.sys.Stdio.eprintln("Use --router-json or direct --strength/--tier/--owner, not both.")
         return 1
     }
 
@@ -356,40 +296,32 @@ priv fn run_route(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Fs, std
         let router_raw = if router_path == "-" {
             std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
         } else {
-            std.sys.Fs.read_text(router_path)?
+            read_input("--router-json", router_path)?
         }
-        std.json.decode<RouterPrediction>(router_raw)?
-    } else if bundle_set {
-        let eval_args: Vec<str> = [eval_script, "--bundle", bundle_dir, "--prompt", prompt_text]
-        if !aliases_path.is_empty() {
-            eval_args.push("--aliases")
-            eval_args.push(aliases_path.clone())
-        }
-        let router_raw = run_capture(eval_python, eval_args)?
-        std.json.decode<RouterPrediction>(router_raw)?
+        parse_input<RouterPrediction>("--router-json $router_path", router_raw)?
     } else {
         build_direct_prediction(direct_owner, direct_strength, direct_tier)
     }
 
-    let cards_raw = std.sys.Fs.read_text(cards_path)?
-    let cards = std.json.decode<ModelCards>(cards_raw)?
-    let quota = load_quota(quota_path)?
-
-    let home = std.sys.Env.var("HOME") ?? "."
-    let node_bin = "$home/runtime/node"
+    let cards_path = paths.cards.clone()
+    let cards_raw = read_input("--cards (python3 build_model_cards.py --fetch)", cards_path)?
+    let cards = parse_input<ModelCards>("--cards $cards_path", cards_raw)?
+    if cards.source.trim().is_empty() || cards.snapshot_date.trim().is_empty() {
+        fail InputError { message: "--cards requires nonempty source and snapshot_date" }
+    }
+    let quota = quota_report(paths, quota_path)?
     let load_opt: Option<LoadReport> = if !load_path.is_empty() {
-        let lr = std.sys.Fs.read_text(load_path)?
-        .Some(std.json.decode<LoadReport>(lr)?)
+        let lr = read_input("--load-json", load_path)?
+        .Some(parse_input<LoadReport>("--load-json $load_path", lr)?)
     } else if live_load {
-        let lr = run_capture(node_bin, ["$home/runtime/current/fleet/load.mjs", "--json"])?
-        .Some(std.json.decode<LoadReport>(lr)?)
+        .Some(live_hosts(paths)?)
     } else {
         .None
     }
 
     let aliases = if !aliases_path.is_empty() {
-        let af_raw = std.sys.Fs.read_text(aliases_path)?
-        let af = std.json.decode<AliasFile>(af_raw)?
+        let af_raw = read_input("--aliases", aliases_path)?
+        let af = parse_input<AliasFile>("--aliases $aliases_path", af_raw)?
         af.aliases
     } else {
         Map.new<str, str>()
@@ -412,6 +344,8 @@ priv fn run_route(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Fs, std
         },
     )
 
+    decision.source = cards.source.clone()
+    decision.snapshot_date = cards.snapshot_date.clone()
     let is_hold = decision.status != "ok"
     let encoded = std.json.encode<SwitchDecision>(decision)
     let pretty = std.json.format_pretty(encoded)?
@@ -494,13 +428,19 @@ priv fn apply_default_environment(move rows: Vec<RawThreadRow>, default_env: str
     out
 }
 
+priv fn state_exists(path: str) -> bool needs { std.sys.Fs } fails { InputError } {
+    try { std.sys.Fs.exists(path)? } catch {
+        std.sys.IoError { .. } => fail InputError { message: "Cannot inspect --state file: $path" }
+    }
+}
+
 priv fn decode_state_strict(raw: str) -> Option<CandidateState> fails { std.json.Bad } {
     let env = std.json.decode<CandidateStateEnvelope>(raw)?
     let .Some(hist) = env.history else { return .None }
     .Some(CandidateState { history: hist })
 }
 
-priv fn run_candidates_record(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
+priv fn run_candidates_record(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, InputError } {
     let state_path = ""
     let env_id = ""
     let thread_id = ""
@@ -508,10 +448,14 @@ priv fn run_candidates_record(args: Vec<str>, start_idx: u64) -> i32 needs { std
     let to_lab_raw = ""
     let now_iso = ""
     let now_set = false
+    let flags = Locations {}
     let i = start_idx
     while i < args.len() {
         let a = args[i].clone()
-        if a == "--help" || a == "-h" {
+        if location_flag(a) && i + 1 < args.len() {
+            i += 1
+            set_location(mut flags, a, args[i])?
+        } else if a == "--help" || a == "-h" {
             std.sys.Stdio.write_out(candidates_usage())?
             return 0
         } else if a == "--state" && i + 1 < args.len() {
@@ -559,10 +503,11 @@ priv fn run_candidates_record(args: Vec<str>, start_idx: u64) -> i32 needs { std
         std.sys.Stdio.eprintln("--from and --to labs must differ (both were $from_lab)")
         return 1
     }
+    let paths = resolve_locations(move flags)?
     let resolved_now = if now_set {
         now_iso
     } else {
-        let q = load_quota("")?
+        let q = quota_report(paths, "")?
         q.now
     }
     if parse_iso_epoch_sec(resolved_now).is_none() {
@@ -573,7 +518,9 @@ priv fn run_candidates_record(args: Vec<str>, start_idx: u64) -> i32 needs { std
     // Kernel flock around read-modify-write so concurrent `record` calls never lose updates.
     // Linear `lock_fd` is closed on both success and error paths.
     let lock_path = "$state_path.lock"
-    let lock_fd = std.sys.Fs.open(lock_path, .ReadWriteCreateNoFollow)?
+    let lock_fd = try { std.sys.Fs.open(lock_path, .ReadWriteCreateNoFollow)? } catch {
+        std.sys.IoError { .. } => fail InputError { message: "Cannot open --state lock: $lock_path" }
+    }
     let write_err: Option<str> = try {
         std.sys.Fs.lock(lock_fd, .Exclusive)?
         let st_opt: Option<CandidateState> = if std.sys.Fs.exists(state_path)? {
@@ -609,7 +556,7 @@ priv fn run_candidates_record(args: Vec<str>, start_idx: u64) -> i32 needs { std
     }
     std.sys.Fs.close(move lock_fd)?
     if write_err is .Some(msg) {
-        std.sys.Stdio.eprintln("candidates record failed: $msg")
+        std.sys.Stdio.eprintln("candidates record failed for --state $state_path: $msg")
         return 1
     }
 
@@ -617,7 +564,7 @@ priv fn run_candidates_record(args: Vec<str>, start_idx: u64) -> i32 needs { std
     0
 }
 
-priv fn run_candidates(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
+priv fn run_candidates(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, InputError, std.json.Bad, std.Malformed } {
     if start_idx < args.len() && args[start_idx] == "record" {
         return run_candidates_record(args, start_idx + 1)?
     }
@@ -629,18 +576,25 @@ priv fn run_candidates(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Fs
     let now_iso = ""
     let now_set = false
     let pressure_only = false
+    let gate = false
     let include_ordinary = false
     let max_moves: u64 = 2
     let cooldown_mins: i64 = 180
     let min_idle_mins: i64 = 60
     let lead_threshold: f64 = 0.40
 
+    let flags = Locations {}
     let i = start_idx
     while i < args.len() {
         let a = args[i].clone()
-        if a == "--help" || a == "-h" {
+        if location_flag(a) && i + 1 < args.len() {
+            i += 1
+            set_location(mut flags, a, args[i])?
+        } else if a == "--help" || a == "-h" {
             std.sys.Stdio.write_out(candidates_usage())?
             return 0
+        } else if a == "--gate" {
+            gate = true
         } else if a == "--pressure-only" {
             pressure_only = true
         } else if a == "--include-ordinary-chats" {
@@ -730,22 +684,30 @@ priv fn run_candidates(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Fs
         i += 1
     }
 
+    if gate && !pressure_only {
+        std.sys.Stdio.eprintln("--gate requires --pressure-only")
+        return 1
+    }
     if !pressure_only && threads_path.is_empty() {
         std.sys.Stdio.eprintln("Provide --pressure-only or --threads FILE|-.")
         std.sys.Stdio.write_out(candidates_usage())?
         return 1
     }
 
-    let quota = load_quota(quota_path)?
+    let paths = resolve_locations(move flags)?
+    let quota = quota_report(paths, quota_path)?
     let resolved_now = if now_set { now_iso } else { quota.now.clone() }
     if parse_iso_epoch_sec(resolved_now).is_none() {
         std.sys.Stdio.eprintln("Missing or invalid ISO-8601 clock with timezone (--now or quota.now): $resolved_now")
         return 1
     }
 
-    let state = if !state_path.is_empty() && std.sys.Fs.exists(state_path)? {
-        let raw = std.sys.Fs.read_text(state_path)?
-        let .Some(st) = decode_state_strict(raw)? else {
+    let state = if !state_path.is_empty() && state_exists(state_path)? {
+        let raw = read_input("--state", state_path)?
+        let parsed = try { decode_state_strict(raw)? } catch {
+            std.json.Bad { .. } => fail InputError { message: "Invalid --state JSON: $state_path" }
+        }
+        let .Some(st) = parsed else {
             std.sys.Stdio.eprintln("Invalid --state JSON (missing required 'history' object)")
             return 1
         }
@@ -754,8 +716,11 @@ priv fn run_candidates(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Fs
         CandidateState {}
     }
     let protected = if !protected_path.is_empty() {
-        let raw = std.sys.Fs.read_text(protected_path)?
-        let .Some(plist) = decode_protected_json(raw)? else {
+        let raw = read_input("--protected", protected_path)?
+        let parsed = try { decode_protected_json(raw)? } catch {
+            std.json.Bad { .. } => fail InputError { message: "Invalid --protected JSON: $protected_path" }
+        }
+        let .Some(plist) = parsed else {
             std.sys.Stdio.eprintln("Invalid --protected JSON (expected array or {\"protected\":[...]})")
             return 1
         }
@@ -769,9 +734,12 @@ priv fn run_candidates(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Fs
         let raw = if threads_path == "-" {
             std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
         } else {
-            std.sys.Fs.read_text(threads_path)?
+            read_input("--threads", threads_path)?
         }
-        let .Some(tlist) = decode_threads_json(raw)? else {
+        let parsed = try { decode_threads_json(raw)? } catch {
+            std.json.Bad { .. } => fail InputError { message: "Invalid --threads JSON: $threads_path" }
+        }
+        let .Some(tlist) = parsed else {
             std.sys.Stdio.eprintln("Invalid --threads JSON (expected array, {\"threads\":[...]}, or {\"thread\":{...}})")
             return 1
         }
@@ -802,16 +770,22 @@ priv fn run_candidates(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Fs
     if is_hold {
         return 2
     }
+    if gate && !plan.should_wake { return 3 }
     0
 }
 
-priv fn run_status(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
+priv fn run_status(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, InputError, std.json.Bad } {
     let quota_path = ""
+    let flags = Locations {}
     let i = start_idx
     while i < args.len() {
         let a = args[i].clone()
-        if a == "--help" || a == "-h" {
-            std.sys.Stdio.write_out("Usage: axstack status [--quota-json FILE] [--json]\n")?
+        if location_flag(a) && i + 1 < args.len() {
+            i += 1
+            set_location(mut flags, a, args[i])?
+        } else if a == "--help" || a == "-h" {
+            std.sys.Stdio.write_out("Usage: axstack status [--quota-json FILE] [--json]\nExit codes: 0 ok, 1 error, 2 unknown.\n")?
+            std.sys.Stdio.write_out(location_usage())?
             return 0
         } else if a == "--quota-json" && i + 1 < args.len() {
             i += 1
@@ -828,7 +802,8 @@ priv fn run_status(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Fs, st
         }
         i += 1
     }
-    let quota = load_quota(quota_path)?
+    let paths = resolve_locations(move flags)?
+    let quota = quota_report(paths, quota_path)?
     let hot = detect_hot_pools(
         quota,
         CandidatesPolicy {
@@ -857,11 +832,11 @@ priv fn run_status(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Fs, st
     if is_hold { 2 } else { 0 }
 }
 
-pub fn main() needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.Malformed } {
+priv fn dispatch() -> i32 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, InputError, std.json.Bad, std.Malformed } {
     let args = std.os.args()
     if args.is_empty() {
         std.sys.Stdio.write_out(top_usage())?
-        return
+        return 0
     }
     let cmd = args[0].clone()
     let code: i32 = if cmd == "--help" || cmd == "-h" || cmd == "help" {
@@ -880,7 +855,14 @@ pub fn main() needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } 
         std.sys.Stdio.write_out(top_usage())?
         1
     }
-    if code != 0 {
-        provide { std.os.Libc } { std.os.exit(code.to_u8()) }
+    code
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try { dispatch()?.to_u8() } catch {
+        InputError { message } => { std.sys.Stdio.eprintln(message); 1 }
+        std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("I/O failure: $path"); 1 }
+        std.json.Bad { .. } => { std.sys.Stdio.eprintln("Invalid JSON"); 1 }
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("Invalid UTF-8"); 1 }
     }
 }
