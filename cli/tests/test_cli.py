@@ -414,6 +414,7 @@ class CliTests(unittest.TestCase):
                 data["pools"] = {k: data["pools"][k] for k in (source, dest)}
                 threads = self.write("idle.json", [{
                     **SAFE, "threadId": "chat", "environmentId": "env-1", "status": "idle",
+                    "providerInstanceId": owner(source)["instanceId"],
                     "model": owner(source)["model"], "updatedAt": "2026-01-01T01:00:00Z",
                 }])
                 result = json.loads(self.cli("candidates", "--include-ordinary-chats",
