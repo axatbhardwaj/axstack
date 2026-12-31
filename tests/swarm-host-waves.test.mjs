@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { rankHosts } from '../runtime/fleet/ranking.mjs';
+import { openHolds } from './fleet-holds.test.mjs';
 
 const planner = fileURLToPath(new URL('../runtime/swarm/plan.mjs', import.meta.url));
 const NOW_ISO = '2026-12-12T12:00:00.000Z';
@@ -27,6 +28,13 @@ function expectJson(result, status = 0) {
   assert.equal(output.grantsAuthority, false);
   return output;
 }
+
+const holdsCache = new Map();
+const holdsFor = (names) => {
+  const key = names.join(',');
+  if (!holdsCache.has(key)) holdsCache.set(key, openHolds(names));
+  return holdsCache.get(key);
+};
 
 function buildFleetReport(hosts, { at = NOW_MS, startedAt = at, maxLoad = 0.8, minMemGib = 2, ...limits } = {}) {
   const names = Object.keys(hosts);
@@ -53,6 +61,7 @@ function buildFleetReport(hosts, { at = NOW_MS, startedAt = at, maxLoad = 0.8, m
     maxLoad,
     minMemGib,
     loadCaps,
+    holds: holdsFor(names),
     ...limits,
   });
   const rows = ranked.hosts.map((row) => (hosts[row.host].overflowOnly ? { ...row, overflowOnly: true } : row));
