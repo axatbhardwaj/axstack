@@ -11,7 +11,8 @@ import { readCache } from '../runtime/allocation/quota-cache.mjs';
 import { gather } from '../runtime/allocation/quota-sources.mjs';
 
 const runtime = process.env.QUOTA_TEST_RUNTIME ?? fileURLToPath(new URL('../runtime/', import.meta.url));
-const ms = (minute) => Date.UTC(2032, 0, 1) + minute * 60000;
+// A fixture clock in the future would make another writer's real lock look stale.
+const ms = (minute) => Date.UTC(2025, 0, 1) + minute * 60000;
 const iso = (minute) => new Date(ms(minute)).toISOString();
 const write = (file, value) => writeFileSync(file, JSON.stringify(value));
 const role = ['--role', 'axstack-driver', '--lab', 'openai'];
@@ -131,16 +132,32 @@ test('flat use and fractional noise give zero, with no exhaustion time', async (
   }
   assert.match(await run(['status'], 120, usage), /openai.*burn 0.*run-out unknown/i);
   unknown((await read(127, google(120, 0.504))).google);
+  unknown((await read(127, [{ kind: 'antigravity', error: 'unavailable' }])).google);
+  assert.equal((await read(130, google(130, 0.5))).google.burnRatePerHour, 0);
+});
+
+test('compaction keeps valid history across small consecutive rises', async (t) => {
+  const { pool, disk } = fixture(t);
+  await pool(0, 70);
+  await pool(60, 50);
+  await pool(62, 52);
+  await pool(64, 53);
+  assert.deepEqual(disk().series.codex.samples.at(-1), [iso(64), 53]);
+  assert.equal((await pool(120, 50)).burnRatePerHour, 10);
 });
 
 test('sparse, stale, invalid, held or superseded readings never warn', async (t) => {
   const { pool, run, disk, seed } = fixture(t);
   await pool(0, 80);
+  const sparse = await run(dispatch, 120, hub(120, 50));
+  unknown(sparse.pools.openai);
+  assert.ok(!('quotaWarnings' in sparse));
   unknown(await pool(120, 50));
   assert.equal((await pool(150, 40)).runsOutBeforeReset, true);
   const before = disk();
   for (const [minute, usage] of [[152, hub(150, 40)], [150, hub(150, 41)], [151, hub(151, -1)],
-    [151, [{ error: 'hub unavailable' }]], [149, hub(149, 40)], [151, hub(151, 40, [null])]]) {
+    [151, [{ error: 'hub unavailable' }]], [149, hub(149, 40)], [151, hub(151, 40, [null])],
+    [150, hub(150, 40, [600], ['seat-b'])], [150, hub(150, 40, [700])]]) {
     const result = await run(dispatch, minute, usage);
     unknown(result.pools.openai);
     assert.ok(!('quotaWarnings' in result));
@@ -165,7 +182,7 @@ test('reset drift is measured from the first reading and a new window must quali
 
 test('failed members preserve history, swaps, additions and removals start over', async (t) => {
   const { pool, read, disk } = fixture(t);
-  const pair = [600, 617];
+  const pair = [600, 1740];
   await pool(0, 80, pair);
   await pool(60, 70, pair);
   const before = disk().series;
@@ -173,7 +190,7 @@ test('failed members preserve history, swaps, additions and removals start over'
   failed[0].accounts[1].usageLimits = { checkedAt: iso(120), windows: [], unavailable: { reason: 'probeFailed' } };
   unknown((await read(120, failed)).openai);
   assert.deepEqual(disk().series, before);
-  assert.equal((await pool(150, 55, [617, 600], ['seat-b', 'seat-a'])).burnRatePerHour, 10);
+  assert.equal((await pool(150, 55, [1740, 600], ['seat-b', 'seat-a'])).burnRatePerHour, 10);
   let minute = 150;
   for (const ids of [['seat-a', 'seat-c'], ['seat-a'], ['seat-a', 'seat-b']]) {
     minute += 10;
@@ -195,7 +212,7 @@ test('dispatch warns only before the earliest reset without changing picks or wr
     const p = result.pools.openai;
     assert.equal(p.runsOutBeforeReset, risk);
     assert.equal(p.projectedExhaustionAt, iso(360));
-    assert.deepEqual((await run([...status, '--no-cache'], 120, usage)).pools.openai.burnRatePerHour, 10);
+    assert.equal((await run([...status, '--no-cache'], 120, usage)).pools.openai.burnRatePerHour, 10);
     assert.equal(bytes(), before);
     assert.ok(!('warnings' in result));
     if (risk) assert.deepEqual(result.quotaWarnings, [{ lab: 'openai', reason: 'runs-out-before-reset',
@@ -234,7 +251,7 @@ test('holds survive valid, old, damaged and huge series across all cache writers
   const holds = { claude: iso(600) };
   for (const codex of [valid, old, null, [], { ...valid, extra: true }, { ...valid, set: 1 },
     { ...valid, resets: [null] }, { ...valid, samples: [...valid.samples].reverse() },
-    ...[[], [[iso(120), '60']], [[iso(120), 101]], [['2032-01-01', 60]], [[iso(0), 40], [iso(100), 80]],
+    ...[[], [[iso(120), '60']], [[iso(120), 101]], [['2025-01-01', 60]], [[iso(0), 40], [iso(0), 80]],
       [[iso(-400), 60], ...valid.samples], Array(30000).fill([iso(120), 60])].map((samples) => ({ ...valid, samples }))]) {
     const original = { ...base, holds, series: { ...base.series, codex } };
     seed(original);
@@ -285,6 +302,18 @@ test('future samples survive five minutes of skew but no more', async (t) => {
   assert.deepEqual(disk().series.codex.samples, [[iso(10), 40]]);
   await pool(4, 50);
   assert.deepEqual(disk().series.codex.samples, [[iso(4), 50]]);
+});
+
+test('cache hits use measured history without rehashing restored accounts', async (t) => {
+  const { pool, run, disk } = fixture(t);
+  await pool(0, 70);
+  await pool(60, 60);
+  await pool(120, 50);
+  const before = disk().series;
+  const hit = await run(status, 121);
+  assert.equal(hit.sources.hub, 'cache');
+  assert.equal(hit.pools.openai.burnRatePerHour, 10);
+  assert.deepEqual(disk().series, before);
 });
 
 test('provider requests over fresh read, hit, no-cache, refresh and dispatch', async (t) => {
