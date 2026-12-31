@@ -15,6 +15,7 @@ import { isBotReview, partitionHumanChangeRequests, reviewCommitOid, reviewLogin
 import { readReview as defaultReadReview } from './t3-review.mjs';
 import { gitArgv, gitEnv, runGit } from './git-argv.mjs';
 import { matchGlob } from './glob.mjs';
+import { mergeEffect } from './standing-consent.mjs';
 import {
   ABSENT_REASON, asciiFold, closedOnly, EXTERNAL_CI_PATHS, githubSha,
   MANAGED_INERT, MAX_WORKFLOW_BYTES, MAX_WORKFLOW_FILES, WORKFLOW_NAME,
@@ -64,12 +65,6 @@ function stopPaths(paths, stops, excludeStops, allowPolicyMerge) {
     else matches.push({ path, patterns: matched });
   }
   return fact(blockedPaths.length ? 'fail' : 'pass', { pathsChecked: paths.length, matches, excluded, blockedPaths });
-}
-
-function mergeEffect(effect) {
-  if (effect === 'below-staging') return fact('pass', { effect });
-  if (effect === 'staging-or-higher' || effect === 'live') return fact('fail', { effect, reason: 'human consent required' });
-  return fact('unknown', { reason: 'verify target and actual effects before merge' });
 }
 
 function prBody({ body }, ready = false) {
@@ -716,7 +711,7 @@ function outsideReviewTerm({ repo, base, head, scope, pr, evidence, laneTerm, ra
 /** Evaluate one resolved Git comparison and its optional saved PR metadata. */
 export function evaluatePrGate({ paths, base, head, repo, scope, evidence, pr = null, stops = [], excludeStops = [], security = false,
   allowPolicyMerge = false, effect = undefined, comparisonError = '', hygiene = null, ready = false, waiver = null,
-  readReview = defaultReadReview }) {
+  readReview = defaultReadReview, consent }) {
   const absence = pr ? validateCiAbsent(pr, repo, base, head) : { status: 'none' };
   let own;
   try {
@@ -738,7 +733,8 @@ export function evaluatePrGate({ paths, base, head, repo, scope, evidence, pr = 
   const outside = local ?? attempt(() => outsideReviewTerm({ repo, base, head, scope, pr, evidence, laneTerm: lane, raisedBy, waiver, readReview }));
   const terms = {
     'stop-paths': stopped,
-    effect: pr || effect !== undefined ? mergeEffect(effect) : noMetadata(),
+    effect: pr || effect !== undefined
+      ? mergeEffect({ effect, pr, repo, base, head, scope, paths, comparisonError, wholeHistory }, consent) : noMetadata(),
     'commit-hygiene': unknownPaths ?? hygiene ?? fact('unknown', { reason: 'missing commit history' }),
     'pr-body': pr ? prBody(pr, ready) : noMetadata(),
     reviewers: pr ? reviewers(pr, { repo, base, paths, comparisonError }) : noMetadata(),
@@ -806,11 +802,51 @@ ${isolationHelp.replace(/^/gm, '           ')}
            merges with "allowPolicyMerge": true. With --stops, the policy-file hold stays in force.
 --effect   Trusted driver assessment: below-staging | staging-or-higher | live | unknown.
            With --pr-file, missing or unknown holds. Include releases on any branch under live.
+           Staging-or-higher always needs human consent. A live grant can clear only the effect term.
+           A listed branch cannot use below-staging, even after expiry. Invalid policy holds both.
+           Without --pr-file, a usable policy leaves below-staging passing and live requiring
+           human consent. With --pr-file and a nonempty policy, a missing or invalid PR URL
+           makes both effects unknown because the repository cannot be identified.
+           Supply url and baseRefName from the verified PR snapshot. Keep policy and evidence private.
+
 --security Raise the lane to sensitive, requiring two outside reviews unless waived.
 --allow-large  Disclose but waive the ${MAX_COMMITS} non-merge commit and ${MAX_CHANGED_LINES} non-lockfile line limits.
            Single-file and Conventional Commit checks still apply to every non-merge commit.
 --json     Emit compact JSON (default: indented JSON).
 --help     Show this help.
+
+Standing consent for personal deployments
+  Verify the repository and every destination are personal before granting consent. Use only
+  ~/.config/axstack/standing-consent.json in the OS account home (independent of $HOME).
+  Require a regular file owned by the account, mode 0600, at most 1 MiB, no symlinks,
+  and a directory without group or other write access. No CLI or environment overrides.
+  Use exactly these fields, one grant per repository and base branch, positive numeric IDs,
+  a future ISO timestamp with time zone and a source note of up to 256 characters.
+  Example with fictional values
+{
+  "version": 1,
+  "entries": [{
+    "repository": "example-owner/example-site",
+    "repositoryId": 123,
+    "ownerId": 456,
+    "baseBranch": "main",
+    "effect": "live",
+    "expiresAt": "2032-03-01T00:00:00Z",
+    "source": "Owner approved personal site deployment",
+    "protectedGlobs": ["scripts/**"],
+    "protectedFiles": [{
+      "path": "scripts/build",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }]
+  }]
+}
+  Both lists must be nonempty and unique. Pin raw base file bytes with lowercase SHA-256.
+  Paths use ASCII letters, digits, dot, underscore and hyphen in slash-separated components.
+  No absolute paths, empty components, single-dot components or double dots. Globs also allow
+  * within a component and ** as a whole component. Always protect .github/workflows/**.
+  Pin every matching base file. Additional exact pins are allowed. A change to either set holds.
+  This prevents mistakes and stops a PR from authorizing itself. It cannot stop an agent
+  with the same OS account or detect changes to a GitHub secret or mutable external dependency.
 
 Collect complete, current, paginated evidence. Include these fields in a JSON object.
 
@@ -882,10 +918,12 @@ with its own verified digest, identical raw changes from both merge-bases, and o
 across both reviews.
 
 See node packet.mjs --help for the review packet and prompt lines.
-Read-only Git via git-argv.mjs, read-only T3 via \`t3 thread show\`, and optional JSON input files.
+Read-only Git via git-argv.mjs, read-only T3 via t3 thread show, optional JSON inputs and local policy.
+Only a matching unexpired live grant triggers read-only gh api calls to github.com to check
+repository ownership, the open PR, its head and base, and the current base branch tip.
 Writes nothing and retains no state.
 Run from a trusted cwd when inspecting another checkout.
-Facts describe the supplied snapshots only. No merge or grant of authority.
+Facts describe the supplied snapshots and checks at evaluation time. No merge or grant of authority.
 Exit 0: every term is pass or n/a. Exit 1: invalid arguments, Git or input error.
 Exit 2: hold or incomplete (one or more fail or unknown terms).`;
 
