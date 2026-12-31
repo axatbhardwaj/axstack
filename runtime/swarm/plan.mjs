@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import { instantOf, readInputs } from '../allocation/dispatch.mjs';
 import { bindPinned, BLOCKED, MAINTENANCE_TOKENS, measuredPool } from '../allocation/quota-pick.mjs';
 import { rank } from '../allocation/quota-pace.mjs';
-import { instant, record } from '../fleet/capacity-policy.mjs';
+import { instant, own, poolConcurrencyCeiling, record } from '../fleet/capacity-policy.mjs';
 import { planReadOnlySpread, validateReadOnlyRequest } from '../fleet/read-only-spread.mjs';
 
 const WAVE_SIZE = 15;
@@ -38,9 +38,11 @@ function parse(argv) {
     else throw Error('unknown flag or missing value');
   }
   if (!f['--capabilities']) throw Error('missing --capabilities');
+  const hasHostFlags = HOST_FLAGS.some((k) => Object.hasOwn(f, k));
+  const offlineSizingOnly = Object.hasOwn(f, '--usage-file') && !hasHostFlags;
   const parsedNow = f['--now'] ? instantOf(f['--now']) : null;
   const nowMs = parsedNow ? parsedNow.s * 1000 + Number(parsedNow.f.slice(0, 3).padEnd(3, '0')) : null;
-  if (f['--now'] && (!parsedNow || !f['--usage-file'] || instant(nowMs) !== nowMs)) {
+  if (f['--now'] && (!parsedNow || !f['--usage-file'] || (!offlineSizingOnly && instant(nowMs) !== nowMs))) {
     throw Error('invalid offline --now');
   }
   if (!['15', '30'].includes(f['--slices'])) {
@@ -60,8 +62,6 @@ function parse(argv) {
     fleetStartedAt = instant(raw);
     if (Number.isNaN(fleetStartedAt)) throw Error('invalid --fleet-started-at');
   }
-  const hasHostFlags = HOST_FLAGS.some((k) => Object.hasOwn(f, k));
-  const offlineSizingOnly = Object.hasOwn(f, '--usage-file') && !hasHostFlags;
   return { f, slices: Number(f['--slices']), tokens, nowMs, fleetStartedAt, offlineSizingOnly };
 }
 
@@ -157,7 +157,22 @@ function schedule(entries, slices) {
   return { waves, scouts };
 }
 
-function spreadWaves({ waves, scouts }, evidence, { fleetStartedAt, nowMs }) {
+// Bound each wave pool by the stricter of dispatch capacity and caller policy before quota snapshot and active runs.
+function boundPoolCeilings(policy, labs, dispatchPools, dispatchHolds) {
+  const callerCeilings = own(policy, 'poolCeilings');
+  const poolCeilings = { ...(callerCeilings ?? {}) };
+  for (const lab of labs) {
+    const callerCap = own(callerCeilings, lab);
+    const cap = own(dispatchHolds, lab) !== undefined
+      ? 0
+      : poolConcurrencyCeiling(own(dispatchPools, lab), callerCap);
+    if (cap === 0) return { hold: held(`${lab} pool has no dispatch concurrency capacity`) };
+    poolCeilings[lab] = cap;
+  }
+  return { policy: { ...policy, poolCeilings } };
+}
+
+function spreadWaves({ waves, scouts }, evidence, { fleetStartedAt, nowMs, dispatchPools, dispatchHolds }) {
   const spreadNow = nowMs ?? Date.now();
   const plannedWaves = [];
   const plannedScouts = [];
@@ -165,6 +180,9 @@ function spreadWaves({ waves, scouts }, evidence, { fleetStartedAt, nowMs }) {
     const waveScouts = scouts
       .filter((s) => s.wave === w.wave)
       .map((s) => ({ ...s, clientRequestId: `${evidence.mission}-w${w.wave}-${s.slice}` }));
+    const waveLabs = [...new Set(waveScouts.map((s) => s.lab))];
+    const bounded = boundPoolCeilings(evidence.policy, waveLabs, dispatchPools, dispatchHolds);
+    if (bounded.hold) return bounded;
     const spread = planReadOnlySpread({
       request: {
         role: 'axstack-scout',
@@ -173,7 +191,7 @@ function spreadWaves({ waves, scouts }, evidence, { fleetStartedAt, nowMs }) {
         purpose: 'research',
         peerReview: false,
         workers: waveScouts.map((s) => ({ id: s.clientRequestId, role: 'axstack-scout', lab: s.lab })),
-        policy: evidence.policy,
+        policy: bounded.policy,
       },
       fleetReport: evidence.fleetReport,
       quotaStatus: evidence.quotaStatus,
@@ -223,7 +241,7 @@ export async function plan(argv) {
   const hostEvidence = offlineSizingOnly ? null : loadHostEvidence(f);
   if (hostEvidence?.hold) return hostEvidence.hold;
 
-  const { g: { pools, warnings }, loaded, catalogs } = await readInputs(f);
+  const { g: { pools, holds, warnings }, loaded, catalogs } = await readInputs(f);
   if (warnings?.length) {
     if (warnings.some(w => /quota cache invalid/i.test(w))) return held('quota cache invalid');
     if (warnings.some(w => /symlink/i.test(w))) return held('quota cache symlink refused');
@@ -271,7 +289,12 @@ export async function plan(argv) {
       excluded,
     };
   }
-  const distributed = spreadWaves(scheduled, hostEvidence, { fleetStartedAt, nowMs });
+  const distributed = spreadWaves(scheduled, hostEvidence, {
+    fleetStartedAt,
+    nowMs,
+    dispatchPools: pools,
+    dispatchHolds: holds,
+  });
   if (distributed.hold) return distributed.hold;
   return {
     action: 'pick',
