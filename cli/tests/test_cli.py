@@ -1685,7 +1685,8 @@ setTimeout(()=>{}, 70000);
                          "--out", out], capture_output=True, text=True)
                     with self.subTest(check="error"):
                         self.assertNotEqual(result.returncode, 0)
-                        self.assertIn("date", result.stderr.lower())
+                        self.assertIn("nonempty date", result.stderr)
+                        self.assertNotIn("Traceback", result.stderr)
                     with self.subTest(check="output"):
                         actual = (
                             out.read_text() if out.exists() else None
@@ -1694,6 +1695,40 @@ setTimeout(()=>{}, 70000);
                             actual == expected,
                             "Cards were created or replaced",
                         )
+
+    def test_builder_redacts_malformed_snapshot_diagnostics(self):
+        private_metric = "/private/invented-metric"
+        snapshot = self.card_snapshot()
+        observation = snapshot["observations"][0]
+        observation["value"] = private_metric
+        bad_metric = json.dumps(snapshot)
+        observation["value"] = {"metric": private_metric}
+        cases = [
+            ("text metric", bad_metric),
+            ("object metric", json.dumps(snapshot)),
+            ("unexpected shape", json.dumps({"snapshot": [snapshot]})),
+            ("malformed JSON", '{"snapshot":'),
+        ]
+        program = ROOT / "build_model_cards.py"
+        out = self.write("cards.json", "previous cards\n")
+        for case, raw in cases:
+            with self.subTest(case=case):
+                local = self.write("private-snapshot.json", raw)
+                result = subprocess.run(
+                    [sys.executable, program, "--snapshot", local,
+                     "--out", out], capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(out.read_text(), "previous cards\n")
+                with self.subTest(check="privacy"):
+                    for private in (
+                        private_metric, str(local), str(program),
+                        "Traceback",
+                    ):
+                        self.assertNotIn(private, result.stderr)
+                with self.subTest(check="diagnostic"):
+                    self.assertIn(
+                        "Invalid snapshot data", result.stderr)
 
     def test_builder_normalizes_both_score_directions(self):
         import build_model_cards as builder
