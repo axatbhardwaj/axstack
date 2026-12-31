@@ -1,57 +1,24 @@
 // Adapted from Axstack 12.0.0, scripts/placement-capacity.js. Copyright (c) 2026 Axat Bhardwaj (MIT, see LICENSE).
 import { createHash } from 'node:crypto';
+import {
+  ACTIVE_PLACEMENT_STATUSES, AGY_QUOTA_MAX_AGE_MS, bounded, CLASS_FACTS, CLOCK_WIDTH_MS, exact,
+  FLEET_MAX_AGE_MS, LABS, MAX_PLACEMENT_HOSTS, QUOTA_DRIVERS, QUOTA_MAX_AGE_MS, record,
+  STATEFUL_PLACEMENT_LIMITS as LIMITS, validPlacementPolicy,
+} from './capacity-policy.mjs';
 import { modelFamily } from './placement-identity.mjs';
 
-// One placement freshness limit for fleet, slot, history and probe facts.
-export const FLEET_MAX_AGE_MS = 120_000;
-export const TRANSFER_MAX_AGE_MS = 60_000;
-export const QUOTA_MAX_AGE_MS = 90_000;
-export const AGY_QUOTA_MAX_AGE_MS = 390_000;
-export const ACTIVE_PLACEMENT_STATUSES = Object.freeze([
-  'preparing', 'queued', 'starting', 'running', 'waiting',
-]);
-const CLOCK_WIDTH_MS = 1000;
-const MAX_PLACEMENT_HOSTS = 64;
-const QUOTA_DRIVERS = { openai: 'codex', claude: 'claudeAgent', google: 'antigravity' };
-const LABS = [...Object.keys(QUOTA_DRIVERS), 'grok'];
+export {
+  ACTIVE_PLACEMENT_STATUSES, AGY_QUOTA_MAX_AGE_MS, FLEET_MAX_AGE_MS, QUOTA_MAX_AGE_MS,
+  TRANSFER_MAX_AGE_MS, validPlacementHost, validPlacementPolicy,
+} from './capacity-policy.mjs';
+
 const IDENTITY = ['environmentId', 'threadId', 'runId', 'projectId', 'batch'];
-// Keep the installed skill self-contained. The fleet classifier's fact
-// requirements are checked against these rules in the placement suite.
-const CLASS_FACTS = {
-  'browser-test': ['ardia.running', 'ardia.cli', 'display'],
-  'teams-read': ['ardia.cli', 'display', 'container-access'],
-  'android-emulator': ['kvm'],
-  'heavy-cpu': ['cpus', 'mem.available.kib'],
-  gpu: ['gpu'],
-  unattended: ['ac'],
-};
 
 const id = (v) => typeof v === 'string'
   && /^[A-Za-z0-9][A-Za-z0-9._:%-]{0,511}(?![\s\S])/.test(v);
 const time = (v) => Number.isSafeInteger(v) && v >= 0 && v <= 253_402_300_799_999;
 const timestamp = (v) => typeof v === 'string' && time(Date.parse(v))
   && new Date(v).toISOString() === v ? Date.parse(v) : NaN;
-const record = (v) => v != null && typeof v === 'object'
-  && [Object.prototype, null].includes(Object.getPrototypeOf(v));
-const exact = (v, keys) => record(v) && Object.keys(v).length === keys.length
-  && keys.every((key) => Object.hasOwn(v, key));
-const bounded = (v, max) => Array.isArray(v) && v.length <= max;
-export const validPlacementHost = (name) => typeof name === 'string'
-  && /^[a-z0-9][a-z0-9-]{0,62}(?![\s\S])/.test(name);
-
-function uniqueHosts(names, test) {
-  return bounded(names, MAX_PLACEMENT_HOSTS)
-    && Array.from(names).every(test) && new Set(names).size === names.length;
-}
-
-// The caller supplies policy independently of the placement evidence.
-export function validPlacementPolicy(policy) {
-  if (!exact(policy, ['hosts', 'localOnlyOrigins', 'closedLidHosts'])
-    || !uniqueHosts(policy.hosts, validPlacementHost) || policy.hosts.length === 0) return false;
-  const member = (host) => policy.hosts.includes(host);
-  return uniqueHosts(policy.localOnlyOrigins, member) && uniqueHosts(policy.closedLidHosts, member);
-}
-
 const pct = (v) => Number.isFinite(v) && v >= 0 && v <= 100;
 const pressure = (v) => Number.isFinite(v) && v >= 0 && v <= 10;
 const canonical = (value) => JSON.stringify(value, (_, item) => record(item)
@@ -219,11 +186,11 @@ function trustedGrant(evidence, now, fleetHosts) {
     && id(owner.approvalMessageId) && id(owner.parentThreadId)
     && id(owner.parentEnvironmentId) && id(owner.grantId)
     && owner.base === work.scope.base && owner.grantId === work.scope.grantId
-    && owner.remoteWriters === false
-    && boundedLimit(owner.maxPlacementWorkersPerHost, 1)
-    && boundedLimit(owner.maxPlacementWorkersFleet, 2)
-    && boundedLimit(owner.maxTotalActiveRunsPerLab, 4)
-    && boundedLimit(owner.maxTotalActiveRunsPerSharedPool, 4)
+    && owner.remoteWriters === LIMITS.remoteWriters
+    && boundedLimit(owner.maxPlacementWorkersPerHost, LIMITS.maxPlacementWorkersPerHost)
+    && boundedLimit(owner.maxPlacementWorkersFleet, LIMITS.maxPlacementWorkersFleet)
+    && boundedLimit(owner.maxTotalActiveRunsPerLab, LIMITS.maxTotalActiveRunsPerLab)
+    && boundedLimit(owner.maxTotalActiveRunsPerSharedPool, LIMITS.maxTotalActiveRunsPerSharedPool)
     && tighterLimits(owner.totalByHost, fleetHosts, Number.MAX_SAFE_INTEGER)
     && tighterLimits(owner.totalByLab, LABS, owner.maxTotalActiveRunsPerLab)
     && tighterLimits(owner.totalBySharedPool, LABS, owner.maxTotalActiveRunsPerSharedPool)
@@ -554,6 +521,25 @@ export function exactProject(route, work, origin, isLocal, live, clock, now) {
     && matches[0].checkoutPath === route.fleet?.inputs?.checkoutPath
     && (!isLocal || (route.environmentId === origin.environmentId
       && matches[0].checkoutPath === origin.checkoutPath));
+}
+
+export function routeEvidenceExpiry(evidence, now, placementPolicy) {
+  const route = evidence?.routes?.[0];
+  if (!route || !validPlacementPolicy(placementPolicy)
+    || !placementPolicy.hosts.includes(evidence.local?.host)
+    || !placementPolicy.hosts.includes(route.host)) return now;
+  const isLocal = route.host === evidence.local.host;
+  if (!isLocal && placementPolicy.localOnlyOrigins.includes(evidence.local.host)) return now;
+  const clock = isLocal ? null : peerClock(route.clockBrackets, now);
+  const projects = isLocal ? [] : projectsFrom(route.fleet?.projects);
+  if (!projects) return now;
+  const proofs = projects.filter(({ repo }) => repo === null)
+    .map((project) => nonRepositoryProof(project, route, evidence.live.nonRepositories));
+  const facts = [route.fleet, route.dispatch, ...proofs];
+  const classes = checkLiveTaskClasses(route, evidence.work, evidence.local.host,
+    evidence.live.classObservations, now, placementPolicy);
+  return classes.reasons.length ? now : Math.min(classes.expiresAt,
+    ...facts.map((fact) => factWindow(fact, clock, now)?.expiry ?? now));
 }
 
 export function liveRouteCapacity(route, capacity, now) {
