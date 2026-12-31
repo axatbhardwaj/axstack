@@ -11,10 +11,8 @@ import * as policy from '../runtime/fleet/capacity-policy.mjs';
 import * as fleetCapacity from '../runtime/fleet/placement-capacity.mjs';
 import { modelFamily as fleetModelFamily } from '../runtime/fleet/placement-identity.mjs';
 import { rankHosts, rankPlacement } from '../runtime/fleet/ranking.mjs';
-import {
-  acquireAdmissionLock, planReadOnlySpread, ReadOnlyViolationError, releaseAdmissionLock, scheduleReadOnlySpread,
-  validateReadOnlyRequest,
-} from '../runtime/fleet/read-only-spread.mjs';
+import { acquireAdmissionLock, planReadOnlySpread, ReadOnlyViolationError, releaseAdmissionLock,
+  scheduleReadOnlySpread, validateReadOnlyRequest } from '../runtime/fleet/read-only-spread.mjs';
 import { STOPPED_STATUSES } from '../runtime/ready-idle.mjs';
 import { modelFamily as reserveModelFamily } from '../runtime/reserve/model-binding.mjs';
 import * as reserve from '../runtime/reserve/placement-capacity.mjs';
@@ -440,11 +438,8 @@ const inputs = (workers, fields = {}, at = NOW) => ({ request: { workers }, acti
   fleetReport: fleetReport({ 'worker-a': {}, 'worker-b': {} }, { at }), quotaStatus: quotaStatus({}, { at }),
   ...fields });
 const preview = (workers, fields) => planReadOnlySpread(inputs(workers, fields), NOW);
-const perHost = ({ assignments }) => {
-  const total = {};
-  for (const { host } of assignments) total[host] = (total[host] ?? 0) + 1;
-  return total;
-};
+const perHost = ({ assignments }) => Object.fromEntries(Object.entries(
+  Object.groupBy(assignments, ({ host }) => host)).map(([host, rows]) => [host, rows.length]));
 
 function scratch(t) {
   const directory = fs.mkdtempSync(join(fs.realpathSync(tmpdir()), 'axstack-spread-'));
@@ -732,7 +727,7 @@ test('active and terminal runs count correctly, and an incomplete scan holds', (
   assert.equal(preview(scouts(1), { activeRuns: complete }).action, 'pick');
 });
 
-test('a direct scan check needs a scan time and never calls a getter', () => {
+test('direct scan, pool and ledger checks refuse getters without calling them', () => {
   const get = counted(() => 'claude');
   const [scan, run] = [activeRuns([]), { host: 'worker-a', lab: 'claude', status: 'running' }];
   const complete = (given) => policy.isCompleteScan(given, policy.validPlacementHost);
@@ -741,6 +736,14 @@ test('a direct scan check needs a scan time and never calls a getter', () => {
     assert.equal(complete({ ...scan, runs: [withGetter({ ...run }, key, get)] }), false, key);
   }
   assert.equal(complete(withGetter({ ...scan }, 'truncated', get)), false);
+  for (const key of ['lab', ...Object.keys(policy.POOL_FIELDS)]) {
+    assert.equal(policy.isPoolReading(withGetter(quotaPool('claude'), key, get), 'claude'), false, key);
+  }
+  const floors = { value: [0, 0, 0, 0, NOW], enumerable: true };
+  const ledger = (key, field) => policy.isLedger({ ...policy.NEW_LEDGER,
+    quotaFloors: Object.defineProperty({}, key, field) }, policy.validPlacementHost);
+  assert.deepEqual([ledger('claude', floors), ledger('claude', { get, enumerable: true }),
+    ledger('claude', { ...floors, enumerable: false }), ledger(Symbol('claude'), floors)], [true, false, false, false]);
   assert.equal(get.calls, 0);
 });
 
@@ -1015,7 +1018,6 @@ test('malformed evidence or an unsafe ledger is never overwritten', async (t) =>
   const malformed = quotaStatus({ claude: { state: 'fine' }, openai: { state: 'exhausted', viableAccounts: 0 } });
   assert.equal((await schedule(inputs(scouts(2, 'claude', 'openai'), { quotaStatus: malformed }))).action, 'hold');
   assert.equal(read(), null);
-
   await schedule(inputs(scouts(1)));
   const recorded = read();
   const damaged = ['', '{}', recorded.replace('{', '{"activeFloor":0,'), recorded.replace('"claude"', '"unknown"'),
@@ -1072,8 +1074,9 @@ test('the lock needs a private directory without links', async (t) => {
   fs.writeFileSync(join(directory, 'file'), '');
   for (const path of ['/', '', join(directory, 'open/lock'), join(directory, 'link/lock'),
     join(directory, 'link/new/lock'), join(directory, 'link'), join(directory, 'file')]) {
-    await assert.rejects(acquireAdmissionLock(path, { waitMs: 0 }), Error, path);
+    await assert.rejects(acquireAdmissionLock(path, { waitMs: 0 }), /private directory/, path);
   }
+  assert.deepEqual(fs.readdirSync(join(directory, 'real')), [], 'nothing is made behind a link');
   for (const options of [{ staleMs: 0 }, { waitMs: -1 }, { staleMs: 3_600_001 }, { waitMs: 1.5 }]) {
     await assert.rejects(acquireAdmissionLock(join(directory, 'lock'), options), /must be/);
   }
@@ -1090,13 +1093,6 @@ function directories(t, modes) {
   return (...names) => join(root, ...names);
 }
 const refused = (path) => assert.rejects(acquireAdmissionLock(path, { waitMs: 0 }), /private directory/, path);
-
-test('a linked ancestor is refused before a directory is made behind the link', async (t) => {
-  const at = directories(t, { real: 0o700 });
-  fs.symlinkSync(at('real'), at('link'));
-  await refused(at('link/new/lock'));
-  assert.deepEqual(fs.readdirSync(at('real')), []);
-});
 
 test('an ancestor that others can write needs the sticky bit', async (t) => {
   const at = directories(t, { shared: 0o777, group: 0o770, sticky: 0o1777 });
@@ -1135,42 +1131,63 @@ test('a lock path that is a link or open to others keeps the claims inside', asy
   }
 });
 
-test('a lock path replaced by a link during the wait keeps the claims behind the link', async (t) => {
-  const { lockPath, time } = fixture(t);
-  const victim = `${lockPath}-victim`;
-  fs.mkdirSync(victim, { mode: 0o700 });
-  fs.writeFileSync(join(victim, EXPIRED_CLAIM), '');
-  pauseAt(t, 'mkdirSync', { when: (path) => path === lockPath, before: () => fs.symlinkSync(victim, lockPath) });
-  await assert.rejects(acquireAdmissionLock(lockPath, { waitMs: 1000, ...time }), /private directory/);
-  assert.deepEqual(fs.readdirSync(victim), [EXPIRED_CLAIM]);
+test('a lock path replaced by a link at any step keeps the claims behind the link', async (t) => {
+  // The first two steps recover an expired claim. The others make the lock, claim it and read its ledger.
+  const steps = [['readdirSync', 'before', true], ['readdirSync', 'after', true], ['mkdirSync', 'before'],
+    ['mkdirSync', 'after'], ['openSync', 'after'], ['readdirSync', 'after'], ['openSync', 'before']];
+  for (const [name, moment, stale] of steps) {
+    const { lockPath, ledgerPath, schedule, time } = fixture(t);
+    const [victim, reads] = [`${lockPath}-victim`, name === 'openSync' && moment === 'before'];
+    for (const path of stale ? [victim, lockPath] : [victim]) {
+      fs.mkdirSync(path, { mode: 0o700 });
+      fs.writeFileSync(join(path, EXPIRED_CLAIM), '');
+    }
+    const when = (path) => (reads ? path === ledgerPath : name === 'mkdirSync' || fs.existsSync(lockPath));
+    pauseAt(t, name, { when, [moment]: () => {
+      if (fs.existsSync(lockPath)) fs.renameSync(lockPath, `${lockPath}-moved`);
+      fs.symlinkSync(victim, lockPath);
+    } });
+    const run = reads ? schedule(inputs(scouts(1))) : acquireAdmissionLock(lockPath, { waitMs: 1000, ...time });
+    await assert.rejects(run, /private directory/, `${name} ${moment}`);
+    assert.deepEqual(fs.readdirSync(victim), [EXPIRED_CLAIM], `${name} ${moment}`);
+  }
 });
 
 test('a parent directory replaced at any step cannot start a second ledger', async (t) => {
-  // The steps are a wait for another holder, the time before the ledger is read, and the time before it is replaced.
-  const steps = [['mkdirSync', 'after', true], ['mkdirSync', 'before', false], ['writeFileSync', 'after', false]];
-  for (const [name, moment, contended] of steps) {
+  const unusedLedger = JSON.stringify(policy.NEW_LEDGER);
+  // Each step has the claims in the other directory's lock, or null for no lock. A held lock makes the first one wait.
+  // The parent comes back right after the ledger is opened, so only the opened file shows that swap.
+  const steps = [['mkdirSync', 'after', [EXPIRED_CLAIM]], ['mkdirSync', 'after', []], ['mkdirSync', 'before', null],
+    ['openSync', 'before', []], ['openSync', 'before', [], 'no ledger'], ['writeFileSync', 'after', []]];
+  for (const [name, moment, claims, noLedger] of steps) {
     for (const linked of [true, false]) {
       const at = directories(t, { home: 0o700, other: 0o700 });
       const { schedule, time } = fixture(t);
-      const lockPath = at('home/lock');
+      const [lockPath, brief] = [at('home/lock'), name === 'openSync'];
       assert.equal((await schedule(inputs(scouts(3)), { lockPath })).immediateCount, 3);
-      // The other directory has its own ledger and expired claim, which must be neither read nor changed.
-      fs.writeFileSync(at('other/lock.admissions.json'), 'damaged', { mode: 0o600 });
-      if (contended) {
-        fs.mkdirSync(at('other/lock'), { mode: 0o700 });
-        fs.writeFileSync(at('other/lock', EXPIRED_CLAIM), '');
-        await acquireAdmissionLock(lockPath, time);
-      }
-      const before = fs.readdirSync(at('other'), { recursive: true });
-      pauseAt(t, name, { when: (path) => name !== 'mkdirSync' || path === lockPath, [moment]: () => {
+      // The other directory has its own ledger and lock, which must be neither read nor changed.
+      if (!noLedger) fs.writeFileSync(at('other/lock.admissions.json'), unusedLedger, { mode: 0o600 });
+      if (claims) fs.mkdirSync(at('other/lock'), { mode: 0o700 });
+      for (const claim of claims ?? []) fs.writeFileSync(at('other/lock', claim), '');
+      if (claims?.length) await acquireAdmissionLock(lockPath, time);
+      // An empty lock made just after a swap stays, because it could belong to the other directory's users.
+      const expected = new Set(['lock', ...fs.readdirSync(at('other'), { recursive: true })]);
+      const swap = () => {
         fs.renameSync(at('home'), at('moved'));
-        if (linked) fs.symlinkSync(at('other'), at('home'));
-        else fs.renameSync(at('other'), at('home'));
-      } });
-      const label = `${name} ${moment} ${linked ? 'link' : 'directory'}`;
+        (linked ? fs.symlinkSync : fs.renameSync)(at('other'), at('home'));
+      };
+      const restore = () => {
+        fs.renameSync(at('home'), at(linked ? 'link' : 'other'));
+        fs.renameSync(at('moved'), at('home'));
+      };
+      const paths = { mkdirSync: lockPath, openSync: `${lockPath}.admissions.json` };
+      const when = (path) => path === (paths[name] ?? path);
+      pauseAt(t, name, { when, [moment]: swap, ...(brief && { after: restore }) });
+      const label = `${name} ${moment} ${claims} ${noLedger} ${linked ? 'link' : 'directory'}`;
       await assert.rejects(schedule(inputs(scouts(1)), { lockPath }), /private directory/, label);
-      assert.deepEqual(fs.readdirSync(at('home'), { recursive: true }), before, label);
-      assert.equal(JSON.parse(fs.readFileSync(at('moved/lock.admissions.json'))).admissions.length, 3, label);
+      const [other, own] = brief ? ['other', 'home'] : ['home', 'moved'];
+      assert.deepEqual(new Set(fs.readdirSync(at(other), { recursive: true })), expected, label);
+      assert.equal(JSON.parse(fs.readFileSync(at(own, 'lock.admissions.json'))).admissions.length, 3, label);
     }
   }
 });
@@ -1290,8 +1307,7 @@ test('the command refuses unknown, repeated, empty and misplaced flags', (t) => 
   const { run, directory } = command(t);
   const invalid = [['--unknown'], ['--json'], ['--lock-dir', ''], ['--now', iso(NOW)], ['--dry-run', '--now', 'soon'],
     ['--fleet-started-at', 'soon'], ['--admission-ttl-ms', '0'], ['--lock-stale-ms', '1.5'],
-    ['--lock-wait-ms', '300001'],
-    ['--lock-wait-ms', '1', '--lock-wait-ms', '2']];
+    ['--lock-wait-ms', '300001'], ['--lock-wait-ms', '1', '--lock-wait-ms', '2']];
   for (const flags of invalid) assert.equal(run(...flags).status, 1, flags.join(' '));
   assert.equal(fs.existsSync(join(directory, '.local')), false);
   for (const request of ['{', '{"workers":[],"workers":[]}', '{"workers":[],"\\u0077orkers":[]}']) {
