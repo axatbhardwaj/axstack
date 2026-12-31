@@ -80,9 +80,9 @@ is 180 minutes, or 30 minutes for a blocked pool.
 The cooldown applies only when `--state` names the history file
 written by `candidates record`.
 
-T3 list rows omit `role`. Add `role` with the value `axstack-owner` or
-`axstack-driver` to each managed chat. Without it, only a protected
-title prefix or an entry in `--protected FILE` protects that chat.
+T3 list rows omit `role`. Set it to `owner` or `driver` on managed chats.
+The planner also accepts `axstack-owner` and `axstack-driver`. Without a
+role, use a protected title prefix or an entry in `--protected FILE`.
 
 The file accepts an array of entries or `{"protected":[...]}`.
 Each entry needs a nonempty `threadId`. Omit `environmentId` to match
@@ -94,12 +94,13 @@ for no run. Enrich list rows before planning. If a safety value is unknown
 and all other checks pass, the planner skips the row with
 `missing-safety-fields` and lists the names in `missing_fields`.
 
-T3 may omit `pinned`, `pendingBackgroundTasks`, `parentThreadId`,
-`relationshipToParent`, `archivedAt` and `pullRequests` when clear.
+T3 may omit `pinned`, `blockedOnThreadWait`, `pendingBackgroundTasks`,
+`parentThreadId`, `relationshipToParent`, `archivedAt` and `pullRequests`
+when clear.
 The two parent fields may also be null. A pull request with `watching`
 set to true blocks a move. Each entry must have a boolean `watching`.
-T3 has not been observed to send `blockedOnThreadWait` or `pinnedModel`.
-The planner checks both as booleans when present.
+T3 has not been observed to send `pinnedModel`. The planner checks
+`pinnedModel` and `blockedOnThreadWait` as booleans when present.
 
 Each `hot` entry lists `allowed_destinations`. When the list is empty,
 `no_destination_reason` is `no-healthy-destination` or
