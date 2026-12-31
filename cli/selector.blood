@@ -374,12 +374,12 @@ pub fn select_route(
     let cost_weight: f64 = if effective_tier == "light" {
         3.0
     } else if effective_tier == "standard" {
-        120.0 / 100.0
+        1.2
     } else {
         0.35
     }
     let aa_weight: f64 = if effective_tier == "light" {
-        20.0 / 100.0
+        0.2
     } else if effective_tier == "standard" {
         0.30
     } else {
