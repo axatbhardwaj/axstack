@@ -115,28 +115,30 @@ export function privateBoard(stat) {
 }
 
 // A crash mid-append leaves bytes after the last newline, possibly inside a character.
-// Drop them only once every complete record parses. Call this under the board lock.
-function recoverRecords(fd) {
+// Drop them only once every complete record passes the check. Call this under the board lock.
+function recoverRecords(fd, validate) {
   const raw = fs.readFileSync(fd);
   const end = raw.lastIndexOf(0x0a) + 1;
   if (!end) throw Error('incomplete board record');
   const text = new TextDecoder('utf-8', { fatal: true }).decode(raw.subarray(0, end));
   const records = text.slice(0, -1).split('\n').map(line => JSON.parse(line));
+  const state = validate(records);
   if (end < raw.length) {
     fs.ftruncateSync(fd, end);
     fs.fsyncSync(fd);
   }
-  return records;
+  return state;
 }
 
-export function withBoard(file, run) {
+// Pass run the result of validate, or the plain records without one.
+export function withBoard(file, run, validate = records => records) {
   const stat = fs.lstatSync(file);
   if (!privateBoard(stat)) throw Error('expected a private, owned 0600 board');
   const fd = fs.openSync(file, O_RDWR | O_APPEND | O_NOFOLLOW);
   try {
     const current = fs.fstatSync(fd);
     if (!privateBoard(current) || current.dev !== stat.dev || current.ino !== stat.ino) throw Error('board changed');
-    return run(recoverRecords(fd), line => {
+    return run(recoverRecords(fd, validate), line => {
       const prevSize = fs.fstatSync(fd).size;
       try {
         write(fd, line + '\n');
