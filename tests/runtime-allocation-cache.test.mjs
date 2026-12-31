@@ -196,13 +196,16 @@ test('repair previews decisions and keeps proven holds, switch times and private
 
 test('unparseable or repeated keys require all three decisions and keep confirmed holds', t => {
   const { call, seed, disk, cache } = fixture(t);
-  for (const raw of ['{', json(healthy).slice(0, -1) + ',"holds":{}}', '{"holds":{},' + json(healthy).slice(1)]) {
+  for (const raw of [json(healthy).slice(0, -7), json(healthy).slice(0, -1) + ',"holds":{}}', '{"holds":{},' + json(healthy).slice(1)]) {
     seed(raw);
     assert.equal(call(apply + ' --release claude --release google').status, 1);
     assert.equal(bytes(cache), raw);
     const r = call(apply + answers);
     assert.equal(r.status, 0, r.stderr);
-    assert.equal(Date.parse(disk().holds.openai), Date.parse(until));
+    const original = r.stdout.match(/Private original: (.+)/)[1];
+    assert.equal(fs.statSync(original).mode & 0o777, 0o600);
+    assert.equal(bytes(original), raw);
+    assert.deepEqual(disk().holds, { openai: new Date(until).toISOString() });
     assert.equal(call(dispatch).status, 2);
     assert.equal(call(pick).status, 2);
   }
@@ -343,32 +346,42 @@ test('healthy repair preview succeeds without applying answers', t => {
   assert.equal(bytes(cache), json(healthy));
 });
 
-const marker = 'PRIVATE_FIXTURE\x1b\x7f\x80\x9b\r\n';
-const ambiguous = json({ ...healthy, holds: { ...holds, [marker]: until, google: marker },
-  rebalance: { [marker]: now, ['bad' + marker]: false } });
-for (const [label, raw] of [
-  ['broken text', '{"holds":{"google":"' + marker], ['invalid bytes', Buffer.concat([Buffer.from(ambiguous), Buffer.from([255])])],
-  ['repeated key', ambiguous.slice(0, -1) + ',"holds":{}}'], ['empty file', ''],
-  ['unusable holds', json({ ...healthy, holds: [marker] })], ['unclear entries', ambiguous],
+const marker = name => 'PRIVATE_' + name + '\x1b\x7f\x80\x9b\r\n';
+const ambiguous = json({ first: marker('start'), ...healthy, middle: marker('middle'),
+  holds: { ...holds, [marker('lab')]: until, google: marker('time') },
+  rebalance: { [marker('kept')]: now, [marker('lost')]: false }, last: marker('end') });
+for (const [label, raw, fault] of [
+  ['cut-off file', ambiguous.slice(0, -1), 'Invalid JSON'],
+  ['parser error', '{"holds":PRIVATE_PARSER}', 'Invalid JSON'],
+  ['extra brace and garbled lab', ambiguous.replace('"openai"', '"ope#ai"') + '}', 'Invalid JSON'],
+  ['invalid bytes', Buffer.concat([Buffer.from(ambiguous), Buffer.from([255])]), 'Invalid UTF-8'],
+  ['repeated key', ambiguous.slice(0, -1) + ',"holds":{}}', 'Repeated JSON key'], ['empty file', '', 'Empty cache'],
+  ['unusable holds', json({ ...healthy, holds: [marker('list')] }), 'Missing or invalid holds'],
+  ['unclear entries', ambiguous, 'Unknown lab or invalid hold time'],
 ]) test('repair keeps evidence private for ' + label, t => {
   const { call, cache, seed } = fixture(t);
   seed(raw);
-  for (const cmd of [repair, apply]) {
+  const success = raw === ambiguous ? applyRest : apply + answers;
+  for (const cmd of [pick, dispatch, repair, apply, success]) {
     const r = call(cmd);
-    if (cmd === apply) stopped(r, cmd);
-    else assert.equal(r.status, 0);
     const output = r.stdout + r.stderr;
-    assert.doesNotMatch(output, /PRIVATE_FIXTURE|[^\x20-\x7e\n]/);
+    assert.doesNotMatch(output, /PRIVATE_|[^\x20-\x7e\n]/);
+    if (cmd === success || cmd === repair) assert.equal(r.status, 0, r.stderr);
+    else stopped(r, cmd);
+    if (cmd === success) continue;
+    assert.deepEqual(fs.readFileSync(cache), Buffer.from(raw));
+    if (cmd === pick || cmd === dispatch) { assert.ok(output.includes(fault)); continue; }
     assert.ok(output.includes('Private file: ' + cache));
     assert.match(output, /person must open and read.*on this host before releasing any lab/);
     if (raw === ambiguous) {
       assert.ok(output.includes(json(holds)));
-      assert.match(output, /unclear hold entries.*Switches kept: 1.*Switches lost: 1.*Answers needed: claude, google/s);
+      assert.match(output, /Unclear hold: google\n/);
+      assert.match(output, /entry for an unknown lab.*Switches kept: 1.*Switches lost: 1.*Answers needed: claude, google/s);
     } else {
-      assert.match(output, /does not know which labs are on hold.*Answers needed: claude, openai, google/s);
+      assert.ok(output.includes(fault));
+      assert.match(output, /holds unknown.*Answers needed: claude, openai, google/s);
       assert.ok(!output.includes(until));
     }
-    assert.deepEqual(fs.readFileSync(cache), Buffer.from(raw));
   }
 });
 
