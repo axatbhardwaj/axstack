@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -117,7 +117,46 @@ test('each panel seat serves only one launch', (t) => {
   const { report } = fixture(t);
   const data = report(source([dispatch(1, { picks: [target, target] })], [launch(2), launch(3), launch(4)]));
   assert.equal(data.followed, 2);
-  assert.equal(data.reasons[noRun], 1);
+  assert.equal(data.reasons['picks already used'], 1);
+});
+
+test('one pick cannot explain three identical launches', (t) => {
+  const { report } = fixture(t);
+  const data = report(source([dispatch(1)], [launch(2), launch(3), launch(4, { stated: 'brief' })]));
+  assert.equal(data.followed, 1);
+  assert.equal(data.reasons['picks already used'], 2);
+});
+
+test('panel matches take priority over an effort change in either launch order', (t) => {
+  const { report } = fixture(t);
+  const b = { ...target, provider: 'second', model: 'b' };
+  const c = { ...target, provider: 'third', model: 'c' };
+  const changed = { ...b, effort: 'low' };
+  for (const order of [[changed, target, c], [c, target, changed]]) {
+    const data = report(source([dispatch(1, { picks: [target, b, c] })],
+      order.map((requested, i) => launch(i + 2, { requested }))));
+    assert.equal(data.followed, 2);
+    assert.equal(data.differences.effort, 1);
+  }
+});
+
+test('a departure outside the panel cannot take a later exact match', (t) => {
+  const { report } = fixture(t);
+  const picks = [target, { ...target, provider: 'second' }, { ...target, provider: 'third' }];
+  const requests = [{ ...target, provider: 'outside' }, ...picks];
+  const data = report(source([dispatch(1, { picks })], requests.map((requested, i) => launch(i + 2, { requested }))));
+  assert.equal(data.followed, 3);
+  assert.equal(data.reasons['picks already used'], 1);
+});
+
+test('departures use the closest remaining seat of the newest run by order', (t) => {
+  const { report } = fixture(t);
+  const picks = [{ ...target, provider: 'second' }, { ...target, model: 'b' }, target];
+  const data = report(source([dispatch(1, { picks, order: 1 }), dispatch(1, { picks: [picks[0]] })], [
+    launch(3, { requested: { ...target, model: 'c' } }), launch(2, { requested: { ...target, effort: 'low' } }),
+  ]));
+  assert.equal(data.differences.effort, 1);
+  assert.equal(data.differences.model, 1);
 });
 
 test('newest differing pick is consumed first even within one shell call', (t) => {
@@ -140,7 +179,7 @@ test('exact picks outrank newer alternatives and use the newest exact seat', (t)
     dispatch(1), dispatch(2, { at: '2026-01-01T00:01:00.000Z' }),
   ], [launch(4, { at: '2026-01-01T00:02:00.000Z' }), launch(5, { at: '2026-01-01T00:30:01.000Z' })]));
   assert.equal(data.followed, 1);
-  assert.equal(data.reasons['pick too old'], 1);
+  assert.equal(data.reasons['picks already used'], 1);
 });
 
 test('retries fill gaps at the earliest position and conflicts count once across files', (t) => {
@@ -169,6 +208,16 @@ test('a later started record confirms an unclear child at its original position'
   assert.equal(data.reasons[noRun], 1);
 });
 
+test('retries supply a missing purpose and expose conflicting purposes', (t) => {
+  const { report } = fixture(t);
+  const data = report(source([], [
+    launch(1), launch(2, { child: launch(1).child, stated: 'brief' }),
+    launch(3, { stated: 'brief' }), launch(4, { child: launch(3).child, stated: 'own-choice' }),
+  ]));
+  assert.equal(data.stated.bypassed['on purpose'], 1);
+  assert.equal(data.reasons['records conflict'], 1);
+});
+
 test('unconfirmed launches, missing settings and unclear roles cannot match', (t) => {
   const { report } = fixture(t);
   const data = report(source([dispatch(1)], [
@@ -178,7 +227,39 @@ test('unconfirmed launches, missing settings and unclear roles cannot match', (t
   assert.equal(data.reasons['launch not confirmed'], 3);
   assert.equal(data.reasons['settings missing'], 1);
   assert.equal(data.reasons['role unclear'], 1);
-  assert.equal(data.followed, 1);
+  assert.equal(data.reasons['earlier launch unclear'], 1);
+});
+
+test('an unresolved launch between a pick and a departure prevents an override', (t) => {
+  const { report } = fixture(t);
+  for (const gap of [{ child: null }, { requested: { ...target, effort: null } }, { role: null }]) {
+    for (const position of [1, 3]) {
+      const data = report(source([dispatch(2)], [
+        launch(4, { requested: { ...target, effort: 'different' } }), launch(position, gap),
+      ]));
+      assert.equal(data.reasons['earlier launch unclear'], Number(position === 3));
+      assert.equal(data.overridden, Number(position === 1));
+    }
+  }
+});
+
+test('only an unresolved launch after the pick can obscure an exact match', (t) => {
+  const { report } = fixture(t);
+  for (const gap of [{ child: null }, { requested: { ...target, effort: null } }, { role: null }]) {
+    for (const position of [1, 3]) {
+      const data = report(source([dispatch(2)], [launch(4), launch(position, gap)]));
+      assert.equal(data.reasons['earlier launch unclear'], Number(position === 3));
+      assert.equal(data.followed, Number(position === 1));
+    }
+  }
+});
+
+test('a shared child creates one conflict but obscures a pick in each affected coordinator', (t) => {
+  const { report } = fixture(t);
+  const group = (id) => source([dispatch(1)], [launch(2), launch(3, { child: id })], { id });
+  const data = report(group('first'), group('second'));
+  assert.equal(data.reasons['records conflict'], 1);
+  assert.equal(data.reasons['earlier launch unclear'], 2);
 });
 
 test('a cut before the launch hides a possible run, a later cut does not', (t) => {
@@ -197,6 +278,16 @@ test('a newer pick or hold supersedes a failed dispatcher run', (t) => {
   ], [launch(3, { requested: { ...target, model: 'different' } }), launch(5)]));
   assert.equal(data.differences.model, 1);
   assert.equal(data.differences['launched despite a hold'], 1);
+});
+
+test('a pick in the same shell call cannot supersede a dispatcher error in either order', (t) => {
+  const { report } = fixture(t);
+  for (const order of [0, 1]) {
+    const data = report(source([
+      dispatch(1, { order, result: 'error', picks: [] }), dispatch(1, { order: 1 - order }),
+    ], [launch(2, { requested: { ...target, model: 'different' } })]));
+    assert.equal(data.reasons['dispatcher run failed'], 1);
+  }
 });
 
 test('the newest dispatcher error blocks departures but preserves earlier exact picks', (t) => {
@@ -243,22 +334,81 @@ test('the 30 minute window includes its endpoint and excludes the next milliseco
     launch(2, { at: '2026-01-01T00:30:00.000Z' }), launch(3, { at: '2026-01-01T00:30:00.001Z', stated: 'brief' }),
   ]));
   assert.equal(data.followed, 1);
-  assert.equal(data.reasons['pick too old'], 1);
+  assert.equal(data.reasons['dispatcher run too old'], 1);
+});
+
+test('old cut, hidden-role, held and failed runs never count as absent', (t) => {
+  const { report } = fixture(t);
+  for (const run of [{ result: 'cut' }, { result: 'held', role: null }, { result: 'held' }, { result: 'error' }]) {
+    const later = '2026-01-01T00:31:00.000Z';
+    const data = report(source([dispatch(1, { picks: [], ...run })], [
+      launch(2, { at: later }), launch(3, { at: later, stated: 'own-choice' }),
+    ]));
+    assert.equal(data.reasons[run.role === null ? 'record incomplete' : 'dispatcher run too old'], 2);
+  }
+});
+
+test('an earlier position with a future timestamp cannot explain a launch', (t) => {
+  const { report } = fixture(t);
+  const data = report(source([dispatch(1, { at: '2026-01-01T00:00:00.001Z' })], [launch(2)]));
+  assert.equal(data.reasons['record incomplete'], 1);
 });
 
 test('text and JSON report the same totals under read-only permissions', (t) => {
   const { write } = fixture(t);
-  const file = write(sample(source([dispatch(1)], [
+  const file = write(sample(source([dispatch(1), dispatch(5)], [
     launch(2, { requested: { ...target, model: 'different' } }), launch(3), launch(4, { stated: 'brief' }),
+    launch(6, { requested: { ...target, model: 'new' } }), launch(7, { role: 'other', stated: 'brief' }),
   ])));
   const flags = ['--permission', '--allow-fs-read=' + runtime, '--allow-fs-read=' + file];
   const data = check(run(['--input', file, '--json'], 0, flags));
+  assert.equal(data.followed, 1);
+  assert.equal(data.reasons['picks already used'], 2);
   assert.equal(data.differences.model, 1);
   const text = run(['--input', file], 0, flags);
   assert.ok(text.includes(data.note));
   assert.match(text, /Departures with no stated purpose.*Complete record, no dispatcher run found.*Record incomplete/);
-  const numbers = (s) => s.match(/\d+/g).sort();
-  assert.deepEqual(numbers(text), numbers(JSON.stringify(data)));
+  const rows = text.trim().split('\n').map((line) => line.split(' | '));
+  function counts(cells) {
+    return Object.fromEntries(cells.map((cell) => {
+      const [name, value] = cell.split(': ');
+      return [name, Number(value)];
+    }));
+  }
+  const { coordinators, launches, followed, bypassed, overridden, unknown, failed, repeats } = data;
+  assert.deepEqual(counts(rows[0]), {
+    coordinators, 'distinct launches': launches, followed, bypassed, overridden, unknown,
+  });
+  assert.deepEqual(counts(rows[1]), data.headlines);
+  assert.deepEqual(counts(rows[2]), { 'failed launches': failed, 'repeats folded in': repeats });
+  const groups = Object.fromEntries(rows.slice(3, -1).map(([name, ...cells]) => [name, counts(cells)]));
+  assert.deepEqual(groups, {
+    'Unknown reasons': data.reasons, 'Bypassed, stated': data.stated.bypassed,
+    'Overridden, stated': data.stated.overridden, Differences: data.differences,
+  });
+});
+
+test('rejects a reversed read interval even with no events', (t) => {
+  const file = fixture(t).write(sample(source([], [], { read: { ...read, from: 101 } })));
+  assert.equal(run(['--input', file], 1), '--input 1: coordinators[].read.to\n');
+});
+
+test('rejects a launch above the read interval', (t) => {
+  const file = fixture(t).write(sample(source([], [launch(101)])));
+  assert.equal(run(['--input', file], 1), '--input 1: coordinators[].launches[].position\n');
+});
+
+test('refuses a symlink to a valid input', (t) => {
+  const { dir, write } = fixture(t);
+  const link = join(dir, 'link');
+  symlinkSync(write(sample()), link);
+  assert.equal(run(['--input', link], 1), '--input 1: file\n');
+});
+
+test('without read permission the input stays private', (t) => {
+  const file = fixture(t).write(sample());
+  const flags = ['--permission', '--allow-fs-read=' + runtime];
+  assert.equal(run(['--input', file], 1, flags), '--input 1: file\n');
 });
 
 test('bad files and malformed records disclose only input number and fixed field paths', (t) => {
