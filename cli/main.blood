@@ -381,12 +381,13 @@ priv fn decode_protected_json(raw: str) -> Option<Vec<ProtectedRef>> fails { std
     pf.protected
 }
 
-priv fn apply_default_environment(move rows: Vec<RawThreadRow>, default_env: str) -> Vec<RawThreadRow> {
-    if default_env.is_empty() {
-        return rows
-    }
+priv fn normalize_rows(
+    move rows: Vec<RawThreadRow>, default_env: str,
+) -> Vec<RawThreadRow> {
     for i in 0..rows.len() {
-        if rows[i].environmentId.trim().is_empty() {
+        rows[i].threadId = rows[i].threadId.trim()
+        rows[i].environmentId = rows[i].environmentId.trim()
+        if rows[i].environmentId.is_empty() {
             rows[i].environmentId = default_env.clone()
         }
     }
@@ -695,16 +696,34 @@ priv fn run_candidates(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Fs
         }
         st
     } else {
+        if !state_path.is_empty() {
+            std.sys.Stdio.eprintln(
+                "--state missing, using empty history: $state_path"
+            )
+        }
         CandidateState {}
     }
     let protected = if !protected_path.is_empty() {
         let raw = read_input("--protected", protected_path)?
         let parsed = try { decode_protected_json(raw)? } catch {
+            std.json.Bad { field: .Some("threadId"), .. } =>
+                fail InputError {
+                    message: "--protected requires a nonempty threadId"
+                }
             std.json.Bad { .. } => fail InputError { message: "Invalid --protected JSON: $protected_path" }
         }
         let .Some(plist) = parsed else {
             std.sys.Stdio.eprintln("Invalid --protected JSON (expected array or {\"protected\":[...]})")
             return 1
+        }
+        for i in 0..plist.len() {
+            plist[i].threadId = plist[i].threadId.trim()
+            plist[i].environmentId = plist[i].environmentId.trim()
+            if plist[i].threadId.is_empty() {
+                fail InputError {
+                    message: "--protected requires a nonempty threadId"
+                }
+            }
         }
         plist
     } else {
@@ -725,7 +744,7 @@ priv fn run_candidates(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Fs
             std.sys.Stdio.eprintln("Invalid --threads JSON (expected array, {\"threads\":[...]}, or {\"thread\":{...}})")
             return 1
         }
-        apply_default_environment(move tlist, default_env)
+        normalize_rows(move tlist, default_env)
     }
 
     let plan = plan_candidates(
