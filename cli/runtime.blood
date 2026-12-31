@@ -222,7 +222,7 @@ priv fn script_json<T: std.Json>(
     let no_host = flag == "--load-script" && output.status == (std.sys.Exit.Code { code: 2 })
     if !no_host && output.status != (std.sys.Exit.Code { code: 0 }) {
         let detail = try { output.stderr.to_str()? } catch {
-            std.Malformed { .. } => ""
+            std.Malformed { .. } => fail InputError { message: "$flag did not exit successfully" }
         }
         fail InputError { message: script_failure(flag, home, detail) }
     }
