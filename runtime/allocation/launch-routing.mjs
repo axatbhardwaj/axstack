@@ -211,7 +211,12 @@ function classify(launch) {
   const picks = call.flatMap((r) => r.picks);
   const matches = (p) => FIELDS.every((field) => p[field] === launch[field]);
   const copies = picks.filter(matches).length;
-  if (copies) return stated === 'own-choice' ? unknown('records conflict') : { label: 'followed', call, copies };
+  if (copies) {
+    if (stated === 'own-choice') return unknown('records conflict');
+    return {
+      label: 'followed', call, copies: hidden === latest ? null : copies,
+    };
+  }
   if (hidden === latest) return unknown('record incomplete');
   if (call.some((r) => r.result === 'held')) return unknown('latest call held');
   if (call.some((r) => r.result === 'error')) return unknown('dispatcher run failed');
@@ -236,6 +241,12 @@ function sharedPicks(followed) {
   let beyond = 0, most = 0, within = 0;
   for (const group of groups.values()) {
     const { copies } = group[0];
+    // Unseen picks could account for every additional launch.
+    if (copies === null) {
+      most = Math.max(most, 1);
+      within = Math.max(within, 1);
+      continue;
+    }
     const times = group.map(({ launch }) => Date.parse(launch.at)).sort((a, b) => a - b);
     beyond += Math.max(0, times.length - copies);
     most = Math.max(most, Math.ceil(times.length / copies));
