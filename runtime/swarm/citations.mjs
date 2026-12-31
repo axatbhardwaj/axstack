@@ -13,11 +13,22 @@ export function within(root, path) {
   return rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel);
 }
 
-// Both checks return the reason for a rejection, or nothing.
+// These checks return the reason for a rejection, or nothing.
 function invalidExcerpt({ startLine, endLine, quote }) {
   if (!Number.isSafeInteger(startLine) || !Number.isSafeInteger(endLine)
       || startLine < 1 || startLine > endLine || endLine - startLine >= 60) return 'invalid citation range';
   if (typeof quote !== 'string' || quote.length > 200 || !normalizeQuote(quote)) return 'invalid citation quote';
+}
+
+// Check only the fields. A stored citation must pass even after its source is gone.
+export function invalidCitationShape(entry, { repoPinned = false } = {}) {
+  const { path } = entry ?? {};
+  if (repoPinned) {
+    if (!isCanonicalRelPath(path)) return 'canonical repo-relative path required';
+  } else if (typeof path !== 'string' || !isAbsolute(path) || !path.isWellFormed()) {
+    return 'absolute file path required';
+  }
+  return invalidExcerpt(entry);
 }
 
 function missingQuote(bytes, { startLine, endLine, quote }) {
@@ -29,12 +40,10 @@ function missingQuote(bytes, { startLine, endLine, quote }) {
 }
 
 export function validateCitation(entry, allowedRoots, { pinned = false } = {}) {
-  const { path } = entry ?? {};
-  if (typeof path !== 'string' || !isAbsolute(path) || !path.isWellFormed()) return fail('absolute file path required');
-  const invalid = invalidExcerpt(entry);
+  const invalid = invalidCitationShape(entry);
   if (invalid) return fail(invalid);
   try {
-    const resolvedPath = fs.realpathSync(path);
+    const resolvedPath = fs.realpathSync(entry.path);
     if (!Array.isArray(allowedRoots) || !allowedRoots.some(root => {
       try {
         if (!isAbsolute(root)) return false;
@@ -80,11 +89,15 @@ function git(repo, ...args) {
   return stdout;
 }
 
-// Return the revision only when it is the full name of a commit in a canonical repository.
+// Return the revision only when it is the full name of a commit and the repository path is the
+// canonical top directory of its own worktree. Checkout digests use the same boundary.
 export function resolvePinnedCommit(repo, rev) {
   if (!isFullGitSha(rev)) throw Error('expected a full commit SHA');
   if (typeof repo !== 'string' || !isAbsolute(repo) || fs.realpathSync(repo) !== repo
       || !fs.statSync(repo).isDirectory()) throw Error('expected a canonical repository directory');
+  if (git(repo, 'rev-parse', '--show-toplevel').toString().replace(/\n$/, '') !== repo) {
+    throw Error('expected the top directory of a worktree');
+  }
   if (git(repo, 'rev-parse', '--verify', '--quiet', `${rev}^{commit}`).toString().trimEnd() !== rev) {
     throw Error('expected a full commit SHA');
   }
@@ -92,11 +105,10 @@ export function resolvePinnedCommit(repo, rev) {
 }
 
 export function validateRepoCitation(entry, { repo, rev, pinned = false }) {
-  const { path } = entry ?? {};
   if (!isFullGitSha(rev) || entry?.rev !== rev) return fail('citation revision mismatch');
-  if (!isCanonicalRelPath(path)) return fail('canonical repo-relative path required');
-  const invalid = invalidExcerpt(entry);
+  const invalid = invalidCitationShape(entry, { repoPinned: true });
   if (invalid) return fail(invalid);
+  const { path } = entry;
   try {
     const dir = fs.realpathSync(repo);
     if (pinned && dir !== repo) return fail('citation repository moved');
@@ -104,11 +116,12 @@ export function validateRepoCitation(entry, { repo, rev, pinned = false }) {
     // Check the type and size before buffering any content.
     const listing = new TextDecoder('utf-8', { fatal: true })
       .decode(git(dir, 'ls-tree', '--full-tree', '-z', '-l', rev, '--', `:(literal)${path}`));
-    const [, mode, type, size, name] = /^(\d{6}) (\w+) [0-9a-f]+ +(\d+|-)\t([^\0]+)\0$/.exec(listing) ?? [];
+    const [, mode, type, oid, size, name] = /^(\d{6}) (\w+) ([0-9a-f]+) +(\d+|-)\t([^\0]+)\0$/.exec(listing) ?? [];
     if (name !== path) return fail('citation path not found at revision');
     if (type !== 'blob' || !['100644', '100755'].includes(mode)) return fail('citation must name a regular file');
     if (!(Number(size) <= maxBytes)) return fail('citation file too large');
-    const bytes = git(dir, 'show', '--no-textconv', `${rev}:${path}`);
+    // Name the blob by its ID, because Git reads a path such as x..main as a commit range.
+    const bytes = git(dir, 'show', '--no-textconv', oid);
     if (bytes.length > maxBytes) return fail('citation file too large');
     const missing = missingQuote(bytes, entry);
     return missing ? fail(missing) : { ok: true, resolvedPath: path, rev };
