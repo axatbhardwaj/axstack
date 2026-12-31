@@ -67,6 +67,16 @@ function healthy(pool) {
     && pool.pressureEstimated === false;
 }
 
+// A fresh reading in a barred lab cannot establish that the role has a healthy choice.
+export async function hasHealthyPool({ pools, lab }, ask, pin) {
+  if (healthy(pools[lab])) return true;
+  if (pin) return false;
+  for (const [other, pool] of Object.entries(pools)) {
+    if (healthy(pool) && (await ask(other)).action === 'pick') return true;
+  }
+  return false;
+}
+
 export async function compare(ordinary, cards, ask) {
   const { lab, pools, target } = ordinary;
   if (!healthy(pools[lab])) return { reason: 'usual pool lacks a fresh healthy measurement' };
@@ -81,11 +91,12 @@ export async function compare(ordinary, cards, ask) {
     const answer = await ask(other);
     if (answer.action !== 'pick') continue;
     const score = scores.get(answer.target.model);
-    if (score && score >= baseline + margin) alternatives.push({ answer, score });
+    if (score) alternatives.push({ answer, score });
   }
   alternatives.sort((a, b) => b.score - a.score);
   const [best, next] = alternatives;
-  if (!best) return { reason: 'no eligible strength clears the required lead' };
+  if (!best) return { reason: 'no other eligible model has a usable strength' };
+  if (best.score < baseline + margin) return { reason: `No strength clears the required lead. ${scorePolicy}` };
   if (next?.score === best.score) return { reason: 'equal leading strengths' };
-  return { answer: best.answer, reason: `strength ${best.score} over ${baseline} for ${target.model}` };
+  return { answer: best.answer, reason: `Strength ${best.score} over ${baseline} for ${target.model}. ${scorePolicy}` };
 }
