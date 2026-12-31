@@ -126,6 +126,8 @@ priv fn load_problem(message: str, home: str) -> Option<str> {
         }
         let read = "axnet-load: cannot read fleet manifest $fleet: "
         let pool = "axnet-load: cannot read routing pool $routing: "
+        if message == "${read}EACCES\n" { return .Some("permission denied reading fleet manifest") }
+        if message == "${pool}EACCES\n" { return .Some("permission denied reading routing pool") }
         if message == "${read}ENOENT\n" { return .Some("missing fleet manifest") }
         if message == "${pool}ENOENT\n" { return .Some("missing routing pool") }
         if message == "${read}invalid JSON or UTF-8\n" { return .Some("invalid fleet manifest") }
@@ -233,6 +235,10 @@ priv fn script_json<T: std.Json>(
     parse_input<T>(flag, raw)?
 }
 
+pub fn quota_flag(path: str) -> str {
+    if path.is_empty() { "--quota-script" } else { "--quota-json" }
+}
+
 pub fn quota_report(paths: Locations, path: str) -> QuotaReport needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InputError } {
     let report = if !path.is_empty() {
         parse_input<QuotaReport>("--quota-json $path", read_input("--quota-json", path)?)?
@@ -241,7 +247,8 @@ pub fn quota_report(paths: Locations, path: str) -> QuotaReport needs { std.sys.
     }
     for key in ["claude", "openai", "google"] {
         if pool_for_lab(report, key) is .Some(pool) && pool.lab != key {
-            fail InputError { message: "Wrong lab for $key pool" }
+            let flag = quota_flag(path)
+            fail InputError { message: "Wrong lab for $key pool in $flag" }
         }
     }
     report
