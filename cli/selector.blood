@@ -291,13 +291,14 @@ pub fn pick_device(
         }
         let .Some(alias_hit) = matched_alias else { continue }
 
+        let (priority, _) = h.settings()
         let better = best_idx.is_none()
-            || h.priority < best_priority
-            || (h.priority == best_priority && h.pressure < best_pressure)
+            || priority < best_priority
+            || (priority == best_priority && h.pressure < best_pressure)
         if better {
             best_idx = .Some(j)
             best_alias = alias_hit
-            best_priority = h.priority
+            best_priority = priority
             best_pressure = h.pressure
         }
     }
@@ -869,8 +870,16 @@ test "unknown tier holds fail-closed, multiple aliases match, and device holds e
     aliases.insert("worker-b", "host-worker-test")
     let live_load = LoadReport {
         hosts: [
-            HostLoad { host: "worker-a", priority: 1, eligible: true, reachable: true, headroom: true, pressure: 0.25, reason: "healthy" },
-            HostLoad { host: "worker-b", priority: 2, eligible: true, reachable: true, headroom: true, pressure: 0.10, reason: "healthy" },
+            HostLoad {
+                host: "worker-a", priority: .Some(1), eligible: true,
+                reachable: true, headroom: true, pressure: 0.25,
+                reason: "healthy",
+            },
+            HostLoad {
+                host: "worker-b", priority: .Some(2), eligible: true,
+                reachable: true, headroom: true, pressure: 0.10,
+                reason: "healthy",
+            },
         ],
     }
     let d_host = select_route(
@@ -886,7 +895,11 @@ test "unknown tier holds fail-closed, multiple aliases match, and device holds e
 
     let dead_load = LoadReport {
         hosts: [
-            HostLoad { host: "worker-a", priority: 1, eligible: true, reachable: false, headroom: false, pressure: 1.0, reason: "down" },
+            HostLoad {
+                host: "worker-a", priority: .Some(1), eligible: true,
+                reachable: false, headroom: false, pressure: 1.0,
+                reason: "down",
+            },
         ],
     }
     let d_dev_hold = select_route(
