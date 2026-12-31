@@ -52,9 +52,11 @@ export const READ_ONLY_SPREAD_POLICY = Object.freeze({
   maxTimestampMs: 253_402_300_799_999, maxAdmissions: 6400, maxActiveRuns: 6400,
 });
 const LIMITS = READ_ONLY_SPREAD_POLICY; // Each duration below has its flag, minimum, maximum and default.
-export const TIMING = { staleMs: ['lock-stale-ms', 1, LIMITS.maxLockStaleMs, LIMITS.defaultLockStaleMs],
-  waitMs: ['lock-wait-ms', 0, LIMITS.maxLockWaitMs, LIMITS.defaultLockWaitMs],
-  admissionTtlMs: ['admission-ttl-ms', 1, LIMITS.maxAdmissionTtlMs, LIMITS.defaultAdmissionTtlMs] };
+export const TIMING = Object.freeze({
+  staleMs: Object.freeze(['lock-stale-ms', 1, LIMITS.maxLockStaleMs, LIMITS.defaultLockStaleMs]),
+  waitMs: Object.freeze(['lock-wait-ms', 0, LIMITS.maxLockWaitMs, LIMITS.defaultLockWaitMs]),
+  admissionTtlMs: Object.freeze(['admission-ttl-ms', 1, LIMITS.maxAdmissionTtlMs, LIMITS.defaultAdmissionTtlMs]),
+});
 /** Made for each request, so that a caller who changes one validated policy cannot change the next one. */
 export const defaultSpreadPolicy = () => ({ overflowHosts: [], hostWorkerCaps: {}, maxFleetAgeMs: FLEET_MAX_AGE_MS,
   waveSize: READ_ONLY_SPREAD_POLICY.waveSize, workerLoadCost: READ_ONLY_SPREAD_POLICY.defaultWorkerLoadCost,
@@ -157,18 +159,19 @@ export const upTo = (max) => (v) => positive(v) && v <= max;
 export const mapOf = (validKey, validValue) => (v) => record(v) && exact(v, Reflect.ownKeys(v))
   && uniqueHosts(Object.keys(v), validKey) && Object.keys(v).every((key) => validValue(own(v, key)));
 export const isLab = (v) => LABS.includes(v);
-export const SHARED_FIELDS = { role: (v) => typeof v === 'string', isolation: (v) => v === 'shared',
-  remoteWriters: (v) => v === false, purpose: (v) => typeof v === 'string', peerReview: (v) => typeof v === 'boolean' };
-export const WORKER_FIELDS = { ...SHARED_FIELDS, lab: isLab,
-  id: (v) => typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(v) };
+export const SHARED_FIELDS = Object.freeze({ role: (v) => typeof v === 'string', isolation: (v) => v === 'shared',
+  remoteWriters: (v) => v === false, purpose: (v) => typeof v === 'string',
+  peerReview: (v) => typeof v === 'boolean' });
+export const WORKER_FIELDS = Object.freeze({ ...SHARED_FIELDS, lab: isLab,
+  id: (v) => typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(v) });
 export const isTime = (v) => typeof v === 'string' && Number.isFinite(Date.parse(v));
-export const POOL_FIELDS = {
+export const POOL_FIELDS = Object.freeze({
   state: (v) => ['ok', 'behind', 'exhausted', 'throttled', 'reserve', 'unknown'].includes(v),
   knownAccounts: count, viableAccounts: count, stale: (v) => typeof v === 'boolean',
   hold: (v) => v === null || isTime(v), remaining: (v) => v === null || (amount(v) && v <= 100),
-  oldestCheckedAt: (v) => v == null || instant(v) >= 0 };
+  oldestCheckedAt: (v) => v == null || instant(v) >= 0 });
 // Check each field before comparing two of them, because comparing a plain object with a number throws.
-export const isPoolReading = (pool, lab) => own(pool, 'lab') === lab
+export const isPoolReading = (pool, lab) => isLab(lab) && record(pool) && own(pool, 'lab') === lab
   && Object.entries(POOL_FIELDS).every(([key, check]) => readable(pool, key) && check(own(pool, key)))
   && own(pool, 'viableAccounts') <= own(pool, 'knownAccounts');
 
@@ -240,7 +243,8 @@ export function isCompleteScan(scan, isHost) {
   return hasOnly(scan, Object.keys(fields)) && ['runs', 'observedAt'].every((key) => own(scan, key) !== undefined)
     && invalidField(scan, fields) === undefined;
 }
-export const NEW_LEDGER = { activeFloor: 0, fleetFloor: 0, quotaFloor: 0, quotaFloors: {}, admissions: [] };
+export const NEW_LEDGER = Object.freeze({ activeFloor: 0, fleetFloor: 0, quotaFloor: 0,
+  quotaFloors: Object.freeze({}), admissions: Object.freeze([]) });
 const isAdmission = (v, isHost) => exact(v, ['host', 'lab', 'loadCost', 'memCost', 'expiresAt']) && isHost(v.host)
   && isLab(v.lab) && positive(v.loadCost) && positive(v.memCost) && isMs(v.expiresAt);
 /** Checks recorded admissions. Each lab keeps one time floor for every pool ceiling from zero to the maximum. */
