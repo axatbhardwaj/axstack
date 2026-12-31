@@ -563,7 +563,19 @@ async function classify(f) {
   return { code: 0, result: { action: 'pick', kind: packet.kind, target, grantsAuthority: false } };
 }
 
-export async function dispatch(f) {
+// A caller comparing single-role picks can reuse one read and ask which binding
+// survives with only one lab's instances enabled. Keep every other gate intact.
+function restrictInstances(settings, onlyLab) {
+  if (onlyLab === undefined) return settings;
+  if (!LABS.includes(onlyLab)) throw Error('invalid lab restriction');
+  const driver = DRIVERS[onlyLab];
+  const instances = settings ? settings.providerInstances ?? {} : { [driver]: { driver, enabled: true } };
+  return { ...settings, providerInstances: Object.fromEntries(
+    Object.entries(instances).filter(([, instance]) => instance?.driver === driver),
+  ) };
+}
+
+export async function dispatch(f, { read = readInputs, onlyLab } = {}) {
   if (f['--classify']) return classify(f);
   if (f['--race'] !== undefined) return race(f);
   const { role } = f;
@@ -584,10 +596,10 @@ export async function dispatch(f) {
     if (overrun) return { code: 2, result: { action: 'held', role, ...review, ...overrun, excluded: [] } };
   }
   const checkCrossProvider = role !== 'axstack-owner';
-  const inputs = await readInputs(f, checkCrossProvider, true);
+  const inputs = await read(f, checkCrossProvider, true);
   const { loaded, g, capabilities, reread, catalogs } = inputs;
   const request = {
-    role, pools: g.pools, settings: loaded?.settings, lab: f['--lab'], authorLabs: f['--author-lab'],
+    role, pools: g.pools, settings: restrictInstances(loaded?.settings, onlyLab), lab: f['--lab'], authorLabs: f['--author-lab'],
     exclude: f['--exclude'], mode: f['--mode'], purpose: f['--purpose'], tokens: f['--tokens'] === undefined ? undefined : Number(f['--tokens']),
     phase: f['--phase'], budget: f['--budget'], security: f['--security'],
   };
