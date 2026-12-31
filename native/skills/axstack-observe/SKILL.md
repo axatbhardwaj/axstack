@@ -142,9 +142,13 @@ completion instructions.
 
 ## Evidence and Council
 
-For substantial or sensitive work one model family owns each result, and by
-default two distinct fresh high-effort blind outside labs review independently.
-Each reviewer first reads the user's original request
+Whenever outside review is required (including substantial or sensitive work,
+published articles, integrated slice heads and kept optimization winners), one
+model family owns each result and, by default, independent review and approval
+from two distinct fresh high-effort blind outside labs are required (two
+reviewers or approvals from one lab never suffice). Unrelated smaller tasks
+follow their project review rules. Each reviewer first reads the user's
+original request
 and amendments, then checks direction, exclusions and observed effects.
 A passing test can prove the wrong outcome. Reopen the earliest mistaken
 phase on contrary evidence and repeat the checks that depend on it.
@@ -166,13 +170,13 @@ work, while preserving Act's edit-free merge proof rule. If no independent
 outside seat remains, report the real block and stop.
 
 This fallback never covers peer PRs, unresolved dissent (a missing lab never
-erases dissent), unfinished or failed reviews, missing evidence, non-quota
-holds, tests, CI, external checks, stricter project or human requirements,
-repository protections, consent, live effects, releases or installs. Lane
-votes, Council, research, design or scope challenges, scope, publication and
-delivery gates stay unchanged. No change can self-authorize past base stop
-policy, and changes to the stop-policy file (`.axstack/stops.json`) still
-require paired enhanced review.
+erases dissent), pending, unfinished or failed reviews, missing evidence,
+non-quota holds, tests, CI, external checks, stricter project or human
+requirements, repository protections, consent, live effects, releases or
+installs. Lane votes, Council, research, design or scope challenges, scope,
+publication and delivery gates stay unchanged. No change can self-authorize
+past base stop policy, and changes to the stop-policy file
+(`.axstack/stops.json`) still require paired enhanced review.
 
 Check every attempt, including failures and replacements. Reported approvals
 can hide another review requesting changes.
