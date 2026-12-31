@@ -255,9 +255,25 @@ pub fn quota_flag(path: str) -> str {
     if path.is_empty() { "--quota-script" } else { "--quota-json" }
 }
 
-pub fn quota_report(paths: Locations, path: str) -> QuotaReport needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InputError } {
+@derive(Copy)
+pub enum QuotaInputLabel {
+    WithPath,
+    FlagOnly,
+}
+
+pub fn quota_report(
+    paths: Locations, path: str, diagnostic: QuotaInputLabel,
+) -> QuotaReport
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { InputError } {
     let report = if !path.is_empty() {
-        parse_input<QuotaReport>("--quota-json $path", read_input("--quota-json", path)?)?
+        let label = if diagnostic is .WithPath {
+            "--quota-json $path"
+        } else {
+            "--quota-json"
+        }
+        let raw = read_input("--quota-json", path)?
+        parse_input<QuotaReport>(label, raw)?
     } else {
         script_json<QuotaReport>(paths, "--quota-script", paths.quota_script, ["status", "--json", "--no-cache"])?
     }

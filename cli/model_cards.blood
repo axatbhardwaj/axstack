@@ -2,13 +2,13 @@ namespace axstack
 
 @derive(std.Json, Copy)
 pub struct DomainStrengths {
-    coding_bugfix: f64 = 0.0
-    agentic_terminal: f64 = 0.0
-    frontend_ui_design: f64 = 0.0
-    deep_reasoning_math: f64 = 0.0
-    long_context: f64 = 0.0
-    research_factuality: f64 = 0.0
-    writing_comms: f64 = 0.0
+    coding_bugfix: f64
+    agentic_terminal: f64
+    frontend_ui_design: f64
+    deep_reasoning_math: f64
+    long_context: f64
+    research_factuality: f64
+    writing_comms: f64
 }
 
 @derive(std.Json)

@@ -11,7 +11,12 @@
       "effort_option": "effort",
       "domain_strengths_0_100": {
         "coding_bugfix": 30,
-        "frontend_ui_design": 30
+        "agentic_terminal": 0,
+        "frontend_ui_design": 30,
+        "deep_reasoning_math": 0,
+        "long_context": 0,
+        "research_factuality": 0,
+        "writing_comms": 0
       },
       "variants": [
         {
@@ -36,7 +41,12 @@
       "effort_option": "effort",
       "domain_strengths_0_100": {
         "coding_bugfix": 30,
-        "frontend_ui_design": 30
+        "agentic_terminal": 0,
+        "frontend_ui_design": 30,
+        "deep_reasoning_math": 0,
+        "long_context": 0,
+        "research_factuality": 0,
+        "writing_comms": 0
       },
       "variants": [
         {
@@ -61,7 +71,12 @@
       "effort_option": "reasoningEffort",
       "domain_strengths_0_100": {
         "coding_bugfix": 90,
-        "frontend_ui_design": 90
+        "agentic_terminal": 0,
+        "frontend_ui_design": 90,
+        "deep_reasoning_math": 0,
+        "long_context": 0,
+        "research_factuality": 0,
+        "writing_comms": 0
       },
       "variants": [
         {
@@ -86,7 +101,12 @@
       "effort_option": "thought_level",
       "domain_strengths_0_100": {
         "coding_bugfix": 30,
-        "frontend_ui_design": 30
+        "agentic_terminal": 0,
+        "frontend_ui_design": 30,
+        "deep_reasoning_math": 0,
+        "long_context": 0,
+        "research_factuality": 0,
+        "writing_comms": 0
       },
       "variants": [
         {
@@ -111,7 +131,12 @@
       "effort_option": "effort",
       "domain_strengths_0_100": {
         "coding_bugfix": 30,
-        "frontend_ui_design": 30
+        "agentic_terminal": 0,
+        "frontend_ui_design": 30,
+        "deep_reasoning_math": 0,
+        "long_context": 0,
+        "research_factuality": 0,
+        "writing_comms": 0
       },
       "variants": [
         {
@@ -136,7 +161,12 @@
       "effort_option": "thought_level",
       "domain_strengths_0_100": {
         "coding_bugfix": 30,
-        "frontend_ui_design": 30
+        "agentic_terminal": 0,
+        "frontend_ui_design": 30,
+        "deep_reasoning_math": 0,
+        "long_context": 0,
+        "research_factuality": 0,
+        "writing_comms": 0
       },
       "variants": [
         {
@@ -161,7 +191,12 @@
       "effort_option": "reasoningEffort",
       "domain_strengths_0_100": {
         "coding_bugfix": 30,
-        "frontend_ui_design": 30
+        "agentic_terminal": 0,
+        "frontend_ui_design": 30,
+        "deep_reasoning_math": 0,
+        "long_context": 0,
+        "research_factuality": 0,
+        "writing_comms": 0
       },
       "variants": [
         {
@@ -186,7 +221,12 @@
       "effort_option": "reasoningEffort",
       "domain_strengths_0_100": {
         "coding_bugfix": 30,
-        "frontend_ui_design": 30
+        "agentic_terminal": 0,
+        "frontend_ui_design": 30,
+        "deep_reasoning_math": 0,
+        "long_context": 0,
+        "research_factuality": 0,
+        "writing_comms": 0
       },
       "variants": [
         {
@@ -211,7 +251,12 @@
       "effort_option": "effort",
       "domain_strengths_0_100": {
         "coding_bugfix": 30,
-        "frontend_ui_design": 30
+        "agentic_terminal": 0,
+        "frontend_ui_design": 30,
+        "deep_reasoning_math": 0,
+        "long_context": 0,
+        "research_factuality": 0,
+        "writing_comms": 0
       },
       "variants": [
         {
@@ -236,7 +281,12 @@
       "effort_option": "reasoningEffort",
       "domain_strengths_0_100": {
         "coding_bugfix": 30,
-        "frontend_ui_design": 30
+        "agentic_terminal": 0,
+        "frontend_ui_design": 30,
+        "deep_reasoning_math": 0,
+        "long_context": 0,
+        "research_factuality": 0,
+        "writing_comms": 0
       },
       "variants": [
         {

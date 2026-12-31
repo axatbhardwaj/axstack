@@ -12,8 +12,10 @@ import time
 import unittest
 from copy import deepcopy
 from fnmatch import fnmatchcase
+from io import BytesIO
 from pathlib import Path
 from typing import NamedTuple
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 CARDS = ROOT / "tests/fixtures/cards.json"
@@ -516,6 +518,52 @@ class CliTests(unittest.TestCase):
                         cards[key] = bad
                     self.cli(*args, "--cards", self.write("bad.json", cards), code=1, error=key)
         self.cli(*args, "--cards", CARDS, "--role", "scout", "--mode", "video", code=1, error="--mode")
+
+    def test_route_requires_every_strength_like_launch_helper(self):
+        helper = ROOT.parent / "runtime/allocation/task-strength.mjs"
+        script = self.write("read-scores.mjs", f"""
+import {{readScores}} from {json.dumps(helper.as_uri())};
+try {{
+  const {{scores}} = readScores(process.argv[2], "coding_bugfix",
+                                Date.parse({json.dumps(NOW)}));
+  console.log(scores.get("gpt-6-luna"));
+}} catch (error) {{
+  console.error(error.message);
+  process.exitCode = 1;
+}}
+""")
+        cards = json.loads(CARDS.read_text())
+        luna = cards["models"]["gpt-6-luna"]["domain_strengths_0_100"]
+        luna["coding_bugfix"] = 0
+        path = self.tmp / "private-cards.json"
+
+        def launch_helper():
+            return subprocess.run(
+                [self.node, script, path], env=self.env,
+                capture_output=True, text=True, timeout=10)
+
+        def route(**kwargs):
+            return self.cli(
+                "route", "--cards", path, "--quota-json", self.quota,
+                "--strength", "coding_bugfix", **kwargs)
+
+        for strength in tuple(luna):
+            with self.subTest(strength=strength):
+                value = luna.pop(strength)
+                self.write(path.name, cards)
+                result = launch_helper()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(
+                    "missing or invalid strength", result.stderr)
+                self.assertEqual(result.stdout, "")
+                luna[strength] = value
+                self.assertEqual(
+                    route(code=1, error="--cards", hide_path=path), "")
+        self.write(path.name, cards)
+        result = launch_helper()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), 0)
+        self.assertEqual(json.loads(route())["status"], "ok")
 
     def prediction(self, hosts):
         return self.write("prediction", {
@@ -1399,6 +1447,51 @@ process.stderr.write("x".repeat({err}));
                                             f"Missing or invalid ISO-8601 clock with timezone in {flags[0]}")
                         self.assertFalse(self.state.exists())
 
+    def test_status_quota_clock_errors(self):
+        cases = {
+            "invalid": {"now": "/private/invented-clock"},
+            "empty": {"now": ""},
+            "missing": {},
+            "null": {"now": None},
+            "object": {"now": {"report": "invented-report-text"}},
+            "valid": {"now": NOW},
+        }
+        for name, clock in cases.items():
+            data = quota()
+            del data["now"]
+            data.update(clock)
+            saved = self.write("private-quota.json", data)
+            script = self.stand_in(
+                json.dumps(data),
+                'console.error("invented-script-text");')
+            for flag, path, extra in [
+                ("--quota-json", saved, []),
+                ("--quota-script", script, ["--node", self.node]),
+            ]:
+                for mode in [[], ["--json"]]:
+                    args = ["status", flag, path, *extra, *mode]
+                    with self.subTest(case=name, input=flag, mode=mode):
+                        if name == "valid":
+                            result = json.loads(self.cli(*args))
+                            self.assertEqual(result["now"], NOW)
+                            continue
+                        result = subprocess.run(
+                            [self.binary, *args], cwd=self.tmp,
+                            env=self.env, capture_output=True,
+                            text=True, timeout=10)
+                        self.assertEqual(result.returncode, 1, result)
+                        self.assertEqual(result.stdout, "")
+                        self.assertIn(flag, result.stderr)
+                        if name in ("invalid", "empty", "missing"):
+                            self.assertIn("clock", result.stderr)
+                        for private in (
+                            str(path), path.name,
+                            "/private/invented-clock",
+                            "invented-report-text",
+                            "invented-script-text",
+                        ):
+                            self.assertNotIn(private, result.stderr)
+
     def test_load_read_permission(self):
         self.record_ssh()
         self.sync_holds([])
@@ -1507,33 +1600,201 @@ setTimeout(()=>{}, 70000);
             else:
                 self.fail(f"fixture process {pid} survived the timeout")
 
-    def test_builder(self):
+    def card_snapshot(self):
         import build_model_cards as builder
 
-        snapshot = {"date": "2026-01-01", "generatedAt": NOW, "benchmarks": [],
-                    "models": [], "variants": [], "observations": []}
+        snapshot = {
+            "date": "2026-01-01", "generatedAt": NOW, "benchmarks": [],
+            "models": [], "variants": [], "observations": [],
+        }
         for mid in builder.TARGET_MODELS:
             snapshot["models"].append({"id": mid, "name": mid})
             vid = mid + "@high"
-            snapshot["variants"].append({"id": vid, "modelId": mid, "effort": "high"})
-            for bench, score in [("aa-intelligence-index-v5.1.1", 50),
-                                 ("aa-cost-per-task-index", 1), ("bughunt", 10)]:
-                snapshot["observations"].append({"variantId": vid, "benchmarkId": bench, "value": score})
+            snapshot["variants"].append(
+                {"id": vid, "modelId": mid, "effort": "high"})
+            for bench, score in [
+                ("aa-intelligence-index-v5.1.1", 50),
+                ("aa-cost-per-task-index", 1),
+            ]:
+                snapshot["observations"].append({
+                    "variantId": vid, "benchmarkId": bench,
+                    "value": score,
+                })
+        return snapshot
+
+    def test_builder(self):
+        import build_model_cards as builder
+
+        snapshot = self.card_snapshot()
         program = self.tmp / "build_model_cards.py"
         shutil.copyfile(ROOT / program.name, program)
         out = self.tmp / "model_cards.json"
-        subprocess.run([sys.executable, program, "--snapshot", self.write("snap", snapshot)],
-                       cwd=self.tmp.parent, check=True, capture_output=True)
+        local = self.write("private-snapshot.json", snapshot)
+        subprocess.run(
+            [sys.executable, program, "--snapshot", local],
+            cwd=self.tmp.parent, check=True, capture_output=True)
         cards = json.loads(out.read_text())
-        self.assertEqual(cards["source"], builder.SNAPSHOT_URL)
-        self.assertEqual(cards["snapshot_date"], snapshot["date"])
         self.assertEqual(cards["generated_at"], NOW)
-        self.assertEqual(cards["models"]["gpt-6.2-sol"]["variants"][0]["aa_index_v5_1_1"], 50)
-        by_flag = self.cli("route", "--cards", out, "--quota-json", self.quota)
+        sol = cards["models"]["gpt-6.2-sol"]["variants"][0]
+        self.assertEqual(sol["aa_index_v5_1_1"], 50)
+        args = ["route", "--quota-json", self.quota]
+        by_flag = self.cli(*args, "--cards", out)
         config = self.write("locations", {"cards": str(out)})
-        self.assertEqual(by_flag, self.cli("route", "--config", config, "--quota-json", self.quota))
-        self.assertEqual(json.loads(by_flag)["source"], cards["source"])
-        self.assertEqual(json.loads(by_flag)["snapshot_date"], cards["snapshot_date"])
+        self.assertEqual(by_flag, self.cli(*args, "--config", config))
+
+        live = dict(snapshot, date="2026-01-02")
+        response = BytesIO(json.dumps({"snapshot": live}).encode())
+        fetched = self.tmp / "fetch-cards.json"
+        argv = [program.name, "--fetch", "--out", str(fetched)]
+        with patch.object(sys, "argv", argv), patch.object(
+            builder.urllib.request, "urlopen", return_value=response
+        ) as fetch:
+            builder.main()
+        fetch.assert_called_once_with(builder.SNAPSHOT_URL, timeout=30)
+        for path, output, source, date in [
+            (out, by_flag, "local snapshot", snapshot["date"]),
+            (fetched, self.cli(*args, "--cards", fetched),
+             builder.SNAPSHOT_URL, live["date"]),
+        ]:
+            for surface, raw in [("cards", path.read_text()),
+                                 ("route", output)]:
+                with self.subTest(source=source, surface=surface):
+                    self.assertNotIn(local.name, raw)
+                    data = json.loads(raw)
+                    self.assertEqual(data["source"], source)
+                    self.assertEqual(data["snapshot_date"], date)
+
+    def test_builder_requires_date_before_writing(self):
+        snapshot = self.card_snapshot()
+        program = ROOT / "build_model_cards.py"
+        for date in (..., None, "", " \t\n "):
+            if date is ...:
+                del snapshot["date"]
+            else:
+                snapshot["date"] = date
+            for existing in (False, True):
+                with self.subTest(date=date, existing=existing):
+                    out = self.tmp / "cards.json"
+                    expected = "previous cards\n" if existing else None
+                    out.unlink(missing_ok=True)
+                    if expected is not None:
+                        out.write_text(expected)
+                    local = self.write("snapshot.json", snapshot)
+                    result = subprocess.run(
+                        [sys.executable, program, "--snapshot", local,
+                         "--out", out], capture_output=True, text=True)
+                    with self.subTest(check="error"):
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn("nonempty date", result.stderr)
+                        self.assertNotIn("Traceback", result.stderr)
+                    with self.subTest(check="output"):
+                        actual = (
+                            out.read_text() if out.exists() else None
+                        )
+                        self.assertTrue(
+                            actual == expected,
+                            "Cards were created or replaced",
+                        )
+
+    def test_builder_redacts_malformed_snapshot_diagnostics(self):
+        private_metric = "/private/invented-metric"
+        snapshot = self.card_snapshot()
+        observation = snapshot["observations"][0]
+        observation["value"] = private_metric
+        bad_metric = json.dumps(snapshot)
+        observation["value"] = {"metric": private_metric}
+        cases = [
+            ("text metric", bad_metric),
+            ("object metric", json.dumps(snapshot)),
+            ("unexpected shape", json.dumps({"snapshot": [snapshot]})),
+            ("malformed JSON", '{"snapshot":'),
+        ]
+        program = ROOT / "build_model_cards.py"
+        out = self.write("cards.json", "previous cards\n")
+        for case, raw in cases:
+            with self.subTest(case=case):
+                local = self.write("private-snapshot.json", raw)
+                result = subprocess.run(
+                    [sys.executable, program, "--snapshot", local,
+                     "--out", out], capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(out.read_text(), "previous cards\n")
+                with self.subTest(check="privacy"):
+                    for private in (
+                        private_metric, str(local), str(program),
+                        "Traceback",
+                    ):
+                        self.assertNotIn(private, result.stderr)
+                with self.subTest(check="diagnostic"):
+                    self.assertIn(
+                        "Invalid snapshot data", result.stderr)
+
+    def test_builder_normalizes_both_score_directions(self):
+        import build_model_cards as builder
+
+        snapshot = self.card_snapshot()
+        entries = list(builder.TARGET_MODELS)[:3]
+        measurements = [(20, 40), (35, 60), (80, 100)]
+        for mid, values in zip(entries, measurements):
+            snapshot["variants"].append({
+                "id": mid + "@medium", "modelId": mid,
+                "effort": "medium",
+            })
+            for effort, value in zip(("medium", "high"), values):
+                snapshot["observations"].append({
+                    "variantId": f"{mid}@{effort}",
+                    "benchmarkId": "bughunt", "value": value,
+                })
+        # Higher wins with 40, 60, 100. Lower wins with 20, 35, 80.
+        for higher, expected in [(True, [0, 33.3, 100]),
+                                 (False, [100, 75, 0])]:
+            with self.subTest(higher=higher):
+                snapshot["benchmarks"] = [
+                    {"id": "bughunt", "higherIsBetter": higher}]
+                cards = builder.build_cards_from_snapshot(snapshot)
+                scores = [cards["models"][mid]["domain_strengths_0_100"]
+                          ["coding_bugfix"] for mid in entries]
+                self.assertEqual(scores, expected)
+
+    def test_builder_marks_data_without_changing_numeric_scores(self):
+        import build_model_cards as builder
+
+        snapshot = self.card_snapshot()
+        winner, weakest = list(builder.TARGET_MODELS)[:2]
+        for mid, bench, value in [
+            (winner, "bughunt", 100), (weakest, "bughunt", 10),
+            (weakest, "aa-mlcr-aa", 0), (winner, "aa-mlcr-aa", None),
+        ]:
+            snapshot["observations"].append({
+                "variantId": mid + "@high", "benchmarkId": bench,
+                "value": value,
+            })
+        cards = builder.build_cards_from_snapshot(snapshot)
+        before = self.write("new-cards.json", cards)
+        for mid, model in cards["models"].items():
+            with self.subTest(model=mid):
+                available = model.pop("domain_data_available", {})
+                self.assertEqual(set(available), set(builder.DOMAINS))
+                for strength in builder.DOMAINS:
+                    measured = (
+                        strength == "coding_bugfix"
+                        and mid in (winner, weakest)
+                    ) or (
+                        strength == "long_context" and mid == weakest
+                    )
+                    self.assertIs(available[strength], measured)
+                expected = dict.fromkeys(builder.DOMAINS, 0)
+                if mid == winner:
+                    expected["coding_bugfix"] = 100
+                scores = model["domain_strengths_0_100"]
+                self.assertEqual(scores, expected)
+                self.assertTrue(all(type(v) in (int, float)
+                                    for v in scores.values()))
+        after = self.write("old-cards.json", cards)
+        args = ["route", "--quota-json", self.quota]
+        self.assertEqual(self.cli(*args, "--cards", before),
+                         self.cli(*args, "--cards", after))
 
     def test_quota_script_is_read_only(self):
         script = self.write("probe.mjs", """

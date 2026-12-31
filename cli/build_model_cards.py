@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 SNAPSHOT_URL = "https://mypriors.com/api/snapshot"
+LOCAL_SNAPSHOT_SOURCE = "local snapshot"
 
 # Exact mapping: mypriors_id -> (dispatch_model_id, canonical_lab, driver, effort_option)
 TARGET_MODELS: dict[str, tuple[str, str, str, str]] = {
@@ -65,8 +66,18 @@ DOMAINS: dict[str, list[str]] = {
 }
 
 
-def build_cards_from_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
+class SnapshotDateError(ValueError):
+    """The snapshot does not contain a nonempty date."""
+
+
+def build_cards_from_snapshot(
+    payload: dict[str, Any], *, source: str = LOCAL_SNAPSHOT_SOURCE,
+) -> dict[str, Any]:
     snap = payload.get("snapshot", payload)
+    date = snap.get("date")
+    if not isinstance(date, str) or not date.strip():
+        raise SnapshotDateError("Snapshot requires a nonempty date")
+
     target_set = set(TARGET_MODELS.keys())
     benches = {b["id"]: b for b in snap["benchmarks"]}
     models = {m["id"]: m for m in snap["models"] if m["id"] in target_set}
@@ -98,16 +109,24 @@ def build_cards_from_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
                 continue
             lo, hi = min(vals.values()), max(vals.values())
             span = (hi - lo) if hi > lo else 1.0
-            norm_bench[bid] = {m: round(100.0 * (v - lo) / span, 1) for m, v in vals.items()}
+            higher = benches.get(bid, {}).get("higherIsBetter", True)
+            norm_bench[bid] = {
+                mid: round(
+                    100.0 * (v - lo if higher else hi - v) / span, 1,
+                )
+                for mid, v in vals.items()
+            }
 
     out_models: dict[str, Any] = {}
     for mid, (dispatch_id, canonical_lab, driver, effort_option) in TARGET_MODELS.items():
         if mid not in models:
             raise ValueError(f"Snapshot missing expected model {mid!r}")
         dom_scores: dict[str, float] = {}
+        data_available: dict[str, bool] = {}
         for dom, bids in DOMAINS.items():
             scores = [norm_bench[b][mid] for b in bids if b in norm_bench and mid in norm_bench[b]]
             dom_scores[dom] = round(sum(scores) / len(scores), 1) if scores else 0
+            data_available[dom] = bool(scores)
 
         variants: list[dict[str, Any]] = []
         for vid in sorted(var_metrics.keys()):
@@ -140,12 +159,13 @@ def build_cards_from_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
             "driver": driver,
             "effort_option": effort_option,
             "domain_strengths_0_100": dom_scores,
+            "domain_data_available": data_available,
             "variants": variants,
         }
 
     return {
-        "source": SNAPSHOT_URL,
-        "snapshot_date": snap.get("date"),
+        "source": source,
+        "snapshot_date": date,
         "generated_at": snap.get("generatedAt"),
         "domains": DOMAINS,
         "models": out_models,
@@ -165,11 +185,21 @@ def main() -> None:
 
     if args.fetch:
         with urllib.request.urlopen(SNAPSHOT_URL, timeout=30) as resp:
-            payload = json.loads(resp.read().decode("utf-8", errors="strict"))
+            raw = resp.read()
     else:
-        payload = json.loads(Path(args.snapshot).read_bytes().decode("utf-8", errors="strict"))
+        raw = Path(args.snapshot).read_bytes()
 
-    cards = build_cards_from_snapshot(payload)
+    card_source = SNAPSHOT_URL if args.fetch else LOCAL_SNAPSHOT_SOURCE
+    try:
+        payload = json.loads(raw.decode("utf-8", errors="strict"))
+        cards = build_cards_from_snapshot(payload, source=card_source)
+    except SnapshotDateError as error:
+        parser.error(str(error))
+    except (
+        AttributeError, KeyError, OverflowError,
+        RecursionError, TypeError, ValueError,
+    ):
+        parser.error("Invalid snapshot data")
     Path(args.out).write_text(json.dumps(cards, indent=2) + "\n", encoding="utf-8")
     print(f"Wrote {args.out} ({len(cards['models'])} models, snapshot_date={cards['snapshot_date']})")
 

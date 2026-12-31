@@ -312,11 +312,11 @@ priv fn run_route(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Env, st
 
     let cards_path = paths.cards.clone()
     let cards_raw = read_input("--cards (python3 build_model_cards.py --fetch)", cards_path)?
-    let cards = parse_input<ModelCards>("--cards $cards_path", cards_raw)?
+    let cards = parse_input<ModelCards>("--cards", cards_raw)?
     if cards.source.trim().is_empty() || cards.snapshot_date.trim().is_empty() {
         fail InputError { message: "--cards requires nonempty source and snapshot_date" }
     }
-    let quota = quota_report(paths, quota_path)?
+    let quota = quota_report(paths, quota_path, .WithPath)?
     let aliases = if !aliases_path.is_empty() {
         let af_raw = read_input("--aliases", aliases_path)?
         let af = parse_input<AliasFile>("--aliases $aliases_path", af_raw)?
@@ -521,7 +521,7 @@ priv fn run_candidates_record(args: Vec<str>, start_idx: u64) -> i32 needs { std
     let resolved_now = if now_set {
         now_iso
     } else {
-        let q = quota_report(paths, "")?
+        let q = quota_report(paths, "", .WithPath)?
         q.now
     }
     check_clock(resolved_now, if now_set { "--now" } else { "--quota-script" })?
@@ -728,7 +728,7 @@ priv fn run_candidates(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.En
     }
 
     let paths = resolve_locations(move flags)?
-    let quota = quota_report(paths, quota_path)?
+    let quota = quota_report(paths, quota_path, .WithPath)?
     let resolved_now = if now_set { now_iso } else { quota.now.clone() }
     check_clock(resolved_now, if now_set { "--now" } else { quota_flag(quota_path) })?
 
@@ -851,7 +851,8 @@ priv fn run_status(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Env, s
         i += 1
     }
     let paths = resolve_locations(move flags)?
-    let quota = quota_report(paths, quota_path)?
+    let quota = quota_report(paths, quota_path, .FlagOnly)?
+    check_clock(quota.now, quota_flag(quota_path))?
     let hot = detect_hot_pools(
         quota,
         CandidatesPolicy {
