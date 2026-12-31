@@ -28,15 +28,22 @@ export function validSeries(value) {
 }
 
 function membership(viable, keyOf) {
-  const members = viable.map(({ account, paced }) => [keyOf(account), paced.weeklyResetAt]).sort();
+  const members = viable.map(({ account, paced }) => [keyOf(account), paced])
+    .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
   const set = createHash('sha256').update(members.map(([key]) => key).join('')).digest('hex');
-  return { set, resets: members.map(([, reset]) => reset) };
+  const windows = members.map(([, paced]) => paced);
+  return { set, resets: windows.map((w) => w.weeklyResetAt), windows };
 }
 
 function sameWindow(series, current, time) {
+  const first = Date.parse(series.samples[0][0]);
   return series.set === current.set && series.resets.length === current.resets.length
     && series.resets.every((reset, i) => {
-      if (reset === null) return true;
+      const { expiredResetMs, weeklyStartMs } = current.windows[i];
+      // An expired reset can still prove a crossing even if earlier probes omitted it.
+      if (expiredResetMs !== null && expiredResetMs > first && expiredResetMs <= time) return false;
+      // Allow for reset drift when a newly reported window could overlap a prior week.
+      if (reset === null) return weeklyStartMs === null || weeklyStartMs <= first - HOUR;
       // An omitted reset cannot bridge a renewal already observed in this series.
       if (current.resets[i] === null) return Date.parse(reset) > time;
       return Math.abs(Date.parse(reset) - Date.parse(current.resets[i])) <= HOUR;
@@ -55,7 +62,7 @@ export function advanceSeries(previous, basis, keyOf, now) {
   const current = membership(viable, keyOf);
   const sample = [oldestCheckedAt, remaining];
   if (!previous || bogus || !sameWindow(previous, current, time) || remaining > last[1] + 2) {
-    return { ...current, samples: [sample] };
+    return { set: current.set, resets: current.resets, samples: [sample] };
   }
   const samples = previous.samples.filter(([at]) => time - Date.parse(at) <= 6 * HOUR);
   // Preserve the start of each interval and a moving endpoint between intervals.
@@ -96,7 +103,7 @@ export function seriesFields(pool, basis, { series, keyOf }) {
   // Dividing by a rounded hourly rate can turn an exact tie into an early warning.
   const duration = last * elapsed / spent;
   const exhaustion = new Date(Date.parse(end) + duration);
-  if (Number.isFinite(exhaustion.getTime())) fields.projectedExhaustionAt = exhaustion.toISOString();
+  if (exhaustion.getUTCFullYear() <= 9999) fields.projectedExhaustionAt = exhaustion.toISOString();
   if (timed) fields.runsOutBeforeReset = duration < earliest - Date.parse(end) ? true : common ? false : null;
   return fields;
 }
@@ -108,6 +115,8 @@ export const outlookHelp = `Quota outlook (quota.mjs status --json):
   fresh (90s hub, 390s Google). Keep up to 80 samples, 5 minutes apart except the newest. Start over
   on membership changes, a crossed reset, drift over 1h from a first known reset or a rise over 2 points
   in one step. A net rise over 2 points leaves burn unknown. projectedExhaustionAt needs positive burn.
+  A newly known window must start at least 1h before the first sample to keep earlier readings.
+  Whole percentages can hide slow use as zero, and drifting resets on idle accounts can restart the series.
   Status text shows burn to 3 significant digits and run-out as none for measured zero. JSON keeps full precision.
   A failed inventory, a degraded account or any missing or expired reset leaves weeklyResetAt and
   runsOutBeforeReset unknown. Missing reset times alone do not hide a measured rate.
