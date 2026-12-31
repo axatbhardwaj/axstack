@@ -875,6 +875,37 @@ writeFileSync(1, %s);
         self.cli(*self.record, "--now", NOW)
         self.cli("status", "--quota-json", self.quota)
 
+    def test_missing_paths_without_config(self):
+        home = self.tmp / "home"
+        home.mkdir()
+        self.env["HOME"] = str(home)
+        trace = self.tmp / "ran"
+        script = self.stand_in(json.dumps(quota()), "writeFileSync('ran', 'yes')")
+        load = self.write("load.mjs", """
+import {writeFileSync} from 'node:fs';
+writeFileSync('ran', 'yes');
+console.log(JSON.stringify({hosts: []}));
+""")
+        cfg = self.write("home/paths.json", dict(node=str(self.node), quota_script=str(script),
+                                                 load_script=str(load), cards=str(CARDS)))
+        for flag, args in [
+            ("--node", ["status"]),
+            ("--quota-script", ["status", "--node", self.node]),
+            ("--load-script", ["route", "--cards", CARDS, "--quota-json", self.quota,
+                               "--live-load", "--node", self.node]),
+            ("--cards", ["route", "--quota-json", self.quota]),
+        ]:
+            with self.subTest(flag=flag):
+                result = subprocess.run([self.binary, *args], cwd=self.tmp, env=self.env,
+                                        capture_output=True, text=True)
+                self.assertFalse(trace.exists())
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(flag, result.stderr)
+                self.assertIn("no settings file", result.stderr.lower())
+                self.assertRegex(result.stderr, r"(?i)example.*--config \S+")
+        self.cli("route", "--config", cfg, "--live-load")
+        self.assertTrue(trace.exists())
+
     def test_location_errors(self):
         route = ["route", "--cards", CARDS, "--quota-json", self.quota, "--live-load"]
         for command, error in [
