@@ -224,6 +224,16 @@ test('dispatch warns only before the earliest reset without changing picks or wr
   }
 });
 
+test('exact exhaustion at reset stays safe even with a repeating decimal rate', async (t) => {
+  const { pool, run } = fixture(t);
+  await pool(0, 20, [246]);
+  await pool(60, 16, [246]);
+  const result = await run(dispatch, 123, hub(123, 10, [246]));
+  assert.equal(result.pools.openai.projectedExhaustionAt, iso(246));
+  assert.equal(result.pools.openai.runsOutBeforeReset, false);
+  assert.ok(!('quotaWarnings' in result));
+});
+
 test('legacy caches and null series preserve picks, holds and exit codes', async (t) => {
   const { seed, disk, run } = fixture(t);
   for (const held of [false, true]) {
