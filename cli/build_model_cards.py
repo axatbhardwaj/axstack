@@ -66,13 +66,17 @@ DOMAINS: dict[str, list[str]] = {
 }
 
 
+class SnapshotDateError(ValueError):
+    """The snapshot does not contain a nonempty date."""
+
+
 def build_cards_from_snapshot(
     payload: dict[str, Any], *, source: str = LOCAL_SNAPSHOT_SOURCE,
 ) -> dict[str, Any]:
     snap = payload.get("snapshot", payload)
     date = snap.get("date")
     if not isinstance(date, str) or not date.strip():
-        raise ValueError("Snapshot requires a nonempty date")
+        raise SnapshotDateError("Snapshot requires a nonempty date")
 
     target_set = set(TARGET_MODELS.keys())
     benches = {b["id"]: b for b in snap["benchmarks"]}
@@ -181,15 +185,21 @@ def main() -> None:
 
     if args.fetch:
         with urllib.request.urlopen(SNAPSHOT_URL, timeout=30) as resp:
-            payload = json.loads(resp.read().decode("utf-8", errors="strict"))
+            raw = resp.read()
     else:
-        payload = json.loads(Path(args.snapshot).read_bytes().decode("utf-8", errors="strict"))
+        raw = Path(args.snapshot).read_bytes()
 
     card_source = SNAPSHOT_URL if args.fetch else LOCAL_SNAPSHOT_SOURCE
     try:
+        payload = json.loads(raw.decode("utf-8", errors="strict"))
         cards = build_cards_from_snapshot(payload, source=card_source)
-    except ValueError as error:
+    except SnapshotDateError as error:
         parser.error(str(error))
+    except (
+        AttributeError, KeyError, OverflowError,
+        RecursionError, TypeError, ValueError,
+    ):
+        parser.error("Invalid snapshot data")
     Path(args.out).write_text(json.dumps(cards, indent=2) + "\n", encoding="utf-8")
     print(f"Wrote {args.out} ({len(cards['models'])} models, snapshot_date={cards['snapshot_date']})")
 
