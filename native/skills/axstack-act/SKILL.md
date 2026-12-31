@@ -20,8 +20,8 @@ design to Decide. Keep unrelated work moving.
 Choose workers by capability and quota. Keep one writing family per PR
 so both outside families can review. For delegated multi-file PRs or
 tickets, the Commander assigns disjoint file sets. Workers from that family
-implement independent slices in parallel in isolated worktrees. Preserve
-existing work, notices and controls.
+implement independent slices in parallel with isolated worktrees, ports
+and test data. Preserve existing work, notices and controls.
 
 If parallel slices share a new or changed interface, commit the
 interface and its contract tests to the integration branch as a
@@ -55,31 +55,45 @@ because gains can overlap. Keep the best single winner if the combination
 fails either check or gains less. Get fresh blind reviews from both
 outside families on the result you keep.
 
+Prefer direct code over single-use wrappers and comments that restate
+the code. Remove replaced paths once no live or external caller needs
+them. Their own tests don't count. Before tuning a limit or guard, check
+what still needs it. If unused, leave it in place and propose removal.
+
+Validate outside data on entry. Reject malformed values and missing
+required fields instead of guessing defaults.
+
 **Failed fixes.** After two failed fixes on one hypothesis, stop.
-The worker names the shared assumption and reports it to the owner,
-who takes it to a Council before any third attempt.
-Never hide a failure behind retries or a bypass.
+The worker reports the shared assumption to the owner, who takes it to
+a Council before any third attempt. Ask the Council whether to keep or
+remove the mechanism. Never hide a failure behind retries or a bypass.
 
 **Shared state.** Keep lasting intent, such as a user's hold, separate
-from rebuildable caches. Rehearse rollback on a populated copy before
-touching the only backup. When a shared file or contract changes, check
-what every installed consumer actually loads at the largest realistic size.
+from rebuildable caches. Design writes so interruptions leave the old or
+new state intact and retries first check what landed. Rehearse rollback
+on a populated copy before touching the only backup. When a shared file
+or contract changes, check what every installed consumer actually loads
+at the largest realistic size.
 
-Show the real effect for every requirement. Use a failing check first when
+Prove each requirement's real effect. Use a failing check first when
 it can expose a meaningful defect cheaply, especially for reproducible bugs
-and risky regressions. Keep valuable regression checks. For guidance, try
-actual tasks in fresh sessions. Avoid prose unit tests and manufactured
-failures. Follow stricter project gates.
+and risky regressions. Keep valuable regression checks.
+For guidance, reuse real task evidence. Try a few real examples only
+for gaps in changed behavior. Avoid manufactured failures.
+Follow stricter project gates.
 
 Exercise the user path and a realistic failure or recovery case on the best
 authorized target. Compare expected and actual effects, including joined
-work. Capture screenshots for UI changes. Run applicable build, lint, format,
-tests and delivery checks. Mark unavailable checks and simulated results
-explicitly. Never treat a green command as proof of the underlying effect.
+work. When work crosses an interface, also check the producer's real
+output and the consumer separately. Capture screenshots for UI changes.
+Run applicable build, lint, format, tests and delivery checks. Mark
+unavailable checks and simulated results explicitly. Never treat a green
+command as proof of the underlying effect.
 
 For substantial or sensitive work, freeze the base, head, diff and proof.
 Have fresh reviewers from both outside families compare that same result
 with the original request, amendments, research, requirements, spec and plan.
+Have them judge added checks by the shared rules.
 Exclude every lab that wrote, repaired or edited the change during
 integration, including any lab whose edit-free merge proof is missing
 or failed. Verify
