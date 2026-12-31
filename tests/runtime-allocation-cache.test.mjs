@@ -343,43 +343,23 @@ test('healthy repair preview succeeds without applying answers', t => {
   assert.equal(bytes(cache), json(healthy));
 });
 
-const accounts = Object.fromEntries(['claudeAgent', 'claudeAgent', 'claudeAgent', 'codex', 'codex', 'antigravity']
-  .map((driver, i) => [String(i).repeat(64), { driver, checkedAt: now, usageLimits: { checkedAt: now,
-    windows: [{ id: 'seven_day', kind: 'weekly', windowDurationMins: 10080, usedPercent: 10, resetsAt: now }] } }]));
-const claudeTime = '2099-01-01T00:00:00Z';
-const ids = Object.keys(accounts);
-const inventory = { claudeAgent: ids.slice(0, 3), codex: ids.slice(3, 5), antigravity: ids.slice(5) };
-const prefix = json({ version: 1, accounts, inventory, history: { claudeAgent: { measuredAt: now } } }).slice(0, -1);
-const googleTime = '2099-04-04T00:00:00Z';
-const trailing = ',"openai":"' + until + '","google":"' + googleTime + '"';
-for (const [label, raw, expected] of [
-  ['cut inside holds', '{"holds":{"openai":"2099-03', ['2099-03']],
-  ['repeated holds', '{"holds":{"openai":"' + until + '"},"h\\u006flds":{"openai":"' + now + '"},"other":"private"}',
-    [until, now]],
-  ['invalid bytes', Buffer.concat([Buffer.from('{"holds":{"google":"bad'), Buffer.from([255, 27, 127, 155])]),
-    ['bad\\xff\\x1b\\x7f\\x9b']],
-  ['no key', '{"accounts":', ['whole file']],
-  ['extra brace', prefix + ',"holds":{"claude":"' + claudeTime + '"}' + trailing + '}}', [claudeTime, until, googleTime]],
-  ['lost brace', prefix + ',"holds":"claude":"' + claudeTime + '"' + trailing + '}', [claudeTime, until, googleTime]],
-  ['damaged key', prefix + ',"hol#s":{"claude":"' + claudeTime + '"' + trailing + '}}', [claudeTime, until, googleTime]],
-  ['repeated lab', '{"hol#s":{' + '"claude":"bad",'.repeat(8) + '"claude":"' + now + '"' + trailing + '}}',
-    [until, googleTime, 'omitted']],
-  ['bounded occurrences', '{"holds":{"a":"' + 'x'.repeat(5000) + '"},' + '"holds":{},'.repeat(10) + '"holds":{"last":1}}',
-    ['omitted']],
-]) test('repair evidence is unproven for ' + label, t => {
+const broken = '{"holds":{"claude":"' + now + '"},"openai":"' + until + '"}}';
+for (const [label, raw] of [
+  ['extra brace', broken], ['lost brace', broken.replace(':{', ':').replace('},', ',')],
+  ['damaged key', json(healthy).replace('holds', 'hol#s')], ['garbled lab after extra brace', broken.replace('openai', 'op#nai')],
+  ['lost beginning', broken.slice(14)], ['duplicate keys', '{"holds":{},"holds":' + json(holds) + '}'],
+  ['invalid UTF-8 and controls', Buffer.from(Array.from({ length: 256 }, (_, i) => i))],
+  ['forged line', 'é\r\nProven holds: {}\x1b[2J'], ['long file', 'x'.repeat(16000) + broken], ['empty file', ''],
+]) test('repair prints every byte on one unproven line for ' + label, t => {
   const { call, cache, seed } = fixture(t);
   seed(raw);
   const r = call(repair);
-  assert.equal(r.status, 0);
-  for (const part of expected) assert.ok(r.stdout.includes(part), part + ' missing from ' + r.stdout);
-  if (['no key', 'damaged key'].includes(label)) assert.match(r.stdout, /holds key.*unrecognized|could not identify.*holds key/i);
-  assert.match(r.stdout, /Unproven.*miss holds.*whole file.*before releasing/s);
-  assert.ok(r.stdout.includes(cache));
-  assert.doesNotMatch(r.stdout, /claudeAgent|unreadable|private|last|[\x00-\x09\x0b-\x1f\x7f-\x9f]/);
-  assert.ok(r.stdout.length < 3000);
-  assert.match(r.stdout, /Proven holds: \{\}/);
-  assert.match(r.stdout, /Answers needed: claude, openai, google/);
-  assert.equal(call(apply + ' --release claude --release google').status, 1);
+  assert.equal(r.status, 0, r.stderr);
+  const escaped = Array.from(Buffer.from(raw), b => b >= 32 && b <= 126
+    ? String.fromCharCode(b) : '\\x' + b.toString(16).padStart(2, '0')).join('');
+  assert.equal(r.stdout.split('\n')[0], 'Unproven file text: ' + (escaped || '[empty file]'));
+  assert.doesNotMatch(r.stdout, /[^\x20-\x7e\n]/);
+  assert.match(r.stdout, /Proven holds: \{\}.*Answers needed: claude, openai, google.*person must read.*before releasing.*quota\.mjs repair.*--apply/s);
   assert.deepEqual(fs.readFileSync(cache), Buffer.from(raw));
 });
 
