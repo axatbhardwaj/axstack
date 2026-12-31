@@ -2,8 +2,8 @@
 import { createHash } from 'node:crypto';
 import { readSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, sep } from 'node:path';
-import { isFullGitSha, normalizeQuote, resolvePinnedCommit, validateCitation, validateRepoCitation,
-  within } from './citations.mjs';
+import { invalidCitationShape, isFullGitSha, normalizeQuote, resolvePinnedCommit, validateCitation,
+  validateRepoCitation, within } from './citations.mjs';
 import { createBoard, locked, privatePath, publish, withBoard } from './storage.mjs';
 
 const help = `Usage: node runtime/swarm/board.mjs COMMAND BOARD [options]
@@ -81,6 +81,8 @@ function checkMessage(msg, meta, maxSeq) {
       if (!Array.isArray(value) || !value.every(g => typeof g === 'string')) throw Error('expected string gaps');
     } else if (value !== null && typeof value === 'object') throw Error('expected scalar ' + key);
   }
+  const invalid = isCited(msg) && invalidCitationShape(msg, { repoPinned: Boolean(meta.rev) });
+  if (invalid) throw Error(invalid);
 }
 
 function load(records) {
@@ -215,8 +217,15 @@ function initBoard(path, f) {
   return { ok: true };
 }
 
-export async function runBoard({ command, file, f }, msg = command === 'post' ? readPayload(f) : null) {
+export async function runBoard({ command, file, f }, msg = command === 'post' ? readPayload(f) : null,
+  { requirePinned = false } = {}) {
   const path = privatePath(file);
+  // Refuse a board here, before recovery can truncate it.
+  const validate = (records) => {
+    const state = load(records);
+    if (requirePinned && (!state.meta.rev || !state.meta.repo)) throw Error('relay requires a revision-pinned board');
+    return state;
+  };
   return locked(path, () => {
     if (command === 'init') return initBoard(path, f);
     return withBoard(path, (state, append) => {
@@ -235,7 +244,7 @@ export async function runBoard({ command, file, f }, msg = command === 'post' ? 
         throw Error('packet must be outside citation roots');
       }
       return packet(meta, messages, out, stamp, append, frozen);
-    }, load);
+    }, validate);
   });
 }
 
