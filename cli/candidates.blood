@@ -7,12 +7,6 @@ pub const REBALANCE_VIRTUAL_LOAD_PENALTY: f64 = 0.15
 pub const REBALANCE_DELTA_HANDOFF_BONUS: f64 = 8.0 / 100.0
 
 @derive(std.Json)
-pub struct BackgroundTaskRef {
-    taskId: str = ""
-    kind: str = ""
-}
-
-@derive(std.Json)
 pub struct RawThreadRow {
     threadId: str = ""
     environmentId: str = ""
@@ -22,23 +16,27 @@ pub struct RawThreadRow {
     model: str = ""
     providerInstanceId: str = ""
     latestRunId: Option<str> = .None
-    activeRunId: Option<str> = .None
+    // Distinguish omission (empty source) from a confirmed JSON null.
+    @std.Json(raw)
+    activeRunId: str = ""
     parentThreadId: Option<str> = .None
     relationshipToParent: Option<str> = .None
-    updatedAt: str = ""
+    updatedAt: std.json.Value = .Null
     settled: bool = false
     archived: bool = false
     snoozed: bool = false
     settledAt: Option<str> = .None
-    archivedAt: Option<str> = .None
+    archivedAt: std.json.Value = .Str { value: "" }
     snoozedUntil: Option<str> = .None
-    pinned: bool = false
-    pinnedModel: bool = false
-    scheduled: bool = false
-    blockedOnThreadWait: bool = false
-    pendingRequestCount: i64 = 0
-    queuedRunCount: i64 = 0
-    pendingBackgroundTasks: Vec<BackgroundTaskRef> = []
+    // A malformed safety value must not abort decoding of other rows.
+    pinned: std.json.Value = .Bool { value: false }
+    pinnedModel: std.json.Value = .Bool { value: false }
+    scheduled: std.json.Value = .Null
+    blockedOnThreadWait: std.json.Value = .Bool { value: false }
+    pendingRequestCount: std.json.Value = .Null
+    queuedRunCount: std.json.Value = .Null
+    pendingBackgroundTasks: std.json.Value = .List { items: std.buf.new<std.json.Value>() }
+    pullRequests: std.json.Value = .List { items: std.buf.new<std.json.Value>() }
     seenLabs: Vec<str> = []
 }
 
@@ -83,6 +81,8 @@ pub struct HotPoolInfo {
     lab: str
     reason: str
     emergency: bool
+    allowed_destinations: Vec<str>
+    no_destination_reason: Option<str> = .None
     quota_pressure: Option<f64> = .None
     remaining_pct: Option<f64> = .None
     session_remaining_pct: Option<f64> = .None
@@ -123,6 +123,7 @@ pub struct SkippedThread {
     threadId: str
     title: str
     reason: str
+    missing_fields: Vec<str> = []
 }
 
 @derive(std.Json)
@@ -135,8 +136,8 @@ pub struct CandidatesPlan {
     skipped: Vec<SkippedThread>
 }
 
-@derive(Copy)
 pub struct CandidatesPolicy {
+    excluded_destinations: Vec<str> = []
     max_moves: u64
     cooldown_mins: i64
     emergency_cooldown_mins: i64
@@ -185,6 +186,7 @@ priv fn days_in_month(y: i64, mo: i64) -> i64 {
 
 /// Strictly parses ASCII ISO-8601 timestamps with explicit timezone ('Z' or '±HH:MM') into UTC Unix seconds.
 /// Rejects non-ASCII bytes, invalid calendar dates (e.g. Feb 31), bare timestamps without timezone, and trailing garbage.
+/// Idle and cooldown comparisons use whole seconds, discarding fractions.
 pub fn parse_iso_epoch_sec(raw: str) -> Option<i64> {
     let s = raw.trim()
     if s.len() < 20 {
@@ -370,27 +372,32 @@ priv fn owner_selection_for_lab(lab: str) -> TargetModelSelection {
     TargetModelSelection { provider: provider_driver_for_lab(lab), instanceId: "antigravity", model: "gemini-4-neon", options: opts }
 }
 
-priv fn best_healthy_pressure(quota: QuotaReport, exclude_lab: str, session_hot_pct: f64) -> Option<f64> {
+// Hotness is independent of exclusions. Keep a hot source visible even
+// when all destinations that clear its lead have been excluded.
+priv fn allowed_destinations(
+    quota: QuotaReport,
+    source: str,
+    policy: CandidatesPolicy,
+    required_pressure: Option<f64>,
+) -> (Vec<str>, bool) {
     let labs: Vec<str> = ["claude", "openai", "google"]
-    let best: Option<f64> = .None
-    for i in 0..labs.len() {
-        let lb = labs[i].clone()
-        if lb == exclude_lab {
-            continue
+    let allowed: Vec<str> = []
+    let excluded = false
+    for lab in labs {
+        if lab == source { continue }
+        let .Some(pool) = pool_for_lab(quota, lab) else { continue }
+        if !is_healthy_destination(pool, policy.session_hot_pct) { continue }
+        if required_pressure is .Some(minimum) {
+            let .Some(pressure) = pool.quotaPressure else { continue }
+            if pressure < minimum { continue }
         }
-        if pool_for_lab(quota, lb) is .Some(p) {
-            if is_healthy_destination(p, session_hot_pct) {
-                if p.quotaPressure is .Some(val) {
-                    if best is .Some(cur) {
-                        if val > cur { best = .Some(val) }
-                    } else {
-                        best = .Some(val)
-                    }
-                }
-            }
+        if vec_contains_str(policy.excluded_destinations, lab) {
+            excluded = true
+        } else {
+            allowed.push(lab.clone())
         }
     }
-    best
+    (allowed, excluded)
 }
 
 pub fn detect_hot_pools(
@@ -399,54 +406,48 @@ pub fn detect_hot_pools(
 ) -> Vec<HotPoolInfo> {
     let labs: Vec<str> = ["claude", "openai", "google"]
     let hot: Vec<HotPoolInfo> = []
-    for i in 0..labs.len() {
-        let lb = labs[i].clone()
-        let .Some(p) = pool_for_lab(quota, lb) else { continue }
-        // Never treat unreadable/unknown/stale/historicalBlock telemetry as a live emergency.
-        if is_unreadable_or_historical_pool(p) {
-            continue
+    for lab in labs {
+        let .Some(p) = pool_for_lab(quota, lab) else { continue }
+        if is_unreadable_or_historical_pool(p) { continue }
+        let emergency = is_blocked_state(p)
+        let required: Option<f64> = .None
+        let reason = if emergency {
+            "pool-blocked-${p.state}"
+        } else if p.sessionRemaining is .Some(left) && left < policy.session_hot_pct {
+            "session-5h-below-threshold"
+        } else {
+            let .Some(pressure) = p.quotaPressure else { continue }
+            required = .Some(pressure + policy.lead_threshold * pressure)
+            "pressure-lead-gap"
         }
-        if is_blocked_state(p) {
-            hot.push(HotPoolInfo {
-                lab: lb,
-                reason: "pool-blocked-${p.state}",
-                emergency: true,
-                quota_pressure: p.quotaPressure,
-                remaining_pct: p.remaining,
-                session_remaining_pct: p.sessionRemaining,
-            })
-            continue
+        let (allowed, excluded) = allowed_destinations(quota, lab, policy, required)
+        if required.is_some() && allowed.is_empty() && !excluded { continue }
+        let unavailable: Option<str> = if !allowed.is_empty() {
+            .None
+        } else if excluded {
+            .Some("all-destinations-excluded")
+        } else {
+            .Some("no-healthy-destination")
         }
-        if p.sessionRemaining is .Some(srem) {
-            if srem < policy.session_hot_pct {
-                hot.push(HotPoolInfo {
-                    lab: lb,
-                    reason: "session-5h-below-threshold",
-                    emergency: false,
-                    quota_pressure: p.quotaPressure,
-                    remaining_pct: p.remaining,
-                    session_remaining_pct: p.sessionRemaining,
-                })
-                continue
-            }
-        }
-        if p.quotaPressure is .Some(cur_p) {
-            if best_healthy_pressure(quota, lb, policy.session_hot_pct) is .Some(challenger_p) {
-                let required = cur_p + policy.lead_threshold * cur_p
-                if challenger_p >= required {
-                    hot.push(HotPoolInfo {
-                        lab: lb,
-                        reason: "pressure-lead-gap",
-                        emergency: false,
-                        quota_pressure: p.quotaPressure,
-                        remaining_pct: p.remaining,
-                        session_remaining_pct: p.sessionRemaining,
-                    })
-                }
-            }
-        }
+        hot.push(HotPoolInfo {
+            lab: lab.clone(),
+            reason,
+            emergency,
+            allowed_destinations: allowed,
+            no_destination_reason: unavailable,
+            quota_pressure: p.quotaPressure,
+            remaining_pct: p.remaining,
+            session_remaining_pct: p.sessionRemaining,
+        })
     }
     hot
+}
+
+pub fn should_wake(hot: Vec<HotPoolInfo>) -> bool {
+    for pool in hot {
+        if !pool.allowed_destinations.is_empty() { return true }
+    }
+    false
 }
 
 pub fn all_pools_unknown(quota: QuotaReport) -> bool {
@@ -461,17 +462,17 @@ pub fn all_pools_unknown(quota: QuotaReport) -> bool {
     true
 }
 
-priv fn hot_reason_for(hot: Vec<HotPoolInfo>, lab: str) -> Option<(str, bool)> {
+priv fn hot_pool_for(hot: Vec<HotPoolInfo>, lab: str) -> Option<view HotPoolInfo> {
     for i in 0..hot.len() {
         if hot[i].lab == lab {
-            return .Some((hot[i].reason.clone(), hot[i].emergency))
+            return .Some(hot[i])
         }
     }
     .None
 }
 
 priv fn has_protected_title_prefix(title: str) -> bool {
-    let t = title.trim()
+    let t = std.text.ascii_upper_str(title.trim())
     t.starts_with("[CPT]")
         || t.starts_with("[YK]")
         || t.starts_with("[LKT]")
@@ -492,6 +493,37 @@ priv fn has_protected_title_prefix(title: str) -> bool {
         || t.starts_with("[RES]")
         || t.starts_with("[SUB]")
         || t.starts_with("[AUD]")
+}
+
+// Any true watch wins, including alongside malformed entries.
+priv fn watch_status(requests: std.json.Value) -> Option<bool> {
+    if !requests.is_array() { return .None }
+    let result: Option<bool> = .Some(false)
+    for i in 0..requests.len() {
+        let .Some(entry) = requests.at_view(i) else { return .None }
+        let .Some(watching) = entry.get_view("watching") else {
+            result = .None
+            continue
+        }
+        if watching.as_bool() is .Some(true) { return .Some(true) }
+        if !watching.is_bool() { result = .None }
+    }
+    result
+}
+
+priv fn missing_safety_fields(t: RawThreadRow, watched: Option<bool>) -> Vec<str> {
+    let fields: Vec<str> = []
+    if !t.queuedRunCount.as_u64().is_some() { fields.push("queuedRunCount") }
+    if !t.scheduled.is_bool() { fields.push("scheduled") }
+    if !t.pendingRequestCount.as_u64().is_some() { fields.push("pendingRequestCount") }
+    if t.activeRunId != "null" { fields.push("activeRunId") }
+    if !t.pinned.is_bool() { fields.push("pinned") }
+    if !t.pendingBackgroundTasks.is_array() { fields.push("pendingBackgroundTasks") }
+    if !t.blockedOnThreadWait.is_bool() { fields.push("blockedOnThreadWait") }
+    if !t.pinnedModel.is_bool() { fields.push("pinnedModel") }
+    if !t.archivedAt.is_str() { fields.push("archivedAt") }
+    if !watched.is_some() { fields.push("pullRequests") }
+    fields
 }
 
 pub fn plan_candidates(
@@ -527,7 +559,7 @@ pub fn plan_candidates(
         return CandidatesPlan {
             status: "ok",
             now: now_iso.clone(),
-            should_wake: !hot.is_empty(),
+            should_wake: should_wake(hot),
             hot,
             moves: [],
             skipped: [],
@@ -576,7 +608,7 @@ pub fn plan_candidates(
             || t.archived
             || t.snoozed
             || opt_str_non_empty(t.settledAt)
-            || opt_str_non_empty(t.archivedAt)
+            || opt_str_non_empty(t.archivedAt.as_str())
             || opt_str_non_empty(t.snoozedUntil)
         {
             skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "inactive" })
@@ -586,28 +618,32 @@ pub fn plan_candidates(
             skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "subagent-or-child" })
             continue
         }
-        if is_protected(protected, env_id, tid) || has_protected_title_prefix(title) || t.scheduled {
+        let role = std.text.ascii_lower_str(t.role.trim())
+        if is_protected(protected, env_id, tid) || has_protected_title_prefix(title)
+            || role == "axstack-owner" || role == "axstack-driver"
+            || t.scheduled.as_bool() is .Some(true)
+        {
             skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "protected" })
             continue
         }
-        if t.pinned || t.pinnedModel {
+        if t.pinned.as_bool() is .Some(true) || t.pinnedModel.as_bool() is .Some(true) {
             skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "pinned" })
             continue
         }
+        let watched = watch_status(t.pullRequests)
         if (st_low != "idle" && st_low != "completed")
-            || t.activeRunId.is_some()
-            || t.queuedRunCount > 0
-            || t.blockedOnThreadWait
-            || t.pendingRequestCount > 0
-            || !t.pendingBackgroundTasks.is_empty()
+            || t.activeRunId.starts_with("\"")
+            || t.queuedRunCount.as_u64().unwrap_or(0) > 0
+            || t.blockedOnThreadWait.as_bool() is .Some(true)
+            || t.pendingRequestCount.as_u64().unwrap_or(0) > 0
+            || (t.pendingBackgroundTasks.is_array() && t.pendingBackgroundTasks.len() > 0)
+            || watched is .Some(true)
         {
             skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "busy-queued-or-watched" })
             continue
         }
 
-        let role_low = std.text.ascii_lower_str(t.role.trim())
-        let is_managed_role = role_low == "axstack-owner" || role_low == "axstack-driver"
-        if !is_managed_role && !policy.include_ordinary_chats {
+        if !policy.include_ordinary_chats {
             skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "ordinary-chat-opt-in-required" })
             continue
         }
@@ -617,25 +653,23 @@ pub fn plan_candidates(
             continue
         }
 
-        let .Some((hot_reason, emergency)) = hot_reason_for(hot, cur_lab) else {
+        let .Some(source) = hot_pool_for(hot, cur_lab) else {
             skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "current-pool-healthy" })
             continue
         }
 
         // Cold-cache dwell check (strict UTC comparison; fail closed on invalid/future timestamps)
-        if !emergency && policy.min_idle_mins > 0 {
-            let .Some(upd_s) = parse_iso_epoch_sec(t.updatedAt) else {
-                skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "unknown-idle-age" })
-                continue
-            }
-            if upd_s > now_sec + 60 {
-                skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "future-timestamp" })
-                continue
-            }
-            if now_sec - upd_s < policy.min_idle_mins * 60 {
-                skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "warm-cache-dwell" })
-                continue
-            }
+        let .Some(upd_s) = parse_iso_epoch_sec(t.updatedAt.as_str().unwrap_or("")) else {
+            skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "unknown-idle-age" })
+            continue
+        }
+        if upd_s > now_sec {
+            skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "future-timestamp" })
+            continue
+        }
+        if now_sec - upd_s < policy.min_idle_mins * 60 {
+            skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "warm-cache-dwell" })
+            continue
         }
 
         // Hard cooldown check (180m normal, 30m emergency floor; fail closed on corrupt stored timestamp!)
@@ -645,7 +679,7 @@ pub fn plan_candidates(
                 skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "corrupt-cooldown-timestamp" })
                 continue
             }
-            let min_cd = if emergency { policy.emergency_cooldown_mins } else { policy.cooldown_mins }
+            let min_cd = if source.emergency { policy.emergency_cooldown_mins } else { policy.cooldown_mins }
             if now_sec - last_s < min_cd * 60 {
                 skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "cooldown" })
                 continue
@@ -667,43 +701,20 @@ pub fn plan_candidates(
             }
         }
 
-        // Current pool pressure for enforcing raw lead_threshold on pressure-lead-gap moves
-        let cur_pool_pressure: Option<f64> = if pool_for_lab(quota, cur_lab) is .Some(cp) {
-            cp.quotaPressure
-        } else {
-            .None
-        }
-        let require_lead = hot_reason == "pressure-lead-gap"
-
-        // Pick best healthy destination lab satisfying the raw lead rule BEFORE load-spread / delta scoring
-        let cand_labs: Vec<str> = ["claude", "openai", "google"]
+        // Rank only destinations already admitted by the pressure gate.
         let best_lab = ""
         let best_score = -1000.0
         let best_delta = false
-        for j in 0..cand_labs.len() {
-            let dst = cand_labs[j].clone()
-            if dst == cur_lab {
-                continue
-            }
+        for dst in source.allowed_destinations {
             let .Some(dst_pool) = pool_for_lab(quota, dst) else { continue }
-            if !is_healthy_destination(dst_pool, policy.session_hot_pct) {
-                continue
-            }
             let .Some(base_p) = dst_pool.quotaPressure else { continue }
-            if require_lead {
-                let .Some(cur_p) = cur_pool_pressure else { continue }
-                let min_required = cur_p + policy.lead_threshold * cur_p
-                if base_p < min_required {
-                    continue
-                }
-            }
             let assigned = map_get_i64(target_moves, dst)
             let is_delta = vec_contains_str(prior_labs, dst)
             let effective_score = base_p
                 - assigned.to_f64() * REBALANCE_VIRTUAL_LOAD_PENALTY
                 + (if is_delta { REBALANCE_DELTA_HANDOFF_BONUS } else { 0.0 })
             if best_lab.is_empty() || effective_score > best_score {
-                best_lab = dst
+                best_lab = dst.clone()
                 best_score = effective_score
                 best_delta = is_delta
             }
@@ -711,6 +722,15 @@ pub fn plan_candidates(
 
         if best_lab.is_empty() {
             skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "no-healthy-destination" })
+            continue
+        }
+
+        let missing_fields = missing_safety_fields(t, watched)
+        if !missing_fields.is_empty() {
+            skipped.push(SkippedThread {
+                environmentId: env_id, threadId: tid, title,
+                reason: "missing-safety-fields", missing_fields,
+            })
             continue
         }
 
@@ -730,15 +750,15 @@ pub fn plan_candidates(
             to_lab: best_lab.clone(),
             modelSelection: owner_selection_for_lab(best_lab),
             handoff: if best_delta { "delta" } else { "full" },
-            reason: hot_reason,
-            emergency,
+            reason: source.reason.clone(),
+            emergency: source.emergency,
         })
     }
 
     CandidatesPlan {
         status: "ok",
         now: now_iso.clone(),
-        should_wake: !moves.is_empty() || !hot.is_empty(),
+        should_wake: should_wake(hot),
         hot,
         moves,
         skipped,
@@ -851,85 +871,73 @@ priv fn default_candidates_policy(include_ordinary: bool) -> CandidatesPolicy {
     }
 }
 
+priv fn fixture_chat(updated: str) -> RawThreadRow {
+    RawThreadRow {
+        environmentId: "env-1",
+        status: "idle",
+        model: "gemini-4-neon",
+        updatedAt: .Str { value: updated.clone() },
+        scheduled: .Bool { value: false },
+        activeRunId: "null",
+        pendingRequestCount: std.json.Value.from_i64(0),
+        queuedRunCount: std.json.Value.from_i64(0),
+    }
+}
+
 test "candidates spreads load and enforces safety guards including live timestamp fields" {
     let quota = fixture_hot_google_quota()
     let threads: Vec<RawThreadRow> = [
         RawThreadRow {
             threadId: "t-1",
-            environmentId: "env-1",
             title: "Normal debugging chat",
-            status: "idle",
-            model: "gemini-4-neon",
-            updatedAt: "2026-12-31T03:00:00Z",
+            ..fixture_chat("2026-12-31T03:00:00Z")
         },
         RawThreadRow {
             threadId: "t-2",
-            environmentId: "env-1",
             title: "Another normal chat",
             status: "completed",
-            model: "gemini-4-neon",
-            updatedAt: "2026-12-31T02:30:00Z",
+            ..fixture_chat("2026-12-31T02:30:00Z")
         },
         RawThreadRow {
             threadId: "t-settled",
-            environmentId: "env-1",
             title: "Settled thread",
             status: "completed",
-            model: "gemini-4-neon",
             settledAt: .Some("2026-12-31T02:00:00Z"),
-            updatedAt: "2026-12-31T02:00:00Z",
+            ..fixture_chat("2026-12-31T02:00:00Z")
         },
         RawThreadRow {
             threadId: "t-archived",
-            environmentId: "env-1",
             title: "Archived thread",
-            status: "idle",
-            model: "gemini-4-neon",
-            archivedAt: .Some("2026-12-31T02:00:00Z"),
-            updatedAt: "2026-12-31T02:00:00Z",
+            archivedAt: .Str { value: "2026-12-31T02:00:00Z" },
+            ..fixture_chat("2026-12-31T02:00:00Z")
         },
         RawThreadRow {
             threadId: "t-snoozed",
-            environmentId: "env-1",
             title: "Snoozed thread",
-            status: "idle",
-            model: "gemini-4-neon",
             snoozedUntil: .Some("2026-12-31T12:00:00Z"),
-            updatedAt: "2026-12-31T02:00:00Z",
+            ..fixture_chat("2026-12-31T02:00:00Z")
         },
         RawThreadRow {
             threadId: "t-queued",
-            environmentId: "env-1",
+            queuedRunCount: std.json.Value.from_i64(1),
             title: "Queued chat",
-            status: "idle",
-            model: "gemini-4-neon",
-            queuedRunCount: 1,
-            updatedAt: "2026-12-31T02:00:00Z",
+            ..fixture_chat("2026-12-31T02:00:00Z")
         },
         RawThreadRow {
             threadId: "t-pr-watch",
-            environmentId: "env-1",
             title: "PR thread",
-            status: "idle",
-            model: "gemini-4-neon",
-            pendingBackgroundTasks: [BackgroundTaskRef { taskId: "pr-1", kind: "monitor" }],
-            updatedAt: "2026-12-31T02:00:00Z",
+            pendingBackgroundTasks: .List { items: std.buf.one(std.json.Value.Null) },
+            ..fixture_chat("2026-12-31T02:00:00Z")
         },
         RawThreadRow {
             threadId: "t-vct",
-            environmentId: "env-1",
             title: "[VCT] Rollout",
-            status: "idle",
-            model: "gemini-4-neon",
-            updatedAt: "2026-12-31T02:00:00Z",
+            ..fixture_chat("2026-12-31T02:00:00Z")
         },
         RawThreadRow {
             threadId: "t-warm-tz",
-            environmentId: "env-1",
             title: "Warm chat with +05:30 offset (only 15m old in UTC!)",
-            status: "idle",
-            model: "gemini-4-neon",
-            updatedAt: "2026-12-31T10:15:00+05:30",
+            ..fixture_chat("2026-12-31T10:15:00+05:30")
         },
     ]
     let plan = plan_candidates(
@@ -974,15 +982,11 @@ test "candidates unknown/stale/historicalBlock pool is never treated as emergenc
     }
     let t = RawThreadRow {
         threadId: "t-lead",
-        environmentId: "env-1",
         title: "Lead check",
-        status: "idle",
-        role: "axstack-owner",
-        model: "gemini-4-neon",
-        updatedAt: "2026-12-31T02:00:00Z",
         seenLabs: ["openai"],
+        ..fixture_chat("2026-12-31T02:00:00Z")
     }
-    let plan = plan_candidates([t], [], q_lead, CandidateState {}, "2026-12-31T05:00:00Z", default_candidates_policy(false))
+    let plan = plan_candidates([t], [], q_lead, CandidateState {}, "2026-12-31T05:00:00Z", default_candidates_policy(true))
     assert plan.moves.len() == 1
     assert plan.moves[0].to_lab == "claude"
 }
@@ -1036,24 +1040,16 @@ test "candidates blocks degraded destination and emergency cooldown prevents fla
     let threads: Vec<RawThreadRow> = [
         RawThreadRow {
             threadId: "t-recent",
-            environmentId: "env-1",
             title: "Recently switched",
-            status: "idle",
-            role: "axstack-owner",
-            model: "gemini-4-neon",
-            updatedAt: "2026-12-31T04:55:00Z",
+            ..fixture_chat("2026-12-31T04:00:00Z")
         },
         RawThreadRow {
             threadId: "t-ok",
-            environmentId: "env-1",
-            title: "Eligible owner",
-            status: "idle",
-            role: "axstack-owner",
-            model: "gemini-4-neon",
-            updatedAt: "2026-12-31T04:55:00Z",
+            title: "Eligible chat",
+            ..fixture_chat("2026-12-31T04:00:00Z")
         },
     ]
-    let plan = plan_candidates(threads, [], quota, st, "2026-12-31T05:00:00Z", default_candidates_policy(false))
+    let plan = plan_candidates(threads, [], quota, st, "2026-12-31T05:00:00Z", default_candidates_policy(true))
     assert plan.moves.len() == 1
     assert plan.moves[0].threadId == "t-ok" && plan.moves[0].to_lab == "claude" && plan.moves[0].emergency
     assert plan.skipped.len() == 1 && plan.skipped[0].threadId == "t-recent" && plan.skipped[0].reason == "cooldown"
