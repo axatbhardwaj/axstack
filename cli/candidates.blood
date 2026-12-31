@@ -97,6 +97,7 @@ pub struct MoveExpectation {
 
 @derive(std.Json)
 pub struct TargetModelSelection {
+    provider: str
     instanceId: str
     model: str
     options: Map<str, str>
@@ -359,14 +360,14 @@ priv fn owner_selection_for_lab(lab: str) -> TargetModelSelection {
     let opts = Map.new<str, str>()
     if lab == "claude" {
         opts.insert("effort", "medium")
-        return TargetModelSelection { instanceId: "claudeAgent", model: "claude-opus-5-6", options: opts }
+        return TargetModelSelection { provider: provider_driver_for_lab(lab), instanceId: "claudeAgent", model: "claude-opus-5-6", options: opts }
     }
     if lab == "openai" {
         opts.insert("reasoningEffort", "high")
-        return TargetModelSelection { instanceId: "codex", model: "gpt-6.3-astra", options: opts }
+        return TargetModelSelection { provider: provider_driver_for_lab(lab), instanceId: "codex", model: "gpt-6.3-astra", options: opts }
     }
     opts.insert("thought_level", "high")
-    TargetModelSelection { instanceId: "antigravity", model: "gemini-4-neon", options: opts }
+    TargetModelSelection { provider: provider_driver_for_lab(lab), instanceId: "antigravity", model: "gemini-4-neon", options: opts }
 }
 
 priv fn best_healthy_pressure(quota: QuotaReport, exclude_lab: str, session_hot_pct: f64) -> Option<f64> {
