@@ -158,7 +158,7 @@ pub struct CandidatesPolicy {
     pressure_only: bool
 }
 
-priv fn parse_small_digits(s: str) -> Option<i64> {
+pub fn parse_small_digits(s: str) -> Option<i64> {
     if s.is_empty() || s.len() > 9 {
         return .None
     }
