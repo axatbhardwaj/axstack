@@ -137,12 +137,18 @@ test('each role and task replays against dispatch across five quota states', asy
         if (code === 2) { noSettings(result); continue; }
         assert.deepEqual(result.delegateArgs, replay.result.delegateArgs);
         assert.equal(result.role, 'axstack-' + name);
-        if (state !== 'ok') assert.notEqual(result.rule, 'strength');
+        if (state !== 'ok') {
+          assert.notEqual(result.rule, 'strength');
+          assert.equal(result.taskUsed, false);
+          assert.match(result.reason, /no healthy/i);
+        }
         if (purposes.includes(type)) {
           assert.equal(replay.result.purpose, type);
           const without = await dispatch(parseArgs([...args.slice(0, -2), ...role(name), ...extra]));
-          assert.equal(result.taskUsed, result.delegateArgs.target.model !== without.result.target.model);
-        } else if (state !== 'ok') assert.equal(result.taskUsed, false);
+          const changed = result.delegateArgs.target.model !== without.result.target.model;
+          assert.equal(result.purposeChanged, changed);
+          if (state === 'ok') assert.equal(result.taskUsed, changed);
+        }
         if (state === 'unknown') assert.deepEqual(result.unknownPools.sort(), ['claude', 'google', 'openai']);
       }
     }
