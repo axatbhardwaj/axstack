@@ -6,6 +6,7 @@ import { contextFiles, localHostname, readHosts } from './cards.mjs';
 import { accessSync, constants, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { ARDIA_ANSWER_MAX_BYTES, parseObservation, PROBE, personalProfile } from './host-capabilities.mjs';
 import { classify, TASK_CLASSES } from './host-placement.mjs';
+import { hostDecision, readHolds } from './holds.mjs';
 
 export const BASELINE_TOOLS = Object.freeze(['node', 'git', 'gh']);
 export const READERS = Object.freeze([
@@ -618,9 +619,14 @@ function checkCapability({ home, env, host, runProbe, probeText, probeArdia, get
       : localCard.state === 'missing' ? `no local host card for ${host ?? 'unknown host'}` : 'local host card unreadable';
     facts.push(makeFact('card.denies', 'unknown', detail, { value: null }));
   }
+  const holds = readHolds({ home: home ?? '', localLabel: host });
+  const decision = hostDecision(holds, host);
   const placement = {};
   for (const task of TASK_CLASSES) {
-    const verdict = classify(JSON.stringify({ card: localCard.card, observation, task, nowMs: receivedAtMs }));
+    const verdict = decision.offer
+      ? classify(JSON.stringify({ card: localCard.card, observation, task, nowMs: receivedAtMs }))
+      : { state: holds.state === 'unknown' || decision.probe === 'none' ? 'unknown' : 'excluded',
+        reason: decision.reason, ...(decision.hold && { hold: decision.hold }) };
     placement[task] = verdict;
     facts.push(makeFact(`placement.${task}`, verdict.state === 'unknown' ? 'unknown' : 'pass', `${verdict.state}: ${verdict.reason}`, { value: verdict.state }));
   }

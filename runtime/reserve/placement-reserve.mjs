@@ -1,4 +1,5 @@
 // Adapted from Axstack 12.0.0, scripts/placement-reserve.js. Copyright (c) 2026 Axat Bhardwaj (MIT, see LICENSE).
+import { hostDecision, readHolds } from '../fleet/holds.mjs';
 import { modelFamily } from './model-binding.mjs';
 import { isSavedAttempt, reconcileLaunch } from './remote-reconcile.mjs';
 import {
@@ -744,8 +745,17 @@ function freshRank(check, report, ranked, current) {
 export function createPlacementAdmission(clock = Date.now) {
   const startedAt = clock();
   let pending = null;
+  let holdReason = null;
+  function canOffer({ host, localHost }) {
+    const decision = hostDecision(readHolds({ localLabel: localHost }), host);
+    holdReason = decision.reason;
+    return decision.offer;
+  }
+
   return {
+    get holdReason() { return holdReason; },
     prepare(report, ranked, request) {
+      holdReason = null;
       const check = liveRechecks.get(report);
       const identity = delegateIdentity(request);
       const current = clock();
@@ -754,8 +764,9 @@ export function createPlacementAdmission(clock = Date.now) {
         || identity.reservationId !== check.reservationId
         || !(check.observedAt > startedAt && check.now <= current
           && current < check.expiresAt)
-        || !freshRank(check, report, ranked, current) || clock() >= check.expiresAt
-        || claimedReservations.has(check.reservationKey)) return false;
+        || !freshRank(check, report, ranked, current)
+        || claimedReservations.has(check.reservationKey)
+        || !canOffer(check) || clock() >= check.expiresAt) return false;
       claimedReservations.add(check.reservationKey);
       pending = { ...check, request: canonical(request) };
       return true;
@@ -763,6 +774,7 @@ export function createPlacementAdmission(clock = Date.now) {
     consume(report, ranked, request) {
       const prepared = pending;
       pending = null;
+      holdReason = null;
       const check = liveRechecks.get(report);
       const identity = delegateIdentity(request);
       const current = clock();
@@ -775,8 +787,8 @@ export function createPlacementAdmission(clock = Date.now) {
         || identity.clientRequestId !== check.attempt.clientRequestId || !matchesCall(request, check.attempt)
         || !freshRank(check, report, ranked, current)
         || !(prepared.now <= check.savedAt && check.savedAt < check.observedAt
-          && check.savedAt <= check.cutoff && clock() < check.expiresAt)) return false;
-      return true;
+          && check.savedAt <= check.cutoff)) return false;
+      return canOffer(check) && clock() < check.expiresAt;
     },
   };
 }
