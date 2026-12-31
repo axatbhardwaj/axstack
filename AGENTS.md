@@ -22,9 +22,20 @@ each phase can run independently. Keep the six folders together under
 - Honor [the stop policy](.axstack/stops.json) from the base revision, so
   that a proposed change cannot authorize itself. Policy changes require
   enhanced paired review and all usual merge checks.
-- Verify discovery and sibling links in disposable profiles, because a
-  developer's installed copy can hide a missing file. Exercise real requests
-  in fresh sessions and compare outcomes blind. Keep live profiles untouched.
+- Verify discovery and sibling links in disposable profiles. Leave live
+  profiles untouched. Reuse real task evidence and try a few targeted real
+  examples only for gaps in changed behavior. Skill Markdown or wording alone
+  requires no disposable Review Manager passes, failing baselines, blind A/B
+  trials, judges, wording assertions or prose unit tests.
+- Keep operational safeguards for changes to live review authority, routing,
+  publishing, state or recovery, even in Markdown. For installations, require
+  clearance, separate backups, private file protections, interruption recovery,
+  undo and readback. Verify the next naturally scheduled pass.
+- During ordinary review, flag tests that duplicate coverage or pin incidental
+  wording without catching a distinct failure. Keep meaningful behavior,
+  migration, rollback and safety checks regardless of size. Consider size
+  exceptions case by case. Never remove tests wholesale, weaken required
+  outside review or add a separate round or gate for this check.
 - Use signed, single-file conventional commits and run the repository hook,
   so that each change can be checked independently. In a trusted new clone,
   inspect [.husky/pre-commit](.husky/pre-commit) before enabling it with

@@ -410,7 +410,7 @@ test('VOA rejects a relative Node executable before invoking it', (t) => {
   const absolute = launch(process.execPath);
   assert.ifError(absolute.error);
   assert.equal(absolute.status, 0, absolute.stderr);
-  assert.match(absolute.stdout, /Weekly collection/);
+  assert.match(absolute.stdout, /AXSTACK_VOA_PLAN_COLLECTION/);
   assert.match(absolute.stdout, /area ID NAME/);
 });
 
