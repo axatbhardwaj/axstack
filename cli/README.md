@@ -47,7 +47,6 @@ complete report, including nulls, and pass it to several commands with
 `--quota-json FILE`. The CLI rejects a report if a pool’s lab differs from
 its key. The report supplies its own clock. Never reuse it in a later
 pass. A pool with an unread account starts no moves.
-Use `--load-json FILE` for saved fleet data or `--live-load` to probe.
 
 ## Commands
 
@@ -82,6 +81,19 @@ build/axstack candidates --config paths.json --pressure-only --gate
 build/axstack candidates record --config paths.json --state history.json \
   --environment env-1 --thread chat-1 --from google --to claude
 ```
+
+## Route host selection
+
+Set `node` and `load_script` for host selection, even with saved load
+(`--load-json FILE`) or capability alone (neither load flag).
+`route` runs `load.mjs --holds --json` without contacting any host.
+With `--live-load`, it probes only if that check succeeds.
+
+Just before choosing a host, `route` checks holds again. It resolves
+aliases, drops unresolved names and limits both `eligible_hosts` and
+the final choice to the loader’s current `offerable` list. Each held
+host appears separately with its hold reason and source. If hold
+state is unknown, `route` offers no host.
 
 ## Quota outlook
 
@@ -176,9 +188,15 @@ is checked separately.
 ## Exit codes
 
 Normally 0 means success, 1 means an input or runtime error and 2 means
-a hold, including unknown quota. With `--live-load`, a busy fleet puts
-a route that needs a host on hold (`hold_device`, exit 2). Routes that
-need no host are unaffected.
+a hold, including unknown quota.
+
+If `route` needs a host and all capable hosts are held or unavailable,
+it returns the selected model with `hold_device` and exits 2. The same
+applies when hold state is unknown, including when `node` or
+`load_script` is missing or an older loader rejects `--holds`.
+A route that needs no host keeps its usual status and exit code.
+An explicit `--live-load` with a missing or broken Node or load script
+path exits 1 without probing.
 
 Without `--gate`, hot and quiet checks
 both exit 0. With `--gate` (requires `candidates --pressure-only`), start
