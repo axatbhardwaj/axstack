@@ -551,3 +551,42 @@ test('usage rejects unknown flags, missing files and repeated switches', () => {
     assert.match(run(args, 1), /usage/i);
   }
 });
+
+for (const [gap, extra] of [
+  ['unreadable result', cut],
+  ['missing role', { role: null }],
+  ['partial command', null],
+]) {
+  test(`no proven reuse with ${gap}`, (t) => {
+    const runs = [dispatch(1)];
+    if (extra) runs.push(dispatch(1, { order: 1, ...extra }));
+    const bounds = { read: { ...read, cut: extra ? [] : [1] } };
+    const data = fixture(t).report(
+      source(runs, [launch(2), launch(3)], bounds),
+    );
+    assert.equal(data.followed, 2);
+    checkShared(data, 0, 1, 1);
+  });
+}
+
+test('a provider match takes priority over a model match', (t) => {
+  const modelOnly = { ...x, effort: 'low' };
+  const providerOnly = { ...b, effort: 'low' };
+  const data = fixture(t).report(
+    source([pick(1, modelOnly, providerOnly)], [launch(2)]),
+  );
+  assert.equal(data.differences.model, 1);
+});
+
+test('rejects a fractional launch position', (t) => {
+  const file = fixture(t).write(sample(source([], [launch(1.5)])));
+  assert.equal(run(['--input', file], 1),
+    '--input 1: coordinators[].launches[].position\n');
+});
+
+test('rejects a negative order in a command', (t) => {
+  const runs = [dispatch(1, { order: -1 })];
+  const file = fixture(t).write(sample(source(runs)));
+  assert.equal(run(['--input', file], 1),
+    '--input 1: coordinators[].dispatches[].order\n');
+});
