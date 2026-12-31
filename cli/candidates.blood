@@ -628,9 +628,9 @@ pub fn plan_candidates(
             skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "subagent-or-child" })
             continue
         }
-        let role = std.text.ascii_lower_str(t.role.trim())
+        let role = normalize_role(t.role).unwrap_or("")
         if is_protected(protected, env_id, tid) || has_protected_title_prefix(title)
-            || role == "axstack-owner" || role == "axstack-driver"
+            || role == "owner" || role == "driver"
             || t.scheduled.as_bool() is .Some(true)
         {
             skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "protected" })
