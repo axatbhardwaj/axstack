@@ -64,6 +64,7 @@ function fixture(t) {
 }
 
 function stopped(r, label = '') {
+  if (/quota |default --apply/.test(label)) assert.match(r.stderr, /^axstack-quota: holds unknown, repair needed\./);
   assert.equal(r.status, 1, label + ' ' + r.stderr);
   assert.equal(r.stdout, '');
   assert.match(r.stderr, /holds unknown.+quota\.mjs repair/s, label + ' ' + r.stderr);
@@ -80,7 +81,7 @@ test('quota pick exits 0 with a missing cache, 2 with the only lab held, 1 witho
   stopped(call(pick));
 });
 
-for (const held of [true, false]) test('every caller stops on damage, prior hold ' + held, t => {
+for (const held of [true, false]) test('stable holds unknown prefix across every caller and damage, prior hold ' + held, t => {
   const { dir, cache, settings, seed, call } = fixture(t);
   const before = bytes(settings);
   const good = { ...healthy, holds: held ? holds : {} };
@@ -127,5 +128,156 @@ test('unreadable cache', { skip: process.getuid?.() === 0 && 'root can read mode
     for (const cmd of commands) stopped(call(cmd), cmd);
     fs.chmodSync(cache, 0o600);
     assert.deepEqual(JSON.parse(bytes(cache)).holds, prior);
+  }
+});
+
+test('settings damage without a usage file never signals unknown holds', t => {
+  const { call, settings } = fixture(t);
+  fs.writeFileSync(settings, '{');
+  const r = call('quota default --apply', { offline: false });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /^axstack-quota: invalid JSON input/);
+  assert.equal(bytes(settings), '{');
+});
+
+test('measurements can be dropped individually while holds and extensions survive', t => {
+  const { seed, call, disk } = fixture(t);
+  seed({ ...healthy, future: { tag: 1 } });
+  assert.equal(call(pick).status, 2);
+  const intact = disk();
+  for (const field of ['inventory', 'cohorts', 'history', 'series']) {
+    seed({ ...intact, [field]: 'bad' });
+    assert.equal(call(pick).status, 2);
+    assert.deepEqual(disk(), intact);
+    assert.deepEqual(disk().future, { tag: 1 });
+  }
+});
+
+test('repair previews escaped evidence and keeps proven holds, switch times and private originals', t => {
+  const { call, cache, seed, disk, dir } = fixture(t);
+  assert.equal(call(repair).status, 1);
+  seed(healthy);
+  assert.equal(call(apply).status, 1);
+  assert.equal(bytes(cache), json(healthy));
+  const raw = json({ ...healthy, holds: { ...holds, google: 'bad\n\x1b' }, rebalance: { keep: now, lost: 2 } });
+  seed(raw);
+  const before = fs.readdirSync(dir);
+  const view = call(repair);
+  assert.equal(view.status, 0, view.stderr);
+  for (const part of [until, 'bad\\n\\u001b', 'lost', 'quota.mjs repair', '--apply', 'claude', 'google']) {
+    assert.ok(view.stdout.includes(part), part + ' ' + view.stdout);
+  }
+  assert.equal(call(repair + answers).status, 0);
+  const decide = ' --release google --release claude';
+  for (const args of ['', answers, decide + ' --release openai', ' --release all', ' --release google',
+    decide + ' --release google', decide + ' --hold google=' + until, ' --release google --hold claude=2027']) {
+    assert.equal(call(apply + args).status, 1, args);
+    assert.equal(bytes(cache), raw);
+  }
+  assert.deepEqual(fs.readdirSync(dir), before);
+  const fixed = call(apply + decide);
+  assert.equal(fixed.status, 0, fixed.stderr);
+  const [backup] = fs.readdirSync(dir).filter(name => !before.includes(name));
+  const original = join(dir, backup);
+  assert.ok(fixed.stdout.includes(backup));
+  assert.equal(fs.statSync(original).mode & 0o777, 0o600);
+  assert.equal(bytes(original), raw);
+  assert.deepEqual(disk().holds, holds);
+  assert.deepEqual(disk().rebalance, healthy.rebalance);
+  seed({ ...healthy, accounts: undefined });
+  assert.equal(call(apply).status, 0);
+  assert.deepEqual(disk().holds, holds);
+  assert.equal(bytes(original), raw);
+  assert.equal(call(pick).status, 2);
+});
+
+test('unparseable or repeated keys require all three decisions and keep confirmed holds', t => {
+  const { call, seed, disk, cache } = fixture(t);
+  for (const raw of ['{', json(healthy).slice(0, -1) + ',"holds":{}}', '{"holds":{},' + json(healthy).slice(1)]) {
+    seed(raw);
+    assert.equal(call(apply + ' --release claude --release google').status, 1);
+    assert.equal(bytes(cache), raw);
+    const r = call(apply + answers);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(Date.parse(disk().holds.openai), Date.parse(until));
+    assert.equal(call(dispatch).status, 2);
+    assert.equal(call(pick).status, 2);
+  }
+});
+
+// Interpose only in the child. Real locks, files and processes exercise the public commands.
+function after(method, condition, action) {
+  return `import fs from 'node:fs'; import {syncBuiltinESMExports} from 'node:module';
+    const original=fs.${method}; let ran=false;
+    fs.${method}=(...args)=>{ const result=original(...args);
+      if(!ran && (${condition})){ran=true; ${action}} return result; }; syncBuiltinESMExports();`;
+}
+
+test('disappearance and damage between reads stop readers, writers and the timer', t => {
+  const { call, cache, seed, settings } = fixture(t);
+  const before = bytes(settings);
+  for (const action of ["fs.unlinkSync('cache')", "fs.writeFileSync('cache','{')"]) {
+    for (const cmd of [pick, dispatch, timer, hold, 'quota rebalance --threads threads --record']) {
+      seed({ ...healthy, holds: {} });
+      stopped(call(cmd, { hook: after('readFileSync', 'args[0]===' + json(cache), action) }), cmd);
+      assert.equal(fs.existsSync(cache) ? bytes(cache) : '', action.includes('unlink') ? '' : '{');
+      assert.equal(bytes(settings), before);
+    }
+  }
+});
+
+test('repair detects changed evidence under lock and checks replacement before unlocking', t => {
+  const { seed, cache, call } = fixture(t);
+  seed('{');
+  const changed = call(apply + answers, { hook: after('mkdirSync', "args[0].endsWith('.lock')",
+    'fs.writeFileSync("cache",' + json(json({ ...healthy, accounts: null })) + ')') });
+  assert.equal(changed.status, 1);
+  assert.match(changed.stderr, /changed/i);
+  assert.ok(changed.stderr.includes(until));
+  assert.equal(JSON.parse(bytes(cache)).accounts, null);
+  const r = call(apply, { hook: after('renameSync', "fs.existsSync('cache.lock')", "fs.writeFileSync('cache','{')") });
+  stopped(r);
+});
+
+test('repair competing with timer, repair or hold preserves every committed hold', async t => {
+  const { call, seed, disk, dir } = fixture(t);
+  const raw = json({ ...healthy, accounts: null });
+  const before = fs.readdirSync(dir);
+  for (const other of [timer, apply, hold]) {
+    seed(raw);
+    const codes = await Promise.all([apply, other].map(async cmd => {
+      const child = call(cmd, { async: true });
+      const [code] = await once(child, 'close');
+      return code;
+    }));
+    if (other === apply) assert.deepEqual(codes.sort(), [0, 1]);
+    else {
+      assert.equal(codes[0], 0);
+      assert.ok([0, 1, ...(other === timer ? [2] : [])].includes(codes[1]));
+      if (other === hold && !codes[1]) assert.equal(Date.parse(disk().holds.google), Date.parse(until));
+    }
+    assert.equal(disk().holds.openai, until);
+    assert.equal(call(dispatch).status, 2);
+  }
+  const copies = fs.readdirSync(dir).filter(name => !before.includes(name) && name !== 'cache');
+  assert.equal(copies.length, 3);
+  for (const copy of copies) assert.equal(bytes(join(dir, copy)), raw);
+});
+
+test('killing repair at each write boundary never exposes an empty cache to dispatch', t => {
+  const raw = json({ ...healthy, accounts: null });
+  for (const [method, condition] of [['mkdirSync', "args[0].endsWith('.lock')"], ['fsyncSync', 'true'],
+    ['fsyncSync', "fs.readdirSync('.').some(p=>p.endsWith('.tmp'))"], ['renameSync', "args[1].endsWith('/cache')"]]) {
+    const { call, cache, seed, disk } = fixture(t);
+    seed(raw);
+    const r = call(apply, { hook: after(method, condition, "process.kill(process.pid,'SIGKILL')") });
+    assert.equal(r.signal, 'SIGKILL', method);
+    if (method === 'renameSync') {
+      assert.deepEqual(disk().holds, holds);
+      assert.equal(call(dispatch).status, 2);
+    } else {
+      assert.equal(bytes(cache), raw);
+      stopped(call(dispatch));
+    }
   }
 });
