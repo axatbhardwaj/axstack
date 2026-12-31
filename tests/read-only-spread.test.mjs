@@ -537,6 +537,18 @@ test('requests refuse proxies, getters, hidden keys and altered lists without ru
   assert.equal(get.calls, 0);
 });
 
+test('changing one validated policy does not change the defaults of the next request', () => {
+  const validate = () => validateReadOnlyRequest({ workers: scouts(1) }).policy;
+  const first = validate();
+  first.overflowHosts.push('worker-a');
+  first.hostWorkerCaps['worker-a'] = 0;
+  const { overflowHosts, hostWorkerCaps } = structuredClone(validate());
+  // Undo the change, so that shared defaults fail only this test.
+  first.overflowHosts.pop();
+  delete first.hostWorkerCaps['worker-a'];
+  assert.deepEqual([overflowHosts, hostWorkerCaps], [[], {}]);
+});
+
 test('pool ceilings follow account count and state, and a caller may only tighten them', () => {
   const ceiling = (fields, cap) => policy.poolConcurrencyCeiling(quotaPool('claude', fields), cap);
   const cases = [
@@ -566,6 +578,13 @@ test('workers fill hosts in configured priority, and overflow hosts only take wh
   const overflow = { policy: { hostPriority: ['control-a', 'worker-a'], overflowHosts: ['control-a'] } };
   assert.deepEqual(spread(8, {}, overflow), { 'worker-a': 4, 'worker-b': 4 });
   assert.deepEqual(spread(10, {}, overflow), { 'worker-a': 4, 'worker-b': 4, 'control-a': 2 });
+});
+
+test('host preference is a consistent order, so a host equals itself', () => {
+  const host = { host: 'worker-a', overflow: false, rank: 0, load: 0.1, loadCap: 0.8, memGib: 16 };
+  const other = { ...host, host: 'worker-b' };
+  const order = [policy.preferHost(host, host), policy.preferHost(host, other), policy.preferHost(other, host)];
+  assert.deepEqual(order, [0, -1, 1]);
 });
 
 test('load, ceiling, memory and worker caps bound each host', () => {
@@ -635,6 +654,28 @@ test('a fleet report that omits or contradicts a limit holds', () => {
   }
 });
 
+test('a recommendation that is incomplete or contradicts the host rows holds', () => {
+  const report = fleetReport({ 'worker-a': {}, 'worker-b': { inPool: false }, 'worker-c': { ok: false },
+    'worker-d': { load: 0.9 } });
+  const full = fleetReport({ 'worker-a': { load: 0.9 } });
+  const reason = 'rank 1';
+  const contradictions = [
+    [report, { recommendation: {} }], [report, { recommendation: { host: 'worker-a' } }],
+    [report, { recommendation: { host: 'worker-a', reason: ' ' } }], [report, { recommendation: 'worker-a' }],
+    ...['absent', 'worker-b', 'worker-c', 'worker-d'].map((host) => [report, { recommendation: { host, reason } }]),
+    [report, { noHeadroom: 'no headroom' }], [report, { recommendation: null, noHeadroom: 'no headroom' }],
+    [report, { recommendation: null }], [report, { noHeadroom: undefined }],
+    [full, { noHeadroom: null }], [full, { noHeadroom: '' }], [full, { recommendation: { host: 'worker-a', reason } }],
+  ];
+  for (const [base, fields] of contradictions) {
+    const plan = preview(scouts(1), { fleetReport: { ...base, ...fields } });
+    assert.deepEqual([plan.action, plan.reason], ['hold', 'fleet recommendation contradicts its hosts'],
+      JSON.stringify(fields));
+  }
+  assert.equal(preview(scouts(1), { fleetReport: report }).action, 'pick');
+  assert.equal(preview(scouts(1), { fleetReport: full }).reason, 'no free host or pool capacity');
+});
+
 test('the earlier of two fleet start times counts, and each must be valid', () => {
   const plan = (startedAt, flag) => preview(scouts(1), { fleetStartedAt: flag,
     fleetReport: fleetReport({ 'worker-a': {} }, { startedAt }) }).action;
@@ -661,6 +702,11 @@ test('active and terminal runs count correctly, and an incomplete scan holds', (
   }
   const complete = { ...scan, truncated: false, hasMore: false, nextCursor: null, complete: true };
   assert.equal(preview(scouts(1), { activeRuns: complete }).action, 'pick');
+});
+
+test('a scan at the first valid millisecond is a time, not a missing value', () => {
+  const given = inputs(scouts(1), { activeRuns: { observedAt: 0, runs: [] } }, 0);
+  assert.equal(planReadOnlySpread(given, 0).action, 'pick');
 });
 
 test('single-account and shared pools cap a wave, and the rest is deferred', () => {
@@ -712,9 +758,14 @@ test('real pool pacing output drives the pool limits', () => {
 });
 
 test('the scheduler refuses a chosen clock and unknown options', async (t) => {
-  const { schedule, lockPath } = fixture(t);
+  const { schedule, lockPath, time } = fixture(t);
   await assert.rejects(schedule(inputs(scouts(1)), { now: NOW }), /only accepts/);
   await assert.rejects(schedule(inputs(scouts(1)), { ttl: 1 }), /only accepts/);
+  const hidden = (key) => Object.defineProperty({ lockPath, ...time }, key, { value: 0 });
+  for (const options of [hidden('now'), hidden('ttl'), hidden('waitMs'), hidden(Symbol('now')),
+    { lockPath, ...time, now: undefined }]) {
+    await assert.rejects(scheduleReadOnlySpread(inputs(scouts(1)), options), /only accepts/);
+  }
   await assert.rejects(schedule(inputs(scouts(1)), { wallNow: () => 1.5 }), /clock/);
   await assert.rejects(schedule(inputs(scouts(1)), { monoNow: () => 1 }), /clock/);
   await assert.rejects(schedule({ ...inputs(scouts(1)), admissions: [] }), /only accepts/);
@@ -850,6 +901,34 @@ test('a replayed wave still records a newly exhausted pool, which blocks its old
   assert.equal((await openai(NOW + 20)).action, 'pick');
 });
 
+test('an expired or future reading of a blocked pool holds and changes nothing', async (t) => {
+  const { schedule, read, advance } = fixture(t);
+  const exhausted = { state: 'exhausted', viableAccounts: 0, remaining: null };
+  const wave = (claude, { at = NOW, runsAt = at, holds } = {}) => schedule(inputs(scouts(2, 'claude', 'openai'), {
+    activeRuns: activeRuns([], runsAt), quotaStatus: quotaStatus({ claude }, { at, holds }) }, at));
+  assert.equal((await schedule(inputs(scouts(1, 'openai')))).action, 'pick');
+  const recorded = read();
+  advance(100_000);
+  const at = NOW + 100_000;
+  const aged = (age) => ({ ...exhausted, oldestCheckedAt: iso(at - age) });
+  const held = { oldestCheckedAt: iso(at - 90_001) };
+  for (const [fields, options] of [[aged(90_001)], [aged(90_001), { runsAt: NOW - 1 }], [aged(-1)],
+    [{ ...exhausted, oldestCheckedAt: null, checkedAt: held.oldestCheckedAt }],
+    [held, { holds: { claude: iso(at + 1) } }]]) {
+    const plan = await wave(fields, { at, ...options });
+    assert.deepEqual([plan.action, plan.assignments, read()], ['hold', [], recorded], JSON.stringify(fields));
+  }
+  for (const fields of [aged(90_000), { ...exhausted, oldestCheckedAt: null },
+    { ...exhausted, oldestCheckedAt: undefined }]) {
+    const other = fixture(t);
+    other.advance(100_000);
+    const plan = await other.schedule(inputs(scouts(2, 'claude', 'openai'), {
+      quotaStatus: quotaStatus({ claude: fields }, { at }) }, at), { admissionTtlMs: 1 });
+    assert.deepEqual(plan.assignments.map(({ lab }) => lab), ['openai'], JSON.stringify(fields));
+    assert.equal(other.ledger().quotaFloors.claude[0], at);
+  }
+});
+
 test('a lower ceiling persists, so an older reading cannot restore the higher one', async (t) => {
   for (const [lower, index] of [[{ state: 'behind', viableAccounts: 2 }, 2], [{ viableAccounts: 1 }, 2],
     [{ state: 'behind', viableAccounts: 1 }, 1]]) {
@@ -898,6 +977,36 @@ test('malformed evidence or an unsafe ledger is never overwritten', async (t) =>
   assert.equal((await schedule(inputs(scouts(1)))).action, 'hold', 'symbolic link');
 });
 
+test('a ledger with a time in any other form than whole milliseconds holds and stays unchanged', async (t) => {
+  const { schedule, read, ledger, ledgerPath } = fixture(t);
+  assert.equal((await schedule(inputs(scouts(4)))).immediateCount, 4);
+  const recorded = ledger();
+  const [row] = recorded.admissions;
+  const beyond = 253_402_300_800_000;
+  const altered = [
+    ...[iso(row.expiresAt), `${row.expiresAt}`, beyond, row.expiresAt + 0.5].map((expiresAt) => (
+      { admissions: recorded.admissions.map((admission) => ({ ...admission, expiresAt })) })),
+    ...['activeFloor', 'fleetFloor', 'quotaFloor'].flatMap((key) => [{ [key]: iso(NOW) }, { [key]: beyond }]),
+    ...[iso(NOW), beyond].map((floor) => ({ quotaFloors: { claude: [0, 0, 0, 0, floor] } })),
+  ];
+  for (const fields of altered) {
+    const text = JSON.stringify({ ...recorded, ...fields });
+    fs.writeFileSync(ledgerPath, text);
+    const plan = await schedule(inputs(scouts(4)));
+    assert.deepEqual([plan.reason, read()], ['admissions file is malformed or unsafe', text], JSON.stringify(fields));
+  }
+});
+
+test('a ledger that arrives in short reads is read to its end', async (t) => {
+  const { schedule } = fixture(t);
+  assert.equal((await schedule(inputs(scouts(3)))).immediateCount, 3);
+  t.after(() => { fs.readSync = originalFs.readSync; syncBuiltinESMExports(); });
+  fs.readSync = (fd, buffer, offset = 0, length = buffer.length - offset, position = null) => (
+    originalFs.readSync(fd, buffer, offset, Math.min(length, 100), position));
+  syncBuiltinESMExports();
+  assert.equal((await schedule(inputs(scouts(3)))).immediateCount, 1);
+});
+
 test('the lock needs a private directory without links', async (t) => {
   const directory = scratch(t);
   fs.mkdirSync(join(directory, 'open'));
@@ -914,6 +1023,65 @@ test('the lock needs a private directory without links', async (t) => {
   }
 });
 
+const EXPIRED_CLAIM = `${NOW}-00000000-0000-4000-8000-000000000000.claim`;
+/** Makes each named directory with its exact mode, whatever the umask is. Returns a path builder. */
+function directories(t, modes) {
+  const root = scratch(t);
+  for (const [name, mode] of Object.entries(modes)) {
+    fs.mkdirSync(join(root, name));
+    fs.chmodSync(join(root, name), mode);
+  }
+  return (...names) => join(root, ...names);
+}
+const refused = (path) => assert.rejects(acquireAdmissionLock(path, { waitMs: 0 }), /private directory/, path);
+
+test('a linked ancestor is refused before a directory is made behind the link', async (t) => {
+  const at = directories(t, { real: 0o700 });
+  fs.symlinkSync(at('real'), at('link'));
+  await refused(at('link/new/lock'));
+  assert.deepEqual(fs.readdirSync(at('real')), []);
+});
+
+test('an ancestor that others can write needs the sticky bit', async (t) => {
+  const at = directories(t, { shared: 0o777, group: 0o770, sticky: 0o1777 });
+  for (const name of ['shared', 'group']) {
+    await refused(at(name, 'new/lock'));
+    assert.deepEqual(fs.readdirSync(at(name)), [], name);
+  }
+  releaseAdmissionLock(await acquireAdmissionLock(at('sticky/new/deep/lock'), { waitMs: 0 }));
+  for (const name of ['sticky/new', 'sticky/new/deep']) assert.equal(fs.statSync(at(name)).mode & 0o777, 0o700);
+});
+
+test('a lock path that is a link or open to others keeps the claims inside', async (t) => {
+  const at = directories(t, { victim: 0o700, open: 0o755 });
+  for (const name of ['victim', 'open']) fs.writeFileSync(at(name, EXPIRED_CLAIM), '');
+  fs.symlinkSync(at('victim'), at('lock'));
+  for (const [path, target] of [['lock', 'victim'], ['open', 'open']]) {
+    const attempt = await acquireAdmissionLock(at(path), { waitMs: 0 }).catch((error) => error);
+    assert.deepEqual(fs.readdirSync(at(target)), [EXPIRED_CLAIM], path);
+    assert.match(attempt.message, /private directory/, path);
+  }
+});
+
+test('a lock path replaced by a link during the wait keeps the claims behind the link', async (t) => {
+  const { lockPath, time } = fixture(t);
+  const victim = `${lockPath}-victim`;
+  fs.mkdirSync(victim, { mode: 0o700 });
+  fs.writeFileSync(join(victim, EXPIRED_CLAIM), '');
+  pauseAt(t, 'mkdirSync', { when: (path) => path === lockPath, before: () => fs.symlinkSync(victim, lockPath) });
+  await assert.rejects(acquireAdmissionLock(lockPath, { waitMs: 1000, ...time }), /private directory/);
+  assert.deepEqual(fs.readdirSync(victim), [EXPIRED_CLAIM]);
+});
+
+test('losing the race for the lock directory leaves the winner its directory', async (t) => {
+  const { lockPath, time } = fixture(t);
+  // The winner has made the directory but not its claim yet, so the directory is still empty.
+  pauseAt(t, 'mkdirSync', { when: (path) => path === lockPath,
+    before: () => originalFs.mkdirSync(lockPath, { mode: 0o700 }) });
+  await assert.rejects(acquireAdmissionLock(lockPath, { waitMs: 0, ...time }), { code: 'ELOCKTIMEOUT' });
+  assert.deepEqual(fs.readdirSync(lockPath), []);
+});
+
 test('one holder at a time, and an expired claim is recovered by name', async (t) => {
   const { lockPath, time, advance } = fixture(t);
   const options = { staleMs: 1000, waitMs: 0, ...time };
@@ -928,9 +1096,9 @@ test('one holder at a time, and an expired claim is recovered by name', async (t
   releaseAdmissionLock(second);
   assert.equal(fs.existsSync(lockPath), false);
   // An empty directory is what a crash leaves right after mkdir. An unknown file inside is never removed.
-  fs.mkdirSync(lockPath);
+  fs.mkdirSync(lockPath, { mode: 0o700 });
   releaseAdmissionLock(await acquireAdmissionLock(lockPath, options));
-  fs.mkdirSync(lockPath);
+  fs.mkdirSync(lockPath, { mode: 0o700 });
   fs.writeFileSync(join(lockPath, 'notes'), '');
   await assert.rejects(acquireAdmissionLock(lockPath, options), { code: 'ELOCKTIMEOUT' });
   assert.deepEqual(fs.readdirSync(lockPath), ['notes']);
@@ -940,7 +1108,7 @@ test('a claim with an impossible expiry is recovered, and two claims in one dire
   const { lockPath, time } = fixture(t);
   const options = { waitMs: 0, ...time };
   const claimAt = (expiresAt) => join(lockPath, `${expiresAt}-00000000-0000-4000-8000-000000000000.claim`);
-  fs.mkdirSync(lockPath);
+  fs.mkdirSync(lockPath, { mode: 0o700 });
   fs.writeFileSync(claimAt(999_999_999_999_999), '');
   releaseAdmissionLock(await acquireAdmissionLock(lockPath, options));
   pauseAt(t, 'openSync', { before: () => fs.writeFileSync(claimAt(NOW + 1000), '') });
