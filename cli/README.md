@@ -90,6 +90,8 @@ Null means unknown. A pool can run out before the earliest reset even
 when the resets are too far apart to show a common time. Measured zero
 burn gives false if every reset is known. A missing reset leaves the
 warning unknown. The warning alone never wakes or moves a chat.
+Whole percentages can make slow use look like zero, and shifting reset
+times on idle accounts can repeatedly restart the series.
 
 ## Planner inputs
 
