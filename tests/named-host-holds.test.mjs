@@ -66,7 +66,7 @@ for (const target of [worker, `reader@${worker}`, `${worker}.${tailnet}`, '192.0
     const f = fixture(t);
     f.set([hold(worker)]);
     f.bind(target.includes('@') ? target : `reader@${target}`);
-    const out = f.plan(label);
+    const out = f.plan();
     // Exercise any emitted plan through the stub too, including on the unfixed base.
     const parsed = JSON.parse(out.stdout);
     if (parsed.argv) f.run(parsed.argv);
@@ -100,8 +100,6 @@ test('a light hold permits running-job checks and the deferred invocation rechec
   assert.ok(call.includes('StrictHostKeyChecking=yes'));
   assert.ok(call.includes('ProxyCommand=none'));
   assert.throws(() => sshArgs(worker, 'read-other-data', { home: f.home }), /purpose is not allowed/);
-
-
 });
 
 test('a deferred wait refuses changes to its binding or resolved destination', t => {
