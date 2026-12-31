@@ -373,7 +373,8 @@ test('monitor health needs ownership evidence from an explicitly selected manife
   const dir = workspace(t);
   const manifest = { version: 1, workflows: {} };
   const path = jsonFile(join(dir, 'workflows.json'), manifest);
-  const invoke = (...args) => run('monitor/observe.mjs', ['--base-dir', dir, ...args], { env: { PATH: dir } });
+  syncHolds(dir);
+  const invoke = (...args) => run('monitor/observe.mjs', ['--base-dir', dir, ...args], { env: { HOME: dir, PATH: dir } });
   const configured = invoke('--manifest-file', path);
   assert.equal(configured.status, 0, configured.stderr);
   assert.deepEqual(JSON.parse(configured.stdout).manifest, manifest);
