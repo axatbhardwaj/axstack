@@ -50,6 +50,11 @@ function hostName(card) {
   return typeof card.host === 'string' && card.host !== '' ? card.host : '_invalid';
 }
 
+function viewHoldDecision(holds, host) {
+  const name = /^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?([^@]+)$/.exec(host)?.[1];
+  return hostDecision(holds, name);
+}
+
 function withheldRows(host, tasks, holds, { probe, hold, reason }) {
   const state = holds.state === 'unknown' || (!hold && probe === 'none') ? 'unknown' : 'excluded';
   return tasks.map(task => ({ host, task, state, reason, ...(hold && { hold }) }));
@@ -57,7 +62,7 @@ function withheldRows(host, tasks, holds, { probe, hold, reason }) {
 
 function hostRows(card, observation, { tasks, nowMs, maxAgeMs }, holds) {
   const host = hostName(card);
-  const decision = hostDecision(holds, host);
+  const decision = viewHoldDecision(holds, host);
   if (!decision.offer) return withheldRows(host, tasks, holds, decision);
   const rows = [];
   for (const task of tasks) {
@@ -89,8 +94,7 @@ export function main(args) {
       rows.push(...hostRows(card, observation, opts, holds));
     }
     if (opts.host && rows.length === 0) {
-      const [, name] = /^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?([^@]+)$/.exec(opts.host) ?? [];
-      const decision = hostDecision(holds, name);
+      const decision = viewHoldDecision(holds, opts.host);
       if (decision.hold || holds.state === 'unknown') {
         rows.push(...withheldRows(opts.host, opts.tasks, holds, decision));
       }
