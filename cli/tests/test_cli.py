@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from copy import deepcopy
 from fnmatch import fnmatchcase
 from pathlib import Path
 
@@ -74,7 +75,7 @@ FIELDS = {
 
 
 def clear(kind):
-    return {name: value for name, (value, _) in FIELDS[kind].items()}
+    return {name: deepcopy(value) for name, (value, _) in FIELDS[kind].items()}
 
 
 def quota(hot=None):
@@ -826,7 +827,7 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
                 for field, (value, rule) in fields.items():
                     garbled = -1 if type(value) is int else " "
                     for change in ("clear", "delete", "null", "type", "garble", "typo"):
-                        if change == "clear" and field != "threadId":
+                        if change == "clear" and (kind, field) != ("RawThreadRow", "threadId"):
                             continue
                         with self.subTest(gate=gate, kind=kind, field=field, change=change):
                             row = clear("RawThreadRow")
@@ -966,6 +967,13 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
             pool["stale"] = True
         self.cli("candidates", "--pressure-only", "--gate", "--quota-json", self.write("q", data), code=2)
 
+    def test_unidentified_provider(self):
+        for provider in (None, {}, "", "renamed", "codex"):
+            with self.subTest(provider=provider):
+                row = dict(CHAT | SAFE, providerInstanceId=provider)
+                skip, = self.plan([row])["skipped"]
+                self.assertEqual(skip["reason"], "unknown-current-lab")
+
     def test_incomplete_links(self):
         clear = {"watching": False}
         for change in [
@@ -1040,6 +1048,9 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
             move, = self.plan([CHAT | SAFE], data=data)["moves"]
             self.assertFalse(move["emergency"])
             pool["sessionRemaining"] = 80
+            data["pools"]["claude"]["sessionRemaining"] = 10
+            del data["pools"]["openai"]
+            self.assertFalse(self.plan([], data=data)["should_wake"])
             data["pools"] = {"google": pool}
             self.cli("route", "--cards", CARDS, "--quota-json", self.write("q", data), code=2)
 
