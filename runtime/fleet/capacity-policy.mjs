@@ -46,7 +46,7 @@ export const record = (v) => v != null && typeof v === 'object' && !Array.isArra
   && [Object.prototype, null].includes(Object.getPrototypeOf(v));
 export const own = (object, key) => (record(object) && Object.hasOwn(object, key) ? object[key] : undefined);
 export const exact = (v, keys) => record(v) && Reflect.ownKeys(v).length === keys.length
-  && keys.every((key) => Object.hasOwn(v, key));
+  && keys.every((key) => Object.prototype.propertyIsEnumerable.call(v, key));
 export const bounded = (v, max) => Array.isArray(v) && v.length <= max;
 
 export const validPlacementHost = (name) => typeof name === 'string'
@@ -55,10 +55,14 @@ export const validPlacementHost = (name) => typeof name === 'string'
 // Every index must be an own element, because a hole reads through to the array's prototype.
 export function uniqueHosts(names, test) {
   if (!bounded(names, MAX_PLACEMENT_HOSTS)) return false;
+  const seen = new Set();
   for (let index = 0; index < names.length; index += 1) {
-    if (!Object.hasOwn(names, index) || !test(names[index])) return false;
+    if (!Object.hasOwn(names, index)) return false;
+    const name = names[index];
+    if (!test(name) || seen.has(name)) return false;
+    seen.add(name);
   }
-  return new Set(names).size === names.length;
+  return true;
 }
 
 // The caller supplies policy independently of the placement evidence.
