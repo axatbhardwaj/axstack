@@ -110,21 +110,35 @@ export function createBoard(file, meta) {
   createPrivate(file, JSON.stringify(meta) + '\n');
 }
 
-function privateBoard(stat) {
+export function privateBoard(stat) {
   return stat.isFile() && stat.nlink === 1 && stat.uid === process.getuid() && (stat.mode & 0o777) === 0o600;
 }
 
-export function withBoard(file, run) {
+// A crash mid-append leaves bytes after the last newline, possibly inside a character.
+// Drop them only once every complete record passes the check. Call this under the board lock.
+function recoverRecords(fd, validate) {
+  const raw = fs.readFileSync(fd);
+  const end = raw.lastIndexOf(0x0a) + 1;
+  if (!end) throw Error('incomplete board record');
+  const text = new TextDecoder('utf-8', { fatal: true }).decode(raw.subarray(0, end));
+  const records = text.slice(0, -1).split('\n').map(line => JSON.parse(line));
+  const state = validate(records);
+  if (end < raw.length) {
+    fs.ftruncateSync(fd, end);
+    fs.fsyncSync(fd);
+  }
+  return state;
+}
+
+// Pass run the result of validate, or the plain records without one.
+export function withBoard(file, run, validate = records => records) {
   const stat = fs.lstatSync(file);
   if (!privateBoard(stat)) throw Error('expected a private, owned 0600 board');
   const fd = fs.openSync(file, O_RDWR | O_APPEND | O_NOFOLLOW);
   try {
     const current = fs.fstatSync(fd);
     if (!privateBoard(current) || current.dev !== stat.dev || current.ino !== stat.ino) throw Error('board changed');
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(fd));
-    if (!text.endsWith('\n')) throw Error('incomplete board record');
-    const records = text.slice(0, -1).split('\n').map(line => JSON.parse(line));
-    return run(records, line => {
+    return run(recoverRecords(fd, validate), line => {
       const prevSize = fs.fstatSync(fd).size;
       try {
         write(fd, line + '\n');
