@@ -1,6 +1,6 @@
 # Axstack
 
-Four Markdown skills for T3 Code. [Copy the four folders together](native/README.md)
+Six Markdown skills for T3 Code. [Copy the six folders together](native/README.md)
 and start with the one that fits your request. No build or installer is needed.
 
 | Skill | Example request |
@@ -9,6 +9,8 @@ and start with the one that fits your request. No build or installer is needed.
 | [Orient](native/skills/axstack-orient/SKILL.md) | Help me decide what a correct export looks like for a name with a comma. |
 | [Decide](native/skills/axstack-decide/SKILL.md) | Compare fixes, try a round trip and map the ticket dependencies. |
 | [Act](native/skills/axstack-act/SKILL.md) | Fix the exporter and verify that “Lee, Jo” comes back as one field. |
+| [Explain](native/skills/axstack-explain/SKILL.md) | Draw a diagram in chat showing how the parser handles quoted commas. |
+| [Publish](native/skills/axstack-publish/SKILL.md) | Publish the export guide privately at `https://example.org/export`. |
 
 See [contributor instructions](AGENTS.md) for review and local checks.
 

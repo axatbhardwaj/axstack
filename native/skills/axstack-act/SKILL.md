@@ -38,6 +38,33 @@ or fails, count the merging family as a writer too. Hold until the
 review requirements can be met. Obtain fresh blind reviews from both
 outside families on the exact integrated head.
 
+**Optimization swarm.** Split only the build work. One writing family
+builds distinct candidates in parallel in isolated worktrees. Each worker
+proves correctness. Keep builders, reviewers and judges off the scouts'
+message board and shared notes so candidates and verdicts stay independent.
+
+The Commander benchmarks one candidate at a time on one quiet host,
+alternating baseline and candidate runs. Never overlap benchmarks or run
+one during a build or test on that host, even with spare cores. Discard
+contended runs and repeat them. If the harness changes, take a fresh
+baseline and repeat all earlier measurements.
+
+Keep only correct candidates whose gains exceed noise. Drop the rest.
+Combine compatible winners and measure again against the baseline,
+because gains can overlap. Keep the best single winner if the combination
+fails either check or gains less. Get fresh blind reviews from both
+outside families on the result you keep.
+
+**Failed fixes.** After two failed fixes on one hypothesis, stop.
+The worker names the shared assumption and reports it to the owner,
+who takes it to a Council before any third attempt.
+Never hide a failure behind retries or a bypass.
+
+**Shared state.** Keep lasting intent, such as a user's hold, separate
+from rebuildable caches. Rehearse rollback on a populated copy before
+touching the only backup. When a shared file or contract changes, check
+what every installed consumer actually loads at the largest realistic size.
+
 Show the real effect for every requirement. Use a failing check first when
 it can expose a meaningful defect cheaply, especially for reproducible bugs
 and risky regressions. Keep valuable regression checks. For guidance, try

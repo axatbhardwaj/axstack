@@ -25,6 +25,28 @@ reproduce a decisive observation and try to disprove the conclusion.
 Resolve objections at the source. Return findings, inferences, references,
 gaps and what would change the answer. Stop here for research alone.
 
+**Bugs.** Pin the revision, inputs and environment. For intermittent
+failures, record the seed, trial count and failure rate. Find the smallest
+reproduction.
+
+Send a swarm of scouts to probe independent suspects in parallel, such
+as recent commits, state, caches, callers, configuration and sibling
+services. Give each scout its own ports and data because worktrees
+don't isolate services. A clear cause needs no swarm.
+
+Vary one thing per probe. Trace symptoms to the first broken invariant.
+Timing alone cannot prove a commit caused the failure.
+
+**Performance.** Freeze the workload, dataset, concurrency and cache state.
+First prove the harness detects a known slowdown. Put all timing in one
+queue on a quiet host. Pause other heavy work. Run one measurement at a
+time. Discard and repeat contended runs.
+
+Have a swarm of scouts check every angle in parallel using code, traces
+and saved profiles. Cover CPU use, algorithms, disk, network, repeated
+calls, memory, locks, redundant work, startup and rendering. Report which
+were clear. Rank every worthwhile gain by its measured upper bound.
+
 ## Shared rules
 
 Enter any phase directly. Read applicable project instructions and authorized
