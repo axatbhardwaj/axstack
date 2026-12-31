@@ -79,7 +79,7 @@ jobs:
                   ;;
               esac
               case "$path" in
-                cli/*|runtime/allocation/*|.github/workflows/ci.yml)
+                cli/*|runtime/allocation/*|runtime/fleet/*|.github/workflows/ci.yml)
                   cli=true
                   ;;
               esac
