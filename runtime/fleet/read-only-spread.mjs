@@ -5,11 +5,11 @@ import * as fs from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { addWorker, AGY_QUOTA_MAX_AGE_MS, amount, bounded, count, defaultSpreadPolicy, FLEET_MAX_AGE_MS, hasOnly,
-  instant, invalidField, isCompleteScan, isConsistentRanking, isGuardedMode, isLab, isLedger, isPoolReading,
-  isReadOnlyRole, isText, isTime, mapOf, NEW_LEDGER, own, plainCopy, poolConcurrencyCeiling, positive, preferHost,
-  QUOTA_MAX_AGE_MS, READ_ONLY_SPREAD_POLICY as LIMITS, record, SHARED_FIELDS, spreadPlan,
-  TERMINAL_PLACEMENT_STATUSES, uniqueHosts, upTo, WORKER_FIELDS } from './capacity-policy.mjs';
+import { addWorker, AGY_QUOTA_MAX_AGE_MS, amount, bounded, count, defaultSpreadPolicy, FLEET_MAX_AGE_MS, floorsOf,
+  hasOnly, instant, invalidField, isCompleteScan, isConsistentRanking, isLab, isLedger, isOpenHost, isPoolReading,
+  isReadOnlyRole, isSafeDirectory, isText, isTime, mapOf, NEW_LEDGER, own, plainCopy, poolConcurrencyCeiling,
+  positive, preferHost, QUOTA_MAX_AGE_MS, raiseFloors, READ_ONLY_SPREAD_POLICY as LIMITS, record, SHARED_FIELDS,
+  spreadPlan, TERMINAL_PLACEMENT_STATUSES, uniqueHosts, upTo, WORKER_FIELDS } from './capacity-policy.mjs';
 import { validHostName } from './ranking.mjs';
 
 export class ReadOnlyViolationError extends Error { name = 'ReadOnlyViolationError'; }
@@ -76,7 +76,7 @@ function readHost(row, { loadCaps, hostCeilings, maxLoad, minMemGib, hostPriorit
   // A limit that the row and the thresholds state differently could hide the tighter one.
   const consistent = loadCap === (own(loadCaps, host) ?? null) && ceiling === (own(hostCeilings, host) ?? 1);
   if (!consistent) hold(`fleet report has inconsistent limits for ${host}`);
-  if (row.hold || !['inPool', 'eligible', 'reachable', 'headroom'].every((key) => row[key] === true)) return [];
+  if (!isOpenHost(row)) return [];
   if (!count(cpus) || cpus === 0 || !amount(load) || !amount(memGib)) hold(`fleet report is malformed for ${host}`);
   // Without a load cap the report divides pressure by the ceiling, so each worker uses more of the limit.
   return [{ host, cores: cpus * (loadCap === null ? ceiling : 1), loadCap: loadCap ?? maxLoad, load, memGib, minMemGib,
@@ -113,7 +113,8 @@ function readPool(pools, holds, lab, statusAt, receipt) {
   const maxAge = lab === 'google' ? AGY_QUOTA_MAX_AGE_MS : QUOTA_MAX_AGE_MS;
   // A blocked pool may have no reading. One that it does state must be current, because it can set a lasting floor.
   const read = (at) => observed(at, receipt, maxAge, `${lab} account reading`, statusAt);
-  [pool.oldestCheckedAt, pool.checkedAt].filter((v) => v != null).forEach(read);
+  const [oldest, other] = [pool.oldestCheckedAt, pool.checkedAt].map((at) => (at == null ? undefined : read(at)));
+  if (other < oldest) hold(`${lab} account reading is older than its stated oldest one`);
   const checkedAt = ceiling === 0 ? 0 : read(pool.oldestCheckedAt);
   return { lab, pool, ceiling, checkedAt, validUntil: ceiling === 0 ? Infinity : checkedAt + maxAge };
 }
@@ -187,27 +188,28 @@ function unlessRaced(run) {
   catch (error) { if (['ENOENT', 'EEXIST', 'ENOTEMPTY'].includes(error.code)) return false; throw error; }
 }
 const unsafeLock = () => refuse('--lock-dir needs a path in a private directory without symbolic links');
-/** Returns whether the directory exists. Throws for a link, a file, or a directory that others can change. */
+/** Returns the directory's stat, if it exists. Throws for a link, a file, or a directory that others can change. */
 function checkDirectory(path, isPrivate) {
   const stat = fs.lstatSync(path, { throwIfNoEntry: false });
-  if (!stat) return false;
-  const safe = isPrivate ? stat.uid === process.getuid() && (stat.mode & 0o077) === 0 : isGuardedMode(stat.mode);
-  return (stat.isDirectory() && safe) || unsafeLock();
+  return !stat || isSafeDirectory(stat, isPrivate) ? stat : unsafeLock();
 }
 /** Checks each directory from the root down, then makes the missing ones, so nothing is made behind a link. */
-function ensureDirectory(path, isPrivate) {
-  if (path !== dirname(path)) ensureDirectory(dirname(path), false);
-  if (checkDirectory(path, isPrivate)) return;
+function ensureDirectory(path, isPrivate, known) {
+  if (path !== dirname(path)) ensureDirectory(dirname(path), false, known);
+  const stat = checkDirectory(path, isPrivate);
+  if (stat || known) return stat ?? unsafeLock();
   unlessRaced(() => fs.mkdirSync(path, { mode: 0o700 }));
-  if (!checkDirectory(path, true)) unsafeLock();
+  return checkDirectory(path, true) ?? unsafeLock();
 }
-function privateLockPath(path) {
+/** Returns the lock path and its parent's identity. A `known` parent must be unchanged, because it has the ledger. */
+function privateLockPath(path, known) {
   const lockPath = resolve(isText(path) ? path : '/');
   const parent = dirname(lockPath);
-  ensureDirectory(parent, true);
-  if (lockPath === parent || fs.realpathSync(parent) !== parent) unsafeLock();
+  const { dev, ino } = ensureDirectory(parent, true, known);
+  const moved = known && (dev !== known.dev || ino !== known.ino);
+  if (moved || lockPath === parent || fs.realpathSync(parent) !== parent) unsafeLock();
   checkDirectory(lockPath, true);
-  return lockPath;
+  return { lockPath, dev, ino };
 }
 /** Unlinks expired claims by their unique names, then the directory if it is empty. A live claim keeps it. */
 const recoverLock = (lockPath, wall) => unlessRaced(() => {
@@ -221,11 +223,11 @@ const recoverLock = (lockPath, wall) => unlessRaced(() => {
 });
 const ownsLock = (handle, { wall, elapsed }) => wall < handle.expiresAt && elapsed < handle.expiresElapsed;
 /** Makes the lock directory and its only claim. Returns null if another process joined or replaced the directory. */
-function claimLock(lockPath, staleMs, clock) {
+function claimLock({ lockPath, dev, ino }, staleMs, clock) {
   const { wall, elapsed } = clock.sample();
   const name = `${wall + staleMs}-${randomUUID()}.claim`;
-  const handle = { lockPath, ledgerPath: `${lockPath}.admissions.json`, claimPath: join(lockPath, name), fd: null,
-    expiresAt: wall + staleMs, expiresElapsed: elapsed + BigInt(staleMs) * NS_PER_MS, acquiredElapsed: null };
+  const handle = { lockPath, dev, ino, ledgerPath: `${lockPath}.admissions.json`, claimPath: join(lockPath, name),
+    fd: null, expiresAt: wall + staleMs, expiresElapsed: elapsed + BigInt(staleMs) * NS_PER_MS, acquiredElapsed: null };
   const { O_CREAT, O_EXCL, O_WRONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
   let made = false; // Without its own directory this call has nothing to clean up, only a contender's.
   try {
@@ -243,10 +245,10 @@ function claimLock(lockPath, staleMs, clock) {
 /** Takes the same-host lock, or rejects with code ELOCKTIMEOUT after waitMs. */
 export async function acquireAdmissionLock(path, options = {}, clock = startClock(options)) {
   const { staleMs, waitMs } = readTiming(options);
-  const [lockPath, deadline] = [privateLockPath(path), clock.sample().elapsed + BigInt(waitMs) * NS_PER_MS];
+  const [place, deadline] = [privateLockPath(path), clock.sample().elapsed + BigInt(waitMs) * NS_PER_MS];
   for (;;) {
-    recoverLock(lockPath, clock.sample().wall);
-    const handle = claimLock(lockPath, staleMs, clock);
+    recoverLock(privateLockPath(place.lockPath, place).lockPath, clock.sample().wall);
+    const handle = claimLock(place, staleMs, clock);
     if (handle) return handle;
     const left = deadline - clock.sample().elapsed;
     if (left <= 0n) hold('admission lock timed out', { code: 'ELOCKTIMEOUT' });
@@ -284,24 +286,18 @@ function readJson(path, what, missing) {
     throw new Error(`cannot read ${what}: ${error.code ?? error.message}`);
   } finally { if (fd !== null) fs.closeSync(fd); }
 }
-function readLedger(path) {
+function readLedger(handle) {
+  privateLockPath(handle.lockPath, handle);
   let ledger;
-  try { ledger = readJson(path, 'admissions', NEW_LEDGER); } catch { /* A damaged file fails the check below. */ }
+  try { ledger = readJson(handle.ledgerPath, 'admissions', NEW_LEDGER); } catch { /* Damage fails the check below. */ }
   return isLedger(ledger, validHostName) ? ledger : hold('admissions file is malformed or unsafe');
 }
 /** Advances the floors. A replay is older than them and may add only the ones that restrict later capacity. */
 function reconcile(ledger, { active, fleet, statusAt, pools }) {
-  const floorsOf = (lab) => ledger.quotaFloors[lab] ?? Array(TOP + 1).fill(0);
   const replayed = active.observedAt < ledger.activeFloor || fleet.startedAt < ledger.fleetFloor
     || statusAt < ledger.quotaFloor || pools.some(({ lab, ceiling, checkedAt }) => ceiling > 0
-      && checkedAt < Math.max(floorsOf(lab)[TOP], ...floorsOf(lab).slice(0, ceiling)));
-  const quotaFloors = { ...ledger.quotaFloors };
-  for (const { lab, ceiling, checkedAt } of pools) {
-    const floors = [...floorsOf(lab)];
-    if (ceiling < TOP) floors[ceiling] = Math.max(floors[ceiling], statusAt);
-    if (!replayed) floors[TOP] = Math.max(floors[TOP], checkedAt);
-    if (floors.some(Boolean)) quotaFloors[lab] = floors;
-  }
+      && checkedAt < Math.max(...floorsOf(ledger.quotaFloors, lab).filter((_, at) => at === TOP || at < ceiling)));
+  const quotaFloors = raiseFloors(ledger.quotaFloors, { statusAt, pools }, replayed);
   if (replayed) return { replayed, next: { ...ledger, quotaFloors } };
   const scanned = Math.min(active.observedAt, fleet.startedAt);
   return { replayed, next: { activeFloor: active.observedAt, fleetFloor: fleet.startedAt, quotaFloor: statusAt,
@@ -312,7 +308,10 @@ function commitLedger(handle, ledger, checkWindow) {
   const text = JSON.stringify(ledger);
   if (!isLedger(ledger, validHostName) || text.length > MAX_JSON_BYTES) hold('local admission capacity limit reached');
   fs.writeFileSync(handle.fd, text); // Never by path, which could recreate a claim that was recovered.
-  const rename = () => fs.renameSync(handle.claimPath, handle.ledgerPath);
+  const rename = () => {
+    privateLockPath(handle.lockPath, handle);
+    fs.renameSync(handle.claimPath, handle.ledgerPath);
+  };
   if (!ownsLock(handle, checkWindow()) || !unlessRaced(rename)) hold('admission lock expired before recording');
 }
 /** Admits one wave under the same-host lock and records it. All evidence is judged by the time of this call. */
@@ -336,7 +335,7 @@ export async function scheduleReadOnlySpread(input, options) {
       return admittedUntil > wall ? { wall, elapsed, admittedUntil } : hold('evidence or launch window expired');
     };
     try {
-      const ledger = readLedger(handle.ledgerPath);
+      const ledger = readLedger(handle);
       checkWindow();
       const { replayed, next } = reconcile(ledger, evidence);
       plan = replayed ? spreadPlan('hold', workers, { reason: 'evidence is older than the last accepted evidence' })
