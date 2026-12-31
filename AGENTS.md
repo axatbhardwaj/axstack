@@ -15,13 +15,14 @@ each phase can run independently. Keep the six folders together under
   effects, staging or production changes and irreversible actions.
 - Treat **every change here as sensitive** and use `--security` on applicable
   dispatch and PR checks, because these skills guide other projects.
-  Require two fresh high-effort reviewers from distinct model families
-  outside all writing, integration and repair families. Have them independently
-  check the original intent, exact base, head, diff and proof. Resolve dissent
-  and repeat review after repairs. Keep internal reviews private.
+  Require the fresh high-effort blind outside reviewers governed by
+  [Observe](native/skills/axstack-observe/SKILL.md#evidence-and-council).
+  Have them independently check the original intent, exact base, head, diff
+  and proof. Resolve dissent and repeat review after repairs. Keep internal
+  reviews private.
 - Honor [the stop policy](.axstack/stops.json) from the base revision, so
-  that a proposed change cannot authorize itself. Policy changes require
-  enhanced paired review and all usual merge checks.
+  that a proposed change cannot authorize itself. Changes to that stop-policy
+  file still require enhanced paired review and all usual merge checks.
 - Verify discovery and sibling links in disposable profiles. Leave live
   profiles untouched. Reuse real task evidence and try a few targeted real
   examples only for gaps in changed behavior. Skill Markdown or wording alone

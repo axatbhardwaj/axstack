@@ -51,7 +51,7 @@ Never infer membership. Silence grants nothing. Declining revokes nothing.
 
 ## Check the final article
 
-Plan both outside reviews for the writing lab before assigning one author.
+Plan the writing lab and required outside reviews before assigning one author.
 Give the author the brief and sources. Use standalone HTML with reading time
 near the headline and no word cap. In public mode strip private IDs, paths,
 messages, prompts, credentials and internal records from content, data and metadata.
@@ -71,27 +71,27 @@ Save PNGs and results with hashes. The owning thread must open the saved
 browser results itself. Stop before sending if they are missing, show a failed
 check or do not match the final SHA-256. A reviewer's verdict cannot replace them.
 
-Recheck reviewer eligibility. Give two fresh high-effort blind reviewers from
-distinct labs outside all writing labs the same round, brief, bytes, path, size,
+Recheck reviewer eligibility per Observe. Give the required fresh high-effort
+blind outside reviewers the same round, brief, bytes, path, size,
 SHA-256, source paths and revisions, claim IDs, labels, limits and browser proof.
 In every review and repair check each claim against its source and label,
 including numbers, headings, tables, captions, branches and prior findings.
 Keep headings no stronger than the body. Bound absence claims by source and
 time searched. Never count context or comparators as evidence either way.
 
-Collect both verdicts privately before sharing findings. Verify each
+Collect all verdicts privately before sharing findings. Verify each
 [record](../axstack-observe/SKILL.md#evidence-and-council) yourself. Match
-digest, round, model, lab, verdict and checks to actual runs. Require both
+digest, round, model, lab, verdict and checks to actual runs. Require all required
 approvals of the same final bytes. Missing proof or failed checks stop delivery.
 Return agreed fixes to the same author with finding ID, claim ID, label, exact
 location, quote and evidence. Require before and after for each fix. Preserve
-labels and edit only those locations. Recheck and get fresh approvals on changes.
+labels and edit only those locations. Recheck and get fresh approval on changes.
 
 ## Publish and verify
 
 Use the validated host, literal mode and approved slug. Just before sending,
 recheck the size and recompute SHA-256. Stop if the file exceeds 5,000,000
-bytes or the digest differs from either approval.
+bytes or the digest differs from any required approval.
 ```sh
 ssh -T "$HOST" notes publish --mode "$MODE" --slug "$SLUG" < final.html
 ```
