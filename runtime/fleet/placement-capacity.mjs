@@ -441,7 +441,7 @@ function capacityCounts(demand, credit, owner, inventory, quota) {
 export function accountLiveCapacity(evidence, now, placementPolicy) {
   const live = evidence?.live;
   const keys = ['owner', 'driver', 'origin', 'hosts', 'quota', 'nonRepositories', 'charges', 'credit'];
-  if (live && Object.hasOwn(live, 'classObservations')) keys.push('classObservations');
+  if (record(live) && Object.hasOwn(live, 'classObservations')) keys.push('classObservations');
   const hold = (reason) => ({ hold: reason, slots: [], pools: [], fleet: null });
   if (!validPlacementPolicy(placementPolicy)) return hold('fleet placement policy unverified');
   const fleetHosts = placementPolicy.hosts;
