@@ -112,7 +112,8 @@ requires its own driver's exact `providerInstanceId` (Claude uses
 
 T3 can omit both `pullRequestCount` and `pullRequests` when there are
 no links. Before planning, replace `pullRequests` with all pages of
-`list_thread_pull_requests` without a state filter. Set `pullRequestCount`
+`list_thread_pull_requests` without a state filter, with each pull request
+listed once by host, repository and number. Set `pullRequestCount`
 to the total number of entries. Every `watching` must be false, even on
 closed links. An `openPullRequestCount` above the total blocks a move.
 
