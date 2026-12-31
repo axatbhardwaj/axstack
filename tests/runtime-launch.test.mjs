@@ -185,7 +185,7 @@ describe('launch helper', { concurrency: 2 }, () => {
   });
 
   test('performance sets the ordinary driver choice before ranking', async t => {
-    const { args, run, scores, save } = fixture(t);
+    const { args, run, events, scores, save } = fixture(t);
     const purpose = ['--purpose', 'performance'];
     const ordinary = await dispatch(parseArgs([...args, ...role('driver'), ...purpose]));
     const other = [...role('driver'), ...task('other')];
@@ -197,6 +197,12 @@ describe('launch helper', { concurrency: 2 }, () => {
     assert.equal(ranked.taskUsed, true);
     assert.equal(ranked.purposeChanged, false);
     assert.match(ranked.purposeReason, /ordinary.*no effect/i);
+    save(events, usage('exhausted', 'ok', 'exhausted'));
+    const unchanged = await run([...driver, ...purpose]);
+    assert.deepEqual(unchanged.delegateArgs, (await run(driver)).delegateArgs);
+    assert.equal(unchanged.purposeChanged, false);
+    assert.match(unchanged.purposeReason, /no effect/i);
+    assert.doesNotMatch(unchanged.purposeReason, /changed/i);
   });
 
   test('simulation of a driver purpose that fixes the model leaves no choice for scores', async t => {
