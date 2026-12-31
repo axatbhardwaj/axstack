@@ -273,11 +273,17 @@ test('a cut before the launch hides a possible run, a later cut does not', (t) =
 
 test('a newer pick or hold supersedes a failed dispatcher run', (t) => {
   const { report } = fixture(t);
-  const data = report(source([
+  const runs = [
     dispatch(1, { result: 'error', picks: [] }), dispatch(2), dispatch(4, { result: 'held', picks: [] }),
-  ], [launch(3, { requested: { ...target, model: 'different' } }), launch(5)]));
+  ];
+  const different = { requested: { ...target, model: 'different' } };
+  const data = report(source(runs, [launch(3, different), launch(5, different)]));
   assert.equal(data.differences.model, 1);
   assert.equal(data.differences['launched despite a hold'], 1);
+
+  const exact = report(source(runs, [launch(3, different), launch(5)]));
+  assert.equal(exact.followed, 1);
+  assert.equal(exact.reasons['picks already used'], 1);
 });
 
 test('a pick in the same shell call cannot supersede a dispatcher error in either order', (t) => {
