@@ -90,6 +90,36 @@ function buildActiveRuns(runs = [], { at = NOW_MS, ...extra } = {}) {
   return { observedAt: iso(at), runs, ...extra };
 }
 
+function buildUsage(
+  counts = { claude: 4, openai: 4 },
+  { at = NOW_ISO, weeklyReset = WEEKLY_RESET, googleRemaining = 0.7, claudeUsed = 20, openaiUsed = 20 } = {},
+) {
+  const hubAccounts = [
+    ['claudeAgent', counts.claude ?? 4, claudeUsed],
+    ['codex', counts.openai ?? 4, openaiUsed],
+  ].flatMap(([driver, total, usedPercent]) => Array.from({ length: total }, (_, index) => ({
+    id: `${driver}-${index + 1}`,
+    driver,
+    usageLimits: {
+      checkedAt: at,
+      windows: [
+        { kind: 'weekly', usedPercent, windowDurationMins: 10080, resetsAt: weeklyReset },
+        { kind: 'session', usedPercent: 10, windowDurationMins: 300 },
+      ],
+    },
+  })));
+  return [
+    { kind: 'cliproxy', accounts: hubAccounts },
+    {
+      kind: 'antigravity',
+      checkedAt: at,
+      buckets: [
+        { id: 'gemini-weekly', window: 'weekly', remaining_fraction: googleRemaining, reset_time: weeklyReset },
+      ],
+    },
+  ];
+}
+
 function fixture(t, { googleRemaining = 0.7 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'axstack-swarm-waves-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -118,29 +148,7 @@ function fixture(t, { googleRemaining = 0.7 } = {}) {
   const settings = write('settings.json', {
     providerInstances: Object.fromEntries(providers.map(({ driverKind: driver }) => [driver, { driver, enabled: true }])),
   });
-  const usage = write('usage.json', [
-    {
-      kind: 'cliproxy',
-      accounts: ['claudeAgent', 'codex'].map((driver) => ({
-        id: driver,
-        driver,
-        usageLimits: {
-          checkedAt: NOW_ISO,
-          windows: [
-            { kind: 'weekly', usedPercent: 20, windowDurationMins: 10080, resetsAt: WEEKLY_RESET },
-            { kind: 'session', usedPercent: 10, windowDurationMins: 300 },
-          ],
-        },
-      })),
-    },
-    {
-      kind: 'antigravity',
-      checkedAt: NOW_ISO,
-      buckets: [
-        { id: 'gemini-weekly', window: 'weekly', remaining_fraction: googleRemaining, reset_time: WEEKLY_RESET },
-      ],
-    },
-  ]);
+  const defaultUsage = write('usage.json', buildUsage({ claude: 4, openai: 4 }, { googleRemaining }));
 
   const defaultHosts = {
     'worker-a': { load: 0.1, cpus: 8, cap: 0.5 },
@@ -156,6 +164,8 @@ function fixture(t, { googleRemaining = 0.7 } = {}) {
     quota = buildQuotaStatus(),
     active = buildActiveRuns(),
     policy = undefined,
+    usage = undefined,
+    now = NOW_ISO,
     includeUsage = true,
     includeNow = true,
     fleetPath = undefined,
@@ -170,8 +180,8 @@ function fixture(t, { googleRemaining = 0.7 } = {}) {
       '--settings', settings,
       '--json',
     ];
-    if (includeUsage) args.push('--usage-file', usage);
-    if (includeNow && includeUsage) args.push('--now', NOW_ISO);
+    if (includeUsage) args.push('--usage-file', usage === undefined ? defaultUsage : write('usage-custom.json', usage));
+    if (includeNow && includeUsage) args.push('--now', now);
     if (mission !== null) args.push('--mission', mission);
     if (fleetPath !== undefined) args.push('--fleet-report', fleetPath);
     else if (fleet !== null) args.push('--fleet-report', write('fleet.json', fleet));
@@ -275,16 +285,28 @@ test('30-slice host-aware plan caps single-account lab at 2 concurrent and queue
   assert.deepEqual(countsByHost(singleAccount.scouts.filter((s) => s.wave === 1)), { 'worker-a': 5, 'worker-b': 5 });
   assert.deepEqual(countsByHost(singleAccount.scouts.filter((s) => s.wave === 2)), { 'worker-a': 5, 'worker-b': 5 });
 
-  // Multi-account Google lifts the cap to 4, placing all 3 Wave 2 Google scouts immediately.
-  const multiAccount = expectJson(run({
-    slices: 30,
-    mission: 'audit-30',
-    quota: buildQuotaStatus({ google: { knownAccounts: 2, viableAccounts: 2 } }),
+  // Single-account OpenAI caps at 2 concurrent while realistic 2-account hub capacity lifts OpenAI to 4.
+  const singleOpenai = expectJson(run({
+    slices: 15,
+    mission: 'audit-openai-1',
+    usage: buildUsage({ claude: 4, openai: 1 }),
+    quota: buildQuotaStatus({ openai: { knownAccounts: 1, viableAccounts: 1 } }),
   }), 0);
-  const w2MultiGoogle = multiAccount.scouts.filter((s) => s.wave === 2 && s.lab === 'google');
-  assert.deepEqual(w2MultiGoogle.map((s) => s.status), ['assigned', 'assigned', 'assigned']);
-  assert.equal(multiAccount.waves[1].immediateCount, 11);
-  assert.equal(multiAccount.waves[1].deferredCount, 4);
+  const w1SingleOpenai = singleOpenai.scouts.filter((s) => s.lab === 'openai');
+  assert.deepEqual(w1SingleOpenai.map((s) => s.status), ['assigned', 'assigned', 'queued', 'queued', 'queued']);
+  assert.equal(singleOpenai.waves[0].poolHeadroom.openai, 2);
+  assert.equal(singleOpenai.waves[0].poolHeadroom.google, 2);
+
+  const multiOpenai = expectJson(run({
+    slices: 15,
+    mission: 'audit-openai-2',
+    usage: buildUsage({ claude: 4, openai: 2 }),
+    quota: buildQuotaStatus({ openai: { knownAccounts: 2, viableAccounts: 2 } }),
+  }), 0);
+  const w1MultiOpenai = multiOpenai.scouts.filter((s) => s.lab === 'openai');
+  assert.deepEqual(w1MultiOpenai.map((s) => s.status), ['assigned', 'assigned', 'assigned', 'assigned', 'queued']);
+  assert.equal(multiOpenai.waves[0].poolHeadroom.openai, 4);
+  assert.equal(multiOpenai.waves[0].poolHeadroom.google, 2);
 });
 
 test('per-host load caps and overflow-only primary host rules bound placement', (t) => {
@@ -370,6 +392,96 @@ test('active runs reduce live pool headroom inside the wave', (t) => {
   assert.equal(googleScouts[1].clientRequestId, `active-cap-w1-${googleScouts[1].slice}`);
 });
 
+test('divergent fresh dispatch and quota readings bound each pool by the strictest cap before active runs', (t) => {
+  const { run } = fixture(t);
+  const earlierMs = NOW_MS - 30_000;
+  const activeOpenai = buildActiveRuns([{ host: 'worker-a', lab: 'openai', status: 'running' }]);
+
+  // Newer dispatch has 1 viable account; older fresh quota status still reports 3 viable accounts.
+  const dispatchStricter = expectJson(run({
+    slices: 15,
+    mission: 'diverge-dispatch',
+    usage: buildUsage({ claude: 1, openai: 1 }, { at: NOW_ISO }),
+    quota: buildQuotaStatus({
+      claude: { knownAccounts: 3, viableAccounts: 3 },
+      openai: { knownAccounts: 3, viableAccounts: 3 },
+      google: { knownAccounts: 1, viableAccounts: 1 },
+    }, { at: earlierMs }),
+    active: activeOpenai,
+  }), 0);
+  assert.deepEqual(dispatchStricter.waves[0].poolHeadroom, { claude: 2, openai: 1, google: 2 });
+  assert.equal(dispatchStricter.scouts.filter((s) => s.lab === 'openai' && s.status === 'assigned').length, 1);
+  assert.equal(dispatchStricter.scouts.filter((s) => s.lab === 'claude' && s.status === 'assigned').length, 2);
+  assert.equal(dispatchStricter.scouts.filter((s) => s.lab === 'google' && s.status === 'assigned').length, 2);
+  assert.equal(dispatchStricter.waves[0].immediateCount, 5);
+  assert.equal(dispatchStricter.waves[0].deferredCount, 10);
+
+  // Reverse: older fresh dispatch reports 3 viable accounts; newer quota status has dropped to 1.
+  const quotaStricter = expectJson(run({
+    slices: 15,
+    mission: 'diverge-quota',
+    usage: buildUsage({ claude: 3, openai: 3 }, { at: iso(earlierMs) }),
+    quota: buildQuotaStatus({
+      claude: { knownAccounts: 1, viableAccounts: 1 },
+      openai: { knownAccounts: 1, viableAccounts: 1 },
+      google: { knownAccounts: 1, viableAccounts: 1 },
+    }, { at: NOW_MS }),
+    active: activeOpenai,
+  }), 0);
+  assert.deepEqual(quotaStricter.waves[0].poolHeadroom, { claude: 2, openai: 1, google: 2 });
+  assert.equal(quotaStricter.scouts.filter((s) => s.lab === 'openai' && s.status === 'assigned').length, 1);
+  assert.equal(quotaStricter.scouts.filter((s) => s.lab === 'claude' && s.status === 'assigned').length, 2);
+  assert.equal(quotaStricter.scouts.filter((s) => s.lab === 'google' && s.status === 'assigned').length, 2);
+  assert.equal(quotaStricter.waves[0].immediateCount, 5);
+  assert.equal(quotaStricter.waves[0].deferredCount, 10);
+
+  // Caller policy can tighten below both readings, but cannot loosen a stricter dispatch cap.
+  const policyBound = expectJson(run({
+    slices: 15,
+    mission: 'diverge-policy',
+    usage: buildUsage({ claude: 1, openai: 1 }),
+    quota: buildQuotaStatus({
+      claude: { knownAccounts: 3, viableAccounts: 3 },
+      openai: { knownAccounts: 3, viableAccounts: 3 },
+    }, { at: earlierMs }),
+    active: activeOpenai,
+    policy: { poolCeilings: { claude: 1, openai: 4 } },
+  }), 0);
+  assert.deepEqual(policyBound.waves[0].poolHeadroom, { claude: 1, openai: 1, google: 2 });
+  assert.equal(policyBound.scouts.filter((s) => s.lab === 'claude' && s.status === 'assigned').length, 1);
+  assert.equal(policyBound.scouts.filter((s) => s.lab === 'openai' && s.status === 'assigned').length, 1);
+
+  // A behind dispatch pool uses the behind per-account ceiling (1 per account) even if quota status is ok.
+  const behindDispatch = expectJson(run({
+    slices: 15,
+    mission: 'diverge-behind',
+    usage: buildUsage({ claude: 1, openai: 4 }, { claudeUsed: 75 }),
+    quota: buildQuotaStatus({ claude: { knownAccounts: 4, viableAccounts: 4, state: 'ok' } }),
+  }), 0);
+  assert.equal(behindDispatch.waves[0].poolHeadroom.claude, 1);
+  assert.equal(behindDispatch.scouts.filter((s) => s.lab === 'claude' && s.status === 'assigned').length, 1);
+
+  // A zero cap in quota status (hold or exhausted) stays closed even when dispatch shows healthy accounts.
+  const zeroQuotaHold = expectJson(run({
+    slices: 15,
+    mission: 'zero-hold',
+    quota: buildQuotaStatus({}, { holds: { openai: WEEKLY_RESET } }),
+  }), 0);
+  assert.equal(zeroQuotaHold.waves[0].poolHeadroom.openai, 0);
+  assert.deepEqual(
+    zeroQuotaHold.scouts.filter((s) => s.lab === 'openai').map((s) => s.status),
+    ['queued', 'queued', 'queued', 'queued', 'queued'],
+  );
+
+  const zeroQuotaExhausted = expectJson(run({
+    slices: 15,
+    mission: 'zero-exhausted',
+    quota: buildQuotaStatus({ openai: { state: 'exhausted', knownAccounts: 4, viableAccounts: 0, remaining: 0 } }),
+  }), 0);
+  assert.equal(zeroQuotaExhausted.waves[0].poolHeadroom.openai, 0);
+  assert.equal(zeroQuotaExhausted.scouts.filter((s) => s.lab === 'openai' && s.status === 'assigned').length, 0);
+});
+
 test('missing fleet, quota or active evidence holds with exit 2 and no host placements', async (t) => {
   const { dir, write, run } = fixture(t);
   const missingFile = join(dir, 'missing.json');
@@ -425,6 +537,9 @@ test('stale or incomplete fleet, quota or active snapshots hold with exit 2', as
     ['stale google pool reading (>390s)', {
       quota: buildQuotaStatus({ google: { oldestCheckedAt: iso(NOW_MS - 390_001) } }),
     }, /google account reading/i],
+    ['malformed quota pool (viable > known)', {
+      quota: buildQuotaStatus({ openai: { knownAccounts: 1, viableAccounts: 2 } }),
+    }, /openai pool is missing or malformed/i],
     ['stale active scan (>120s)', { active: buildActiveRuns([], { at: NOW_MS - 120_001 }) }, /active run scan/i],
     ['truncated active scan', { active: buildActiveRuns([], { truncated: true }) }, /active run scan/i],
     ['all hosts overloaded', {
@@ -455,8 +570,16 @@ test('host-aware mode enforces fixed sizing, valid mission IDs and read-only pol
     ['unsupported slice count 20', { slices: 20 }, /only 15 or 30 slices/i],
     ['unsupported --wave-size 10', { extraFlags: ['--wave-size', '10'] }, /--wave-size.*15/i],
     ['spread policy waveSize != 15', { policy: { waveSize: 10 } }, /--wave-size.*15/i],
+    ['spread policy poolCeilings zero', { policy: { poolCeilings: { claude: 0 } } }, /read-only violation|poolCeilings/i],
     ['spread policy remoteWriters true', { policy: { remoteWriters: true } }, /read-only violation|remoteWriters/i],
     ['invalid --fleet-started-at', { extraFlags: ['--fleet-started-at', 'not-a-time'] }, /invalid --fleet-started-at/i],
+    ['pre-epoch --now rejected in host planning', {
+      usage: buildUsage({ claude: 4, openai: 4 }, {
+        at: '1969-12-12T12:00:00.000Z',
+        weeklyReset: '1969-12-16T00:00:00.000Z',
+      }),
+      now: '1969-12-12T12:00:00.000Z',
+    }, /invalid offline --now/i],
   ];
 
   for (const [label, opts, pattern] of invalid) {
@@ -478,6 +601,27 @@ test('host-aware mode enforces fixed sizing, valid mission IDs and read-only pol
   assert.equal(offline.mission, undefined);
   assert.equal(offline.scouts[0].host, undefined);
   assert.deepEqual(offline.waves, [{
+    wave: 1,
+    slices: Array.from({ length: 15 }, (_, i) => `s${i + 1}`),
+  }]);
+
+  // Pre-epoch offline sizing with valid historical synthetic usage remains compatible with base instantOf checks.
+  const preEpoch = expectJson(run({
+    slices: 15,
+    mission: null,
+    fleet: null,
+    quota: null,
+    active: null,
+    now: '1969-12-12T12:00:00.000Z',
+    usage: buildUsage({ claude: 1, openai: 1 }, {
+      at: '1969-12-12T12:00:00.000Z',
+      weeklyReset: '1969-12-16T00:00:00.000Z',
+    }),
+  }), 0);
+  assert.equal(preEpoch.action, 'pick');
+  assert.equal(preEpoch.mission, undefined);
+  assert.equal(preEpoch.scouts[0].host, undefined);
+  assert.deepEqual(preEpoch.waves, [{
     wave: 1,
     slices: Array.from({ length: 15 }, (_, i) => `s${i + 1}`),
   }]);
