@@ -1,5 +1,7 @@
 // Adapted from Axstack 12.0.0, skills/axstack/scripts/quota-pace.js. Copyright (c) 2026 Axat Bhardwaj (MIT, see LICENSE).
 // Pure pacing: subscription windows -> per-lab pool state. No I/O, clock passed in.
+import { seriesFields } from './quota-series.mjs';
+
 export const LABS = ['claude', 'openai', 'google'];
 export const DRIVERS = { claude: 'claudeAgent', openai: 'codex', google: 'antigravity' };
 export const LAB_OF = { claudeAgent: 'claude', codex: 'openai', antigravity: 'google' };
@@ -59,7 +61,7 @@ function pace(w, now) {
   const quotaPressure = timed
     ? (remaining / Math.max((reset - now) / 3_600_000, 0.1 * spanHours)) / (100 / spanHours)
     : remaining / 50;
-  return { used, remaining, elapsed, timed, quotaPressure };
+  return { used, remaining, elapsed, timed, quotaPressure, reset, span };
 }
 
 export function paceAccount(account, now) {
@@ -84,6 +86,9 @@ export function paceAccount(account, now) {
     sessionRemaining: session[0]?.remaining ?? null,
     viable: applicable.every((w) => w.used < 99) && opus.every((w) => w.used < 100),
     timed: weekly[0].timed,
+    weeklyResetAt: weekly[0].timed ? new Date(weekly[0].reset).toISOString() : null,
+    weeklyStartMs: weekly[0].timed ? weekly[0].reset - weekly[0].span : null,
+    expiredResetMs: weekly[0].reset <= now ? weekly[0].reset : null,
     stale: account.stale === true,
     fable: fable && { used: fable.used, elapsed: fable.elapsed },
   };
@@ -163,7 +168,8 @@ export function poolBasis(lab, accounts, { now = Date.now(), inventory = null } 
   const oldestCheckedAt = healthy.length
     ? new Date(Math.min(...healthy.map((h) => h.checkedMs))).toISOString()
     : null;
-  return { driver, unique, duplicates, healthy, viable, degraded, inventoryFailed, oldestCheckedAt };
+  const remaining = viable.length ? mean(viable.map((h) => h.paced.remaining)) : null;
+  return { driver, unique, duplicates, healthy, viable, degraded, inventoryFailed, oldestCheckedAt, remaining };
 }
 
 // Require an explicit, finite, unexpired reset timestamp before preserving any historical block.
@@ -247,11 +253,11 @@ function historicalBlockState(degraded, now, cohort = undefined, decisionNow = n
   return { stale: true, state: null };
 }
 
-/** @param {string} lab @param {any[]} accounts @param {{ now?: number, decisionNow?: number, holdUntil?: string | null, inventory?: Record<string, any> | null, cohort?: any[] | null, readingClock?: boolean }} [opts] */
+/** @param {string} lab @param {any[]} accounts @param {{ now?: number, decisionNow?: number, holdUntil?: string | null, inventory?: Record<string, any> | null, cohort?: any[] | null, readingClock?: boolean, outlook?: any }} [opts] */
 export function pacePool(
   lab,
   accounts,
-  { now = Date.now(), decisionNow = now, holdUntil = null, inventory = null, cohort = undefined, readingClock = false } = {},
+  { now = Date.now(), decisionNow = now, holdUntil = null, inventory = null, cohort = undefined, readingClock = false, outlook } = {},
 ) {
   const basis = poolBasis(lab, accounts, { now, inventory });
   const knownCount = basis.healthy.length;
@@ -280,7 +286,7 @@ export function pacePool(
   };
   if (viableCount) {
     pool.quotaPressure = mean(basis.viable.map((h) => h.paced.quotaPressure));
-    pool.remaining = mean(basis.viable.map((h) => h.paced.remaining));
+    pool.remaining = basis.remaining;
     const sessions = basis.viable.filter((h) => h.paced.sessionRemaining !== null).map((h) => h.paced.sessionRemaining);
     pool.sessionRemaining = sessions.length ? mean(sessions) : null;
     pool.forecast = pool.weight * pool.remaining;
@@ -316,6 +322,7 @@ export function pacePool(
     pool.state = 'ok';
   }
   if (lab === 'claude') pool.fable = fableGate(basis.viable.map((h) => h.paced), pool);
+  if (outlook) Object.assign(pool, seriesFields(pool, basis, outlook));
   return pool;
 }
 
@@ -330,10 +337,10 @@ export function fableGate(viable, pool) {
     councilOk: (used === null || used < 95) && open };
 }
 
-/** @param {any[]} accounts @param {{ now?: number, decisionNow?: number, holds?: Record<string, string>, inventory?: Record<string, any> | null, cohorts?: Record<string, any[] | null>, readingClock?: boolean }} [opts] */
+/** @param {any[]} accounts @param {{ now?: number, decisionNow?: number, holds?: Record<string, string>, inventory?: Record<string, any> | null, cohorts?: Record<string, any[] | null>, readingClock?: boolean, outlook?: any }} [opts] */
 export function pacePools(
   accounts,
-  { now = Date.now(), decisionNow = now, holds = {}, inventory = null, cohorts = undefined, readingClock = false } = {},
+  { now = Date.now(), decisionNow = now, holds = {}, inventory = null, cohorts = undefined, readingClock = false, outlook } = {},
 ) {
   return Object.fromEntries(LABS.map((lab) => [lab,
     pacePool(lab, accounts.filter((a) => a.driver === DRIVERS[lab]), {
@@ -343,6 +350,7 @@ export function pacePools(
       inventory,
       cohort: cohorts ? (cohorts[DRIVERS[lab]] ?? null) : undefined,
       readingClock,
+      outlook,
     })]));
 }
 

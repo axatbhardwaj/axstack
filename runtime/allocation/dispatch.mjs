@@ -12,6 +12,7 @@ import { defaultCachePath } from './quota-cache.mjs';
 import { DRIVERS, LABS } from './quota-pace.mjs';
 import { catalogReason, checkRequest, COUNCIL_PICK_REASON, councilPhase, labOf, modelSpec, PHASES, pick, planCouncil, provenanceGap,
   ROLES } from './quota-pick.mjs';
+import { outlookHelp } from './quota-series.mjs';
 import { gather, loadCatalogs, loadSettings } from './quota-sources.mjs';
 
 export const help = `Usage:
@@ -115,6 +116,8 @@ Output: every pick names a sanitized reason (preference, pacing, pin or incumben
   Reviewer --round counts all attempts. Cap 2, or 3 for --security (including sensitive paths).
   --after-council requires --round and owner verification of three proposals and three judgments against T3 history.
   Later rounds then have no limit. Recovery never grants approval.
+${outlookHelp}
+  Results with pools include quotaWarnings only for early exhaustion. These do not change picks.
 Read-only: reads settings, quota cache (90s hub / 390s Antigravity fresh / 6h stale fallback and holds),
   T3's local published Antigravity cache (zero CLI probe), catalogs, capabilities and re-read capabilities JSON.
   Without --usage-file, may query the cliproxy hub. No cache writes.
@@ -405,7 +408,7 @@ function annotateCapabilities(excluded, capabilities, settings, checkCrossProvid
   });
 }
 
-export async function readInputs(f, checkCrossProvider = true) {
+export async function readInputs(f, checkCrossProvider = true, outlook = false) {
   // parseArgs already rejected a malformed --now, so that this only converts it.
   const now = f['--now'] ? msOf(instantOf(f['--now'])) : Date.now();
   // Callers that skip parseArgs still get the same validated reads, so that dispatch() never trusts an unchecked file.
@@ -424,7 +427,7 @@ export async function readInputs(f, checkCrossProvider = true) {
   const cachePath = f['--cache-file'] ?? (hasUsage ? null : defaultCachePath());
   const g = await gather({
     settings: loaded?.settings, settingsPath: loaded?.path, agySettingsPath, usage,
-    cachePath, readOnly: true, now,
+    cachePath, readOnly: true, outlook, now,
   });
   const dirCatalogs = f['--catalog-dir'] ? loadCatalogs(loaded?.settings, f['--catalog-dir']) : null;
   const capCatalogs = hasCapabilities ? capabilitiesToCatalogs(capabilities, { checkCrossProvider }) : null;
@@ -581,7 +584,7 @@ export async function dispatch(f) {
     if (overrun) return { code: 2, result: { action: 'held', role, ...review, ...overrun, excluded: [] } };
   }
   const checkCrossProvider = role !== 'axstack-owner';
-  const inputs = await readInputs(f, checkCrossProvider);
+  const inputs = await readInputs(f, checkCrossProvider, true);
   const { loaded, g, capabilities, reread, catalogs } = inputs;
   const request = {
     role, pools: g.pools, settings: loaded?.settings, lab: f['--lab'], authorLabs: f['--author-lab'],
@@ -592,6 +595,11 @@ export async function dispatch(f) {
   const plan = role === 'axstack-council' || role === 'axstack-scout' ? planCouncil({ ...request, catalogs }) : null;
   /** @type {any} */
   const picked = plan ? plan.result : pick({ ...request, catalogs });
+  const quotaWarnings = Object.values(picked.pools ?? {}).filter((p) => p.runsOutBeforeReset)
+    .map(({ lab, projectedExhaustionAt, weeklyResetAt }) => ({
+      lab, reason: 'runs-out-before-reset', projectedExhaustionAt, weeklyResetAt,
+    }));
+  if (quotaWarnings.length) picked.quotaWarnings = quotaWarnings;
   const excluded = annotateCapabilities(picked.excluded, capabilities, loaded?.settings, checkCrossProvider);
   const extras = reread ? { grantsAuthority: false } : {};
   if (picked.action !== 'pick') {

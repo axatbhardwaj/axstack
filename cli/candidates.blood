@@ -137,11 +137,23 @@ pub struct SkippedThread {
 }
 
 @derive(std.Json)
+pub struct QuotaOutlook {
+    lab: str
+    runs_out_before_reset: Option<bool> = .None
+    reason: Option<str> = .None
+    weekly_reset_at: Option<str> = .None
+    burn_rate_per_hour: Option<f64> = .None
+    projected_exhaustion_at: Option<str> = .None
+    pressure_estimated: Option<bool> = .None
+}
+
+@derive(std.Json)
 pub struct CandidatesPlan {
     status: str
     now: str
     should_wake: bool
     hot: Vec<HotPoolInfo>
+    quota_outlook: Vec<QuotaOutlook>
     moves: Vec<PlannedMove>
     skipped: Vec<SkippedThread>
 }
@@ -316,6 +328,47 @@ priv fn is_unreadable_or_historical_pool(pool: PoolState) -> bool {
     unreadable_pool(pool) || pool.stale is .Some(true) || pool.historicalBlock
 }
 
+// Only the quota script knows every reset. A missing common reset
+// can still accompany a confirmed warning or a measured zero burn.
+pub fn quota_outlook(quota: QuotaReport) -> Vec<QuotaOutlook> {
+    let rows: Vec<QuotaOutlook> = []
+    let labs: Vec<str> = ["claude", "openai", "google"]
+    for lab in labs {
+        let .Some(pool) = pool_for_lab(quota, lab) else { continue }
+        let row = QuotaOutlook { lab: lab.clone() }
+        if is_unreadable_or_historical_pool(pool) {
+            rows.push(row)
+            continue
+        }
+        row.pressure_estimated = pool.pressureEstimated
+        if pool.degraded is .Some(true) {
+            rows.push(row)
+            continue
+        }
+        if pool.weeklyResetAt is .Some(reset) && valid_iso_timestamp(reset) {
+            row.weekly_reset_at = .Some(reset.clone())
+        }
+        if pool.hold.is_some() {
+            rows.push(row)
+            continue
+        }
+        if pool.burnRatePerHour is .Some(rate) && rate >= 0.0 {
+            row.burn_rate_per_hour = .Some(rate)
+            if rate > 0.0 && pool.projectedExhaustionAt is .Some(at) && valid_iso_timestamp(at) {
+                row.projected_exhaustion_at = .Some(at.clone())
+            }
+        }
+        if pool.runsOutBeforeReset is .Some(false) && row.burn_rate_per_hour.is_some() {
+            row.runs_out_before_reset = .Some(false)
+        } else if pool.runsOutBeforeReset is .Some(true) && row.projected_exhaustion_at.is_some() {
+            row.runs_out_before_reset = .Some(true)
+            row.reason = .Some("runs-out-before-reset")
+        }
+        rows.push(row)
+    }
+    rows
+}
+
 priv fn is_blocked_state(pool: PoolState) -> bool {
     if is_unreadable_or_historical_pool(pool) { return false }
     pool.hold.is_some() || pool.state == "exhausted" || pool.state == "reserve" || pool.state == "throttled"
@@ -388,10 +441,12 @@ priv fn allowed_destinations(
     source: str,
     policy: CandidatesPolicy,
     required_pressure: Option<f64>,
-) -> (Vec<str>, bool) {
+    source_estimated: bool,
+) -> (Vec<str>, bool, bool) {
     let labs: Vec<str> = ["claude", "openai", "google"]
     let allowed: Vec<str> = []
     let excluded = false
+    let estimated = false
     for lab in labs {
         if lab == source { continue }
         let .Some(pool) = pool_for_lab(quota, lab) else { continue }
@@ -402,11 +457,13 @@ priv fn allowed_destinations(
         }
         if vec_contains_str(policy.excluded_destinations, lab) {
             excluded = true
+        } else if required_pressure.is_some() && (source_estimated || pool.pressureEstimated is .Some(true)) {
+            estimated = true
         } else {
             allowed.push(lab.clone())
         }
     }
-    (allowed, excluded)
+    (allowed, excluded, estimated)
 }
 
 pub fn detect_hot_pools(
@@ -429,14 +486,18 @@ pub fn detect_hot_pools(
             required = .Some(pressure + policy.lead_threshold * pressure)
             "pressure-lead-gap"
         }
-        let (allowed, excluded) = allowed_destinations(quota, lab, policy, required)
-        if required.is_some() && allowed.is_empty() && !excluded { continue }
+        let (allowed, excluded, estimated) = allowed_destinations(
+            quota, lab, policy, required, p.pressureEstimated is .Some(true),
+        )
+        if required.is_some() && allowed.is_empty() && !excluded && !estimated { continue }
         let unavailable: Option<str> = if p.degraded is .Some(true) {
             allowed = []
             emergency = false
             .Some("source-partly-unread")
         } else if !allowed.is_empty() {
             .None
+        } else if estimated {
+            .Some("pressure-estimated")
         } else if excluded {
             .Some("all-destinations-excluded")
         } else {
@@ -591,9 +652,11 @@ pub fn plan_candidates(
     now_iso: str,
     policy: CandidatesPolicy,
 ) -> CandidatesPlan {
+    let outlook = quota_outlook(quota)
     if all_pools_unknown(quota) {
         return CandidatesPlan {
             status: "hold_unknown_quota",
+            quota_outlook: outlook,
             now: now_iso.clone(),
             should_wake: false,
             hot: [],
@@ -604,6 +667,7 @@ pub fn plan_candidates(
     let .Some(now_ms) = parse_iso_epoch_ms(now_iso) else {
         return CandidatesPlan {
             status: "error_invalid_clock",
+            quota_outlook: outlook,
             now: now_iso.clone(),
             should_wake: false,
             hot: [],
@@ -615,6 +679,7 @@ pub fn plan_candidates(
     if policy.pressure_only || hot.is_empty() {
         return CandidatesPlan {
             status: "ok",
+            quota_outlook: outlook,
             now: now_iso.clone(),
             should_wake: should_wake(hot),
             hot,
@@ -822,6 +887,7 @@ pub fn plan_candidates(
 
     CandidatesPlan {
         status: "ok",
+        quota_outlook: outlook,
         now: now_iso.clone(),
         should_wake: should_wake(hot),
         hot,

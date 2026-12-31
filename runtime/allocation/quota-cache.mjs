@@ -8,6 +8,7 @@ import {
   historicalSeatBlockRank, identity, LAB_OF, LABS, normalizeWindow, paceAccount, pacePool, poolBasis, STALE_TTL,
   usable, WEEKLY_ONLY,
 } from './quota-pace.mjs';
+import { advanceSeries, validSeries } from './quota-series.mjs';
 
 export { AGY_FRESH_TTL, FRESH_TTL, freshTtlFor, STALE_TTL };
 export const MAX_FUTURE_SKEW_MS = 5 * 60_000;
@@ -106,6 +107,11 @@ export function readCacheState(path) {
     const cleanHistory = sanitizeHistoryOnRead(data.history);
     if (cleanHistory) data.history = cleanHistory;
     else delete data.history;
+  }
+  if (data.series !== undefined) {
+    const valid = ALL_DRIVERS.filter((d) => validSeries(data.series?.[d]));
+    if (valid.length) data.series = Object.fromEntries(valid.map((d) => [d, data.series[d]]));
+    else delete data.series;
   }
   if (!plainObj(data.inventory)) data.inventory = {};
   return { ok: true, missing: false, ioError: false, error: null, cache: { ...empty(), ...data } };
@@ -697,6 +703,17 @@ export function mergeCache(cache, accounts, now, { refreshed = [], inventoryUpda
   if (agyRes.cohort) nextCohorts.antigravity = agyRes.cohort;
   if (agyRes.wroteVerified) wroteVerified = true;
 
+  const series = {};
+  for (const driver of ALL_DRIVERS) {
+    let entry = validSeries(cache?.series?.[driver]) ? cache.series[driver] : undefined;
+    if (validStamp(inventoryUpdate[driver], now) && inventoryUpdate[driver].ok) {
+      const rows = (accounts ?? []).filter((a) => a?.driver === driver);
+      const basis = poolBasis(LAB_OF[driver], rows, { now, inventory: inventoryUpdate });
+      entry = advanceSeries(entry, basis, keyOf, now);
+    }
+    if (entry) series[driver] = entry;
+  }
+
   const prevFetchedValid = validPersistedAt(cache?.fetchedAt, now);
   const prevFetchedMs = prevFetchedValid ? Date.parse(cache.fetchedAt) : Number.NEGATIVE_INFINITY;
   const fetchedAt = (refreshed.length > 0 || wroteVerified)
@@ -710,6 +727,7 @@ export function mergeCache(cache, accounts, now, { refreshed = [], inventoryUpda
     inventory,
     cohorts: nextCohorts,
     ...(Object.keys(nextHistory).length ? { history: nextHistory } : {}),
+    ...(Object.keys(series).length ? { series } : {}),
     holds: activeHolds(cache ?? {}, now),
     ...(cache?.rebalance ? { rebalance: cache.rebalance } : {}),
   };
@@ -874,7 +892,7 @@ export function supersededClock(merged, localAccounts, driver, now, { live = fal
  * newer verified blocking seat reading than `localAccounts`.
  * @param {string} driver @param {any} localPool @param {any} authoritative @param {any[]} localAccounts
  * @param {number} now @param {string | null} [holdUntil]
- * @param {{ live?: boolean, readingClock?: boolean, keyOf?: (a: any) => string }} [opts]
+ * @param {{ live?: boolean, readingClock?: boolean, outlook?: boolean, keyOf?: (a: any) => string }} [opts]
  */
 export function reconcileDriverPool(
   driver,
@@ -883,11 +901,13 @@ export function reconcileDriverPool(
   localAccounts,
   now,
   holdUntil = null,
-  { live = false, readingClock = false, keyOf } = {},
+  { live = false, readingClock = false, outlook = false, keyOf } = {},
 ) {
   const clock = supersededClock(authoritative, localAccounts, driver, now, { live, keyOf });
   if (clock === null) return { pool: localPool, superseded: false };
   const lab = LAB_OF[driver];
+  // Reconciled readings can describe the reset but cannot establish a current slope.
+  const display = { readingClock, outlook: outlook ? {} : undefined };
   const cleanDisk = restorableCache(authoritative, clock);
   const diskRows = fromCache(cleanDisk, clock, [driver]);
   const diskPool = pacePool(lab, diskRows, {
@@ -896,7 +916,7 @@ export function reconcileDriverPool(
     holdUntil,
     inventory: cleanDisk.inventory,
     cohort: cohortFor(cleanDisk, driver, clock),
-    readingClock,
+    ...display,
   });
   const diskRank = BLOCK_RANK[diskPool.state] ?? 0;
   const localRank = BLOCK_RANK[localPool.state] ?? 0;
@@ -951,7 +971,7 @@ export function reconcileDriverPool(
     holdUntil,
     inventory: projInventory,
     cohort: cohortFor(cleanDisk, driver, now),
-    readingClock,
+    ...display,
   });
 
   const duplicates = localPool.duplicates ?? 0;
@@ -973,7 +993,7 @@ export function reconcileDriverPool(
       attempt: { at: iso(now), ok: false },
       usageLimits: { windows: [], unavailable: { reason: 'probeFailed' } },
     }));
-    const base = pacePool(lab, degradedRoster, { now, decisionNow: now, holdUntil, inventory: projInventory, readingClock });
+    const base = pacePool(lab, degradedRoster, { now, decisionNow: now, holdUntil, inventory: projInventory, ...display });
     return {
       pool: sanitizeFable({ ...base, state, stale: true, degraded: true, historicalBlock: true, duplicates }),
       superseded: false,

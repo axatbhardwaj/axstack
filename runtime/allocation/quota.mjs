@@ -5,6 +5,7 @@ import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 import { commit } from './default-settings.mjs';
 import { activeHolds, clearHold, defaultCachePath, readCacheState, setHold, updateCache } from './quota-cache.mjs';
+import { outlookHelp } from './quota-series.mjs';
 import { LABS } from './quota-pace.mjs';
 import { checkRequest, labOf, PHASES, pick, provenanceGap, ROLES } from './quota-pick.mjs';
 import { planRebalance } from './quota-rebalance.mjs';
@@ -21,6 +22,7 @@ Commands:
   hold         Treat --lab as exhausted until --until ISO
   clear-hold   Remove the manual hold for --lab
   spend report  Price-weighted turn spend by work, lab and host from export files (spend --help)
+${outlookHelp}
 Flags:
   --settings FILE     T3 settings (default ~/.t3/userdata/settings.json)
   --usage-file FILE   Snapshot array (cliproxy accounts, antigravity buckets) instead of live hub and local Antigravity cache reads
@@ -251,6 +253,7 @@ async function inputs(f, required) {
     noCache: f['--no-cache'] === true,
     readOnly: f['--no-cache'] === true,
     readingClock: f.command === 'status',
+    outlook: f.command === 'status',
     now,
   });
   return { now, loaded, g };
@@ -362,11 +365,16 @@ export async function runDefault(f) {
 
 const fmtPressure = (v) => (v === null ? 'n/a' : `${v.toFixed(2)}x`);
 const fmtPct = (v) => (v === null ? 'n/a' : `${v.toFixed(1)}%`);
+const fmtBurn = (v) => (v === null ? 'unknown' : `${Number(v.toPrecision(3))} pt/h`);
 function table(pools) {
   return Object.values(pools).map((p) => `${p.lab.padEnd(7)} ${p.state.padEnd(10)} P ${fmtPressure(p.quotaPressure)}`
+    + (p.pressureEstimated ? ' estimated' : '')
     + `  R ${fmtPct(p.remaining)}  5h ${fmtPct(p.sessionRemaining)}`
     + `  seats ${p.viableAccounts}/${p.knownAccounts} viable${p.hold ? ` hold until ${p.hold}` : ''}`
-    + `${p.degraded ? ' degraded' : ''}${p.stale ? ' stale' : ''}${p.fable?.used != null ? ` fable ${p.fable.used.toFixed(0)}%` : ''}`)
+    + `${p.degraded ? ' degraded' : ''}${p.stale ? ' stale' : ''}${p.fable?.used != null ? ` fable ${p.fable.used.toFixed(0)}%` : ''}`
+    + `  reset ${p.weeklyResetAt ?? 'unknown'}  burn ${fmtBurn(p.burnRatePerHour)}`
+    + `  run-out ${p.burnRatePerHour === 0 ? 'none' : p.projectedExhaustionAt ?? 'unknown'}`
+    + `  before reset ${p.runsOutBeforeReset ?? 'unknown'}`)
     .join('\n');
 }
 

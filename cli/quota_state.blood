@@ -21,6 +21,11 @@ pub struct PoolState {
     hold: Option<str> = .Some("")
     stale: Option<bool> = .None
     quotaPressure: Option<f64> = .None
+    pressureEstimated: Option<bool> = .None
+    weeklyResetAt: Option<str> = .None
+    burnRatePerHour: Option<f64> = .None
+    projectedExhaustionAt: Option<str> = .None
+    runsOutBeforeReset: Option<bool> = .None
     remaining: Option<f64> = .None
     sessionRemaining: Option<f64> = .Some(-1.0)
     fable: Option<FableState> = .None

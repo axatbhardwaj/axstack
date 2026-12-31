@@ -36,13 +36,13 @@ Flags `--node`, `--quota-script`, `--load-script` and `--cards` override
 the file. All config paths and Node and script flags must be absolute.
 The CLI has no default config or runtime paths. Each script has 45 seconds.
 
-Live reads run `quota.mjs status --json --no-cache`. The script needs
-`HOME` to find its settings. Without it, unknown pools give exit 2.
-For several commands in one pass, save a single reading and supply
-`--quota-json FILE` to each. Save the complete report, including nulls.
-It supplies its own clock.
-Never reuse it in a later pass. A missing reset time is invisible in
-the pool report. A pool with an unread account starts no moves.
+Live reads run `quota.mjs status --json --no-cache` and never store a
+reading. The script needs `HOME` to find its settings. Without it,
+unknown pools give exit 2. Run `quota.mjs status --json` without
+`--no-cache` to keep the series of readings going. You can save the
+complete report, including nulls, and pass it to several commands with
+`--quota-json FILE`. It supplies its own clock. Never reuse it in a later
+pass. A pool with an unread account starts no moves.
 Use `--load-json FILE` for saved fleet data or `--live-load` to probe.
 
 ## Commands
@@ -76,6 +76,22 @@ build/axstack candidates --config paths.json --pressure-only --gate
 build/axstack candidates record --config paths.json --state history.json \
   --environment env-1 --thread chat-1 --from google --to claude
 ```
+
+## Quota outlook
+
+`status`, `candidates` and `candidates --pressure-only` return one
+`quota_outlook` entry per pool. Each entry names the `lab` and shows
+`weekly_reset_at`, `burn_rate_per_hour` in weekly percentage points,
+`projected_exhaustion_at` and `pressure_estimated`.
+
+When `runs_out_before_reset` is true, `reason` is `runs-out-before-reset`.
+Otherwise the reason is null. False means no early run-out is projected.
+Null means unknown. A pool can run out before the earliest reset even
+when the resets are too far apart to show a common time. Measured zero
+burn gives false if every reset is known. A missing reset leaves the
+warning unknown. The warning alone never wakes or moves a chat.
+Whole percentages can make slow use look like zero, and shifting reset
+times on idle accounts can repeatedly restart the series.
 
 ## Planner inputs
 
@@ -131,7 +147,11 @@ T3 has not been observed to send `pinnedModel`. The planner checks
 
 Each `hot` entry lists `allowed_destinations`. When the list is empty,
 `no_destination_reason` is `no-healthy-destination`,
-`all-destinations-excluded` or `source-partly-unread`.
+`all-destinations-excluded`, `source-partly-unread` or `pressure-estimated`.
+An estimated pressure on either side rules out a move based on a lead.
+Blocked pools and low five-hour balances can still trigger moves.
+Older reports omit the estimate flag. A missing or null flag keeps
+the previous lead check.
 The gate, plan and `status` set `should_wake`
 only when some hot pool has an allowed destination. Chat eligibility
 is checked separately.
