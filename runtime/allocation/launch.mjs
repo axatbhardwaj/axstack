@@ -4,16 +4,31 @@ import { isDeepStrictEqual } from 'node:util';
 import { capabilityMismatch, dispatch, instantOf, parseArgs, readInputs } from './dispatch.mjs';
 import { DRIVERS, LABS } from './quota-pace.mjs';
 import { loadSettings } from './quota-sources.mjs';
-import { assertAllowed, catalogReason, labOf, MAINTENANCE_TOKENS, pick, preferredLab, PURPOSES, REVIEWER_MODELS } from './quota-pick.mjs';
+import { catalogReason, labOf, MAINTENANCE_TOKENS, pick, preferredLab, PURPOSES, retirementReason, REVIEWER_MODELS } from './quota-pick.mjs';
 import { driverChoice, poolCondition, readScores, scorePolicy, strengths } from './task-strength.mjs';
 
-const roles = ['axstack-driver', 'axstack-author', 'axstack-reviewer', 'axstack-verifier', 'axstack-sweeper'];
+const roleHelp = {
+  'axstack-driver': 'Coordinate the work and delegate tasks.',
+  'axstack-author': 'Implement a change.',
+  'axstack-reviewer': 'Review a change independently.',
+  'axstack-verifier': 'Test the result.',
+  'axstack-sweeper': 'Collect and triage routine findings.',
+};
+const roles = Object.keys(roleHelp);
 const tasks = [...strengths, 'other'];
 const redirect = 'Use dispatch.mjs for owners, scouts, Councils, races and classification.';
 const help = `Usage: node launch.mjs --role ROLE --task TYPE [--launch subagent|thread]
   [--purpose PURPOSE] [--user-model ID] [--cards FILE] [single-role dispatch.mjs options]
 
-Roles: ${roles.join(', ')}. ${redirect}
+Choose one role.
+${roles.map(role => `  ${role.padEnd(18)}${roleHelp[role]}`).join('\n')}
+${redirect}
+For verification, --mode video selects Astra high. Browser and device
+(--mode browser or --mode device) use the default, Opus medium.
+For review, pass --round counting every attempt on this change. Omitting
+it assumes the first attempt, so the actual cap can go unchecked.
+After a verified Council, add --after-council to lift the cap.
+
 Every role requires --task (${tasks.join(', ')}).
 Use --task other when no strength fits. Describe the work accurately once.
 Do not change the description to obtain a different pick.
@@ -34,8 +49,9 @@ Verifiers accept no purpose. Drivers have no complexity purpose. Describe
 their task complexity in the brief.
 --security leaves author, verifier and sweeper picks unchanged. State the
 complexity of sensitive author work explicitly. For drivers it skips task
-scores and raises Opus effort. For reviewers it allows an extra round
-before Council and restricts named choices to eligible reviewers.
+scores and raises Claude effort from medium to high, including models
+named by the user. For reviewers it allows an extra round before Council
+and restricts named choices to eligible reviewers.
 
 Each pick reports task influence against --task other and purpose influence
 against the same request without --purpose.
@@ -175,7 +191,7 @@ async function named(request, ordinary, query, fixed, pin) {
   if (hold) return { hold };
   if (fixed && model !== fixed.model) return { hold: `The requested model conflicts with the model fixed by ${fixed.by}.` };
   const outside = reviewer && !REVIEWER_MODELS.includes(model);
-  if (outside && flags['--security']) return { hold: 'security requires a qualifying outside reviewer' };
+  if (outside && flags['--security']) return { hold: 'This model does not qualify as an outside reviewer.' };
   const answer = await query.ask(lab, true);
   if (answer.action !== 'pick') return { hold: refusal(answer, lab) };
   const unusual = answer.target.model !== model;
@@ -185,11 +201,8 @@ async function named(request, ordinary, query, fixed, pin) {
     return { hold: 'Fable has reached the hard limit on its own allowance.' };
   }
   const target = { ...answer.target, model };
-  // The dispatcher also checks automatic role bindings. Only retirement
-  // is an unconditional ban on an otherwise valid explicit choice.
-  try { assertAllowed(target, flags.role); } catch (error) {
-    if (error.message === 'retired scouting model') return { hold: error.message };
-  }
+  const retired = retirementReason(model);
+  if (retired) return { hold: retired };
   if (unusual && !capabilities) return {
     hold: 'This role normally uses another model. Supply --capabilities to verify the model and required effort in T3.',
   };
@@ -308,12 +321,12 @@ export async function planLaunch(argv) {
     if (request.hold) return answer;
   }
   const { code, result } = answer;
-  if (answer.target && request.flags['--security'] && (request.reviewer || result.role === 'axstack-driver')) {
+  if (request.flags['--security'] && (request.reviewer || result.role === 'axstack-driver')) {
     const flags = { ...request.flags, '--security': false };
     const plain = await decide({ ...request, flags }, data);
     const { changed, effect } = explainEffect(answer, plain);
     if (changed) {
-      if (!request.model) result.rule = 'security';
+      if (answer.target && !request.model) result.rule = 'security';
       result.reason += ` --security ${effect}.`;
     }
   }
