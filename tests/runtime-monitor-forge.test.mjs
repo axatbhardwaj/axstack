@@ -325,6 +325,8 @@ test('monitor builds and reads a wait record for a configured host label', (t) =
 
 test('monitor ssh-argv requires a private non-symlink binding for the requested host', (t) => {
   const dir = workspace(t);
+  syncHolds(dir);
+  jsonFile(join(dir, '.config/axstack/fleet.json'), { hosts: [{ hostname: owner.host }] });
   const path = jsonFile(join(dir, 'settings.json'), {
     waitReadback: {
       [owner.host]: {
@@ -336,15 +338,15 @@ test('monitor ssh-argv requires a private non-symlink binding for the requested 
   });
   const invoke = (host, binding = path) => run('monitor/wait.mjs', [
     'ssh-argv', '--host', host, '--binding', binding, '--thread', owner.threadId, '--run', 'run-1',
-  ]);
+  ], { env: { HOME: dir, PATH: dir } });
   const valid = invoke(owner.host);
   assert.equal(valid.status, 0, valid.stderr || valid.stdout);
   const plan = JSON.parse(valid.stdout);
   assert.equal(plan.environmentId, owner.environmentId);
-  assert.deepEqual(plan.argv.slice(0, 2), ['ssh', '-T']);
-  assert.ok(plan.argv.includes('StrictHostKeyChecking=yes'));
-  assert.ok(plan.argv.includes('ClearAllForwardings=yes'));
-  assert.deepEqual(plan.argv.slice(-3, -1), ['--', 'operator@worker-1']);
+  assert.equal(plan.argv[0], process.execPath);
+  assert.ok(plan.argv.includes('ssh-read'));
+  assert.ok(plan.argv.includes(path));
+  assert.ok(!plan.argv.includes('operator@worker-1'));
 
   const symlink = join(dir, 'settings-link.json');
   symlinkSync(path, symlink);
