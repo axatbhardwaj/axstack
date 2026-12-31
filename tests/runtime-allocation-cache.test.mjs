@@ -357,6 +357,7 @@ for (const [label, raw] of [
   assert.equal(r.status, 0, r.stderr);
   const escaped = Array.from(Buffer.from(raw), b => b >= 32 && b <= 126
     ? String.fromCharCode(b) : '\\x' + b.toString(16).padStart(2, '0')).join('');
+  assert.match(r.stdout, /File text is private. Do not paste it anywhere public/);
   assert.equal(r.stdout.split('\n')[0], 'Unproven file text: ' + (escaped || '[empty file]'));
   assert.doesNotMatch(r.stdout, /[^\x20-\x7e\n]/);
   assert.match(r.stdout, /Proven holds: \{\}.*Answers needed: claude, openai, google.*person must read.*before releasing.*quota\.mjs repair.*--apply/s);
