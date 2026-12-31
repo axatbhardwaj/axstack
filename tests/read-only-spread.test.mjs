@@ -1,9 +1,20 @@
 import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { pacePools } from '../runtime/allocation/quota-pace.mjs';
 import * as policy from '../runtime/fleet/capacity-policy.mjs';
 import * as fleetCapacity from '../runtime/fleet/placement-capacity.mjs';
 import { modelFamily as fleetModelFamily } from '../runtime/fleet/placement-identity.mjs';
-import { rankPlacement } from '../runtime/fleet/ranking.mjs';
+import { rankHosts, rankPlacement } from '../runtime/fleet/ranking.mjs';
+import {
+  acquireAdmissionLock, planReadOnlySpread, ReadOnlyViolationError, releaseAdmissionLock, scheduleReadOnlySpread,
+  validateReadOnlyRequest,
+} from '../runtime/fleet/read-only-spread.mjs';
 import { STOPPED_STATUSES } from '../runtime/ready-idle.mjs';
 import { modelFamily as reserveModelFamily } from '../runtime/reserve/model-binding.mjs';
 import * as reserve from '../runtime/reserve/placement-capacity.mjs';
@@ -397,4 +408,638 @@ test('bounded rejects altered arrays without calling a getter', () => {
   const get = counted(() => { throw new Error('getter called'); });
   for (const [reason, list] of alteredLists(['a'], get)) assert.equal(policy.bounded(list, 1), false, reason);
   assert.equal(get.calls, 0);
+});
+
+const NOW = Date.parse('2026-01-01T00:00:00.000Z');
+const CLI = fileURLToPath(new URL('../runtime/fleet/read-only-spread.mjs', import.meta.url));
+const GIB = 1024 ** 3;
+const iso = (ms) => new Date(ms).toISOString();
+const scouts = (total, ...labs) => Array.from({ length: total }, (_, index) => (
+  { role: 'axstack-scout', lab: labs[index % labs.length] ?? 'claude' }));
+
+// Every row comes from the real ranker, so that a changed report shape fails here.
+function fleetReport(hosts, { at = NOW, startedAt = at, maxLoad = 0.8, minMemGib = 2, ...limits } = {}) {
+  const names = Object.keys(hosts);
+  const samples = Object.fromEntries(names.map((name) => {
+    const { load = 0.1, cpus = 16, mem = 16, ok = true } = hosts[name];
+    return [name, { ok, probe: 'ssh', error: 'fixture', cpus, load: Array(3).fill(load * cpus),
+      memTotalBytes: 32 * GIB, memAvailableBytes: mem * GIB, diskIops: 0, ioPsi: [0, 0, 0] }];
+  }));
+  const loadCaps = Object.fromEntries(names.filter((name) => hosts[name].cap).map((name) => [name, hosts[name].cap]));
+  const ranked = rankHosts({ manifest: names.map((hostname) => ({ hostname, role: 'worker' })),
+    pool: names.filter((name) => hosts[name].inPool !== false), samples, maxLoad, minMemGib, loadCaps, ...limits });
+  return { startedAt: iso(startedAt), generatedAt: iso(at), ...ranked };
+}
+const quotaPool = (lab, fields = {}) => ({ lab, state: 'ok', knownAccounts: 4, viableAccounts: 4, stale: false,
+  hold: null, remaining: 60, oldestCheckedAt: iso(NOW), ...fields });
+const quotaStatus = (pools = {}, { at = NOW, holds = {} } = {}) => ({ now: iso(at), holds,
+  pools: Object.fromEntries(['claude', 'openai', 'google'].map((lab) => [lab,
+    quotaPool(lab, { oldestCheckedAt: iso(at), ...pools[lab] })])) });
+const activeRuns = (runs = [], at = NOW) => ({ observedAt: iso(at), runs });
+const inputs = (workers, fields = {}, at = NOW) => ({ request: { workers }, activeRuns: activeRuns([], at),
+  fleetReport: fleetReport({ 'worker-a': {}, 'worker-b': {} }, { at }), quotaStatus: quotaStatus({}, { at }),
+  ...fields });
+const preview = (workers, fields) => planReadOnlySpread(inputs(workers, fields), NOW);
+const perHost = ({ assignments }) => {
+  const total = {};
+  for (const { host } of assignments) total[host] = (total[host] ?? 0) + 1;
+  return total;
+};
+
+function scratch(t) {
+  const directory = fs.mkdtempSync(join(fs.realpathSync(tmpdir()), 'axstack-spread-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  return directory;
+}
+/** A lock path with its own controllable wall and monotonic clocks. */
+function fixture(t) {
+  const lockPath = join(scratch(t), 'lock');
+  const ledgerPath = `${lockPath}.admissions.json`;
+  const clock = { wall: NOW, mono: 0n };
+  const time = { wallNow: () => clock.wall, monoNow: () => clock.mono };
+  const advance = (ms) => { clock.wall += ms; clock.mono += BigInt(ms) * 1_000_000n; };
+  const schedule = (given, options) => scheduleReadOnlySpread(given, { lockPath, ...time, ...options });
+  const read = () => (fs.existsSync(ledgerPath) ? fs.readFileSync(ledgerPath, 'utf8') : null);
+  return { lockPath, ledgerPath, clock, time, advance, schedule, read, ledger: () => JSON.parse(read()) };
+}
+const originalFs = { ...fs };
+/** Runs an action around the next matching call of one file system function, as if the process had paused there. */
+function pauseAt(t, name, { before = () => {}, after = () => {}, when = () => true }) {
+  const original = originalFs[name];
+  const restore = () => { fs[name] = original; syncBuiltinESMExports(); };
+  fs[name] = (...args) => {
+    if (!when(...args)) return original(...args);
+    restore();
+    before();
+    try { return original(...args); } finally { after(); }
+  };
+  syncBuiltinESMExports();
+  t.after(restore);
+}
+
+const WRITERS = ['axstack-author', 'axstack-driver', 'axstack-owner', 'axstack-reviewer', 'writer', 'toString', ''];
+const VIOLATIONS = [
+  ...WRITERS.map((role) => ({ role })),
+  { isolation: 'worktree' }, { isolation: null }, { remoteWriters: true }, { remoteWriters: 'false' },
+  { purpose: 'implementation' }, { peerReview: 'true' }, { peerReview: false, purpose: 'peer' }, { writable: true },
+  { role: 'axstack-reviewer', peerReview: false }, { role: 'axstack-reviewer', purpose: 'research' },
+  { role: 'axstack-reviewer', peerReview: true, purpose: 'research' }, { role: 'peer-review', peerReview: false },
+];
+const MARKER_CONFLICTS = [
+  [{ peerReview: false }, { role: 'axstack-reviewer', peerReview: true }],
+  [{ purpose: 'research' }, { role: 'axstack-reviewer', purpose: 'peer' }],
+  [{ peerReview: true }, { role: 'peer-review', peerReview: false }],
+  [{ peerReview: false }, { role: 'peer-review' }],
+];
+
+test('writer roles, worktrees and remote writers are rejected in the request and in any worker', () => {
+  const scout = { role: 'scout', lab: 'claude' };
+  const requests = [
+    ...VIOLATIONS.flatMap((fields) => [{ ...fields, workers: [scout] }, { workers: [scout, { ...scout, ...fields }] }]),
+    ...MARKER_CONFLICTS.map(([request, worker]) => ({ ...request, workers: [{ lab: 'claude', ...worker }] })),
+    { workers: [scout], policy: { remoteWriters: true } },
+    { workers: [scout], policy: { waveSize: 16 } }, { workers: [scout], policy: { workerLoadCost: 0 } },
+    { workers: [] }, { workers: [{ role: 'scout' }] }, { workers: [{ lab: 'claude' }] },
+    { workers: [{ ...scout, id: 'same' }, { ...scout, id: 'same' }] }, {}, null, [],
+  ];
+  for (const request of requests) {
+    assert.throws(() => validateReadOnlyRequest(request), ReadOnlyViolationError, JSON.stringify(request));
+  }
+});
+
+test('read-only roles pass, and an own-PR reviewer passes only with a peer marker', () => {
+  const allowed = ['axstack-scout', 'axstack-elder', 'axstack-council', 'scout', 'elder', 'peer-review', 'research'];
+  assert.deepEqual(policy.ALLOWED_READ_ONLY_ROLES, allowed);
+  const reviewers = [{ peerReview: true }, { purpose: 'peer' }, { peerReview: true, purpose: 'peer' }]
+    .map((markers) => ({ role: 'axstack-reviewer', ...markers }));
+  for (const fields of [...allowed.map((role) => ({ role })), ...reviewers]) {
+    const request = { isolation: 'shared', remoteWriters: false, workers: [{ lab: 'openai', ...fields }] };
+    assert.deepEqual(validateReadOnlyRequest(request).workers, [{ id: 'worker-1', role: fields.role, lab: 'openai' }]);
+  }
+  const hidden = Object.defineProperty({ purpose: 'peer' }, 'peerReview', { value: false });
+  assert.equal(policy.isReadOnlyRole('axstack-reviewer', hidden), false);
+});
+
+test('requests refuse proxies, getters, hidden keys and altered lists without running them', () => {
+  const get = counted(() => 'shared');
+  const scout = { role: 'scout', lab: 'claude' };
+  const trapped = (target) => new Proxy(target, { get: () => get(), ownKeys: () => get() });
+  const requests = [
+    trapped({ workers: [scout] }), { workers: trapped([scout]) }, { workers: [trapped(scout)] },
+    withGetter({ workers: [scout] }, 'isolation', get), { workers: [withGetter({ ...scout }, 'isolation', get)] },
+    { workers: [Object.defineProperty({ ...scout }, 'isolation', { value: 'worktree' })] },
+    { workers: [{ ...scout, [Symbol('writer')]: true }] }, { workers: [scout, , scout] },
+    { workers: [scout], policy: { hostPriority: withIncludes(['worker-a'], () => true) } },
+  ];
+  for (const [index, request] of requests.entries()) {
+    assert.throws(() => validateReadOnlyRequest(request), ReadOnlyViolationError, `request ${index}`);
+  }
+  assert.equal(get.calls, 0);
+});
+
+test('pool ceilings follow account count and state, and a caller may only tighten them', () => {
+  const ceiling = (fields, cap) => policy.poolConcurrencyCeiling(quotaPool('claude', fields), cap);
+  const cases = [
+    [2, { viableAccounts: 1 }], [1, { viableAccounts: 1, state: 'behind' }], [4, { viableAccounts: 2 }],
+    [2, { viableAccounts: 2, state: 'behind' }], [4, { viableAccounts: 4, state: 'behind' }], [4, {}],
+    [0, { hold: iso(NOW) }], [0, { stale: true }], [0, { state: 'throttled' }], [0, { remaining: 0 }],
+    [0, { remaining: 101 }], [0, { remaining: null }], [0, { viableAccounts: 0 }], [0, { viableAccounts: 5 }],
+    [0, { viableAccounts: 1.5 }],
+  ];
+  for (const [expected, fields] of cases) assert.equal(ceiling(fields), expected, JSON.stringify(fields));
+  assert.deepEqual([1, 9, 0, -1, 1.5, null].map((cap) => ceiling({}, cap)), [1, 4, 0, 0, 0, 0]);
+  const get = counted(() => 'ok');
+  assert.equal(policy.poolConcurrencyCeiling(withGetter(quotaPool('claude'), 'state', get)), 0);
+  assert.equal(get.calls, 0);
+  assert.ok(Object.isFrozen(policy.READ_ONLY_SPREAD_POLICY) && Object.isFrozen(policy.ALLOWED_READ_ONLY_ROLES));
+});
+
+test('workers fill hosts in configured priority, and overflow hosts only take what is left', () => {
+  // A cap of 0.2 leaves room for four workers on 10 CPUs at a load of 0.1.
+  const host = { cap: 0.2, cpus: 10 };
+  const hosts = { 'control-a': host, 'worker-a': host, 'worker-b': host };
+  const spread = (total, limits, request = {}) => perHost(preview([], {
+    request: { workers: scouts(total, 'claude', 'openai', 'google'), ...request },
+    fleetReport: fleetReport(hosts, limits) }));
+  assert.deepEqual(spread(6, { hostPriority: ['worker-b', 'worker-a'] }), { 'worker-b': 4, 'worker-a': 2 });
+  assert.deepEqual(spread(6), { 'control-a': 2, 'worker-a': 2, 'worker-b': 2 });
+  const overflow = { policy: { hostPriority: ['control-a', 'worker-a'], overflowHosts: ['control-a'] } };
+  assert.deepEqual(spread(8, {}, overflow), { 'worker-a': 4, 'worker-b': 4 });
+  assert.deepEqual(spread(10, {}, overflow), { 'worker-a': 4, 'worker-b': 4, 'control-a': 2 });
+});
+
+test('load, ceiling, memory and worker caps bound each host', () => {
+  const admitted = (host, { limits, policy: rules, runs = [] } = {}) => preview([], {
+    request: { workers: scouts(12, 'claude', 'openai', 'google'), policy: rules }, activeRuns: activeRuns(runs),
+    fleetReport: fleetReport({ 'worker-a': host }, limits) }).immediateCount;
+  assert.equal(admitted({ cap: 0.5, load: 0.25, cpus: 4 }), 4);
+  assert.equal(admitted({ cap: 0.5, load: 0.3, cpus: 4 }), 3);
+  assert.equal(admitted({ cap: 0.5, load: 0.5, cpus: 4 }), 0);
+  assert.equal(admitted({ load: 0.25, cpus: 4 }, { limits: { maxLoad: 0.5 } }), 4);
+  // A 0.5 ceiling doubles the reported pressure, so each worker also counts double.
+  assert.equal(admitted({ load: 0.2, cpus: 4, mem: 30 }, { limits: { hostCeilings: { 'worker-a': 0.5 } } }), 3);
+  assert.equal(admitted({ mem: 2.5 }), 2);
+  assert.equal(admitted({}, { policy: { hostWorkerCaps: { 'worker-a': 3 } } }), 3);
+  assert.equal(admitted({}, { policy: { hostWorkerCaps: { 'worker-a': 3 } },
+    runs: [{ host: 'worker-a', lab: 'claude', status: 'running' }] }), 2);
+});
+
+test('assignments report the projected load, utilization and free memory', () => {
+  const report = fleetReport({ 'worker-a': { load: 0.25, cpus: 4, cap: 0.5 } });
+  const { assignments } = preview(scouts(2), { fleetReport: report });
+  assert.deepEqual(assignments.map(({ projectedLoad, utilization, usableMemGib }) =>
+    [projectedLoad, utilization, usableMemGib]), [[0.3125, 0.625, 15.75], [0.375, 0.75, 15.5]]);
+});
+
+test('a host at its load or memory limit takes no worker, however small', () => {
+  const [row] = fleetReport({ 'worker-a': {} }).hosts;
+  const tiny = { workers: scouts(1), policy: { workerLoadCost: 1e-12, workerMemGib: 1e-12 } };
+  const plan = (fields) => preview([], { request: tiny,
+    fleetReport: { ...fleetReport({ 'worker-a': {} }), hosts: [{ ...row, ...fields }] } }).action;
+  assert.deepEqual([plan({}), plan({ pressure: 0.8 }), plan({ usableMemGib: 2 })], ['pick', 'hold', 'hold']);
+});
+
+test('ineligible, held, unreachable and overloaded hosts receive no worker', () => {
+  const report = fleetReport({ 'worker-a': {}, 'worker-b': { inPool: false }, 'worker-c': { ok: false },
+    'worker-d': { load: 0.9 }, 'worker-e': {}, 'worker-f': {} });
+  const altered = { 'worker-e': { eligible: false }, 'worker-f': { hold: { kind: 'full' } } };
+  const hosts = report.hosts.map((row) => ({ ...row, ...altered[row.host] }));
+  assert.deepEqual(perHost(preview(scouts(4), { fleetReport: { ...report, hosts } })), { 'worker-a': 4 });
+  const none = preview(scouts(4), { fleetReport: { ...report, recommendation: null } });
+  assert.deepEqual([none.action, none.assignments], ['hold', []]);
+});
+
+test('a fleet report that omits or contradicts a limit holds', () => {
+  const report = fleetReport({ 'worker-a': { cap: 0.5 } });
+  const { thresholds, hosts: [row] } = report;
+  const altered = Object.keys(thresholds).map((key) => {
+    const { [key]: _, ...rest } = thresholds;
+    return [`thresholds without ${key}`, { thresholds: rest }];
+  });
+  altered.push(
+    ['no thresholds', { thresholds: undefined }],
+    ['row without its cap', { hosts: [{ ...row, loadCap: null }] }],
+    ['cap missing from thresholds', { thresholds: { ...thresholds, loadCaps: {} } }],
+    ['cap for an unreported host', { thresholds: { ...thresholds, loadCaps: { 'worker-a': 0.5, 'worker-z': 1 } } }],
+    ['looser ceiling', { hosts: [{ ...row, ceiling: 1.5 }] }],
+    ['duplicate host', { hosts: [row, row] }],
+    ['fractional CPUs', { hosts: [{ ...row, cpus: 2.5 }] }],
+    ['no recommendation field', { recommendation: undefined }],
+    ['no start time', { startedAt: undefined }],
+    ['start after the report', { startedAt: iso(NOW - 10), generatedAt: iso(NOW - 20) }],
+  );
+  assert.equal(preview(scouts(1), { fleetReport: report }).action, 'pick');
+  for (const [reason, fields] of altered) {
+    const plan = preview(scouts(1), { fleetReport: { ...report, ...fields } });
+    assert.deepEqual([plan.action, plan.assignments], ['hold', []], reason);
+  }
+});
+
+test('the earlier of two fleet start times counts, and each must be valid', () => {
+  const plan = (startedAt, flag) => preview(scouts(1), { fleetStartedAt: flag,
+    fleetReport: fleetReport({ 'worker-a': {} }, { startedAt }) }).action;
+  assert.equal(plan(NOW, NOW - 120_000), 'pick');
+  assert.equal(plan(NOW, NOW - 120_001), 'hold');
+  assert.equal(plan(NOW - 120_001, NOW), 'hold');
+  assert.equal(plan(NOW, NOW + 1), 'hold');
+});
+
+test('active and terminal runs count correctly, and an incomplete scan holds', () => {
+  const run = (status) => ({ host: 'worker-z', lab: 'claude', status });
+  const headroom = (runs) => preview(scouts(9), { activeRuns: activeRuns(runs) }).poolHeadroom.claude;
+  assert.equal(headroom([run('running'), run('queued'), run(undefined)]), 1);
+  assert.equal(headroom([run('completed'), run('idle')]), 4);
+  const scan = activeRuns([]);
+  const incomplete = [
+    undefined, {}, { observedAt: iso(NOW) }, { ...scan, truncated: true }, { ...scan, hasMore: true },
+    { ...scan, nextCursor: 'next' }, { ...scan, complete: false }, { ...scan, partial: true },
+    { ...scan, runs: [run('unheard-of')] }, { ...scan, runs: [{ host: 'worker-a' }] }, { ...scan, runs: [,] },
+    { ...scan, runs: Array(6401).fill(run('idle')) }, activeRuns([], NOW + 1), activeRuns([], NOW - 120_001),
+  ];
+  for (const [index, given] of incomplete.entries()) {
+    assert.equal(preview(scouts(1), { activeRuns: given }).action, 'hold', `scan ${index}`);
+  }
+  const complete = { ...scan, truncated: false, hasMore: false, nextCursor: null, complete: true };
+  assert.equal(preview(scouts(1), { activeRuns: complete }).action, 'pick');
+});
+
+test('single-account and shared pools cap a wave, and the rest is deferred', () => {
+  const total = (fields) => preview(scouts(9), { quotaStatus: quotaStatus({ claude: fields }) }).immediateCount;
+  assert.equal(total({ viableAccounts: 1 }), 2);
+  assert.equal(total({ viableAccounts: 1, state: 'behind' }), 1);
+  assert.equal(total({}), 4);
+  const workers = scouts(20, 'claude', 'openai', 'google');
+  const wave = preview(workers);
+  assert.deepEqual([wave.immediateCount, wave.deferredCount, wave.subBatched], [12, 8, true]);
+  assert.deepEqual(wave.deferred, workers.map((_, index) => `worker-${index + 1}`).slice(12));
+  const request = { workers, policy: { waveSize: 5, poolCeilings: { claude: 1 } } };
+  const smaller = preview(workers, { request }).assignments.map(({ lab }) => lab);
+  assert.deepEqual([smaller.length, smaller.filter((lab) => lab === 'claude').length], [5, 1]);
+});
+
+test('a blocked pool has no capacity, while a malformed requested pool holds the whole wave', () => {
+  const workers = scouts(4, 'claude', 'openai');
+  const labs = (status) => [...new Set(preview(workers, { quotaStatus: status }).assignments.map(({ lab }) => lab))];
+  const blocked = { state: 'exhausted', viableAccounts: 0, remaining: null, oldestCheckedAt: null };
+  assert.deepEqual(labs(quotaStatus({ claude: blocked })), ['openai']);
+  assert.deepEqual(labs(quotaStatus({}, { holds: { claude: iso(NOW + 1) } })), ['openai']);
+  const malformed = [{ state: 'fine' }, { lab: 'openai' }, { viableAccounts: 9 }, { oldestCheckedAt: null },
+    { oldestCheckedAt: iso(NOW + 1) }, { oldestCheckedAt: iso(NOW - 90_001) }, { remaining: '60' }];
+  for (const fields of malformed) {
+    assert.deepEqual(labs(quotaStatus({ claude: fields })), [], JSON.stringify(fields));
+    assert.deepEqual(labs(quotaStatus({ google: fields })), ['claude', 'openai'], 'an unrequested pool is ignored');
+  }
+  assert.deepEqual(labs(quotaStatus({}, { holds: { claude: 'soon' } })), []);
+  const later = quotaStatus({ claude: { oldestCheckedAt: iso(NOW - 5) } }, { at: NOW - 10 });
+  assert.deepEqual(labs(later), [], 'a reading cannot be newer than its status');
+  // Google readings come from a cache that stays valid for longer than the other two.
+  const google = (age) => preview(scouts(1, 'google'), {
+    quotaStatus: quotaStatus({ google: { oldestCheckedAt: iso(NOW - age) } }) }).action;
+  assert.deepEqual([google(390_000), google(390_001)], ['pick', 'hold']);
+});
+
+test('real pool pacing output drives the pool limits', () => {
+  const account = (driver, id, usedPercent) => ({ id, driver, attempt: { ok: true }, usageLimits: {
+    checkedAt: iso(NOW), windows: [
+      { kind: 'session', usedPercent: 0, windowDurationMins: 300, resetsAt: iso(NOW + 3_600_000) },
+      { kind: 'weekly', usedPercent, windowDurationMins: 10_080, resetsAt: iso(NOW + 3.5 * 86_400_000) },
+    ] } });
+  const accounts = [account('claudeAgent', 'first', 10), account('codex', 'second', 100)];
+  const pools = pacePools(accounts, { now: NOW, readingClock: true });
+  const plan = preview(scouts(6, 'claude', 'openai'), { quotaStatus: { now: iso(NOW), pools, holds: {} } });
+  assert.deepEqual(plan.poolHeadroom, { claude: 2, openai: 0 });
+  assert.deepEqual(plan.assignments.map(({ lab }) => lab), ['claude', 'claude']);
+});
+
+test('the scheduler refuses a chosen clock and unknown options', async (t) => {
+  const { schedule, lockPath } = fixture(t);
+  await assert.rejects(schedule(inputs(scouts(1)), { now: NOW }), /only accepts/);
+  await assert.rejects(schedule(inputs(scouts(1)), { ttl: 1 }), /only accepts/);
+  await assert.rejects(schedule(inputs(scouts(1)), { wallNow: () => 1.5 }), /clock/);
+  await assert.rejects(schedule(inputs(scouts(1)), { monoNow: () => 1 }), /clock/);
+  await assert.rejects(schedule({ ...inputs(scouts(1)), admissions: [] }), /only accepts/);
+  await assert.rejects(schedule(inputs([{ role: 'writer', lab: 'claude' }])), ReadOnlyViolationError);
+  assert.equal(fs.existsSync(lockPath), false);
+});
+
+test('an admission records its workers, and the next wave counts them until newer scans start', async (t) => {
+  const { schedule, ledger, advance, lockPath, ledgerPath } = fixture(t);
+  const first = await schedule(inputs(scouts(3)));
+  assert.deepEqual([first.action, first.admitted, first.immediateCount], ['pick', true, 3]);
+  assert.deepEqual([first.grantsAuthority, first.remoteWriters, first.admittedUntil], [false, false, NOW + 30_000]);
+  assert.deepEqual(ledger().admissions[0],
+    { host: 'worker-a', lab: 'claude', loadCost: 0.25, memCost: 0.25, expiresAt: NOW + 30_000 });
+  assert.equal(fs.statSync(ledgerPath).mode & 0o777, 0o600);
+  assert.equal(fs.existsSync(lockPath), false);
+  assert.equal((await schedule(inputs(scouts(3)))).immediateCount, 1);
+  advance(29_999);
+  assert.equal((await schedule(inputs(scouts(3), {}, NOW + 29_999))).action, 'hold');
+  advance(1);
+  const later = await schedule(inputs(scouts(3), {}, NOW + 30_000));
+  assert.deepEqual([later.immediateCount, ledger().admissions.length], [3, 3]);
+});
+
+test('pending admissions also use host load, memory and worker caps', async (t) => {
+  const { schedule } = fixture(t);
+  const report = fleetReport({ 'worker-a': { cap: 0.5, load: 0.25, cpus: 4 } });
+  const wave = (lab) => schedule(inputs(scouts(3, lab), { fleetReport: report }));
+  assert.deepEqual([(await wave('claude')).immediateCount, (await wave('openai')).immediateCount], [3, 1]);
+  assert.equal((await wave('google')).action, 'hold');
+});
+
+test('evidence from the future stays held through a lock wait and writes nothing', async (t) => {
+  const { schedule, read, advance, lockPath } = fixture(t);
+  const future = [
+    { activeRuns: activeRuns([], NOW + 5) }, { quotaStatus: quotaStatus({}, { at: NOW + 5 }) },
+    { fleetReport: fleetReport({ 'worker-a': {} }, { at: NOW + 5 }) },
+  ];
+  for (const fields of future) {
+    pauseAt(t, 'mkdirSync', { after: () => advance(1000) });
+    assert.equal((await schedule(inputs(scouts(1), fields))).action, 'hold');
+  }
+  assert.deepEqual([read(), fs.existsSync(lockPath)], [null, false]);
+});
+
+test('evidence that expires during a lock wait holds and writes nothing', async (t) => {
+  const { schedule, read, advance, lockPath } = fixture(t);
+  const at = NOW - 89_000;
+  pauseAt(t, 'mkdirSync', { when: (path) => path === lockPath, after: () => advance(1000) });
+  const plan = await schedule(inputs(scouts(1), { quotaStatus: quotaStatus({}, { at }) }));
+  assert.deepEqual([plan.action, read()], ['hold', null]);
+});
+
+test('the launch window never outlives the evidence', async (t) => {
+  const { schedule, ledger } = fixture(t);
+  const plan = await schedule(inputs(scouts(1), { quotaStatus: quotaStatus({}, { at: NOW - 89_000 }) }));
+  assert.deepEqual([plan.admittedUntil, ledger().admissions[0].expiresAt], [NOW + 1000, NOW + 1000]);
+  const other = fixture(t);
+  const early = await other.schedule(inputs(scouts(1), { fleetStartedAt: NOW - 119_000 }));
+  assert.deepEqual([early.admittedUntil, other.ledger().fleetFloor], [NOW + 1000, NOW - 119_000]);
+});
+
+test('time spent waiting for the lock ages the evidence and moves the launch window', async (t) => {
+  const { schedule, ledger, advance, lockPath } = fixture(t);
+  pauseAt(t, 'mkdirSync', { when: (path) => path === lockPath, after: () => advance(2000) });
+  const plan = await schedule(inputs(scouts(1)));
+  assert.deepEqual([plan.admittedUntil, ledger().admissions[0].expiresAt], [NOW + 32_000, NOW + 32_000]);
+});
+
+test('wall clock steps never stretch the launch window', async (t) => {
+  // Each offset applies from one file system step on, while monotonic time stands still.
+  const cases = [
+    ['backward', [['writeFileSync', -5000]], {}, NOW + 25_000],
+    ['forward, then backward', [['writeFileSync', 9000], ['renameSync', 0]], {}, NOW + 21_000],
+    ['backward with 1 s of evidence', [['writeFileSync', -5000]], { fleetStartedAt: NOW - 119_000 }, NOW - 4000],
+  ];
+  for (const [reason, steps, fields, expected] of cases) {
+    const { schedule, clock } = fixture(t);
+    for (const [name, offset] of steps) pauseAt(t, name, { after: () => { clock.wall = NOW + offset; } });
+    assert.equal((await schedule(inputs(scouts(1), fields))).admittedUntil, expected, reason);
+  }
+});
+
+test('less than one whole millisecond of launch window holds', async (t) => {
+  for (const [spent, action] of [[29_999_000_000n, 'pick'], [29_999_000_010n, 'hold']]) {
+    const { schedule, clock, read } = fixture(t);
+    pauseAt(t, 'writeFileSync', { after: () => { clock.mono += spent; } });
+    const plan = await schedule(inputs(scouts(1)), { staleMs: 60_000 });
+    assert.deepEqual([plan.action, read() !== null], [action, action === 'pick']);
+  }
+});
+
+test('a release that outlasts the launch window holds but keeps the reservation', async (t) => {
+  const { schedule, ledger, advance } = fixture(t);
+  pauseAt(t, 'renameSync', { after: () => advance(30_000) });
+  const plan = await schedule(inputs(scouts(2)));
+  assert.deepEqual([plan.action, plan.admitted, plan.assignments], ['hold', false, []]);
+  assert.equal(ledger().admissions.length, 2);
+});
+
+test('older scans or account readings hold and change nothing', async (t) => {
+  const { schedule, read, advance } = fixture(t);
+  assert.equal((await schedule(inputs(scouts(1)))).action, 'pick');
+  const recorded = read();
+  advance(10);
+  const at = NOW + 10;
+  const replays = [
+    { activeRuns: activeRuns([], NOW - 1) }, { quotaStatus: quotaStatus({}, { at: NOW - 1 }) },
+    { fleetReport: fleetReport({ 'worker-a': {} }, { at, startedAt: NOW - 1 }) },
+    { quotaStatus: quotaStatus({ claude: { oldestCheckedAt: iso(NOW - 1) } }, { at }) },
+  ];
+  for (const [index, fields] of replays.entries()) {
+    assert.equal((await schedule(inputs(scouts(1), fields, at))).action, 'hold', `replay ${index}`);
+    assert.equal(read(), recorded, `replay ${index}`);
+  }
+});
+
+test('a replayed wave still records a newly exhausted pool, which blocks its older readings', async (t) => {
+  const { schedule, ledger, advance } = fixture(t);
+  await schedule(inputs(scouts(1, 'claude')));
+  const before = ledger();
+  advance(20);
+  const exhausted = { state: 'exhausted', viableAccounts: 0, remaining: null };
+  const mixed = quotaStatus({ claude: { oldestCheckedAt: iso(NOW - 1) }, openai: exhausted }, { at: NOW + 20 });
+  const held = await schedule(inputs(scouts(2, 'claude', 'openai'), { quotaStatus: mixed }, NOW + 20));
+  assert.equal(held.action, 'hold');
+  assert.deepEqual(ledger(), { ...before,
+    quotaFloors: { ...before.quotaFloors, openai: [NOW + 20, 0, 0, 0, 0] } });
+  const openai = (checkedAt) => schedule(inputs(scouts(1, 'openai'), {
+    quotaStatus: quotaStatus({ openai: { oldestCheckedAt: iso(checkedAt) } }, { at: NOW + 30 }) }, NOW + 30));
+  advance(10);
+  assert.equal((await openai(NOW + 19)).action, 'hold');
+  assert.equal((await openai(NOW + 20)).action, 'pick');
+});
+
+test('a lower ceiling persists, so an older reading cannot restore the higher one', async (t) => {
+  for (const [lower, index] of [[{ state: 'behind', viableAccounts: 2 }, 2], [{ viableAccounts: 1 }, 2],
+    [{ state: 'behind', viableAccounts: 1 }, 1]]) {
+    const { schedule, ledger, advance } = fixture(t);
+    const wave = (fields, at) => schedule(inputs(scouts(1), {
+      quotaStatus: quotaStatus({ claude: { oldestCheckedAt: iso(NOW - 5), ...fields } }, { at }) }, at));
+    assert.equal((await wave(lower, NOW)).action, 'pick');
+    assert.equal(ledger().quotaFloors.claude[index], NOW);
+    advance(10);
+    assert.equal((await wave({}, NOW + 10)).action, 'hold', 'an older reading shows a higher ceiling');
+    const same = await wave(lower, NOW + 10);
+    assert.doesNotMatch(same.reason ?? '', /older/, 'a cached reading at the same ceiling is no replay');
+    assert.equal((await wave({ oldestCheckedAt: iso(NOW + 10) }, NOW + 10)).action, 'pick');
+  }
+});
+
+test('a caller cap or active runs leave no quota floor', async (t) => {
+  const { schedule, ledger } = fixture(t);
+  const runs = Array(3).fill({ host: 'worker-z', lab: 'claude' });
+  const request = { workers: scouts(1), policy: { poolCeilings: { claude: 1 } } };
+  const plan = await schedule(inputs(scouts(1), { request, activeRuns: activeRuns(runs) }));
+  assert.equal(plan.action, 'hold');
+  assert.deepEqual(ledger().quotaFloors, { claude: [0, 0, 0, 0, NOW] });
+});
+
+test('malformed evidence or an unsafe ledger is never overwritten', async (t) => {
+  const { schedule, read, ledgerPath } = fixture(t);
+  const malformed = quotaStatus({ claude: { state: 'fine' }, openai: { state: 'exhausted', viableAccounts: 0 } });
+  assert.equal((await schedule(inputs(scouts(2, 'claude', 'openai'), { quotaStatus: malformed }))).action, 'hold');
+  assert.equal(read(), null);
+
+  await schedule(inputs(scouts(1)));
+  const recorded = read();
+  const damaged = ['', '{}', recorded.replace('{', '{"activeFloor":0,'), recorded.replace('"claude"', '"unknown"'),
+    `${recorded}${' '.repeat(1024 * 1024)}`];
+  for (const text of damaged) {
+    fs.writeFileSync(ledgerPath, text);
+    assert.equal((await schedule(inputs(scouts(1)))).action, 'hold');
+    assert.equal(read(), text);
+  }
+  fs.writeFileSync(ledgerPath, recorded);
+  fs.chmodSync(ledgerPath, 0o644);
+  assert.equal((await schedule(inputs(scouts(1)))).action, 'hold', 'readable by others');
+  fs.renameSync(ledgerPath, `${ledgerPath}.moved`);
+  fs.symlinkSync(`${ledgerPath}.moved`, ledgerPath);
+  assert.equal((await schedule(inputs(scouts(1)))).action, 'hold', 'symbolic link');
+});
+
+test('the lock needs a private directory without links', async (t) => {
+  const directory = scratch(t);
+  fs.mkdirSync(join(directory, 'open'));
+  fs.chmodSync(join(directory, 'open'), 0o755);
+  fs.mkdirSync(join(directory, 'real'), { mode: 0o700 });
+  fs.symlinkSync(join(directory, 'real'), join(directory, 'link'));
+  fs.writeFileSync(join(directory, 'file'), '');
+  for (const path of ['/', '', join(directory, 'open/lock'), join(directory, 'link/lock'),
+    join(directory, 'link/new/lock'), join(directory, 'link'), join(directory, 'file')]) {
+    await assert.rejects(acquireAdmissionLock(path, { waitMs: 0 }), Error, path);
+  }
+  for (const options of [{ staleMs: 0 }, { waitMs: -1 }, { staleMs: 3_600_001 }, { waitMs: 1.5 }]) {
+    await assert.rejects(acquireAdmissionLock(join(directory, 'lock'), options), /must be/);
+  }
+});
+
+test('one holder at a time, and an expired claim is recovered by name', async (t) => {
+  const { lockPath, time, advance } = fixture(t);
+  const options = { staleMs: 1000, waitMs: 0, ...time };
+  const first = await acquireAdmissionLock(lockPath, options);
+  assert.equal(fs.readdirSync(lockPath).length, 1);
+  await assert.rejects(acquireAdmissionLock(lockPath, options), { code: 'ELOCKTIMEOUT' });
+  advance(1000);
+  const second = await acquireAdmissionLock(lockPath, options);
+  assert.equal(fs.existsSync(first.claimPath), false);
+  releaseAdmissionLock(first);
+  assert.deepEqual(fs.readdirSync(lockPath).map((name) => join(lockPath, name)), [second.claimPath]);
+  releaseAdmissionLock(second);
+  assert.equal(fs.existsSync(lockPath), false);
+  // An empty directory is what a crash leaves right after mkdir. An unknown file inside is never removed.
+  fs.mkdirSync(lockPath);
+  releaseAdmissionLock(await acquireAdmissionLock(lockPath, options));
+  fs.mkdirSync(lockPath);
+  fs.writeFileSync(join(lockPath, 'notes'), '');
+  await assert.rejects(acquireAdmissionLock(lockPath, options), { code: 'ELOCKTIMEOUT' });
+  assert.deepEqual(fs.readdirSync(lockPath), ['notes']);
+});
+
+test('a claim with an impossible expiry is recovered, and two claims in one directory hold no lock', async (t) => {
+  const { lockPath, time } = fixture(t);
+  const options = { waitMs: 0, ...time };
+  const claimAt = (expiresAt) => join(lockPath, `${expiresAt}-00000000-0000-4000-8000-000000000000.claim`);
+  fs.mkdirSync(lockPath);
+  fs.writeFileSync(claimAt(999_999_999_999_999), '');
+  releaseAdmissionLock(await acquireAdmissionLock(lockPath, options));
+  pauseAt(t, 'openSync', { before: () => fs.writeFileSync(claimAt(NOW + 1000), '') });
+  await assert.rejects(acquireAdmissionLock(lockPath, options), { code: 'ELOCKTIMEOUT' });
+  assert.deepEqual(fs.readdirSync(lockPath).map((name) => join(lockPath, name)), [claimAt(NOW + 1000)]);
+});
+
+test('a holder whose own claim expired records nothing, even if nobody recovered it', async (t) => {
+  const { schedule, advance, read } = fixture(t);
+  pauseAt(t, 'writeFileSync', { after: () => advance(15_000) });
+  const plan = await schedule(inputs(scouts(1)));
+  assert.deepEqual([plan.reason, read()], ['admission lock expired before recording', null]);
+});
+
+test('a holder paused past its claim cannot overwrite the ledger of its successor', async (t) => {
+  for (const visible of [true, false]) {
+    const { schedule, clock, lockPath, read } = fixture(t);
+    let successor;
+    pauseAt(t, 'renameSync', { before: () => {
+      // The successor works on its own later clock. The paused process may not even notice that time has passed.
+      const later = { wallNow: () => NOW + 20_000, monoNow: () => 0n };
+      if (visible) clock.wall = NOW + 20_000;
+      const [claim] = fs.readdirSync(lockPath);
+      fs.unlinkSync(join(lockPath, claim));
+      fs.rmdirSync(lockPath);
+      const wave = inputs(scouts(4, 'openai'), {}, NOW + 20_000);
+      successor = scheduleReadOnlySpread(wave, { lockPath, ...later });
+    } });
+    const paused = await schedule(inputs(scouts(1)));
+    assert.deepEqual([paused.action, paused.reason], ['hold', 'admission lock expired before recording']);
+    assert.equal((await successor).admitted, true);
+    assert.deepEqual(JSON.parse(read()).admissions.map(({ lab }) => lab), Array(4).fill('openai'));
+  }
+});
+
+/** Runs the command with evidence from the real clock, or with the fixed clock for a preview. */
+function command(t, fields = {}, { at = Date.now(), directory = scratch(t) } = {}) {
+  const given = inputs(scouts(4), fields, at);
+  const files = { request: given.request, 'fleet-report': given.fleetReport, 'quota-file': given.quotaStatus,
+    'active-file': given.activeRuns };
+  const args = [CLI, '--json'];
+  for (const [flag, value] of Object.entries(files)) {
+    const path = join(directory, flag);
+    if (value !== null) fs.writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value));
+    args.push(`--${flag}`, path);
+  }
+  const env = { PATH: process.env.PATH, HOME: directory };
+  const run = (...extra) => spawnSync(process.execPath, [...args, ...extra], { env, encoding: 'utf8' });
+  return { directory, args, env, run };
+}
+
+test('the command rejects a writer before it reads evidence or makes a lock directory', (t) => {
+  for (const fields of [{ role: 'writer' }, { isolation: 'worktree' }, { remoteWriters: true }]) {
+    const request = { workers: [{ role: 'scout', lab: 'claude', ...fields }] };
+    const { run, directory } = command(t, { request, fleetReport: null, quotaStatus: null, activeRuns: null });
+    const { status, stderr, stdout } = run('--lock-dir', join(directory, 'state/lock'));
+    assert.deepEqual([status, stdout], [1, '']);
+    assert.match(stderr, /read-only violation/);
+    assert.deepEqual(fs.readdirSync(directory), ['request']);
+  }
+});
+
+test('the command previews with a chosen time and documents its exit codes', (t) => {
+  const { run, directory } = command(t, {}, { at: NOW });
+  const shown = run('--dry-run', '--now', iso(NOW));
+  const plan = JSON.parse(shown.stdout);
+  assert.deepEqual([shown.status, plan.action, plan.admitted, plan.dryRun], [0, 'pick', false, true]);
+  assert.equal(run('--dry-run', '--now', `${NOW - 1}`).status, 2);
+  assert.equal(run('--dry-run', '--now', `${NOW}`, '--fleet-started-at', `${NOW + 1}`).status, 2);
+  assert.equal(fs.existsSync(join(directory, '.local')), false);
+  const help = run('--help');
+  assert.equal(help.status, 0);
+  assert.match(help.stdout, /Exit codes: 0 .*1 .*2 hold/);
+});
+
+test('the command refuses unknown, repeated, empty and misplaced flags', (t) => {
+  const { run, directory } = command(t);
+  const invalid = [['--unknown'], ['--json'], ['--lock-dir', ''], ['--now', iso(NOW)], ['--dry-run', '--now', 'soon'],
+    ['--fleet-started-at', 'soon'], ['--admission-ttl-ms', '0'], ['--lock-stale-ms', '1.5'],
+    ['--lock-wait-ms', '300001'],
+    ['--lock-wait-ms', '1', '--lock-wait-ms', '2']];
+  for (const flags of invalid) assert.equal(run(...flags).status, 1, flags.join(' '));
+  assert.equal(fs.existsSync(join(directory, '.local')), false);
+  for (const request of ['{', '{"workers":[],"workers":[]}', '{"workers":[],"\\u0077orkers":[]}']) {
+    assert.match(command(t, { request }).run().stderr, /cannot read request/);
+  }
+});
+
+test('concurrent commands never admit more than the pool allows', async (t) => {
+  const { args, env, directory } = command(t);
+  const once = () => new Promise((done) => {
+    const child = spawn(process.execPath, args, { env });
+    let text = '';
+    child.stdout.on('data', (chunk) => { text += chunk; });
+    child.on('close', (status) => done({ status, plan: JSON.parse(text) }));
+  });
+  const waves = await Promise.all(Array.from({ length: 6 }, once));
+  assert.deepEqual(waves.map(({ status }) => status).sort(), [0, 2, 2, 2, 2, 2]);
+  assert.equal(waves.reduce((sum, { plan }) => sum + plan.immediateCount, 0), 4);
+  const state = join(directory, '.local/state/axstack/read-only-spread');
+  assert.deepEqual(fs.readdirSync(state), ['lock.admissions.json']);
 });
