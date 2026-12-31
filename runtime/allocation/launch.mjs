@@ -115,26 +115,46 @@ function refusal(answer, lab) {
   return details.length ? details.join(', ') : answer.reason;
 }
 
-// This is the only exception to using a dispatcher target verbatim.
-async function named(request, ordinary, query, fixed, pin) {
-  const { flags, model, reviewer } = request;
-  const { capabilities, dirCatalogs } = query.inputs();
+// A provider can list a model from another lab. Only its full ID establishes authorship.
+function namedLab({ flags, model, reviewer }, capabilities, pin) {
+  if (LABS.includes(model)) return { hold: 'A lab name is not a model ID.' };
   const offers = capabilities?.providers.filter(p => p.models.some(m => m.id === model));
   if (offers?.length === 0) return { hold: 'The model does not exist in the supplied T3 list.' };
+  const unchecked = 'Cannot check quota or reviewer independence.';
+  if (offers?.every(p => !Object.values(DRIVERS).includes(p.driverKind))) {
+    const providers = offers.map(p => p.driverKind ?? p.providerInstanceId);
+    return { hold: `Unsupported provider for this model (${providers.join(', ')}). ${unchecked}` };
+  }
   let lab;
   try { lab = labOf(model); } catch {
-    if (offers?.length === 1) lab = LABS.find(key => DRIVERS[key] === offers[0].driverKind);
-    if (!lab) return { hold: 'provider unclear or unsupported, cannot check quota or reviewer independence' };
+    return { hold: `The model's lab is unknown. ${unchecked}` };
   }
   if (reviewer && flags['--author-lab'].includes(lab)) return { hold: 'reviewer belongs to a writer lab' };
   if (reviewer && flags['--exclude'].includes(lab)) return { hold: 'excluded reviewer lab' };
   if (pin && lab !== pin) return { hold: 'conflicts with the writing lab or --lab' };
+  if (offers && !offers.some(p => p.driverKind === DRIVERS[lab])) {
+    return { hold: 'Cannot check quota for this provider and model pairing.' };
+  }
+  return { lab };
+}
+
+// This is the only exception to using a dispatcher target verbatim.
+async function named(request, ordinary, query, fixed, pin) {
+  const { flags, model, reviewer } = request;
+  const { capabilities, dirCatalogs } = query.inputs();
+  const { lab, hold } = namedLab(request, capabilities, pin);
+  if (hold) return { hold };
   const outside = reviewer && !REVIEWER_MODELS.includes(model);
   if (outside && flags['--security']) return { hold: 'security requires a qualifying outside reviewer' };
   const answer = await query.ask(lab, true);
   if (answer.action !== 'pick') return { hold: fixed ? 'fixed role requirement: ' + refusal(answer, lab) : refusal(answer, lab) };
   const unusual = answer.target.model !== model;
   if (fixed && unusual) return { hold: 'conflicts with the fixed role model' };
+  // The automatic pacing limit does not apply to a model the user requested.
+  const fable = model.startsWith('claude-fable-');
+  if (fable && answer.pools.claude.fable?.councilOk === false) {
+    return { hold: 'Fable has reached the hard limit on its own allowance.' };
+  }
   if (unusual && !capabilities) return {
     hold: 'This role normally uses another model. Supply --capabilities to verify the model and required effort in T3.',
   };
@@ -145,6 +165,7 @@ async function named(request, ordinary, query, fixed, pin) {
   if (error) return { hold: error };
   if (!unusual) return { answer: await query.ask(lab), usualModel: ordinary.target?.model ?? null };
   return { answer, target, usualModel: ordinary.action === 'pick' ? ordinary.target.model : null,
+    unknownAllowance: fable && answer.pools.claude.fable?.used == null,
     warning: outside ? 'This model cannot count as a required outside reviewer.' : undefined };
 }
 
@@ -171,8 +192,8 @@ export async function planLaunch(argv) {
   const ordinary = await query.ask(writer);
   const base = { role, task, requestedModel: model, capabilitiesChecked: Boolean(flags['--capabilities']),
     grantsAuthority: false, ...summary(ordinary.pools) };
-  const hold = reason => held({ ...base, reason, replay: model ? undefined : ordinary.replay });
-  if (!ordinary.pools) return hold(ordinary.reason);
+  const hold = (reason, replay) => held({ ...base, reason, replay: model ? undefined : replay });
+  if (!ordinary.pools) return hold(ordinary.reason, ordinary.replay);
   if (writer && (new Set(writers).size > 1 || (flags['--lab'] && flags['--lab'] !== writer))) {
     return hold('conflicting writing labs');
   }
@@ -188,17 +209,18 @@ export async function planLaunch(argv) {
     if (choice.hold) return hold(choice.hold);
     answer = choice.answer;
     rule = 'user';
-    reason = 'The user chose this model. The role sets the effort. Task type had no influence.';
+    reason = 'The user chose this model. The role sets the effort.';
+    if (choice.unknownAllowance) reason += " Fable's allowance reading is unknown.";
   } else if (ordinary.action !== 'pick') {
     const why = fixed && writer ? `fixed role requirement in writing lab ${writer}: ` : '';
-    return hold(why + ordinary.reason);
+    return hold(why + ordinary.reason, ordinary.replay);
   } else if (!driver) {
     reason = 'Task type is not used for this role. The dispatcher chooses the model and effort.';
     if (purpose) reason += ` Dispatcher purpose: ${purpose}.`;
   } else if (!healthyChoice) {
-    reason = 'No healthy eligible pool remained. Task type had no influence.';
+    reason = 'No healthy eligible pool remained.';
   } else if (rule !== 'role') {
-    reason = `${rule} requirement takes precedence over scores (${ordinary.reason})`;
+    reason = `${rule} requirement takes precedence over scores (${ordinary.reason}).`;
   } else if (strengths.includes(task)) {
     const compared = await compare(ordinary, cards ?? readScores(null, task, now), query.ask);
     if (compared.answer) { answer = compared.answer; rule = 'strength'; }
@@ -211,6 +233,7 @@ export async function planLaunch(argv) {
   const purposeChanged = task === purpose && !model ? await query.purposeChanged(answer) : undefined;
   if (healthyChoice && purposeChanged === false) reason += ' The same role binding wins without the purpose.';
   const taskUsed = rule === 'strength' || (healthyChoice && purposeChanged === true);
+  if (!taskUsed && (driver || model)) reason += ' Task type had no influence.';
   const result = { ...base, action: 'pick', rule, reason, taskUsed, purposeChanged,
     dispatchReason: answer.reason, replay: answer.replay, usualModel: choice?.usualModel, warning: choice?.warning };
   const target = choice?.target ?? answer.target;
