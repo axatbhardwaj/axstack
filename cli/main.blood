@@ -727,7 +727,7 @@ priv fn run_candidates(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.En
         }
         st
     } else {
-        if !pressure_only && !state_path.is_empty() {
+        if !state_path.is_empty() {
             fail InputError { message: "Missing --state file $state_path. For a new history create it with {\"history\":{}}" }
         }
         CandidateState {}
