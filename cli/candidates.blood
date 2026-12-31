@@ -184,6 +184,10 @@ priv fn days_in_month(y: i64, mo: i64) -> i64 {
     if leap { 29 } else { 28 }
 }
 
+pub fn valid_iso_timestamp(raw: str) -> bool {
+    parse_iso_epoch_sec(raw).is_some()
+}
+
 /// Strictly parses ASCII ISO-8601 timestamps with explicit timezone ('Z' or '±HH:MM') into UTC Unix seconds.
 /// Rejects non-ASCII bytes, invalid calendar dates (e.g. Feb 31), bare timestamps without timezone, and trailing garbage.
 /// Idle and cooldown comparisons use whole seconds, discarding fractions.
