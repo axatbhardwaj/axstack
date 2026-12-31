@@ -1,14 +1,8 @@
-import { GEMINI, PROFILE, requireSafe } from './context-files.js';
+import { FILES, PROFILE, requireSafe } from './context-files.js';
+import { ROLE_DIRS } from './context-layout.js';
 import { hashContent } from './manifest.js';
 
 const directory = `${PROFILE}/modules`;
-const runtimes = new Map([
-  ['.claude/CLAUDE.md', 'claude'],
-  ['.codex/AGENTS.md', 'codex'],
-  ['.config/opencode/AGENTS.md', 'opencode'],
-  [GEMINI, 'antigravity'],
-]);
-const all = [...runtimes.values()];
 
 // Parse a closed front matter set, because unknown keys cannot be routed safely.
 export function frontMatter(text, keys) {
@@ -31,22 +25,22 @@ export function frontMatter(text, keys) {
 }
 
 export function parseModule(name, text) {
-  const { fields } = frontMatter(text, ['when', 'inline', 'runtimes']);
+  const { fields } = frontMatter(text, ['when', 'inline']);
   const when = fields.get('when');
   const inline = fields.get('inline');
-  const targets = fields.get('runtimes')?.split(',').map(value => value.trim()) ?? all;
-  requireSafe(when && targets.every(value => all.includes(value)) &&
-    new Set(targets).size === targets.length);
+  requireSafe(when);
   const line = `- ${when} → \`~/${directory}/${name}\`${inline ? ` — ${inline}` : ''}`;
-  return { name, hash: hashContent(text), line, targets };
+  return { name, hash: hashContent(text), line };
 }
 
 export function indexedCore(profile, path) {
   if (!profile) return;
   const { core, modules } = profile;
-  const runtime = runtimes.get(path);
-  requireSafe(runtime);
-  const lines = modules.filter(entry => entry.targets.includes(runtime)).map(entry => entry.line);
+  requireSafe(FILES.some(([target]) => target === path));
+  // Role handoffs are indexed by their owner modules, after normal source validation.
+  const lines = modules
+    .filter(({ name }) => !ROLE_DIRS.some(dir => `modules/${name}`.startsWith(`${dir}/`)))
+    .map(entry => entry.line);
   if (!lines.length) return core;
   return [
     core, '## On-demand modules',
