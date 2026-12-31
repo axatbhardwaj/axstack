@@ -39,7 +39,9 @@ The CLI has no default config or runtime paths. Each script has 45 seconds.
 Live reads run `quota.mjs status --json --no-cache`. The script needs
 `HOME` to find its settings. Without it, unknown pools give exit 2.
 For several commands in one pass, save a single reading and supply
-`--quota-json FILE` to each. This needs no Node or quota script.
+`--quota-json FILE` to each. The report supplies its own clock.
+Never reuse it in a later pass. A missing reset time is invisible in
+the pool report. A pool with an unread account starts no moves.
 Use `--load-json FILE` for saved fleet data or `--live-load` to probe.
 
 ## Commands
@@ -77,8 +79,14 @@ build/axstack candidates record --config paths.json --state history.json \
 Every chat must be idle for at least 60 minutes, even in an emergency.
 Use `--min-idle-mins` to wait longer. The default cooldown after a switch
 is 180 minutes, or 30 minutes for a blocked pool.
-The cooldown applies only when `--state` names the history file
-written by `candidates record`.
+Without `--state` there is no cooldown history. For planning with
+`--state`, the file must exist. Only `record` can create it. Each key
+must have two nonempty parts without outer spaces, split at the first
+`::` in `environment::thread`. Use this once to start a new file safely.
+
+```sh
+(set -C && printf '%s\n' '{"history":{}}' > history.json)
+```
 
 T3 list rows omit `role`. Set it to `owner` or `driver` on managed chats.
 The planner also accepts `axstack-owner` and `axstack-driver`. Without a
@@ -95,16 +103,26 @@ and all other checks pass, the planner skips the row with
 `missing-safety-fields` and lists the names in `missing_fields`.
 
 T3 may omit `pinned`, `blockedOnThreadWait`, `pendingBackgroundTasks`,
-`parentThreadId`, `relationshipToParent`, `archivedAt` and `pullRequests`
-when clear.
-The two parent fields may also be null. A pull request with `watching`
-set to true blocks a move. Each entry must have a boolean `watching`.
+`parentThreadId`, `relationshipToParent` and `archivedAt` when clear.
+The two parent fields may also be null. A non-null `delegatedFrom` or
+`movedTo` blocks a move, as does `readOnly` or `waitingForInput` set
+to true. Both flags must be booleans when present. The current model
+requires its own driver's exact `providerInstanceId` (Claude uses
+`claudeAgent`, OpenAI `codex` and Google `antigravity`).
+
+T3 can omit both `pullRequestCount` and `pullRequests` when there are
+no links. Before planning, replace `pullRequests` with all pages of
+`list_thread_pull_requests` without a state filter. Set `pullRequestCount`
+to the total number of entries. Every `watching` must be false, even on
+closed links. An `openPullRequestCount` above the total blocks a move.
+
 T3 has not been observed to send `pinnedModel`. The planner checks
 `pinnedModel` and `blockedOnThreadWait` as booleans when present.
 
 Each `hot` entry lists `allowed_destinations`. When the list is empty,
-`no_destination_reason` is `no-healthy-destination` or
-`all-destinations-excluded`. The gate, plan and `status` set `should_wake`
+`no_destination_reason` is `no-healthy-destination`,
+`all-destinations-excluded` or `source-partly-unread`.
+The gate, plan and `status` set `should_wake`
 only when some hot pool has an allowed destination. Chat eligibility
 is checked separately.
 
