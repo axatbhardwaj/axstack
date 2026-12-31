@@ -51,6 +51,10 @@ export const READ_ONLY_SPREAD_POLICY = Object.freeze({
   maxAdmissionTtlMs: 3_600_000, maxLockStaleMs: 3_600_000, maxLockWaitMs: 300_000,
   maxTimestampMs: 253_402_300_799_999, maxAdmissions: 6400, maxActiveRuns: 6400,
 });
+/** Made for each request, so that a caller who changes one validated policy cannot change the next one. */
+export const defaultSpreadPolicy = () => ({ overflowHosts: [], hostWorkerCaps: {}, maxFleetAgeMs: FLEET_MAX_AGE_MS,
+  waveSize: READ_ONLY_SPREAD_POLICY.waveSize, workerLoadCost: READ_ONLY_SPREAD_POLICY.defaultWorkerLoadCost,
+  workerMemGib: READ_ONLY_SPREAD_POLICY.defaultWorkerMemGib });
 export const ALLOWED_READ_ONLY_ROLES = Object.freeze([
   'axstack-scout', 'axstack-elder', 'axstack-council', 'scout', 'elder', 'peer-review', 'research',
 ]);
@@ -129,13 +133,15 @@ export function plainCopy(value, maxValues = 100_000) {
   try { return copy(value, 0); } catch { return undefined; }
 }
 export const count = (v) => Number.isSafeInteger(v) && v >= 0;
+/** Stored times are whole milliseconds only, because an ISO string fails every numeric comparison without an error. */
+export const isMs = (v) => count(v) && v <= READ_ONLY_SPREAD_POLICY.maxTimestampMs;
+export const isText = (v) => typeof v === 'string' && v.trim().length > 0;
 export const positive = (v) => Number.isFinite(v) && v > 0;
 export const amount = (v) => v === 0 || positive(v);
 /** Reads whole milliseconds or a canonical ISO time. Anything else is NaN, which fails every comparison. */
 export function instant(value) {
   const ms = typeof value === 'string' ? Date.parse(value) : value;
-  const valid = count(ms) && ms <= READ_ONLY_SPREAD_POLICY.maxTimestampMs;
-  return valid && (ms === value || new Date(ms).toISOString() === value) ? ms : NaN;
+  return isMs(ms) && (ms === value || new Date(ms).toISOString() === value) ? ms : NaN;
 }
 /** Names the first unknown or invalid field of a plainCopy result, or returns undefined. */
 export const invalidField = (value, checks) => Object.keys(value)
@@ -153,7 +159,9 @@ export const POOL_FIELDS = {
   state: (v) => ['ok', 'behind', 'exhausted', 'throttled', 'reserve', 'unknown'].includes(v),
   knownAccounts: count, viableAccounts: count, stale: (v) => typeof v === 'boolean',
   hold: (v) => v === null || isTime(v), remaining: (v) => v === null || (amount(v) && v <= 100),
-  oldestCheckedAt: (v) => v === null || instant(v) >= 0 };
+  oldestCheckedAt: (v) => v == null || instant(v) >= 0 };
+export const isPoolReading = (pool, lab) => own(pool, 'lab') === lab && pool.viableAccounts <= pool.knownAccounts
+  && Object.entries(POOL_FIELDS).every(([key, check]) => check(pool[key]));
 
 /** Own-PR reviewers stay local, so axstack-reviewer needs a peer marker, and no marker may contradict another. */
 export function isReadOnlyRole(role, given = {}) {
@@ -193,7 +201,40 @@ export function addWorker(host, { workerLoadCost, workerMemGib }, rounding = 1e-
 }
 /** Overflow hosts come last. Then configured priority, projected utilization, free memory and name decide. */
 export const preferHost = (a, b) => a.overflow - b.overflow || a.rank - b.rank
-  || a.load / a.loadCap - b.load / b.loadCap || b.memGib - a.memGib || (a.host < b.host ? -1 : 1);
+  || a.load / a.loadCap - b.load / b.loadCap || b.memGib - a.memGib || (a.host < b.host ? -1 : a.host > b.host ? 1 : 0);
+/** Whether other users cannot replace an entry of theirs in it. The sticky bit, as on /tmp, also prevents that. */
+export const isGuardedMode = (mode) => (mode & 0o022) === 0 || (mode & 0o1000) !== 0;
+/** Whether every own key is a stored, visible value with a listed name. Nothing that this refuses is skipped later. */
+export function hasOnly(value, names) {
+  const keys = record(value) ? Reflect.ownKeys(value) : [null];
+  return exact(value, keys) && keys.every((key) => names.includes(key));
+}
+/** The ranker names one open host, or states why none is open. Any other answer contradicts its own rows. */
+export function isConsistentRanking({ recommendation, noHeadroom, hosts }) {
+  const open = hosts.filter((row) => ['eligible', 'reachable', 'headroom'].every((key) => own(row, key) === true));
+  if (noHeadroom !== null) return isText(noHeadroom) && recommendation === null && open.length === 0;
+  return open.some(({ host }) => host === own(recommendation, 'host')) && isText(own(recommendation, 'reason'));
+}
+const RUN_STATUSES = [undefined, ...ACTIVE_PLACEMENT_STATUSES, ...TERMINAL_PLACEMENT_STATUSES];
+/** Checks an active run scan. An unknown field could mark a partial scan, so it is refused as well. */
+export function isCompleteScan(scan, isHost) {
+  const isRun = (run) => isHost(own(run, 'host')) && isLab(run.lab) && RUN_STATUSES.includes(run.status);
+  const fields = { runs: (v) => bounded(v, READ_ONLY_SPREAD_POLICY.maxActiveRuns) && v.every(isRun),
+    observedAt: (v) => instant(v) >= 0, nextCursor: (v) => v === null, complete: (v) => v === true,
+    truncated: (v) => v === false, hasMore: (v) => v === false };
+  return own(scan, 'runs') !== undefined && invalidField(scan, fields) === undefined;
+}
+export const NEW_LEDGER = { activeFloor: 0, fleetFloor: 0, quotaFloor: 0, quotaFloors: {}, admissions: [] };
+const isAdmission = (v, isHost) => exact(v, ['host', 'lab', 'loadCost', 'memCost', 'expiresAt']) && isHost(v.host)
+  && isLab(v.lab) && positive(v.loadCost) && positive(v.memCost) && isMs(v.expiresAt);
+/** Checks recorded admissions. Each lab keeps one time floor for every pool ceiling from zero to the maximum. */
+export function isLedger(v, isHost) {
+  const [maxRows, size] = [READ_ONLY_SPREAD_POLICY.maxAdmissions, READ_ONLY_SPREAD_POLICY.maxPoolCeiling + 1];
+  const isFloors = (list) => bounded(list, size) && list.length === size && list.every(isMs);
+  return exact(v, Object.keys(NEW_LEDGER))
+    && [v.activeFloor, v.fleetFloor, v.quotaFloor].every(isMs) && mapOf(isLab, isFloors)(v.quotaFloors)
+    && bounded(v.admissions, maxRows) && v.admissions.every((row) => isAdmission(row, isHost));
+}
 /** Every plan has this shape. It never grants authority, and only a recorded admission sets `admitted`. */
 export const spreadPlan = (action, workers, fields) => ({ action, admitted: false, grantsAuthority: false,
   remoteWriters: false, immediateCount: 0, assignments: [], deferredCount: workers.length,
