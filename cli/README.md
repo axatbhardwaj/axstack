@@ -62,7 +62,7 @@ build/axstack candidates --config paths.json --pressure-only --gate
   opts into a wider set outside the picker's table.
 - `status` shows whether quota is readable and which pools are hot.
   Hot entries can include percentages. Quiet pools have no balance
-  row. Every pool has a quota outlook.
+  row. Each pool in the report has a quota outlook.
 - `candidates` only plans moves. It never switches a thread. Without
   `--include-ordinary-chats` there are no moves. See Planner inputs for
   how to protect managed owners and drivers.
@@ -114,8 +114,8 @@ T3 omits `role`. Leave it out for ordinary chats. Any nonempty role
 protects the chat, including spaces and unexpected types. Only an
 absent role, null or the exact empty string passes this check.
 
-These tags protect a chat anywhere in the title, regardless of case,
-even if the chat merely mentions the tag.
+These tags protect a chat anywhere in the title, regardless of case.
+The planner intentionally skips ordinary chats that merely mention a tag.
 
 `[CPT]` `[YK]` `[LKT]` `[VOA]` `[INS]` `[SCT]` `[ELD]` `[CRW]` `[CMD]` `[VCT]`
 `[DVR]` `[SQ]` `[REV]` `[RVW]` `[CNL]` `[JOB]` `[WRK]` `[RES]` `[SUB]` `[AUD]`
