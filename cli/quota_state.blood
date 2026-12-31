@@ -97,6 +97,15 @@ pub fn pool_for_lab(report: QuotaReport, lab: str) -> Option<view PoolState> {
     .None
 }
 
+pub fn unreadable_pool(pool: PoolState) -> bool {
+    if pool.quotaPressure is .Some(p) && p < 0.0 { return true }
+    if pool.remaining is .Some(r) && (r < 0.0 || r > 100.0) { return true }
+    if pool.sessionRemaining is .Some(r) && (r < 0.0 || r > 100.0) { return true }
+    if pool.hold is .Some(until) && !valid_iso_timestamp(until) { return true }
+    let st = pool.state
+    st != "ok" && st != "behind" && st != "exhausted" && st != "throttled" && st != "reserve"
+}
+
 /// Hard fail-closed quota check: returns .None if eligible, or .Some(reason) if blocked.
 pub fn quota_block_reason(pool: PoolState, dispatch_model_id: str) -> Option<str> {
     if pool.hold is .Some(_) {
@@ -105,16 +114,9 @@ pub fn quota_block_reason(pool: PoolState, dispatch_model_id: str) -> Option<str
     if pool.viableAccounts <= 0 {
         return .Some("no_viable_accounts")
     }
-    let st = std.text.ascii_lower_str(pool.state)
-    if st == "exhausted"
-        || st == "blocked"
-        || st == "hold"
-        || st == "unavailable"
-        || st == "reserve"
-        || st == "throttled"
-        || st == "unknown"
-    {
-        return .Some("pool_state_$st")
+    if unreadable_pool(pool) { return .Some("pool_state_unknown") }
+    if pool.state != "ok" && pool.state != "behind" {
+        return .Some("pool_state_${pool.state}")
     }
     if pool.stale {
         return .Some("pool_stale")
