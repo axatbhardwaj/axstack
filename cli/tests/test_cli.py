@@ -1118,7 +1118,7 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
         for second, moves in [("00", 1), ("01", 0)]:
             with self.subTest(second=second):
                 utc = self.plan([dict(CHAT | SAFE, updatedAt=f"2026-01-01T04:00:{second}Z")])
-                local = self.plan([dict(CHAT | SAFE, updatedAt=f"2025-12-31T23:00:{second}-05:00")])
+                local = self.plan([dict(CHAT | SAFE, updatedAt=f"2025-12-31T23:30:{second}-04:30")])
                 self.assertEqual(local, utc)
                 self.assertEqual(len(utc["moves"]), moves)
                 self.assertEqual([s["reason"] for s in utc["skipped"]],
