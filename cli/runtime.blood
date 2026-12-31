@@ -99,6 +99,62 @@ priv fn require_path(flag: str, path: str, config: str) needs { std.sys.Fs } fai
 // Leave time for the scheduler to observe the exit status before its 60-second cutoff.
 priv const SCRIPT_TIMEOUT_NS: u64 = 45_000_000_000
 
+priv const SCRIPT_LIMIT: u64 = 1_048_576
+
+// Match the entire diagnostic, including the final newline. Paths are
+// reconstructed from the child's environment and never returned.
+priv fn load_problem(message: str, home: str) -> Option<str> {
+    for i in 0..home.len() {
+        if home.byte(i) < 32 || home.byte(i) == 127 { return .None }
+    }
+    for owner in ["axstack", "haoshoku"] {
+        let fleet = "$home/.config/$owner/fleet.json"
+        let routing = "$home/.config/$owner/fleet-routing.json"
+        let manifest = "axnet-load: fleet manifest $fleet"
+        if message == "$manifest has no hosts array\n"
+            || message == "$manifest has an invalid hostname\n"
+            || message == "$manifest: hostPriority requires a list of distinct fleet host names\n"
+            || message == "$manifest: localOnlyOrigins requires a list of distinct fleet host names\n"
+            || message == "$manifest: closedLidHosts requires a list of distinct fleet host names\n"
+            || message == "$manifest: hostCeilings requires positive limits for fleet hosts (max 1)\n"
+            || message == "$manifest: loadCaps requires positive limits for fleet hosts (max 10)\n"
+            || message == "$manifest: placement requires up to 64 distinct short host names\n" {
+            return .Some("invalid fleet manifest")
+        }
+        if message == "axnet-load: routing pool $routing requires a pool array of host names\n" {
+            return .Some("invalid routing pool")
+        }
+        let read = "axnet-load: cannot read fleet manifest $fleet: "
+        let pool = "axnet-load: cannot read routing pool $routing: "
+        if message == "${read}ENOENT\n" { return .Some("missing fleet manifest") }
+        if message == "${pool}ENOENT\n" { return .Some("missing routing pool") }
+        if message == "${read}invalid JSON or UTF-8\n" { return .Some("invalid fleet manifest") }
+        if message == "${pool}invalid JSON or UTF-8\n" { return .Some("invalid routing pool") }
+        for kind in ["file", "directory"] {
+            if message == "${read}unsafe $kind, use --fleet for intentional links\n" {
+                return .Some("cannot safely read fleet manifest")
+            }
+            if message == "${pool}unsafe $kind, use --routing for intentional links\n" {
+                return .Some("cannot safely read routing pool")
+            }
+        }
+    }
+    .None
+}
+
+priv fn script_failure(flag: str, home: str, message: str) -> str {
+    if message.len() <= 512 {
+        if flag == "--quota-script"
+            && message == "axstack-quota: --cache-file must differ from --settings, --usage-file, --threads and T3 Antigravity cache\n" {
+            return "$flag: keep the quota cache separate from other inputs"
+        }
+        if flag == "--load-script" && load_problem(message, home) is .Some(reason) {
+            return "$flag: $reason"
+        }
+    }
+    "$flag did not exit successfully"
+}
+
 // Unlike saved snapshots, a live exit-2 report must explain why
 // no host was picked. Unreachable hosts have no headroom reading.
 @derive(std.Json, Copy)
@@ -139,6 +195,7 @@ priv fn script_json<T: std.Json>(
     require_path(flag, script, paths.config)?
     let cmd = std.sys.command(node)
     let entries = std.sys.Env.vars_bytes()
+    let home = ""
     let env: Vec<str> = []
     for i in 0..entries.len() {
         let key = try { entries[i].key.to_str()? } catch {
@@ -149,35 +206,45 @@ priv fn script_json<T: std.Json>(
         let value = try { entries[i].value.to_str()? } catch {
             std.Malformed { .. } => fail InputError { message: "Invalid UTF-8 in environment value" }
         }
+        if key == "HOME" { home = value.clone() }
         env.push("$key=$value")
     }
     cmd.env = .Some(env)
     cmd.timeout_ns = SCRIPT_TIMEOUT_NS
     std.sys.arg(mut cmd, script)
     for i in 0..args.len() { std.sys.arg(mut cmd, args[i].clone()) }
-    let label = "$flag $script"
-    let output = try { std.sys.run_bytes(cmd, 0)? } catch {
-        std.sys.IoError { kind: .TimedOut, .. } => fail InputError { message: "$label timed out" }
-        std.sys.IoError { .. } => fail InputError { message: "Cannot run --node $node with $label" }
+    let output = try { std.sys.run_bytes(cmd, SCRIPT_LIMIT)? } catch {
+        std.sys.IoError { kind: .TimedOut, .. } => fail InputError { message: "$flag timed out" }
+        std.sys.IoError { .. } => fail InputError { message: "Cannot run --node with $flag" }
     }
-    if output.timed_out { fail InputError { message: "$label timed out" } }
-    if output.truncated { fail InputError { message: "$label output exceeded the capture limit" } }
+    if output.timed_out { fail InputError { message: "$flag timed out" } }
+    if output.truncated { fail InputError { message: "$flag output exceeded the 1 MiB limit" } }
     let no_host = flag == "--load-script" && output.status == (std.sys.Exit.Code { code: 2 })
     if !no_host && output.status != (std.sys.Exit.Code { code: 0 }) {
-        fail InputError { message: "$label did not exit successfully" }
+        let detail = try { output.stderr.to_str()? } catch {
+            std.Malformed { .. } => ""
+        }
+        fail InputError { message: script_failure(flag, home, detail) }
     }
     let raw = try { output.stdout.to_str()? } catch {
-        std.Malformed { .. } => fail InputError { message: "Invalid UTF-8 in $label output" }
+        std.Malformed { .. } => fail InputError { message: "Invalid UTF-8 in $flag output" }
     }
-    if no_host { check_no_host(label, raw)? }
-    parse_input<T>(label, raw)?
+    if no_host { check_no_host(flag, raw)? }
+    parse_input<T>(flag, raw)?
 }
 
 pub fn quota_report(paths: Locations, path: str) -> QuotaReport needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InputError } {
-    if !path.is_empty() {
-        return parse_input<QuotaReport>("--quota-json $path", read_input("--quota-json", path)?)?
+    let report = if !path.is_empty() {
+        parse_input<QuotaReport>("--quota-json $path", read_input("--quota-json", path)?)?
+    } else {
+        script_json<QuotaReport>(paths, "--quota-script", paths.quota_script, ["status", "--json", "--no-cache"])?
     }
-    script_json<QuotaReport>(paths, "--quota-script", paths.quota_script, ["status", "--json", "--no-cache"])?
+    for key in ["claude", "openai", "google"] {
+        if pool_for_lab(report, key) is .Some(pool) && pool.lab != key {
+            fail InputError { message: "Wrong lab for $key pool" }
+        }
+    }
+    report
 }
 
 pub fn live_hosts(paths: Locations) -> LoadReport needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InputError } {
