@@ -30,7 +30,7 @@ priv fn route_usage() -> str {
     s.push("  --purpose PURPOSE          Optional purpose (pass 'peer' to allow reviewer without --exclude-lab)\n")
     s.push("  --exclude-lab LAB|MODEL    Repeatable lab or exact known model ID to exclude (fails exit 1 on unknown value)\n")
     s.push("  --security                 Force frontier tier + Opus high for owner/driver (scout/sweeper stay medium; verifier keeps pinned mode)\n")
-    s.push("  --allow-expanded-models    Allow the 9 non-Luna mypriors models (adds Sonnet/Sol/Helium/Fable outside strict roles.json)\n")
+    s.push("  --allow-expanded-models    Allow all 9 non-Luna mypriors models beyond the usual choices in runtime/allocation/quota-pick.mjs\n")
     s.push("  --allow-extended-effort    Allow xhigh/max efforts when --allow-expanded-models is also set\n")
     s.push("  --help                     Show this help text\n")
     s.push("\nExit codes: 0 ok, 1 usage/validation/parse error, 2 hold (quota, reviewer rule, or device hold).\n")
