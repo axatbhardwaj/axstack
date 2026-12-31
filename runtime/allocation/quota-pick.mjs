@@ -70,6 +70,21 @@ export const REVIEWER_MODELS = Object.freeze(
 
 export const ROLES = ['axstack-owner', 'axstack-driver', 'axstack-author', 'axstack-reviewer', 'axstack-scout',
   'axstack-verifier', 'axstack-sweeper', 'axstack-council'];
+const PANEL_ROLES = ['axstack-scout', 'axstack-council'];
+
+export const LAB_OPTIONS_HELP = `Lab options for role picks:
+  --lab LAB names one of claude, openai or google.
+  Owner: an eligible named lab takes priority over the current model.
+  Driver and author: pin the lab within the role and purpose rules.
+  Reviewer: pin an eligible lab outside all writer and excluded labs.
+  Verifier: match the fixed lab (Claude, or OpenAI for video).
+  Sweeper: match the collection winner or Claude for maintenance.
+  If the collection winner differs, the named lab holds.
+  Scout and Council panels reject both lab options.
+  --exclude LAB is reviewer-only and repeatable. It accepts a lab or
+  complete model ID and applies even when --lab is given.
+  An invalid selection exits 1. A temporarily unavailable lab holds
+  with exit 2. A named lab never causes a substitute pick.`;
 
 // Labs each role prefers inside the 0.06x scaled band, by optional purpose. Nothing parses tasks for a purpose.
 // The first lab outside every writer lab wins, so that an OpenAI writer moves the review preference to Neon.
@@ -114,12 +129,19 @@ export function provenanceGap(o) {
   return review && !o.authorLabs?.length ? 'missing --author-lab' : null;
 }
 
+const verifierKey = (mode) => mode === 'video' ? 'astra' : 'opus';
+const MAINTENANCE_KEY = 'haiku';
+
 // Every input check that needs no usage data, so that callers reject malformed requests before probing.
 export function checkRequest(o) {
   if (!ROLES.includes(o.role)) throw Error(`unknown role ${o.role}`);
   preferredLab(o.role, o.purpose);
   for (const lab of [...(o.authorLabs ?? []), ...(o.exclude ?? [])]) labOf(lab);
   if (o.lab != null && !LABS.includes(o.lab)) throw Error(`invalid lab ${o.lab}`);
+  if (o.exclude?.length && o.role !== 'axstack-reviewer'
+      && !PANEL_ROLES.includes(o.role)) {
+    throw Error(`--exclude does not apply to ${o.role}; use --lab`);
+  }
   if (o.purpose === 'complex' && o.lab != null && o.lab !== 'openai') {
     throw Error(`purpose complex pins Astra medium and conflicts with --lab ${o.lab}`);
   }
@@ -127,11 +149,28 @@ export function checkRequest(o) {
     throw Error('purpose maintenance requires --tokens');
   }
   councilPhase(o);
+  if (!o.lab) return;
+  if (o.role === 'axstack-reviewer') {
+    if (o.authorLabs?.some((lab) => labOf(lab) === o.lab)) {
+      throw Error(`--lab ${o.lab} matches a writer (--author-lab)`);
+    }
+    if (o.exclude?.some((lab) => labOf(lab) === o.lab)) {
+      throw Error(`--lab ${o.lab} conflicts with --exclude`);
+    }
+  }
+  const fixedKey = o.role === 'axstack-verifier' ? verifierKey(o.mode)
+    : o.purpose === 'maintenance' ? MAINTENANCE_KEY : null;
+  const fixedLab = fixedKey && MODELS[fixedKey][0];
+  if (fixedLab && o.lab !== fixedLab) {
+    const binding = o.purpose === 'maintenance' ? 'maintenance sweeper'
+      : `${o.mode ?? 'default'} verifier`;
+    throw Error(`--lab ${o.lab}: ${binding} requires ${fixedLab}`);
+  }
 }
 
 // The phase table key for a Council or scout request, so that scout dispatch is always the scouting panel.
 export function councilPhase(o) {
-  const panel = o.role === 'axstack-council' || o.role === 'axstack-scout';
+  const panel = PANEL_ROLES.includes(o.role);
   if (!panel) {
     if (o.phase !== undefined || o.budget) throw Error('--phase and --budget require --council');
     return null;
@@ -283,8 +322,10 @@ function pinned(ctx, cands, why = 'pin: required binding') {
 // It never selects the retired pin itself.
 const RETIRED_PINS = { 'claude-opus-5-5': MODELS.opus[2] };
 
-function ownerPick(ctx, current, prefer, opusEffort) {
-  const cands = usable(ctx, [candidate(ctx, 'neon', 'high'), candidate(ctx, 'astra', 'high'), candidate(ctx, 'opus', opusEffort)]);
+function ownerPick(ctx, { current, lab }, prefer, opusEffort) {
+  const keys = lab ? [KEY_OF[lab]] : ['neon', 'astra', 'opus'];
+  const cands = usable(ctx, keys.map((key) =>
+    candidate(ctx, key, key === 'opus' ? opusEffort : 'high')));
   // One 0.60x floor for every measured lab, so that Opus is a normal owner rather than an overflow.
   const live = cands.filter((c) => {
     if (!measuredPool(c.pool)) return true;
@@ -292,6 +333,10 @@ function ownerPick(ctx, current, prefer, opusEffort) {
     ctx.excluded.push({ lab: c.lab, model: c.model, reason: 'quotaPressure below 0.60x' });
     return false;
   });
+  if (lab) {
+    ctx.why = `pin: --lab ${lab}`;
+    return live[0] ?? null;
+  }
   // Measured incumbents stay until a scaled 0.20x lead; unknown incumbents stay until a measured challenger reaches 1.20x.
   // Only challengers that lead alone compete, so that a band preference never switches to a near lab.
   const incumbent = RETIRED_PINS[current] ?? current;
@@ -315,7 +360,7 @@ function choose(role, ctx, o) {
   // A --lab pin never substitutes, so that its reason is the pin rather than pacing.
   const paced = (cands) => (o.lab ? pinned(ctx, cands, `pin: --lab ${o.lab}`) : best(ctx, usable(ctx, cands), prefer));
   switch (role) {
-    case 'axstack-owner': return ownerPick(ctx, o.current, prefer, opusEffort);
+    case 'axstack-owner': return ownerPick(ctx, o, prefer, opusEffort);
     case 'axstack-driver':
       // A --lab pin never substitutes; otherwise quotaPressure paces and the role preference wins only inside the band.
       return paced((o.lab ? [KEY_OF[o.lab]] : ['astra', 'opus', 'neon'])
@@ -327,19 +372,25 @@ function choose(role, ctx, o) {
       const keys = o.purpose === undefined ? { ...KEY_OF, openai: 'sol' } : KEY_OF;
       return paced(high(o.lab ? [keys[o.lab]] : [keys.openai, 'opus', 'neon']));
     }
-    case 'axstack-reviewer':
+    case 'axstack-reviewer': {
       for (const k of REVIEWER_KEYS) {
         if (ctx.banned.has(MODELS[k][0])) ctx.excluded.push({ lab: MODELS[k][0], model: MODELS[k][2], reason: 'author or excluded lab' });
       }
-      return best(ctx, usable(ctx, high(REVIEWER_KEYS.filter((k) => !ctx.banned.has(MODELS[k][0])))), prefer);
+      const keys = REVIEWER_KEYS.filter((key) => {
+        const [lab] = MODELS[key];
+        return !ctx.banned.has(lab) && (!o.lab || lab === o.lab);
+      });
+      return paced(high(keys));
+    }
     case 'axstack-verifier':
       // Pinned model and effort: never substitute, because verification evidence must come from this binding.
-      return pinned(ctx, [o.mode === 'video' ? candidate(ctx, 'astra', 'high') : candidate(ctx, 'opus', 'medium')]);
+      return pinned(ctx, [candidate(ctx, verifierKey(o.mode),
+        o.mode === 'video' ? 'high' : 'medium')]);
     case 'axstack-sweeper':
       // Maintenance binds Haiku medium only within its context limit, so that a larger sweep holds.
       if (o.purpose === 'maintenance') {
         if (o.tokens > MAINTENANCE_TOKENS) { ctx.reason = 'maintenance sweep above 80k tokens'; return null; }
-        return pinned(ctx, [candidate(ctx, 'haiku', 'medium')]);
+        return pinned(ctx, [candidate(ctx, MAINTENANCE_KEY, 'medium')]);
       }
       // Existing collection, triage and merge automation keeps the fixed Neon medium chain.
       return firstHealthy(ctx, ['neon', 'opus', 'astra'].map((k) => candidate(ctx, k, 'medium')));
@@ -398,7 +449,23 @@ export function pick(o) {
       o.tokens);
   }
   const chosen = choose(o.role, ctx, o);
-  if (!chosen) return { ...base, action: 'held', reason: ctx.reason ?? `no eligible target for ${o.role}` };
+  if (chosen && o.lab && chosen.lab !== o.lab) {
+    // Collection checks the ordinary winner after running the chain.
+    const reason = `${o.role} would pick ${chosen.lab}; ` +
+      `requested --lab ${o.lab}`;
+    return { ...base, action: 'held', reason };
+  }
+  if (!chosen) {
+    let reason = ctx.reason ?? `no eligible target for ${o.role}`;
+    const legacyPin = ['axstack-driver', 'axstack-author']
+      .includes(o.role);
+    if (!ctx.reason && o.lab && !legacyPin) {
+      const detail = ctx.pools[o.lab]?.hold ? 'manual hold'
+        : ctx.excluded.find((entry) => entry.lab === o.lab)?.reason;
+      if (detail) reason = `--lab ${o.lab}: ${detail}`;
+    }
+    return { ...base, action: 'held', reason };
+  }
   return { ...base, action: 'pick', reason: ctx.why, lab: chosen.lab, target: chosen.target, modelSelection: chosen.modelSelection };
 }
 

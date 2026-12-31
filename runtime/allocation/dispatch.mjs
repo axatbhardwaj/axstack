@@ -11,8 +11,11 @@ import { RACE_FORMAT, RACE_MODES, raceCapHold, raceEvidence, racePlan } from './
 import { reviewBudget, reviewOverrun } from './review-budget.mjs';
 import { checkEarlyHold, defaultCachePath } from './quota-cache.mjs';
 import { DRIVERS, LABS } from './quota-pace.mjs';
-import { catalogReason, checkRequest, COUNCIL_PICK_REASON, councilPhase, labOf, modelSpec, PHASES, pick, planCouncil, provenanceGap,
-  ROLES } from './quota-pick.mjs';
+import {
+  catalogReason, checkRequest, COUNCIL_PICK_REASON, councilPhase,
+  LAB_OPTIONS_HELP, labOf, modelSpec, PHASES, pick, planCouncil,
+  provenanceGap, ROLES,
+} from './quota-pick.mjs';
 import { outlookHelp } from './quota-series.mjs';
 import { gather, loadCatalogs, loadSettings } from './quota-sources.mjs';
 
@@ -106,6 +109,7 @@ Purpose: performance|investigation|peer|complex|maintenance. Driver and author t
   two and prefer Neon inside the 0.06x band. Reviewer takes peer and prefers Neon. Author
   takes complex for one Astra medium binding that holds instead of substituting. Sweeper takes
   maintenance for Haiku medium with --tokens up to 80000. Purpose planning uses --council.
+${LAB_OPTIONS_HELP}
 Reviewer: supply every --author-lab as a lab or complete writer model ID; providers, lists and
   proxies exit 1. Without --author-lab it holds before probing, even with --exclude; only
   --purpose peer permits human work without a lab.
@@ -113,7 +117,8 @@ Output: every pick names a sanitized reason (preference, pacing, pin or incumben
   delegateArgs intentionally omits runtimeMode so delegate_task inherits the parent's authorized mode.
   Read-only children must inherit or match it. Never substitute approval-required for read-only
   unless the owner explicitly asks for a supervised child.
-  Owner and driver Opus targets use medium, including a driver pin. --security keeps these targets at high.
+  Owner and driver Opus targets use medium, including lab pins.
+  --security keeps these targets at high.
   Reviewer --round counts all attempts. Cap 2, or 3 for --security (including sensitive paths).
   --after-council requires --round and owner verification of three proposals and three judgments against T3 history.
   Later rounds then have no limit. Recovery never grants approval.
