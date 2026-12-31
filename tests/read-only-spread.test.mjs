@@ -1329,3 +1329,87 @@ test('concurrent commands never admit more than the pool allows', async (t) => {
   const state = join(directory, '.local/state/axstack/read-only-spread');
   assert.deepEqual(fs.readdirSync(state), ['lock.admissions.json']);
 });
+
+test('exported schema and default containers are frozen', () => {
+  const frozen = [policy.TIMING, ...Object.values(policy.TIMING), policy.SHARED_FIELDS, policy.WORKER_FIELDS,
+    policy.POOL_FIELDS, policy.NEW_LEDGER, policy.NEW_LEDGER.quotaFloors, policy.NEW_LEDGER.admissions];
+  for (const container of frozen) assert.ok(Object.isFrozen(container));
+});
+
+test('isPoolReading returns false for non-object pools and invalid labs', () => {
+  for (const [pool, lab] of [[null, undefined], [undefined, undefined], [null, 'claude'], [quotaPool('claude'), null],
+    [quotaPool('claude'), 'unknown']]) {
+    assert.equal(policy.isPoolReading(pool, lab), false);
+  }
+});
+
+test('relative lock paths are rejected, and a shared absolute lock enforces cross-cwd caps', async (t) => {
+  const [cwdA, cwdB, shared] = [scratch(t), scratch(t), scratch(t)];
+  const prev = process.cwd();
+  process.chdir(cwdA);
+  try {
+    const { time } = fixture(t);
+    for (const rel of ['state/lock', './lock']) {
+      const lockErr = await acquireAdmissionLock(rel, { waitMs: 0 })
+        .then((handle) => (releaseAdmissionLock(handle), null), (error) => error);
+      assert.match(lockErr?.message ?? '', /private directory/, `acquire ${rel}`);
+      const schedErr = await scheduleReadOnlySpread(inputs(scouts(1)), { lockPath: rel, ...time })
+        .then(() => null, (error) => error);
+      assert.match(schedErr?.message ?? '', /private directory/, `schedule ${rel}`);
+      const badEvErr = await scheduleReadOnlySpread(inputs(scouts(1), { fleetReport: null }),
+        { lockPath: rel, ...time }).then(() => null, (error) => error);
+      assert.match(badEvErr?.message ?? '', /private directory/, `schedule invalid evidence ${rel}`);
+      assert.deepEqual(fs.readdirSync(cwdA), [], `no lock created for ${rel}`);
+    }
+  } finally { process.chdir(prev); }
+
+  const missing = command(t, { fleetReport: null, quotaStatus: null, activeRuns: null });
+  for (const rel of ['state/lock', './lock']) {
+    const res = spawnSync(process.execPath, [...missing.args, '--lock-dir', rel],
+      { env: missing.env, cwd: cwdA, encoding: 'utf8' });
+    assert.deepEqual([res.status, res.stdout], [1, ''], `cli ${rel}`);
+    assert.match(res.stderr, /private directory/, `cli stderr ${rel}`);
+    assert.deepEqual(fs.readdirSync(missing.directory), ['request'], `no evidence read for ${rel}`);
+    assert.deepEqual(fs.readdirSync(cwdA), [], `no cwd lock for ${rel}`);
+  }
+
+  const at = Date.now();
+  const { args, env } = command(t, { quotaStatus: quotaStatus({ claude: { viableAccounts: 1 } }, { at }) }, { at });
+  const runIn = (cwd, lockDir) => new Promise((done) => {
+    const child = spawn(process.execPath, [...args, '--lock-dir', lockDir], { env, cwd });
+    let [stdout, stderr] = ['', ''];
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.on('close', (status) => done({ status, stdout, stderr }));
+  });
+  const relRuns = await Promise.all([runIn(cwdA, 'state/lock'), runIn(cwdB, 'state/lock')]);
+  assert.deepEqual(relRuns.map(({ status }) => status), [1, 1]);
+  assert.deepEqual([fs.readdirSync(cwdA), fs.readdirSync(cwdB)], [[], []]);
+
+  const absRuns = await Promise.all([runIn(cwdA, join(shared, 'lock')), runIn(cwdB, join(shared, 'lock'))]);
+  assert.deepEqual(absRuns.map(({ status }) => status).sort(), [0, 2]);
+  const total = absRuns.reduce((sum, { stdout }) => sum + JSON.parse(stdout).immediateCount, 0);
+  assert.equal(total, 2);
+  assert.deepEqual(fs.readdirSync(shared), ['lock.admissions.json']);
+  assert.deepEqual([fs.readdirSync(cwdA), fs.readdirSync(cwdB)], [[], []]);
+});
+
+test('a timed-out contender neither recovers nor acquires an expired lock', async (t) => {
+  const { lockPath, time, advance } = fixture(t);
+  const holder = await acquireAdmissionLock(lockPath, { staleMs: 10, waitMs: 0, ...time });
+  t.after(() => releaseAdmissionLock(holder));
+  const [claim] = fs.readdirSync(lockPath);
+  const contender = acquireAdmissionLock(lockPath, { staleMs: 1000, waitMs: 1, ...time });
+  advance(20);
+  await assert.rejects(contender, { code: 'ELOCKTIMEOUT' });
+  assert.equal(fs.existsSync(holder.claimPath), true);
+  assert.deepEqual(fs.readdirSync(lockPath), [claim]);
+
+  const recovered = await acquireAdmissionLock(lockPath, { staleMs: 1000, waitMs: 0, ...time });
+  assert.equal(fs.existsSync(holder.claimPath), false);
+  releaseAdmissionLock(recovered);
+  assert.equal(fs.existsSync(lockPath), false);
+  const fresh = await acquireAdmissionLock(lockPath, { staleMs: 1000, waitMs: 0, ...time });
+  releaseAdmissionLock(fresh);
+  assert.equal(fs.existsSync(lockPath), false);
+});
