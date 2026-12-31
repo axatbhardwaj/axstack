@@ -256,9 +256,10 @@ function rawHolds(bytes, path) {
     if (text.length <= 512) covered = end;
     excerpts.push(bounded(text));
   }
+  if (!keys) excerpts.unshift('Could not identify the holds key. Holds may still be present.');
   if (keys > 4 || labs > 4) excerpts.push('[further occurrences omitted]');
   return 'Unproven excerpts can miss holds. A person must read the whole file ' + JSON.stringify(path)
-    + ' before releasing any lab.\n' + (excerpts.join('\n') || 'No recognizable holds key or lab name found.');
+    + ' before releasing any lab.\n' + excerpts.join('\n');
 }
 
 function recovery(path, state) {
