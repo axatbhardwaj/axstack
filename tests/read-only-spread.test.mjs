@@ -618,6 +618,18 @@ test('a host at its load or memory limit takes no worker, however small', () => 
   assert.deepEqual([plan({}), plan({ pressure: 0.8 }), plan({ usableMemGib: 2 })], ['pick', 'hold', 'hold']);
 });
 
+test('rounding room follows the size of the limit, so a tiny limit stays strict', () => {
+  const tiny = fleetReport({ 'worker-a': { load: 0, cpus: 4 } }, { maxLoad: 1e-12 });
+  const request = { workers: scouts(1), policy: { workerLoadCost: 4e-9 } };
+  assert.equal(preview([], { request, fleetReport: tiny }).action, 'hold');
+  const host = { runs: 0, cap: 1, cores: 1, load: 0.1, loadCap: 0.3, memGib: 0.3, minMemGib: 0.1 };
+  const worker = { workerLoadCost: 0.2, workerMemGib: 0.2 };
+  const fits = (fields) => policy.addWorker({ ...host, ...fields }, worker) !== undefined;
+  // In binary, 0.1 + 0.2 is just above 0.3 and 0.3 - 0.2 is just below 0.1.
+  assert.deepEqual([fits({}), fits({ load: 0.1001 }), fits({ memGib: 0.2999 })], [true, false, false]);
+  assert.equal(fits({ memGib: 0.2 + 1e-12, minMemGib: 1e-11 }), false);
+});
+
 test('ineligible, held, unreachable and overloaded hosts receive no worker', () => {
   const report = fleetReport({ 'worker-a': {}, 'worker-b': { inPool: false }, 'worker-c': { ok: false },
     'worker-d': { load: 0.9 }, 'worker-e': {}, 'worker-f': {} });
@@ -676,6 +688,22 @@ test('a recommendation that is incomplete or contradicts the host rows holds', (
   assert.equal(preview(scouts(1), { fleetReport: full }).reason, 'no free host or pool capacity');
 });
 
+test('a recommended host that is held or outside the pool holds before any lock', async (t) => {
+  const { schedule, lockPath } = fixture(t);
+  const report = fleetReport({ 'worker-a': {}, 'worker-b': {} });
+  const altered = (fields) => report.hosts.map((row) => (
+    row.host === report.recommendation.host ? { ...row, ...fields } : row));
+  for (const fields of [{ inPool: false }, { hold: { kind: 'full' } }]) {
+    const plan = await schedule(inputs(scouts(1), { fleetReport: { ...report, hosts: altered(fields) } }),
+      { lockPath: join(`${lockPath}-parent`, 'lock') });
+    assert.equal(plan.reason, 'fleet recommendation contradicts its hosts', JSON.stringify(fields));
+    assert.equal(fs.existsSync(`${lockPath}-parent`), false);
+  }
+  const hosts = report.hosts.map((row) => ({ ...row, hold: { kind: 'full' } }));
+  const full = { ...report, hosts, recommendation: null, noHeadroom: 'every host is held' };
+  assert.equal(preview(scouts(1), { fleetReport: full }).reason, 'no free host or pool capacity');
+});
+
 test('the earlier of two fleet start times counts, and each must be valid', () => {
   const plan = (startedAt, flag) => preview(scouts(1), { fleetStartedAt: flag,
     fleetReport: fleetReport({ 'worker-a': {} }, { startedAt }) }).action;
@@ -702,6 +730,18 @@ test('active and terminal runs count correctly, and an incomplete scan holds', (
   }
   const complete = { ...scan, truncated: false, hasMore: false, nextCursor: null, complete: true };
   assert.equal(preview(scouts(1), { activeRuns: complete }).action, 'pick');
+});
+
+test('a direct scan check needs a scan time and never calls a getter', () => {
+  const get = counted(() => 'claude');
+  const [scan, run] = [activeRuns([]), { host: 'worker-a', lab: 'claude', status: 'running' }];
+  const complete = (given) => policy.isCompleteScan(given, policy.validPlacementHost);
+  assert.deepEqual([complete({ ...scan, runs: [run] }), complete({ runs: [] })], [true, false]);
+  for (const key of Object.keys(run)) {
+    assert.equal(complete({ ...scan, runs: [withGetter({ ...run }, key, get)] }), false, key);
+  }
+  assert.equal(complete(withGetter({ ...scan }, 'truncated', get)), false);
+  assert.equal(get.calls, 0);
 });
 
 test('a scan at the first valid millisecond is a time, not a missing value', () => {
@@ -742,6 +782,22 @@ test('a blocked pool has no capacity, while a malformed requested pool holds the
   const google = (age) => preview(scouts(1, 'google'), {
     quotaStatus: quotaStatus({ google: { oldestCheckedAt: iso(NOW - age) } }) }).action;
   assert.deepEqual([google(390_000), google(390_001)], ['pick', 'hold']);
+});
+
+test('an account count that is not a number holds instead of throwing', () => {
+  for (const fields of [{ knownAccounts: {} }, { viableAccounts: {} }]) {
+    assert.equal(policy.poolConcurrencyCeiling(quotaPool('claude', fields)), 0);
+    assert.equal(preview(scouts(1), { quotaStatus: quotaStatus({ claude: fields }) }).action, 'hold');
+  }
+});
+
+test('two pool reading times must agree, and the earliest limits the launch window', async (t) => {
+  const { schedule, read } = fixture(t);
+  const wave = (oldest, checked) => schedule(inputs(scouts(1), { quotaStatus: quotaStatus({
+    claude: { oldestCheckedAt: iso(NOW - oldest), checkedAt: iso(NOW - checked) } }) }));
+  for (const checked of [1, 89_999]) assert.equal((await wave(0, checked)).action, 'hold', `${checked} ms`);
+  assert.equal(read(), null);
+  assert.equal((await wave(89_000, 0)).admittedUntil, NOW + 1000);
 });
 
 test('real pool pacing output drives the pool limits', () => {
@@ -1052,6 +1108,22 @@ test('an ancestor that others can write needs the sticky bit', async (t) => {
   for (const name of ['sticky/new', 'sticky/new/deep']) assert.equal(fs.statSync(at(name)).mode & 0o777, 0o700);
 });
 
+test('an ancestor of another user is refused, even with the sticky bit', async (t) => {
+  const at = directories(t, { plain: 0o755, sticky: 0o1777, root: 0o755 });
+  const owners = { [at('plain')]: 65_534, [at('sticky')]: 65_534, [at('root')]: 0 };
+  t.after(() => { fs.lstatSync = originalFs.lstatSync; syncBuiltinESMExports(); });
+  fs.lstatSync = (path, options) => {
+    const stat = originalFs.lstatSync(path, options);
+    return stat && Object.assign(stat, { uid: owners[path] ?? stat.uid });
+  };
+  syncBuiltinESMExports();
+  for (const name of ['plain', 'sticky']) {
+    await refused(at(name, 'new/lock'));
+    assert.deepEqual(fs.readdirSync(at(name)), [], name);
+  }
+  releaseAdmissionLock(await acquireAdmissionLock(at('root/new/lock'), { waitMs: 0 }));
+});
+
 test('a lock path that is a link or open to others keeps the claims inside', async (t) => {
   const at = directories(t, { victim: 0o700, open: 0o755 });
   for (const name of ['victim', 'open']) fs.writeFileSync(at(name, EXPIRED_CLAIM), '');
@@ -1071,6 +1143,36 @@ test('a lock path replaced by a link during the wait keeps the claims behind the
   pauseAt(t, 'mkdirSync', { when: (path) => path === lockPath, before: () => fs.symlinkSync(victim, lockPath) });
   await assert.rejects(acquireAdmissionLock(lockPath, { waitMs: 1000, ...time }), /private directory/);
   assert.deepEqual(fs.readdirSync(victim), [EXPIRED_CLAIM]);
+});
+
+test('a parent directory replaced at any step cannot start a second ledger', async (t) => {
+  // The steps are a wait for another holder, the time before the ledger is read, and the time before it is replaced.
+  const steps = [['mkdirSync', 'after', true], ['mkdirSync', 'before', false], ['writeFileSync', 'after', false]];
+  for (const [name, moment, contended] of steps) {
+    for (const linked of [true, false]) {
+      const at = directories(t, { home: 0o700, other: 0o700 });
+      const { schedule, time } = fixture(t);
+      const lockPath = at('home/lock');
+      assert.equal((await schedule(inputs(scouts(3)), { lockPath })).immediateCount, 3);
+      // The other directory has its own ledger and expired claim, which must be neither read nor changed.
+      fs.writeFileSync(at('other/lock.admissions.json'), 'damaged', { mode: 0o600 });
+      if (contended) {
+        fs.mkdirSync(at('other/lock'), { mode: 0o700 });
+        fs.writeFileSync(at('other/lock', EXPIRED_CLAIM), '');
+        await acquireAdmissionLock(lockPath, time);
+      }
+      const before = fs.readdirSync(at('other'), { recursive: true });
+      pauseAt(t, name, { when: (path) => name !== 'mkdirSync' || path === lockPath, [moment]: () => {
+        fs.renameSync(at('home'), at('moved'));
+        if (linked) fs.symlinkSync(at('other'), at('home'));
+        else fs.renameSync(at('other'), at('home'));
+      } });
+      const label = `${name} ${moment} ${linked ? 'link' : 'directory'}`;
+      await assert.rejects(schedule(inputs(scouts(1)), { lockPath }), /private directory/, label);
+      assert.deepEqual(fs.readdirSync(at('home'), { recursive: true }), before, label);
+      assert.equal(JSON.parse(fs.readFileSync(at('moved/lock.admissions.json'))).admissions.length, 3, label);
+    }
+  }
 });
 
 test('losing the race for the lock directory leaves the winner its directory', async (t) => {
