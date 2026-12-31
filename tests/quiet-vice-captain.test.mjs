@@ -1103,7 +1103,8 @@ test('native observations require each field that proves a quiet pass', async t 
       for (const value of any) {
         const input = structuredClone(f.input);
         const row = prefix ? prefix.split('.').reduce((obj, key) => obj[key], input) : input;
-        row[field] = value;
+        row[field] = value && (field === 'args' || row[field] && typeof row[field] === 'object' &&
+          !Array.isArray(row[field])) ? [] : value;
         const failed = measure(input, f.record());
         if (allowed.includes(value) !== (failed.length === 0)) {
           issues.push([prefix, field, String(value), reason, failed.map(term => term.id)]);
@@ -1129,6 +1130,7 @@ test('native observations require each field that proves a quiet pass', async t 
   const f = nativeFixture();
   probe(f, '', 'self inventory schedules ancestors');
   probe(f, 'self', 'thread recentRuns');
+  probe(f, 'self', 'hasMore', any, 'message pagination is independent of recent runs');
   probe(f, 'self', 'limit runLimit', absent, 'request limits need not be echoed');
   probe(f, 'self.thread', 'threadId status projectId archived settled');
   probe(f, 'self.thread', 'parentThreadId', nullable, 'root');
@@ -1175,9 +1177,15 @@ test('native observations require each field that proves a quiet pass', async t 
   probe(f, task, 'scheduledTaskId projectId title enabled boundThreadId freshSession sendMode schedule');
   probe(f, task, 'prompt', nullable, 'list excludes prompts');
   probe(f, task + '.schedule', 'type everyMs');
+  function markers(f, path) {
+    probe(f, path, 'isError truncated trimmed clipped', nullable, 'optional error and truncation markers');
+    probe(f, path, 'complete', any, 'only explicit false marks incomplete data');
+  }
   const recorded = recordedFixture();
   assert.deepEqual(measure(recorded.input, recorded.record()), []);
   for (const id of Object.keys(recorded.ancestors)) {
+    markers(recorded, 'ancestors.' + id);
+    markers(recorded, 'ancestors.' + id + '.thread');
     probe(recorded, 'ancestors', id);
     probe(recorded, 'ancestors.' + id, 'thread');
     probe(recorded, 'ancestors.' + id + '.thread', 'threadId projectId parentThreadId status archived');
@@ -1193,20 +1201,44 @@ test('native observations require each field that proves a quiet pass', async t 
     probe(f, prefix, 'hasMore', nullable, 'only a continuation invalidates completeness');
   }
   for (const prefix of ['inventory', 'inventory.value', current, child, 'self', 'self.thread', 'self.recentRuns.0',
-    'self.recentRuns.1', 'schedules', task, 'ancestors.vice', 'ancestors.vice.thread']) {
-    probe(f, prefix, 'isError truncated trimmed clipped', nullable, 'optional error and truncation markers');
-    probe(f, prefix, 'complete', any, 'only explicit false marks incomplete data');
-  }
+    'self.recentRuns.1', 'schedules', task]) markers(f, prefix);
   for (const [prefix, field] of [['', 'self'], ['', 'schedules'], ['inventory', 'value'], ['ancestors', 'command']]) {
     const row = prefix ? f.input[prefix] : f.input, raw = row[field];
     const path = prefix ? prefix + '.' + field : field;
     row[field] = structured(raw);
+    markers(f, path);
     probe(f, path, 'structuredContent');
     row[field] = text(raw);
     probe(f, path, 'content');
+    markers(f, path + '.content.0');
     probe(f, path + '.content.0', 'type text');
     row[field] = raw;
   }
   t.diagnostic(cases + ' individual field changes');
   assert.deepEqual(issues, []);
+});
+
+test('a rejected Captain parent cannot hide independent busy inventory', t => {
+  const f = nativeFixture();
+  f.input.self.thread.parentThreadId = 'other';
+  delete f.input.self.thread.status;
+  inventory(f, { ...native('new', 'captain').thread, status: 'waiting' });
+  const result = check(t, f, { identity: 'unknown', ownership: 'unknown', 'lane-idle': 'fail' });
+  assert.deepEqual(result['lane-idle'].active, ['new']);
+});
+
+test('each recorded thread requires the lane project in global inventory', t => {
+  for (const id of Object.keys(recordedFixture().ancestors)) {
+    const f = recordedFixture();
+    allProjects(f);
+    f.ancestors[id].thread.projectId = 'other';
+    assert.deepEqual(check(t, f, { ...missing, ...pending }).ownership.missing, [id]);
+  }
+});
+
+test('another Captain read cannot substitute for self', t => {
+  const f = nativeFixture();
+  f.ancestors.captain = structuredClone(f.input.self);
+  delete f.input.self.thread.status;
+  assert.deepEqual(check(t, f, missing).ownership.missing, ['captain']);
 });
