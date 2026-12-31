@@ -83,7 +83,13 @@ pub fn resolve_locations(move flags: Locations) -> Locations needs { std.sys.Fs 
     flags
 }
 
-priv fn require_path(flag: str, path: str) needs { std.sys.Fs } fails { InputError } {
+pub fn missing_location(flag: str) -> str {
+    let command = if flag == "--load-script" { "route --live-load" } else if flag == "--cards" { "route" } else { "status" }
+    "No settings file was given. Provide $flag or use --config. Example: axstack $command --config paths.json"
+}
+
+priv fn require_path(flag: str, path: str, config: str) needs { std.sys.Fs } fails { InputError } {
+    if path.is_empty() && config.is_empty() { fail InputError { message: missing_location(flag) } }
     if path.is_empty() { fail InputError { message: "Provide $flag or set it in --config" } }
     if !(std.sys.Fs.exists(path) ?? false) {
         fail InputError { message: "Cannot find $flag path: $path" }
@@ -126,10 +132,11 @@ priv fn check_no_host(label: str, raw: str) fails { InputError } {
 }
 
 priv fn script_json<T: std.Json>(
-    node: str, flag: str, script: str, args: Vec<str>,
+    paths: Locations, flag: str, script: str, args: Vec<str>,
 ) -> T needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InputError } {
-    require_path("--node", node)?
-    require_path(flag, script)?
+    let node = paths.node.clone()
+    require_path("--node", node, paths.config)?
+    require_path(flag, script, paths.config)?
     let cmd = std.sys.command(node)
     let entries = std.sys.Env.vars_bytes()
     let env: Vec<str> = []
@@ -170,9 +177,9 @@ pub fn quota_report(paths: Locations, path: str) -> QuotaReport needs { std.sys.
     if !path.is_empty() {
         return parse_input<QuotaReport>("--quota-json $path", read_input("--quota-json", path)?)?
     }
-    script_json<QuotaReport>(paths.node, "--quota-script", paths.quota_script, ["status", "--json", "--no-cache"])?
+    script_json<QuotaReport>(paths, "--quota-script", paths.quota_script, ["status", "--json", "--no-cache"])?
 }
 
 pub fn live_hosts(paths: Locations) -> LoadReport needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InputError } {
-    script_json<LoadReport>(paths.node, "--load-script", paths.load_script, ["--json"])?
+    script_json<LoadReport>(paths, "--load-script", paths.load_script, ["--json"])?
 }
