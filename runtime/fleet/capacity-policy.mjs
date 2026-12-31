@@ -1,5 +1,6 @@
 // Shared placement capacity limits. Extracted from Axstack 12.0.0, scripts/placement-capacity.js.
 // Copyright (c) 2026 Axat Bhardwaj (MIT, see LICENSE).
+import { types } from 'node:util';
 
 // One placement freshness limit for fleet, slot, history and probe facts.
 export const FLEET_MAX_AGE_MS = 120_000;
@@ -42,7 +43,8 @@ export const STATEFUL_PLACEMENT_LIMITS = Object.freeze({
   maxTotalActiveRunsPerSharedPool: 4,
 });
 
-export const record = (v) => v != null && typeof v === 'object' && !Array.isArray(v)
+// Refuse a proxy before any other check, because each later check could run one of its traps.
+export const record = (v) => !types.isProxy(v) && v != null && typeof v === 'object' && !Array.isArray(v)
   && [Object.prototype, null].includes(Object.getPrototypeOf(v));
 
 // Read a stored value through its descriptor, so that a getter is refused and never called.
@@ -54,7 +56,7 @@ const dataDescriptor = (object, key) => {
 // Return the elements of a plain array, or null. Its own keys must be the length and one stored value per index,
 // because a hole, an extra key or another prototype can change what a later method call on the array returns.
 function plainElements(list) {
-  if (!Array.isArray(list) || Object.getPrototypeOf(list) !== Array.prototype
+  if (types.isProxy(list) || !Array.isArray(list) || Object.getPrototypeOf(list) !== Array.prototype
     || Reflect.ownKeys(list).length !== list.length + 1) return null;
   const elements = [];
   for (let index = 0; index < list.length; index += 1) {
@@ -74,7 +76,8 @@ export function exact(v, keys) {
   return seen.size === names.length && Reflect.ownKeys(v).length === seen.size
     && names.every((key) => dataDescriptor(v, key) !== null);
 }
-export const bounded = (v, max) => Array.isArray(v) && Number.isSafeInteger(max) && max >= 0 && v.length <= max;
+export const bounded = (v, max) => !types.isProxy(v) && Array.isArray(v)
+  && Number.isSafeInteger(max) && max >= 0 && v.length <= max;
 
 export const validPlacementHost = (name) => typeof name === 'string'
   && /^[a-z0-9][a-z0-9-]{0,62}(?![\s\S])/.test(name);
