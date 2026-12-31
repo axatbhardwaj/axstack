@@ -54,7 +54,8 @@ priv fn candidates_usage() -> str {
     s.push("  --now ISO                  Override ISO-8601 clock with timezone (default: quota.now)\n")
     s.push("  --max-moves N              Maximum planned moves per pass (default: 2)\n")
     s.push("  --cooldown-mins N          Normal per-thread cooldown in minutes (min 30, default: 180)\n")
-    s.push("  --min-idle-mins N          Cold-cache idle dwell before non-emergency move (default: 60)\n")
+    s.push("  --min-idle-mins N          Required idle time for every move (minimum and default: 60)\n")
+    s.push("  --exclude-destination LAB  Never move to this lab (claude|openai|google, repeatable, also for --pressure-only)\n")
     s.push("  --threshold D              Minimum relative quotaPressure lead, decimal 0.00..9.99 (default: 0.40)\n")
     s.push("  --include-ordinary-chats   Explicit opt-in to consider unpinned ordinary user chats on default models\n")
     s.push("  --help                     Show this help text\n")
@@ -78,7 +79,7 @@ priv fn parse_i64_arg(s: str) -> Option<i64> {
     .Some(acc)
 }
 
-/// Parses non-negative decimal below ten like "0.40" or "1.5".
+/// Parses non-negative decimal in [0.00, 9.99] like "0.40" or "1.5".
 priv fn parse_threshold_arg(raw: str) -> Option<f64> {
     let s = raw.trim()
     if s.is_empty() || s.len() > 6 {
@@ -114,7 +115,7 @@ priv fn parse_threshold_arg(raw: str) -> Option<f64> {
         let .Some(v) = parse_i64_arg(s) else { return .None }
         v.to_f64()
     }
-    if val < 0.0 || val > 999.0 / 100.0 {
+    if val < 0.0 || val > 9.99 {
         return .None
     }
     .Some(val)
@@ -384,48 +385,12 @@ priv fn apply_default_environment(move rows: Vec<RawThreadRow>, default_env: str
     if default_env.is_empty() {
         return rows
     }
-    let out: Vec<RawThreadRow> = []
     for i in 0..rows.len() {
-        let r = rows[i]
-        let env_id = if r.environmentId.trim().is_empty() { default_env.clone() } else { r.environmentId.clone() }
-        let bg: Vec<BackgroundTaskRef> = []
-        for j in 0..r.pendingBackgroundTasks.len() {
-            bg.push(BackgroundTaskRef { taskId: r.pendingBackgroundTasks[j].taskId.clone(), kind: r.pendingBackgroundTasks[j].kind.clone() })
+        if rows[i].environmentId.trim().is_empty() {
+            rows[i].environmentId = default_env.clone()
         }
-        let seen: Vec<str> = []
-        for j in 0..r.seenLabs.len() {
-            seen.push(r.seenLabs[j].clone())
-        }
-        out.push(RawThreadRow {
-            threadId: r.threadId.clone(),
-            environmentId: env_id,
-            title: r.title.clone(),
-            status: r.status.clone(),
-            role: r.role.clone(),
-            model: r.model.clone(),
-            providerInstanceId: r.providerInstanceId.clone(),
-            latestRunId: if r.latestRunId is .Some(v) { .Some(v.clone()) } else { .None },
-            activeRunId: if r.activeRunId is .Some(v) { .Some(v.clone()) } else { .None },
-            parentThreadId: if r.parentThreadId is .Some(v) { .Some(v.clone()) } else { .None },
-            relationshipToParent: if r.relationshipToParent is .Some(v) { .Some(v.clone()) } else { .None },
-            updatedAt: r.updatedAt.clone(),
-            settled: r.settled,
-            archived: r.archived,
-            snoozed: r.snoozed,
-            settledAt: if r.settledAt is .Some(v) { .Some(v.clone()) } else { .None },
-            archivedAt: if r.archivedAt is .Some(v) { .Some(v.clone()) } else { .None },
-            snoozedUntil: if r.snoozedUntil is .Some(v) { .Some(v.clone()) } else { .None },
-            pinned: r.pinned,
-            pinnedModel: r.pinnedModel,
-            scheduled: r.scheduled,
-            blockedOnThreadWait: r.blockedOnThreadWait,
-            pendingRequestCount: r.pendingRequestCount,
-            queuedRunCount: r.queuedRunCount,
-            pendingBackgroundTasks: bg,
-            seenLabs: seen,
-        })
     }
-    out
+    rows
 }
 
 priv fn state_exists(path: str) -> bool needs { std.sys.Fs } fails { InputError } {
@@ -579,6 +544,7 @@ priv fn run_candidates(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Fs
     let gate = false
     let gate_requested = has_gate(args)
     let include_ordinary = false
+    let excluded_destinations: Vec<str> = []
     let max_moves: u64 = 2
     let cooldown_mins: i64 = 180
     let min_idle_mins: i64 = 60
@@ -669,7 +635,18 @@ priv fn run_candidates(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Fs
                 std.sys.Stdio.eprintln("Invalid --min-idle-mins integer")
                 return 1
             }
+            if n < 60 {
+                std.sys.Stdio.eprintln("--min-idle-mins must be at least 60")
+                return 1
+            }
             min_idle_mins = n
+        } else if a == "--exclude-destination" && i + 1 < args.len() {
+            i += 1
+            let .Some(lab) = is_valid_lab(args[i].trim()) else {
+                std.sys.Stdio.eprintln("Invalid --exclude-destination lab (expected claude|openai|google)")
+                return 1
+            }
+            excluded_destinations.push(lab)
         } else if a == "--threshold" && i + 1 < args.len() {
             i += 1
             let .Some(v) = parse_threshold_arg(args[i]) else {
@@ -765,6 +742,7 @@ priv fn run_candidates(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Fs
             lead_threshold,
             session_hot_pct: REBALANCE_5H_HOT_PCT,
             include_ordinary_chats: include_ordinary,
+            excluded_destinations,
             pressure_only,
         },
     )
@@ -826,7 +804,7 @@ priv fn run_status(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Fs, st
     let plan = CandidatesPlan {
         status: if is_hold { "hold_unknown_quota" } else { "ok" },
         now: quota.now.clone(),
-        should_wake: !hot.is_empty(),
+        should_wake: should_wake(hot),
         hot,
         moves: [],
         skipped: [],
