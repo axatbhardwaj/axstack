@@ -406,6 +406,19 @@ priv fn decode_state_strict(raw: str) -> Option<CandidateState> fails { std.json
     .Some(CandidateState { history: hist })
 }
 
+priv fn check_record_path(path: str) needs { std.sys.Fs } fails { InputError } {
+    let linked = try {
+        let entry = std.sys.Fs.lstat(path)?
+        entry.kind is .Symlink
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => false
+        std.sys.IoError { .. } => fail InputError { message: "Cannot inspect --state file: $path" }
+    }
+    if linked {
+        fail InputError { message: "Refusing to replace --state symlink: $path" }
+    }
+}
+
 priv fn run_candidates_record(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, InputError } {
     let state_path = ""
     let env_id = ""
@@ -481,6 +494,7 @@ priv fn run_candidates_record(args: Vec<str>, start_idx: u64) -> i32 needs { std
         return 1
     }
 
+    check_record_path(state_path)?
     // Kernel flock around read-modify-write so concurrent `record` calls never lose updates.
     // Linear `lock_fd` is closed on both success and error paths.
     let lock_path = "$state_path.lock"
@@ -489,6 +503,8 @@ priv fn run_candidates_record(args: Vec<str>, start_idx: u64) -> i32 needs { std
     }
     let write_err: Option<str> = try {
         std.sys.Fs.lock(lock_fd, .Exclusive)?
+        // The path may have changed while waiting for the lock.
+        check_record_path(state_path)?
         let st_opt: Option<CandidateState> = if std.sys.Fs.exists(state_path)? {
             let raw = std.sys.Fs.read_text(state_path)?
             decode_state_strict(raw)?
@@ -516,6 +532,7 @@ priv fn run_candidates_record(args: Vec<str>, start_idx: u64) -> i32 needs { std
             .Some("existing --state file is missing required 'history' object; refusing to overwrite")
         }
     } catch {
+        InputError { message } => .Some(message)
         std.sys.IoError { .. } => .Some("state I/O error while holding lock")
         std.json.Bad { .. } => .Some("corrupt state JSON while holding lock")
         std.Malformed { .. } => .Some("malformed UTF-8 in state file while holding lock")
