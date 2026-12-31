@@ -347,7 +347,9 @@ const accounts = Object.fromEntries(['claudeAgent', 'claudeAgent', 'claudeAgent'
   .map((driver, i) => [String(i).repeat(64), { driver, checkedAt: now, usageLimits: { checkedAt: now,
     windows: [{ id: 'seven_day', kind: 'weekly', windowDurationMins: 10080, usedPercent: 10, resetsAt: now }] } }]));
 const claudeTime = '2099-01-01T00:00:00Z';
-const prefix = json({ version: 1, accounts, inventory: { claudeAgent: [] }, history: { claudeAgent: { measuredAt: now } } }).slice(0, -1);
+const ids = Object.keys(accounts);
+const inventory = { claudeAgent: ids.slice(0, 3), codex: ids.slice(3, 5), antigravity: ids.slice(5) };
+const prefix = json({ version: 1, accounts, inventory, history: { claudeAgent: { measuredAt: now } } }).slice(0, -1);
 const googleTime = '2099-04-04T00:00:00Z';
 const trailing = ',"openai":"' + until + '","google":"' + googleTime + '"';
 for (const [label, raw, expected] of [
