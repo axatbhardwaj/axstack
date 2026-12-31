@@ -31,6 +31,10 @@ const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');
+if (process.env.FIXTURE_NEXT) {
+  fs.cpSync(process.env.FIXTURE_NEXT + '/.local', process.env.HOME + '/.local', { recursive: true });
+  fs.cpSync(process.env.FIXTURE_NEXT + '/.config', process.env.HOME + '/.config', { recursive: true });
+}
 if (!process.env.FIXTURE_REMOTE_HOME) { console.log('{"observed":true}'); process.exit(0); }
 const r = spawnSync('/bin/sh', ['-c', args.at(-1)], {
   env: { HOME: process.env.FIXTURE_REMOTE_HOME, PATH: process.env.PATH }, stdio: 'inherit',
@@ -163,6 +167,17 @@ test('the sweep issues one fixed read on open or light hosts and keeps other row
   assert.equal(f.calls().length, 2);
 });
 
+test('a hold arriving during the sweep read still blocks fallback', t => {
+  const f = fixture(t);
+  const remote = fixture(t);
+  const next = fixture(t);
+  next.set([hold(worker, 'light')]);
+  Object.assign(f.env, { FIXTURE_REMOTE_HOME: remote.home, FIXTURE_NEXT: next.home });
+  const result = output(f.sweep(worker, worker));
+  assert.deepEqual(result.hold, { state: 'held', kind: 'light', reason, source });
+  assert.equal(f.calls().length, 1);
+});
+
 function health(f, hosts, previous) {
   const expectedHosts = hosts.map(row => row.host);
   const input = JSON.stringify({ at: new Date().toISOString(), hosts, expectedHosts, previous });
@@ -182,8 +197,11 @@ test('health keeps held rows and groups changes to unknown hold state without wr
   const entry = { hosts: [worker, other], reason: unknown.reason, source: unknown.source };
   assert.deepEqual(started.holdAlerts, [{ state: 'started', ...entry }]);
   assert.deepEqual(health(f, initial, started).holdAlerts, []);
+  const withoutHoldEvidence = health(f, initial.map(({ host }) => ({ host })), started);
+  assert.deepEqual(withoutHoldEvidence.holdAlerts, []);
+  assert.deepEqual(withoutHoldEvidence.hosts[0].hold, unknown);
   const cleared = initial.map(row => row.hold === unknown ? { ...row, hold: { state: 'open' } } : row);
-  assert.deepEqual(health(f, cleared, started).holdAlerts, [{ state: 'cleared', ...entry }]);
+  assert.deepEqual(health(f, cleared, withoutHoldEvidence).holdAlerts, [{ state: 'cleared', ...entry }]);
   assert.deepEqual(readdirSync(f.home, { recursive: true }), before);
 });
 
