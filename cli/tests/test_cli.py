@@ -525,12 +525,235 @@ class CliTests(unittest.TestCase):
                                "eligible_hosts": hosts},
         })
 
-    def sync_holds(self, hosts):
-        """Write a default manifest and a freshly synced record without holds."""
-        script = "import {syncHolds} from '%s'; syncHolds(process.argv[1]);"
-        script %= (ROOT.parent / "tests/fleet-holds.test.mjs").as_uri()
-        subprocess.run([str(self.node), "--input-type=module", "-e", script, str(self.tmp)], check=True, timeout=30)
-        self.write(".config/axstack/fleet.json", {"hosts": [{"hostname": h, "role": "worker"} for h in hosts]}).chmod(0o600)
+    def sync_holds(self, hosts, holds=None):
+        helper = (ROOT.parent / "tests/fleet-holds.test.mjs").as_uri()
+        script = f"""
+import {{hold, syncHolds}} from {json.dumps(helper)};
+const entries = JSON.parse(process.argv[1]);
+syncHolds(process.env.HOME, entries.map(([host, kind]) => hold(host, kind)));
+"""
+        subprocess.run(
+            [self.node, "--input-type=module", "-e", script,
+             json.dumps(list((holds or {}).items()))],
+            env=self.env, cwd=self.tmp, check=True, timeout=30)
+        self.write(".config/axstack/fleet.json", {
+            "hosts": [{"hostname": host, "role": "worker"} for host in hosts],
+            "hostPriority": hosts,
+        }).chmod(0o600)
+
+    def record_ssh(self):
+        path = self.tmp / "bin"
+        path.mkdir()
+        self.env["PATH"] = f"{path}{os.pathsep}{os.defpath}"
+        self.write("bin/ssh", r"""#!/bin/sh
+while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
+printf '%s\n' "$2" >> "$HOME/ssh.log"
+printf '%s\n' '0.5 0.5 0.5 1/100 1' 'MemTotal: 16777216 kB' \
+    'MemAvailable: 12582912 kB' 4
+""").chmod(0o700)
+
+    def holds_payload(self, offerable, hosts=()):
+        return dict(schemaVersion=1, state="valid", record="a" * 64,
+                    syncedAt=NOW, hosts=list(hosts), offerable=offerable)
+
+    def route(self, hosts, script, *flags, code=0):
+        args = ["route", "--cards", CARDS, "--quota-json", self.quota,
+                "--node", self.node, "--load-script", script]
+        if hosts is not None:
+            args.extend(["--router-json", self.prediction(hosts)])
+        return json.loads(self.cli(*args, *flags, code=code))
+
+    def healthy_load(self, *hosts):
+        return dict(hosts=[
+            dict(host=host, priority=priority, eligible=True, reachable=True,
+                 headroom=True, pressure=0.1)
+            for priority, host in enumerate(hosts)
+        ])
+
+    def test_device_offers_use_current_holds_in_all_load_modes(self):
+        self.record_ssh()
+        self.sync_holds(["worker-held", "worker-light", "worker-open"],
+                        {"worker-held": "full", "worker-light": "light"})
+        self.write(".config/axstack/fleet-routing.json", {
+            "pool": ["worker-held", "worker-light", "worker-open"],
+        })
+        script = ROOT.parent / "runtime/fleet/load.mjs"
+        saved = self.write("stale.json", self.healthy_load(
+            "worker-held", "worker-light", "worker-open"))
+        aliases = self.write("aliases.json", {"aliases": {
+            "worker-held": "main", "worker-light": "light",
+            "unknown-nick": "unknown", "worker-open": "spare",
+        }})
+        hosts = ["main", "light", "unknown", "missing", "spare"]
+        for flags in [(), ("--load-json", saved), ("--live-load",)]:
+            with self.subTest(flags=flags):
+                result = self.route(hosts, script, "--aliases", aliases, *flags)
+                device = result["device"]
+                self.assertEqual(device["selected_host"], "worker-open")
+                self.assertEqual(device["selected_host_alias"], "spare")
+                self.assertEqual(device["eligible_hosts"], ["worker-open"])
+                self.assertEqual(device["held_hosts"], [
+                    dict(host="worker-held", kind="full", reason="Battery fault",
+                         source="device owner (device)"),
+                    dict(host="worker-light", kind="light", reason="Battery fault",
+                         source="device owner (device)"),
+                ])
+        self.assertCountEqual(
+            (self.tmp / "ssh.log").read_text().splitlines(),
+            ["worker-light", "worker-open"])
+
+    def test_all_capable_hosts_held_preserves_model_and_mode_parity(self):
+        self.record_ssh()
+        self.sync_holds(["worker-held"], {"worker-held": "full"})
+        self.write(".config/axstack/fleet-routing.json", {
+            "pool": ["worker-held"],
+        })
+        script = ROOT.parent / "runtime/fleet/load.mjs"
+        saved = self.write("stale.json", self.healthy_load("worker-held"))
+        model = self.route(None, script)["selected_model"]
+        for flags in [(), ("--load-json", saved), ("--live-load",)]:
+            with self.subTest(flags=flags):
+                result = self.route(["worker-held"], script, *flags, code=2)
+                self.assertEqual(result["status"], "hold_device")
+                self.assertEqual(result["selected_model"], model)
+                self.assertEqual(result["device"]["status"], "hold_no_offerable_host")
+                self.assertEqual(result["device"]["eligible_hosts"], [])
+        self.assertFalse((self.tmp / "ssh.log").exists())
+
+    def test_device_holds_are_read_again_after_live_load(self):
+        self.record_ssh()
+        open_hosts = self.holds_payload(["worker-a", "worker-b"])
+        held_hosts = self.holds_payload(["worker-b"], [
+            dict(host="worker-a", kind="full", reason="Battery fault",
+                 source="device owner (device)"),
+        ])
+        report = self.healthy_load("worker-a", "worker-b")
+        for name, refreshed, status, code in [
+            ("new-hold", held_hosts, "ok", 0),
+            ("lost-state", dict(held_hosts, state="unknown",
+                               offerable=[], record=None), "hold_device", 2),
+        ]:
+            with self.subTest(name=name):
+                trace = self.tmp / f"{name}.log"
+                script = self.write("recording.mjs", f"""
+import {{appendFileSync, existsSync}} from 'node:fs';
+import {{spawnSync}} from 'node:child_process';
+const trace = {json.dumps(str(trace))};
+const sampled = existsSync(trace);
+const args = process.argv.slice(2);
+appendFileSync(trace, args.join(' ') + '\\n');
+if (args.includes('--holds')) {{
+  console.log(JSON.stringify(sampled ? {json.dumps(refreshed)} :
+                                      {json.dumps(open_hosts)}));
+  process.exitCode = sampled ? {code} : 0;
+}} else {{
+  spawnSync('ssh', ['--', 'worker-a']);
+  console.log(JSON.stringify({json.dumps(report)}));
+}}
+""")
+                result = self.route(["worker-a", "worker-b"], script,
+                                    "--live-load", code=code)
+                self.assertEqual(result["status"], status)
+                self.assertEqual(result["device"]["selected_host"],
+                                 "worker-b" if code == 0 else None)
+                self.assertEqual(trace.read_text().splitlines(),
+                                 ["--holds --json", "--json", "--holds --json"])
+        self.assertEqual((self.tmp / "ssh.log").read_text().splitlines(),
+                         ["worker-a", "worker-a"])
+
+    def test_older_loader_rejects_holds_before_any_probe(self):
+        self.record_ssh()
+        script = self.write("legacy.mjs", """
+import {appendFileSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
+const args = process.argv.slice(2);
+appendFileSync('legacy.log', args.join(' ') + '\\n');
+if (args.includes('--holds')) {
+  console.error('axnet-load: unknown option --holds');
+  process.exit(1);
+}
+spawnSync('ssh', ['--', 'worker-held']);
+console.log('{"hosts":[]}');
+""")
+        result = self.route(["worker-held"], script, "--live-load", code=2)
+        self.assertEqual(result["status"], "hold_device")
+        self.assertIsNotNone(result["selected_model"])
+        self.assertIn("does not support --holds", result["device"]["reason"])
+        self.assertEqual(self.route(None, script, "--live-load")["status"], "ok")
+        self.assertEqual((self.tmp / "legacy.log").read_text().splitlines(),
+                         ["--holds --json", "--holds --json"])
+        self.assertFalse((self.tmp / "ssh.log").exists())
+
+    def test_unknown_real_holds_and_missing_paths_preserve_model(self):
+        self.record_ssh()
+        self.sync_holds(["worker-held"])
+        (self.tmp / ".local/state/axstack/context/last-sync.json").unlink()
+        script = ROOT.parent / "runtime/fleet/load.mjs"
+        missing = self.tmp / "missing.mjs"
+        args = ["route", "--cards", CARDS, "--quota-json", self.quota]
+        for flags in [(), ("--live-load",)]:
+            with self.subTest(flags=flags):
+                result = self.route(["worker-held"], script, *flags, code=2)
+                self.assertEqual(result["status"], "hold_device")
+                self.assertEqual(result["device"]["reason"],
+                                 "Fleet hold state unknown: context sync time is invalid.")
+                self.assertIsNotNone(result["selected_model"])
+        result = self.route(["worker-held"], missing, code=2)
+        self.assertEqual(result["status"], "hold_device")
+        self.assertIsNotNone(result["selected_model"])
+        result = json.loads(self.cli(
+            *args, "--router-json", self.prediction(["worker-held"]), code=2))
+        self.assertEqual(result["status"], "hold_device")
+        self.assertIsNotNone(result["selected_model"])
+        self.cli(*args, "--live-load", "--node", self.node,
+                 "--load-script", missing, code=1, error="--load-script")
+        self.assertFalse((self.tmp / "ssh.log").exists())
+
+    def test_only_exact_holds_diagnostics_get_failure_kinds(self):
+        unknown = dict(self.holds_payload([]), state="unknown",
+                       record=None, syncedAt=None)
+        known = "Warning: hold state unknown: hold record is missing\n"
+        private = "/private/fixture\n"
+        generic = "Fleet hold state unknown."
+        for warning, reason in [
+            (known, "Fleet hold state unknown: hold record is missing."),
+            (known + private, generic), (known.rstrip(), generic),
+            (private + known, generic),
+        ]:
+            with self.subTest(warning=warning):
+                script = self.stand_in(json.dumps(unknown),
+                    f"process.stderr.write({json.dumps(warning)}); process.exitCode = 2")
+                result = self.route(["worker-a"], script, code=2)
+                self.assertEqual(result["device"]["reason"], reason)
+
+    def test_invalid_holds_answers_cannot_start_probes_or_offer_a_host(self):
+        self.record_ssh()
+        valid = self.holds_payload(["worker-a"])
+        missing_offerable = dict(valid)
+        del missing_offerable["offerable"]
+        for payload, code in [
+            ({"hosts": []}, 0), (dict(valid, schemaVersion=2), 0),
+            (dict(valid, state="unknown"), 0), (valid, 2),
+            (dict(valid, record=None), 0), (missing_offerable, 0),
+            (dict(valid, hosts=[dict(host="worker-a", kind="full",
+                                    reason="Battery fault", source="owner")]), 0),
+        ]:
+            with self.subTest(payload=payload, code=code):
+                script = self.write("invalid-holds.mjs", f"""
+import {{spawnSync}} from 'node:child_process';
+if (process.argv.includes('--holds')) {{
+  console.log(JSON.stringify({json.dumps(payload)}));
+  process.exitCode = {code};
+}} else {{
+  spawnSync('ssh', ['--', 'worker-a']);
+  console.log(JSON.stringify({json.dumps(self.healthy_load("worker-a"))}));
+}}
+""")
+                result = self.route(["worker-a"], script, "--live-load", code=2)
+                self.assertEqual(result["status"], "hold_device")
+                self.assertIn("hold state unknown", result["device"]["reason"])
+                self.assertEqual(result["device"]["eligible_hosts"], [])
+        self.assertFalse((self.tmp / "ssh.log").exists())
 
     def ranked_load(self, pool):
         module = ROOT.parent / "runtime/fleet/ranking.mjs"
