@@ -435,12 +435,19 @@ test('monitor health verifies expected host coverage', async (t) => {
   });
 });
 
-test('monitor watchdog uses the repository monitor commands', () => {
-  const watchdog = readFileSync(new URL('monitor/watchdog.txt', runtime), 'utf8');
-  assert.match(watchdog, /`node runtime\/monitor\/observe\.mjs`/);
-  assert.match(watchdog, /`node runtime\/monitor\/health\.mjs --input -`/);
-  assert.match(watchdog, /`--manifest-file`/);
-  assert.doesNotMatch(watchdog, /~\/\.local\/share\/agent-ops/);
+test('VOA rejects a legacy wait plan that contains SSH arguments', async t => {
+  const { readback } = await import(new URL('monitor/voa.mjs', runtime));
+  const result = await readback({ mode: 'send-check', bindingPath: join(workspace(t), 'binding'),
+    deadlineAt: deadline, owner: { ...owner, latestRunId: 'run-1' } }, {
+    now: () => Date.parse(now),
+    planSpawn: () => ({ exitCode: 0, stdout: JSON.stringify({
+      host: owner.host, environmentId: owner.environmentId, allowedHelperPaths: ['/fixture/wait.mjs'],
+      argv: ['ssh', 'reader@worker-1'], timeoutMs: 10000, maxStdoutBytes: 65536,
+    }) }),
+    run: () => assert.fail('VOA must not run a raw SSH plan'),
+  });
+  assert.equal(state(result, 'plan'), 'fail');
+  assert.equal(result.waitRecord, null);
 });
 
 const idleThread = {
