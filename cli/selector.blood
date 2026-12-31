@@ -641,7 +641,7 @@ priv fn fixture_pred(primary: str, tier: str, placement_status: str) -> RouterPr
 }
 
 test "real quota.mjs JSON with null quotaPressure and null fable.used decodes cleanly" {
-    let json_claude_exh = r#"{"action":"status","now":"2026-12-30T21:41:24Z","source":"fixture","pools":{"claude":{"lab":"claude","driver":"claudeAgent","viableAccounts":0,"quotaPressure":null,"remaining":0,"fable":null,"state":"exhausted"},"openai":{"lab":"openai","driver":"codex","viableAccounts":2,"quotaPressure":1.5,"remaining":60,"fable":null,"state":"ok"},"google":{"lab":"google","driver":"antigravity","viableAccounts":1,"quotaPressure":1,"remaining":55,"fable":null,"state":"ok"}}}"#
+    let json_claude_exh = r#"{"action":"status","now":"2026-12-30T21:41:24Z","source":"fixture","pools":{"claude":{"lab":"claude","driver":"claudeAgent","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":0,"quotaPressure":null,"remaining":0,"fable":null,"state":"exhausted"},"openai":{"lab":"openai","driver":"codex","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":1.5,"remaining":60,"fable":null,"state":"ok"},"google":{"lab":"google","driver":"antigravity","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":1,"quotaPressure":1,"remaining":55,"fable":null,"state":"ok"}}}"#
     let q_exh = std.json.decode<QuotaReport>(json_claude_exh)?
     let d_failover = select_route(
         fixture_pred("long_context", "frontier", "advisory_ready"),
@@ -656,7 +656,7 @@ test "real quota.mjs JSON with null quotaPressure and null fable.used decodes cl
     // Driver Astra MUST be high per quota-pick.mjs!
     assert d_failover.selected_effort == .Some("high")
 
-    let json_all_exh = r#"{"action":"status","pools":{"claude":{"lab":"claude","viableAccounts":0,"quotaPressure":null,"remaining":0,"state":"exhausted"},"openai":{"lab":"openai","viableAccounts":0,"quotaPressure":null,"remaining":0,"state":"exhausted"},"google":{"lab":"google","viableAccounts":0,"quotaPressure":null,"remaining":0,"state":"exhausted"}}}"#
+    let json_all_exh = r#"{"action":"status","pools":{"claude":{"lab":"claude","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":0,"quotaPressure":null,"remaining":0,"state":"exhausted"},"openai":{"lab":"openai","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":0,"quotaPressure":null,"remaining":0,"state":"exhausted"},"google":{"lab":"google","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":0,"quotaPressure":null,"remaining":0,"state":"exhausted"}}}"#
     let q_all = std.json.decode<QuotaReport>(json_all_exh)?
     let d_hold = select_route(
         fixture_pred("coding_bugfix", "standard", "advisory_ready"),
@@ -669,7 +669,7 @@ test "real quota.mjs JSON with null quotaPressure and null fable.used decodes cl
     assert d_hold.status == "hold"
     assert d_hold.selected_model.is_none()
 
-    let json_nofable = r#"{"action":"status","pools":{"claude":{"lab":"claude","viableAccounts":1,"quotaPressure":2.0,"remaining":60,"fable":{"used":null,"elapsed":0,"autoOk":false,"councilOk":true},"state":"ok"},"openai":{"lab":"openai","viableAccounts":1,"quotaPressure":2.0,"remaining":60,"fable":null,"state":"ok"},"google":{"lab":"google","viableAccounts":1,"quotaPressure":2.0,"remaining":60,"fable":null,"state":"ok"}}}"#
+    let json_nofable = r#"{"action":"status","pools":{"claude":{"lab":"claude","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":1,"quotaPressure":2.0,"remaining":60,"fable":{"used":null,"elapsed":0,"autoOk":false,"councilOk":true},"state":"ok"},"openai":{"lab":"openai","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":1,"quotaPressure":2.0,"remaining":60,"fable":null,"state":"ok"},"google":{"lab":"google","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":1,"quotaPressure":2.0,"remaining":60,"fable":null,"state":"ok"}}}"#
     let q_nf = std.json.decode<QuotaReport>(json_nofable)?
     let d_nf = select_route(
         fixture_pred("long_context", "frontier", "advisory_ready"),
@@ -684,8 +684,8 @@ test "real quota.mjs JSON with null quotaPressure and null fable.used decodes cl
 }
 
 test "higher quotaPressure is rewarded (Axstack surplus semantics)" {
-    let q_low_json = r#"{"action":"status","pools":{"claude":{"lab":"claude","viableAccounts":2,"quotaPressure":0.1,"remaining":60,"state":"behind"},"openai":{"lab":"openai","viableAccounts":2,"quotaPressure":2.0,"remaining":60,"state":"ok"},"google":{"lab":"google","viableAccounts":1,"quotaPressure":0.5,"remaining":60,"state":"ok"}}}"#
-    let q_high_json = r#"{"action":"status","pools":{"claude":{"lab":"claude","viableAccounts":2,"quotaPressure":3.5,"remaining":60,"state":"ok"},"openai":{"lab":"openai","viableAccounts":2,"quotaPressure":0.6,"remaining":60,"state":"behind"},"google":{"lab":"google","viableAccounts":1,"quotaPressure":0.5,"remaining":60,"state":"ok"}}}"#
+    let q_low_json = r#"{"action":"status","pools":{"claude":{"lab":"claude","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":0.1,"remaining":60,"state":"behind"},"openai":{"lab":"openai","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":2.0,"remaining":60,"state":"ok"},"google":{"lab":"google","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":1,"quotaPressure":0.5,"remaining":60,"state":"ok"}}}"#
+    let q_high_json = r#"{"action":"status","pools":{"claude":{"lab":"claude","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":3.5,"remaining":60,"state":"ok"},"openai":{"lab":"openai","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":0.6,"remaining":60,"state":"behind"},"google":{"lab":"google","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":1,"quotaPressure":0.5,"remaining":60,"state":"ok"}}}"#
 
     let d_low = select_route(
         fixture_pred("coding_bugfix", "standard", "advisory_ready"),
@@ -710,7 +710,7 @@ test "higher quotaPressure is rewarded (Axstack surplus semantics)" {
 }
 
 test "exact quota-pick.mjs role table: scout, sweeper, author, owner 0.60x floor" {
-    let q_ok = r#"{"action":"status","pools":{"claude":{"lab":"claude","viableAccounts":2,"quotaPressure":1.5,"remaining":60,"state":"ok"},"openai":{"lab":"openai","viableAccounts":2,"quotaPressure":1.5,"remaining":60,"state":"ok"},"google":{"lab":"google","viableAccounts":1,"quotaPressure":1.5,"remaining":60,"state":"ok"}}}"#
+    let q_ok = r#"{"action":"status","pools":{"claude":{"lab":"claude","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":1.5,"remaining":60,"state":"ok"},"openai":{"lab":"openai","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":1.5,"remaining":60,"state":"ok"},"google":{"lab":"google","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":1,"quotaPressure":1.5,"remaining":60,"state":"ok"}}}"#
 
     // 1. Scout NEVER emits high even on frontier tier + --security (always medium!).
     let d_scout = select_route(
@@ -726,7 +726,7 @@ test "exact quota-pick.mjs role table: scout, sweeper, author, owner 0.60x floor
     assert d_scout.selected_model == .Some("gemini-helium")
 
     // 2. Sweeper emits medium ONLY across {Neon, Opus, Astra}; with OpenAI-only picks Astra medium!
-    let q_oai_only = r#"{"action":"status","pools":{"claude":{"lab":"claude","viableAccounts":0,"quotaPressure":null,"remaining":0,"state":"exhausted"},"openai":{"lab":"openai","viableAccounts":2,"quotaPressure":1.5,"remaining":60,"state":"ok"},"google":{"lab":"google","viableAccounts":0,"quotaPressure":null,"remaining":0,"state":"exhausted"}}}"#
+    let q_oai_only = r#"{"action":"status","pools":{"claude":{"lab":"claude","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":0,"quotaPressure":null,"remaining":0,"state":"exhausted"},"openai":{"lab":"openai","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":1.5,"remaining":60,"state":"ok"},"google":{"lab":"google","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":0,"quotaPressure":null,"remaining":0,"state":"exhausted"}}}"#
     let d_sweep_oai = select_route(
         fixture_pred("coding_bugfix", "standard", "advisory_ready"),
         fixture_cards(),
@@ -752,7 +752,7 @@ test "exact quota-pick.mjs role table: scout, sweeper, author, owner 0.60x floor
     assert binding_allowed("claude-opus-5-6", "high", SwitchPolicy {}, "author", "standard")
 
     // 4. Owner 0.60x floor: Claude at 0.10 pressure on long-context MUST be excluded -> Astra high!
-    let q_owner_low_claude = r#"{"action":"status","pools":{"claude":{"lab":"claude","viableAccounts":2,"quotaPressure":0.10,"remaining":60,"state":"behind"},"openai":{"lab":"openai","viableAccounts":2,"quotaPressure":1.5,"remaining":60,"state":"ok"},"google":{"lab":"google","viableAccounts":1,"quotaPressure":0.50,"remaining":60,"state":"behind"}}}"#
+    let q_owner_low_claude = r#"{"action":"status","pools":{"claude":{"lab":"claude","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":0.10,"remaining":60,"state":"behind"},"openai":{"lab":"openai","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":1.5,"remaining":60,"state":"ok"},"google":{"lab":"google","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":1,"quotaPressure":0.50,"remaining":60,"state":"behind"}}}"#
     let d_owner = select_route(
         fixture_pred("long_context", "frontier", "advisory_ready"),
         fixture_cards(),
@@ -817,7 +817,7 @@ test "exact quota-pick.mjs role table: scout, sweeper, author, owner 0.60x floor
 }
 
 test "reviewer enforces exact model IDs, rejects invented IDs, and holds without exclusion" {
-    let q_ok = r#"{"action":"status","pools":{"claude":{"lab":"claude","viableAccounts":2,"quotaPressure":1.5,"remaining":60,"state":"ok"},"openai":{"lab":"openai","viableAccounts":2,"quotaPressure":1.5,"remaining":60,"state":"ok"},"google":{"lab":"google","viableAccounts":1,"quotaPressure":1.5,"remaining":60,"state":"ok"}}}"#
+    let q_ok = r#"{"action":"status","pools":{"claude":{"lab":"claude","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":1.5,"remaining":60,"state":"ok"},"openai":{"lab":"openai","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":1.5,"remaining":60,"state":"ok"},"google":{"lab":"google","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":1,"quotaPressure":1.5,"remaining":60,"state":"ok"}}}"#
 
     let d_no_excl = select_route(
         fixture_pred("coding_bugfix", "standard", "advisory_ready"),
@@ -852,7 +852,7 @@ test "reviewer enforces exact model IDs, rejects invented IDs, and holds without
 }
 
 test "unknown tier holds fail-closed, multiple aliases match, and device holds exit 2" {
-    let q_ok = r#"{"action":"status","pools":{"claude":{"lab":"claude","viableAccounts":2,"quotaPressure":1.5,"remaining":60,"state":"ok"},"openai":{"lab":"openai","viableAccounts":2,"quotaPressure":1.5,"remaining":60,"state":"ok"},"google":{"lab":"google","viableAccounts":1,"quotaPressure":1.5,"remaining":60,"state":"ok"}}}"#
+    let q_ok = r#"{"action":"status","pools":{"claude":{"lab":"claude","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":1.5,"remaining":60,"state":"ok"},"openai":{"lab":"openai","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":1.5,"remaining":60,"state":"ok"},"google":{"lab":"google","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":1,"quotaPressure":1.5,"remaining":60,"state":"ok"}}}"#
     let d_bad_tier = select_route(
         fixture_pred("coding_bugfix", "ultra", "advisory_ready"),
         fixture_cards(),
