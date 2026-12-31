@@ -1064,3 +1064,25 @@ test "candidates blocks degraded destination and emergency cooldown prevents fla
     assert plan.moves[0].threadId == "t-ok" && plan.moves[0].to_lab == "claude" && plan.moves[0].emergency
     assert plan.skipped.len() == 1 && plan.skipped[0].threadId == "t-recent" && plan.skipped[0].reason == "cooldown"
 }
+
+test "unreadable sources never trigger emergency moves" {
+    let stale = PoolState { lab: "google", state: "blocked", stale: true }
+    assert !is_blocked_state(stale)
+}
+
+test "planner rejects invalid clocks and honors pressure-only with rows" {
+    let quota = fixture_hot_google_quota()
+    let row = RawThreadRow {
+        threadId: "chat",
+        ..fixture_chat("2026-12-31T02:00:00Z")
+    }
+    let policy = default_candidates_policy(true)
+    let invalid = plan_candidates([], [], quota, CandidateState {}, "invalid", policy)
+    assert invalid.status == "error_invalid_clock"
+    assert invalid.moves.is_empty() && !invalid.should_wake
+
+    policy.pressure_only = true
+    let pressure = plan_candidates([row], [], quota, CandidateState {}, quota.now, policy)
+    assert pressure.should_wake
+    assert pressure.moves.is_empty() && pressure.skipped.is_empty()
+}
