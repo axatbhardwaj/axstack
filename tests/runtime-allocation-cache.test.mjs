@@ -156,7 +156,7 @@ test('measurements can be dropped individually while holds and extensions surviv
   }
 });
 
-test('repair previews escaped evidence and keeps proven holds, switch times and private originals', t => {
+test('repair previews decisions and keeps proven holds, switch times and private originals', t => {
   const { call, cache, seed, disk, dir } = fixture(t);
   assert.equal(call(repair).status, 1);
   seed(healthy);
@@ -167,7 +167,7 @@ test('repair previews escaped evidence and keeps proven holds, switch times and 
   const before = fs.readdirSync(dir);
   const view = call(repair);
   assert.equal(view.status, 0, view.stderr);
-  for (const part of [until, 'bad\\n\\u001b', 'lost', 'quota.mjs repair', '--apply', 'claude', 'google']) {
+  for (const part of [until, 'Switches kept: 1', 'Switches lost: 1', 'quota.mjs repair', '--apply', 'claude', 'google']) {
     assert.ok(view.stdout.includes(part), part + ' ' + view.stdout);
   }
   assert.equal(call(repair + answers).status, 0);
@@ -343,38 +343,32 @@ test('healthy repair preview succeeds without applying answers', t => {
   assert.equal(bytes(cache), json(healthy));
 });
 
-const broken = '{"holds":{"claude":"' + now + '"},"openai":"' + until + '"}}';
+const marker = 'PRIVATE_FIXTURE\x1b\x7f\x80\x9b\r\n';
+const ambiguous = json({ ...healthy, holds: { ...holds, [marker]: until, google: marker },
+  rebalance: { [marker]: now, ['bad' + marker]: false } });
 for (const [label, raw] of [
-  ['extra brace', broken], ['lost brace', broken.replace(':{', ':').replace('},', ',')],
-  ['damaged key', json(healthy).replace('holds', 'hol#s')], ['garbled lab after extra brace', broken.replace('openai', 'op#nai')],
-  ['lost beginning', broken.slice(14)], ['duplicate keys', '{"holds":{},"holds":' + json(holds) + '}'],
-  ['invalid UTF-8 and controls', Buffer.from(Array.from({ length: 256 }, (_, i) => i))],
-  ['forged line', 'é\r\nProven holds: {}\x1b[2J'], ['long file', 'x'.repeat(16000) + broken], ['empty file', ''],
-]) test('repair prints every byte on one unproven line for ' + label, t => {
+  ['broken text', '{"holds":{"google":"' + marker], ['invalid bytes', Buffer.concat([Buffer.from(ambiguous), Buffer.from([255])])],
+  ['repeated key', ambiguous.slice(0, -1) + ',"holds":{}}'], ['empty file', ''],
+  ['unusable holds', json({ ...healthy, holds: [marker] })], ['unclear entries', ambiguous],
+]) test('repair keeps evidence private for ' + label, t => {
   const { call, cache, seed } = fixture(t);
   seed(raw);
-  const r = call(repair);
-  assert.equal(r.status, 0, r.stderr);
-  const escaped = Array.from(Buffer.from(raw), b => b >= 32 && b <= 126
-    ? String.fromCharCode(b) : '\\x' + b.toString(16).padStart(2, '0')).join('');
-  assert.match(r.stdout, /File text is private. Do not paste it anywhere public/);
-  assert.equal(r.stdout.split('\n')[0], 'Unproven file text: ' + (escaped || '[empty file]'));
-  assert.doesNotMatch(r.stdout, /[^\x20-\x7e\n]/);
-  assert.match(r.stdout, /Proven holds: \{\}.*Answers needed: claude, openai, google.*person must read.*before releasing.*quota\.mjs repair.*--apply/s);
-  assert.deepEqual(fs.readFileSync(cache), Buffer.from(raw));
-});
-
-test('repair evidence escapes and bounds parsed unclear holds and switch names', t => {
-  const { call, seed } = fixture(t);
-  const controls = '\x1b\x7f\x80\x9b\x9f' + 'z'.repeat(4000);
-  seed({ ...healthy, holds: { google: controls }, rebalance: { ['ok' + controls]: now, ['lost' + controls]: 1 } });
-  const r = call(repair);
-  assert.equal(r.status, 0);
-  assert.doesNotMatch(r.stdout, /[\x00-\x09\x0b-\x1f\x7f-\x9f]/);
-  for (const prefix of ['Unclear holds:', 'Switches kept:', 'Switches lost:']) {
-    const line = r.stdout.split('\n').find(s => s.startsWith(prefix));
-    assert.match(line, /\\u001b\\u007f\\u0080\\u009b\\u009f.*omitted/);
-    assert.ok(line.length < 600);
+  for (const cmd of [repair, apply]) {
+    const r = call(cmd);
+    if (cmd === apply) stopped(r, cmd);
+    else assert.equal(r.status, 0);
+    const output = r.stdout + r.stderr;
+    assert.doesNotMatch(output, /PRIVATE_FIXTURE|[^\x20-\x7e\n]/);
+    assert.ok(output.includes('Private file: ' + cache));
+    assert.match(output, /person must open and read.*on this host before releasing any lab/);
+    if (raw === ambiguous) {
+      assert.ok(output.includes(json(holds)));
+      assert.match(output, /unclear hold entries.*Switches kept: 1.*Switches lost: 1.*Answers needed: claude, google/s);
+    } else {
+      assert.match(output, /does not know which labs are on hold.*Answers needed: claude, openai, google/s);
+      assert.ok(!output.includes(until));
+    }
+    assert.deepEqual(fs.readFileSync(cache), Buffer.from(raw));
   }
 });
 
