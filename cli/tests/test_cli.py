@@ -1051,6 +1051,42 @@ process.stderr.write("x".repeat({err}));
                     else:
                         self.assertEqual(json.loads(self.cli(*args))["status"], "ok")
 
+    def test_quota_clock_errors(self):
+        for value in ["/private/example", "token=fictional", "one\ntwo", "bad\x1b[31m", ""]:
+            data = dict(quota(), now=value)
+            script = self.stand_in(json.dumps(data), "process.exitCode = 0")
+            for flags in [["--quota-script", script, "--node", self.node],
+                          ["--quota-json", self.write("quota.json", data)]]:
+                commands = [["candidates", "--threads", self.threads],
+                            ["candidates", "--pressure-only", "--gate"]]
+                if flags[0] == "--quota-script":
+                    commands.append(self.record)
+                for command in commands:
+                    with self.subTest(value=value, flag=flags[0], command=command):
+                        self.assert_failure([*command, *flags],
+                                            f"Missing or invalid ISO-8601 clock with timezone in {flags[0]}")
+                        self.assertFalse(self.state.exists())
+
+    def test_load_read_permission(self):
+        config = self.tmp / ".config/axstack"
+        config.mkdir(parents=True)
+        for name, label, data in [("fleet.json", "fleet manifest", {"hosts": []}),
+                                  ("fleet-routing.json", "routing pool", {"pool": []})]:
+            with self.subTest(file=name):
+                path = self.write(config / name, data)
+                path.chmod(0)
+                try:
+                    script = ROOT.parent / "runtime/fleet/load.mjs"
+                    if os.access(path, os.R_OK):
+                        # Privileged users can read mode 000. Simulate only that case.
+                        message = f"axnet-load: cannot read {label} {path}: EACCES\n"
+                        script = self.write("denied.mjs", f"process.stderr.write({json.dumps(message)}); "
+                                            "process.exitCode = 1")
+                    self.assert_failure(self.script_args("--load-script", script),
+                                        f"--load-script: permission denied reading {label}")
+                finally:
+                    path.chmod(0o600)
+
     def test_pool_lab_matches_key(self):
         for command in [["status"], ["candidates", "--threads", self.threads],
                         ["candidates", "--pressure-only", "--gate"], ["route", "--cards", CARDS]]:
@@ -1071,7 +1107,10 @@ process.stderr.write("x".repeat({err}));
                     else:
                         data["pools"][key]["lab"] = name
                     self.write("quota.json", data)
-                    self.assert_failure(args, f"Wrong lab for {key} pool")
+                    self.assert_failure(args, f"Wrong lab for {key} pool in --quota-json")
+                    script = self.stand_in(json.dumps(data), "process.exitCode = 0")
+                    self.assert_failure([*command, "--node", self.node, "--quota-script", script],
+                                        f"Wrong lab for {key} pool in --quota-script")
 
     def test_ended_hold(self):
         for held in [False, True]:
