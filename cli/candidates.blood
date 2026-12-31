@@ -1,0 +1,1152 @@
+namespace axstack
+
+pub const REBALANCE_5H_HOT_PCT: f64 = 25.0
+pub const REBALANCE_OWNER_FLOOR: f64 = 0.60
+pub const REBALANCE_EMERGENCY_COOLDOWN_MINS: i64 = 30
+pub const REBALANCE_VIRTUAL_LOAD_PENALTY: f64 = 0.15
+pub const REBALANCE_DELTA_HANDOFF_BONUS: f64 = 0.08
+
+@derive(std.Json)
+pub struct RawThreadRow {
+    threadId: str = ""
+    environmentId: str = ""
+    title: std.json.Value = .Null
+    status: str = ""
+    role: std.json.Value = .Null
+    model: str = ""
+    providerInstanceId: std.json.Value = .Null
+    delegatedFrom: std.json.Value = .Null
+    movedTo: std.json.Value = .Null
+    readOnly: std.json.Value = .Bool { value: false }
+    waitingForInput: std.json.Value = .Bool { value: false }
+    latestRunId: std.json.Value = .Null
+    // Distinguish omission (empty source) from a confirmed JSON null.
+    @std.Json(raw)
+    activeRunId: str = ""
+    parentThreadId: Option<str> = .None
+    relationshipToParent: Option<str> = .None
+    updatedAt: std.json.Value = .Null
+    settled: bool = false
+    archived: bool = false
+    snoozed: bool = false
+    // An empty timestamp marks an omitted field. JSON null means clear.
+    settledAt: Option<str> = .Some("")
+    archivedAt: std.json.Value = .Str { value: "" }
+    snoozedUntil: Option<str> = .Some("")
+    // A malformed safety value must not abort decoding of other rows.
+    pinned: std.json.Value = .Bool { value: false }
+    pinnedModel: std.json.Value = .Bool { value: false }
+    scheduled: std.json.Value = .Null
+    blockedOnThreadWait: std.json.Value = .Bool { value: false }
+    pendingRequestCount: std.json.Value = .Null
+    queuedRunCount: std.json.Value = .Null
+    pendingBackgroundTasks: std.json.Value = .List { items: std.buf.new<std.json.Value>() }
+    @std.Json(raw)
+    pullRequests: str = ""
+    @std.Json(raw)
+    pullRequestCount: str = ""
+    @std.Json(raw)
+    openPullRequestCount: str = "0"
+    seenLabs: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct ThreadBatchEnvelope {
+    threads: Option<Vec<RawThreadRow>> = .None
+    thread: Option<RawThreadRow> = .None
+}
+
+@derive(std.Json)
+pub struct ProtectedRef {
+    environmentId: str = ""
+    threadId: str = ""
+}
+
+@derive(std.Json)
+pub struct ProtectedFile {
+    protected: Option<Vec<ProtectedRef>> = .None
+}
+
+@derive(std.Json)
+pub struct ThreadSwitchHistory {
+    lastSwitchedAt: str = ""
+    lastFromLab: str = ""
+    lastToLab: str = ""
+    switchCount: i64 = 0
+    seenLabs: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct CandidateState {
+    history: Map<str, ThreadSwitchHistory> = Map.new<str, ThreadSwitchHistory>()
+}
+
+@derive(std.Json)
+pub struct CandidateStateEnvelope {
+    history: Option<Map<str, ThreadSwitchHistory>> = .None
+}
+
+@derive(std.Json)
+pub struct HotPoolInfo {
+    lab: str
+    reason: str
+    emergency: bool
+    allowed_destinations: Vec<str>
+    no_destination_reason: Option<str> = .None
+    quota_pressure: Option<f64> = .None
+    remaining_pct: Option<f64> = .None
+    session_remaining_pct: Option<f64> = .None
+}
+
+@derive(std.Json)
+pub struct MoveExpectation {
+    latestRunId: Option<str> = .None
+    model: str
+    lab: str
+}
+
+@derive(std.Json)
+pub struct TargetModelSelection {
+    provider: str
+    instanceId: str
+    model: str
+    options: Map<str, str>
+}
+
+@derive(std.Json)
+pub struct PlannedMove {
+    environmentId: str
+    threadId: str
+    title: str
+    expect: MoveExpectation
+    from_lab: str
+    to_lab: str
+    modelSelection: TargetModelSelection
+    handoff: str
+    reason: str
+    emergency: bool
+}
+
+@derive(std.Json)
+pub struct SkippedThread {
+    environmentId: str
+    threadId: str
+    title: str
+    reason: str
+    missing_fields: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct CandidatesPlan {
+    status: str
+    now: str
+    should_wake: bool
+    hot: Vec<HotPoolInfo>
+    moves: Vec<PlannedMove>
+    skipped: Vec<SkippedThread>
+}
+
+pub struct CandidatesPolicy {
+    excluded_destinations: Vec<str> = []
+    max_moves: u64
+    cooldown_mins: i64
+    emergency_cooldown_mins: i64
+    min_idle_mins: i64
+    lead_threshold: f64
+    session_hot_pct: f64
+    include_ordinary_chats: bool
+    pressure_only: bool
+}
+
+pub fn parse_small_digits(s: str) -> Option<i64> {
+    if s.is_empty() || s.len() > 9 {
+        return .None
+    }
+    let acc: i64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48 || b > 57 {
+            return .None
+        }
+        acc = acc * 10 + (b - 48).to_i64()
+    }
+    .Some(acc)
+}
+
+priv fn days_from_civil(y_in: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y_in - 1 } else { y_in }
+    let era = if y >= 0 { y / 400 } else { (y - 399) / 400 }
+    let yoe = y - era * 400
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+priv fn days_in_month(y: i64, mo: i64) -> i64 {
+    if mo == 1 || mo == 3 || mo == 5 || mo == 7 || mo == 8 || mo == 10 || mo == 12 {
+        return 31
+    }
+    if mo == 4 || mo == 6 || mo == 9 || mo == 11 {
+        return 30
+    }
+    let leap = (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
+    if leap { 29 } else { 28 }
+}
+
+pub fn valid_iso_timestamp(raw: str) -> bool {
+    parse_iso_epoch_ms(raw).is_some()
+}
+
+/// Strictly parses ASCII ISO-8601 timestamps with explicit timezone ('Z' or '±HH:MM') into Unix milliseconds.
+/// Rejects non-ASCII bytes, invalid calendar dates (e.g. Feb 31), bare timestamps without timezone, and trailing garbage.
+priv fn parse_iso_epoch_ms(raw: str) -> Option<i64> {
+    let s = raw.trim()
+    if s.len() < 20 {
+        return .None
+    }
+    for k in 0..s.len() {
+        if s.byte(k) >= 128 {
+            return .None
+        }
+    }
+    if s.byte(4) != 45 || s.byte(7) != 45 || (s.byte(10) != 84 && s.byte(10) != 116) || s.byte(13) != 58 || s.byte(16) != 58 {
+        return .None
+    }
+    let .Some(y) = parse_small_digits(s[0..4].clone()) else { return .None }
+    let .Some(mo) = parse_small_digits(s[5..7].clone()) else { return .None }
+    let .Some(d) = parse_small_digits(s[8..10].clone()) else { return .None }
+    let .Some(hh) = parse_small_digits(s[11..13].clone()) else { return .None }
+    let .Some(mm) = parse_small_digits(s[14..16].clone()) else { return .None }
+    let .Some(ss) = parse_small_digits(s[17..19].clone()) else { return .None }
+    if mo < 1 || mo > 12 || d < 1 || d > days_in_month(y, mo) || hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 60 {
+        return .None
+    }
+    let millis: i64 = 0
+    let idx: u64 = 19
+    if idx < s.len() && s.byte(idx) == 46 {
+        idx += 1
+        let frac_start = idx
+        let place: i64 = 100
+        while idx < s.len() && s.byte(idx) >= 48 && s.byte(idx) <= 57 {
+            if place > 0 {
+                millis += (s.byte(idx) - 48).to_i64() * place
+                place = place / 10
+            }
+            idx += 1
+        }
+        if idx == frac_start {
+            return .None
+        }
+    }
+    if idx >= s.len() {
+        return .None
+    }
+    let tz_b = s.byte(idx)
+    let offset_sec: i64 = if tz_b == 90 || tz_b == 122 {
+        if idx + 1 != s.len() {
+            return .None
+        }
+        0
+    } else if tz_b == 43 || tz_b == 45 {
+        if idx + 6 != s.len() || s.byte(idx + 3) != 58 {
+            return .None
+        }
+        let .Some(oh) = parse_small_digits(s[idx + 1..idx + 3].clone()) else { return .None }
+        let .Some(om) = parse_small_digits(s[idx + 4..idx + 6].clone()) else { return .None }
+        if oh < 0 || oh > 23 || om < 0 || om > 59 {
+            return .None
+        }
+        let mag = oh * 3600 + om * 60
+        if tz_b == 43 { mag } else { 0 - mag }
+    } else {
+        return .None
+    }
+    let days = days_from_civil(y, mo, d)
+    let seconds = days * 86400 + hh * 3600 + mm * 60 + ss - offset_sec
+    .Some(seconds * 1000 + millis)
+}
+
+priv fn state_key(env_id: str, thread_id: str) -> str {
+    "$env_id::$thread_id"
+}
+
+priv fn opt_str_non_empty(v: Option<str>) -> bool {
+    if v is .Some(s) {
+        return !s.is_empty()
+    }
+    false
+}
+
+priv fn vec_contains_str(items: Vec<str>, needle: str) -> bool {
+    for i in 0..items.len() {
+        if items[i] == needle {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_protected(prot: Vec<ProtectedRef>, env_id: str, thread_id: str) -> bool {
+    for i in 0..prot.len() {
+        if prot[i].threadId == thread_id {
+            if prot[i].environmentId.is_empty() || prot[i].environmentId == env_id {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn is_default_rebalance_model(model: str) -> Option<str> {
+    let m = std.text.ascii_lower_str(model.trim())
+    if m == "claude-opus-5-6" || m == "claude-opus-5.6" {
+        return .Some("claude")
+    }
+    if m == "gemini-4-neon" {
+        return .Some("google")
+    }
+    if m == "gpt-6.3-astra" {
+        return .Some("openai")
+    }
+    .None
+}
+
+priv fn is_unreadable_or_historical_pool(pool: PoolState) -> bool {
+    unreadable_pool(pool) || pool.stale is .Some(true) || pool.historicalBlock
+}
+
+priv fn is_blocked_state(pool: PoolState) -> bool {
+    if is_unreadable_or_historical_pool(pool) { return false }
+    pool.hold.is_some() || pool.state == "exhausted" || pool.state == "reserve" || pool.state == "throttled"
+}
+
+priv fn is_healthy_destination(pool: PoolState, session_hot_pct: f64) -> bool {
+    if is_unreadable_or_historical_pool(pool) || pool.hold is .Some(_) || pool.degraded is .Some(true) || pool.viableAccounts <= 0 {
+        return false
+    }
+    if pool.state != "ok" {
+        return false
+    }
+    let .Some(p) = pool.quotaPressure else { return false }
+    if p < REBALANCE_OWNER_FLOOR {
+        return false
+    }
+    let .Some(rem) = pool.remaining else { return false }
+    if rem <= HARD_MIN_REMAINING_PCT {
+        return false
+    }
+    if pool.sessionRemaining is .Some(srem) {
+        if srem < session_hot_pct {
+            return false
+        }
+    }
+    true
+}
+
+priv fn map_get_history(m: Map<str, ThreadSwitchHistory>, k: str) -> Option<ThreadSwitchHistory> {
+    try {
+        let h = m.get(k)?
+        let seen: Vec<str> = []
+        for i in 0..h.seenLabs.len() {
+            seen.push(h.seenLabs[i].clone())
+        }
+        .Some(ThreadSwitchHistory {
+            lastSwitchedAt: h.lastSwitchedAt.clone(),
+            lastFromLab: h.lastFromLab.clone(),
+            lastToLab: h.lastToLab.clone(),
+            switchCount: h.switchCount,
+            seenLabs: seen,
+        })
+    } catch {
+        std.NotFound { .. } => .None
+    }
+}
+
+priv fn map_get_i64(m: Map<str, i64>, k: str) -> i64 {
+    try { m.get(k)? } catch { std.NotFound { .. } => 0 }
+}
+
+priv fn owner_selection_for_lab(lab: str) -> TargetModelSelection {
+    let opts = Map.new<str, str>()
+    if lab == "claude" {
+        opts.insert("effort", "medium")
+        return TargetModelSelection { provider: provider_driver_for_lab(lab), instanceId: "claudeAgent", model: "claude-opus-5-6", options: opts }
+    }
+    if lab == "openai" {
+        opts.insert("reasoningEffort", "high")
+        return TargetModelSelection { provider: provider_driver_for_lab(lab), instanceId: "codex", model: "gpt-6.3-astra", options: opts }
+    }
+    opts.insert("thought_level", "high")
+    TargetModelSelection { provider: provider_driver_for_lab(lab), instanceId: "antigravity", model: "gemini-4-neon", options: opts }
+}
+
+// Hotness is independent of exclusions. Keep a hot source visible even
+// when all destinations that clear its lead have been excluded.
+priv fn allowed_destinations(
+    quota: QuotaReport,
+    source: str,
+    policy: CandidatesPolicy,
+    required_pressure: Option<f64>,
+) -> (Vec<str>, bool) {
+    let labs: Vec<str> = ["claude", "openai", "google"]
+    let allowed: Vec<str> = []
+    let excluded = false
+    for lab in labs {
+        if lab == source { continue }
+        let .Some(pool) = pool_for_lab(quota, lab) else { continue }
+        if !is_healthy_destination(pool, policy.session_hot_pct) { continue }
+        if required_pressure is .Some(minimum) {
+            let .Some(pressure) = pool.quotaPressure else { continue }
+            if pressure < minimum { continue }
+        }
+        if vec_contains_str(policy.excluded_destinations, lab) {
+            excluded = true
+        } else {
+            allowed.push(lab.clone())
+        }
+    }
+    (allowed, excluded)
+}
+
+pub fn detect_hot_pools(
+    quota: QuotaReport,
+    policy: CandidatesPolicy,
+) -> Vec<HotPoolInfo> {
+    let labs: Vec<str> = ["claude", "openai", "google"]
+    let hot: Vec<HotPoolInfo> = []
+    for lab in labs {
+        let .Some(p) = pool_for_lab(quota, lab) else { continue }
+        if is_unreadable_or_historical_pool(p) { continue }
+        let emergency = is_blocked_state(p)
+        let required: Option<f64> = .None
+        let reason = if emergency {
+            "pool-blocked-${p.state}"
+        } else if p.sessionRemaining is .Some(left) && left < policy.session_hot_pct {
+            "session-5h-below-threshold"
+        } else {
+            let .Some(pressure) = p.quotaPressure else { continue }
+            required = .Some(pressure + policy.lead_threshold * pressure)
+            "pressure-lead-gap"
+        }
+        let (allowed, excluded) = allowed_destinations(quota, lab, policy, required)
+        if required.is_some() && allowed.is_empty() && !excluded { continue }
+        let unavailable: Option<str> = if p.degraded is .Some(true) {
+            allowed = []
+            emergency = false
+            .Some("source-partly-unread")
+        } else if !allowed.is_empty() {
+            .None
+        } else if excluded {
+            .Some("all-destinations-excluded")
+        } else {
+            .Some("no-healthy-destination")
+        }
+        hot.push(HotPoolInfo {
+            lab: lab.clone(),
+            reason,
+            emergency,
+            allowed_destinations: allowed,
+            no_destination_reason: unavailable,
+            quota_pressure: p.quotaPressure,
+            remaining_pct: p.remaining,
+            session_remaining_pct: p.sessionRemaining,
+        })
+    }
+    hot
+}
+
+pub fn should_wake(hot: Vec<HotPoolInfo>) -> bool {
+    for pool in hot {
+        if !pool.allowed_destinations.is_empty() { return true }
+    }
+    false
+}
+
+pub fn all_pools_unknown(quota: QuotaReport) -> bool {
+    let labs: Vec<str> = ["claude", "openai", "google"]
+    for i in 0..labs.len() {
+        if pool_for_lab(quota, labs[i]) is .Some(p) {
+            if !is_unreadable_or_historical_pool(p) {
+                return false
+            }
+        }
+    }
+    true
+}
+
+priv fn hot_pool_for(hot: Vec<HotPoolInfo>, lab: str) -> Option<view HotPoolInfo> {
+    for i in 0..hot.len() {
+        if hot[i].lab == lab {
+            return .Some(hot[i])
+        }
+    }
+    .None
+}
+
+priv fn has_protected_title_prefix(title: str) -> bool {
+    let t = std.text.ascii_upper_str(title.trim())
+    t.starts_with("[CPT]")
+        || t.starts_with("[YK]")
+        || t.starts_with("[LKT]")
+        || t.starts_with("[VOA]")
+        || t.starts_with("[INS]")
+        || t.starts_with("[SCT]")
+        || t.starts_with("[ELD]")
+        || t.starts_with("[CRW]")
+        || t.starts_with("[CMD]")
+        || t.starts_with("[VCT]")
+        || t.starts_with("[DVR]")
+        || t.starts_with("[SQ]")
+        || t.starts_with("[REV]")
+        || t.starts_with("[RVW]")
+        || t.starts_with("[CNL]")
+        || t.starts_with("[JOB]")
+        || t.starts_with("[WRK]")
+        || t.starts_with("[RES]")
+        || t.starts_with("[SUB]")
+        || t.starts_with("[AUD]")
+}
+
+priv struct PullRequestId {
+    host: str
+    repository: str
+    number: u64
+}
+
+priv fn pull_request_id(entry: std.json.Value) -> Option<PullRequestId> {
+    let .Some(raw_host) = entry.get_view("host") else { return .None }
+    let .Some(raw_repo) = entry.get_view("repository") else { return .None }
+    let .Some(raw_number) = entry.get_view("number") else { return .None }
+    let host = raw_host.as_str().unwrap_or("").trim()
+    let repository = raw_repo.as_str().unwrap_or("").trim()
+    let number = raw_number.as_u64().unwrap_or(0)
+    if host.is_empty() || repository.is_empty() || number == 0 { return .None }
+    .Some(PullRequestId { host, repository, number })
+}
+
+// Any true watch wins, including alongside malformed entries.
+priv fn watch_status(t: RawThreadRow) -> Option<bool> {
+    let open = std.json.decode<u64>(t.openPullRequestCount) ?? std.u64.MAX
+    let total = std.json.decode<u64>(t.pullRequestCount) ?? std.u64.MAX
+    if t.pullRequests.is_empty() {
+        if open == 0 && (t.pullRequestCount.is_empty() || total == 0) { return .Some(false) }
+        return .None
+    }
+    let requests = std.json.decode<std.json.Value>(t.pullRequests) ?? std.json.Value.Null
+    if !requests.is_array() { return .None }
+    let result: Option<bool> = if total == requests.len() && open <= total { .Some(false) } else { .None }
+    let seen: Vec<PullRequestId> = []
+    for i in 0..requests.len() {
+        let .Some(entry) = requests.at_view(i) else { return .None }
+        let .Some(watching) = entry.get_view("watching") else {
+            result = .None
+            continue
+        }
+        if watching.as_bool() is .Some(true) { return .Some(true) }
+        if !watching.is_bool() { result = .None }
+        if result.is_none() { continue }
+        let .Some(id) = pull_request_id(entry) else {
+            result = .None
+            continue
+        }
+        for prior in seen {
+            if prior.number == id.number && std.text.eq_fold(prior.host, id.host)
+                && std.text.eq_fold(prior.repository, id.repository) {
+                result = .None
+                break
+            }
+        }
+        seen.push(id)
+    }
+    result
+}
+
+priv fn missing_safety_fields(t: RawThreadRow, watched: Option<bool>) -> Vec<str> {
+    let fields: Vec<str> = []
+    if !t.queuedRunCount.as_u64().is_some() { fields.push("queuedRunCount") }
+    if !t.scheduled.is_bool() { fields.push("scheduled") }
+    if !t.pendingRequestCount.as_u64().is_some() { fields.push("pendingRequestCount") }
+    if t.activeRunId != "null" { fields.push("activeRunId") }
+    if t.latestRunId.as_str().unwrap_or("").trim().is_empty() { fields.push("latestRunId") }
+    if t.title.as_str().unwrap_or("").trim().is_empty() { fields.push("title") }
+    if t.settledAt is .Some("") { fields.push("settledAt") }
+    if t.snoozedUntil is .Some("") { fields.push("snoozedUntil") }
+    if !t.pinned.is_bool() { fields.push("pinned") }
+    if !t.pendingBackgroundTasks.is_array() { fields.push("pendingBackgroundTasks") }
+    if !t.blockedOnThreadWait.is_bool() { fields.push("blockedOnThreadWait") }
+    if !t.pinnedModel.is_bool() { fields.push("pinnedModel") }
+    if !t.archivedAt.is_str() { fields.push("archivedAt") }
+    if !t.readOnly.is_bool() { fields.push("readOnly") }
+    if !t.waitingForInput.is_bool() { fields.push("waitingForInput") }
+    if !watched.is_some() { fields.push("pullRequests") }
+    fields
+}
+
+pub fn plan_candidates(
+    threads: Vec<RawThreadRow>,
+    protected: Vec<ProtectedRef>,
+    quota: QuotaReport,
+    state: CandidateState,
+    now_iso: str,
+    policy: CandidatesPolicy,
+) -> CandidatesPlan {
+    if all_pools_unknown(quota) {
+        return CandidatesPlan {
+            status: "hold_unknown_quota",
+            now: now_iso.clone(),
+            should_wake: false,
+            hot: [],
+            moves: [],
+            skipped: [],
+        }
+    }
+    let .Some(now_ms) = parse_iso_epoch_ms(now_iso) else {
+        return CandidatesPlan {
+            status: "error_invalid_clock",
+            now: now_iso.clone(),
+            should_wake: false,
+            hot: [],
+            moves: [],
+            skipped: [],
+        }
+    }
+    let hot = detect_hot_pools(quota, policy)
+    if policy.pressure_only || hot.is_empty() {
+        return CandidatesPlan {
+            status: "ok",
+            now: now_iso.clone(),
+            should_wake: should_wake(hot),
+            hot,
+            moves: [],
+            skipped: [],
+        }
+    }
+
+    // Duplicate detection across both (envId::threadId) AND bare threadId
+    let seen_counts = Map.new<str, i64>()
+    let tid_counts = Map.new<str, i64>()
+    for i in 0..threads.len() {
+        let tid_i = threads[i].threadId
+        if !tid_i.is_empty() {
+            let prev_t = map_get_i64(tid_counts, tid_i)
+            tid_counts.insert(tid_i.clone(), prev_t + 1)
+            let k = state_key(threads[i].environmentId, tid_i)
+            let prev = map_get_i64(seen_counts, k)
+            seen_counts.insert(k, prev + 1)
+        }
+    }
+
+    let target_moves = Map.new<str, i64>()
+    let moves: Vec<PlannedMove> = []
+    let skipped: Vec<SkippedThread> = []
+
+    for i in 0..threads.len() {
+        let t = threads[i]
+        let tid = t.threadId.clone()
+        let env_id = t.environmentId.trim()
+        let title = t.title.as_str().unwrap_or("")
+        let st_low = std.text.ascii_lower_str(t.status.trim())
+
+        if tid.is_empty() || st_low.is_empty() {
+            skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "invalid-row" })
+            continue
+        }
+        if env_id.is_empty() {
+            skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "missing-environment-id" })
+            continue
+        }
+        let k = state_key(env_id, tid)
+        if map_get_i64(seen_counts, k) > 1 || map_get_i64(tid_counts, tid) > 1 {
+            skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "duplicate-thread" })
+            continue
+        }
+        if !t.movedTo.is_null()
+            || t.readOnly.as_bool() is .Some(true)
+            || t.settled
+            || t.archived
+            || t.snoozed
+            || opt_str_non_empty(t.settledAt)
+            || opt_str_non_empty(t.archivedAt.as_str())
+            || opt_str_non_empty(t.snoozedUntil)
+        {
+            skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "inactive" })
+            continue
+        }
+        if !t.delegatedFrom.is_null() || t.parentThreadId.is_some() || t.relationshipToParent.is_some() || (tid.starts_with("thread:") && tid[7..tid.len()].starts_with("delegated-task:")) {
+            skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "subagent-or-child" })
+            continue
+        }
+        let no_role = t.role.is_null() || t.role.as_str() is .Some("")
+        if is_protected(protected, env_id, tid) || has_protected_title_prefix(title)
+            || !no_role
+            || t.scheduled.as_bool() is .Some(true)
+        {
+            skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "protected" })
+            continue
+        }
+        if t.pinned.as_bool() is .Some(true) || t.pinnedModel.as_bool() is .Some(true) {
+            skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "pinned" })
+            continue
+        }
+        let watched = watch_status(t)
+        if (st_low != "idle" && st_low != "completed")
+            || t.waitingForInput.as_bool() is .Some(true)
+            || t.activeRunId.starts_with("\"")
+            || t.queuedRunCount.as_u64().unwrap_or(0) > 0
+            || t.blockedOnThreadWait.as_bool() is .Some(true)
+            || t.pendingRequestCount.as_u64().unwrap_or(0) > 0
+            || (t.pendingBackgroundTasks.is_array() && t.pendingBackgroundTasks.len() > 0)
+            || watched is .Some(true)
+        {
+            skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "busy-queued-or-watched" })
+            continue
+        }
+
+        if !policy.include_ordinary_chats {
+            skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "ordinary-chat-opt-in-required" })
+            continue
+        }
+
+        let .Some(cur_lab) = is_default_rebalance_model(t.model) else {
+            skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "explicit-model-pinned" })
+            continue
+        }
+
+        if t.providerInstanceId.as_str().unwrap_or("") != provider_driver_for_lab(cur_lab) {
+            skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "unknown-current-lab" })
+            continue
+        }
+
+        let .Some(source) = hot_pool_for(hot, cur_lab) else {
+            skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "current-pool-healthy" })
+            continue
+        }
+
+        // Cold-cache dwell check (strict UTC comparison; fail closed on invalid/future timestamps)
+        let .Some(updated_ms) = parse_iso_epoch_ms(t.updatedAt.as_str().unwrap_or("")) else {
+            skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "unknown-idle-age" })
+            continue
+        }
+        if updated_ms > now_ms {
+            skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "future-timestamp" })
+            continue
+        }
+        if now_ms - updated_ms < policy.min_idle_mins * 60000 {
+            skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "warm-cache-dwell" })
+            continue
+        }
+
+        // Hard cooldown check (180m normal, 30m emergency floor; fail closed on corrupt stored timestamp!)
+        let hist_opt = map_get_history(state.history, k)
+        if hist_opt is .Some(h) {
+            let .Some(last_ms) = parse_iso_epoch_ms(h.lastSwitchedAt) else {
+                skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "corrupt-cooldown-timestamp" })
+                continue
+            }
+            let min_cd = if source.emergency { policy.emergency_cooldown_mins } else { policy.cooldown_mins }
+            if now_ms - last_ms < min_cd * 60000 {
+                skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "cooldown" })
+                continue
+            }
+        }
+
+        if moves.len() >= policy.max_moves {
+            skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "max-moves-reached" })
+            continue
+        }
+
+        let prior_labs: Vec<str> = []
+        for j in 0..t.seenLabs.len() {
+            prior_labs.push(canonical_lab(t.seenLabs[j]))
+        }
+        if hist_opt is .Some(h) {
+            for j in 0..h.seenLabs.len() {
+                prior_labs.push(canonical_lab(h.seenLabs[j]))
+            }
+        }
+
+        // Rank only destinations already admitted by the pressure gate.
+        let best_lab = ""
+        let best_score = -1000.0
+        let best_delta = false
+        for dst in source.allowed_destinations {
+            let .Some(dst_pool) = pool_for_lab(quota, dst) else { continue }
+            let .Some(base_p) = dst_pool.quotaPressure else { continue }
+            let assigned = map_get_i64(target_moves, dst)
+            let is_delta = vec_contains_str(prior_labs, dst)
+            let effective_score = base_p
+                - assigned.to_f64() * REBALANCE_VIRTUAL_LOAD_PENALTY
+                + (if is_delta { REBALANCE_DELTA_HANDOFF_BONUS } else { 0.0 })
+            if best_lab.is_empty() || effective_score > best_score {
+                best_lab = dst.clone()
+                best_score = effective_score
+                best_delta = is_delta
+            }
+        }
+
+        if best_lab.is_empty() {
+            skipped.push(SkippedThread { environmentId: env_id, threadId: tid, title, reason: "no-healthy-destination" })
+            continue
+        }
+
+        let missing_fields = missing_safety_fields(t, watched)
+        if !missing_fields.is_empty() {
+            skipped.push(SkippedThread {
+                environmentId: env_id, threadId: tid, title,
+                reason: "missing-safety-fields", missing_fields,
+            })
+            continue
+        }
+
+        let prev_cnt = map_get_i64(target_moves, best_lab)
+        target_moves.insert(best_lab.clone(), prev_cnt + 1)
+
+        moves.push(PlannedMove {
+            environmentId: env_id,
+            threadId: tid,
+            title,
+            expect: MoveExpectation {
+                latestRunId: t.latestRunId.as_str(),
+                model: t.model.clone(),
+                lab: cur_lab.clone(),
+            },
+            from_lab: cur_lab,
+            to_lab: best_lab.clone(),
+            modelSelection: owner_selection_for_lab(best_lab),
+            handoff: if best_delta { "delta" } else { "full" },
+            reason: source.reason.clone(),
+            emergency: source.emergency,
+        })
+    }
+
+    CandidatesPlan {
+        status: "ok",
+        now: now_iso.clone(),
+        should_wake: should_wake(hot),
+        hot,
+        moves,
+        skipped,
+    }
+}
+
+pub struct SwitchRecordEvent {
+    environmentId: str
+    threadId: str
+    fromLab: str
+    toLab: str
+    nowIso: str
+}
+
+pub fn record_confirmed_switch(
+    move state: CandidateState,
+    ev: SwitchRecordEvent,
+) -> CandidateState {
+    let from_lab = canonical_lab(ev.fromLab)
+    let to_lab = canonical_lab(ev.toLab)
+    let k = state_key(ev.environmentId, ev.threadId)
+    let prev = map_get_history(state.history, k)
+    let seen: Vec<str> = []
+    let count: i64 = 0
+    let chosen_at = ev.nowIso.clone()
+    let chosen_from = from_lab.clone()
+    let chosen_to = to_lab.clone()
+    if prev is .Some(h) {
+        for i in 0..h.seenLabs.len() {
+            seen.push(h.seenLabs[i].clone())
+        }
+        count = h.switchCount
+        // Keep the later timestamp AND its matching labs so out-of-order recordings stay consistent.
+        if parse_iso_epoch_ms(h.lastSwitchedAt) is .Some(prev_ms) {
+            if parse_iso_epoch_ms(ev.nowIso) is .Some(new_ms) {
+                if prev_ms > new_ms {
+                    chosen_at = h.lastSwitchedAt.clone()
+                    chosen_from = h.lastFromLab.clone()
+                    chosen_to = h.lastToLab.clone()
+                }
+            }
+        }
+    }
+    if !from_lab.is_empty() && !vec_contains_str(seen, from_lab) {
+        seen.push(from_lab)
+    }
+    if !to_lab.is_empty() && !vec_contains_str(seen, to_lab) {
+        seen.push(to_lab)
+    }
+    state.history.insert(k, ThreadSwitchHistory {
+        lastSwitchedAt: chosen_at,
+        lastFromLab: chosen_from,
+        lastToLab: chosen_to,
+        switchCount: count + 1,
+        seenLabs: seen,
+    })
+    state
+}
+
+priv fn fixture_hot_google_quota() -> QuotaReport {
+    QuotaReport {
+        action: "status",
+        now: "2026-12-31T05:00:00Z",
+        source: "fixture",
+        pools: QuotaPools {
+            claude: .Some(PoolState {
+                degraded: .Some(false), stale: .Some(false), hold: .None,
+                lab: "claude",
+                driver: "claudeAgent",
+                knownAccounts: 2,
+                viableAccounts: 2,
+                quotaPressure: .Some(1.3),
+                remaining: .Some(45.0),
+                sessionRemaining: .Some(80.0),
+                state: "ok",
+            }),
+            openai: .Some(PoolState {
+                degraded: .Some(false), stale: .Some(false), hold: .None,
+                lab: "openai",
+                driver: "codex",
+                knownAccounts: 2,
+                viableAccounts: 2,
+                quotaPressure: .Some(1.25),
+                remaining: .Some(60.0),
+                sessionRemaining: .Some(85.0),
+                state: "ok",
+            }),
+            google: .Some(PoolState {
+                degraded: .Some(false), stale: .Some(false), hold: .None,
+                lab: "google",
+                driver: "antigravity",
+                knownAccounts: 1,
+                viableAccounts: 1,
+                quotaPressure: .Some(1.10),
+                remaining: .Some(50.0),
+                sessionRemaining: .Some(18.0),
+                state: "ok",
+            }),
+        },
+    }
+}
+
+priv fn default_candidates_policy(include_ordinary: bool) -> CandidatesPolicy {
+    CandidatesPolicy {
+        max_moves: 2,
+        cooldown_mins: 180,
+        emergency_cooldown_mins: REBALANCE_EMERGENCY_COOLDOWN_MINS,
+        min_idle_mins: 60,
+        lead_threshold: 0.40,
+        session_hot_pct: REBALANCE_5H_HOT_PCT,
+        include_ordinary_chats: include_ordinary,
+        pressure_only: false,
+    }
+}
+
+priv fn fixture_chat(updated: str) -> RawThreadRow {
+    RawThreadRow {
+        environmentId: "env-1",
+        status: "idle",
+        model: "gemini-4-neon",
+        providerInstanceId: .Str { value: "antigravity" },
+        updatedAt: .Str { value: updated.clone() },
+        scheduled: .Bool { value: false },
+        activeRunId: "null",
+        settledAt: .None,
+        snoozedUntil: .None,
+        latestRunId: .Str { value: "run-1" },
+        pendingRequestCount: std.json.Value.from_i64(0),
+        queuedRunCount: std.json.Value.from_i64(0),
+    }
+}
+
+test "candidates spreads load and enforces safety guards including live timestamp fields" {
+    let quota = fixture_hot_google_quota()
+    let threads: Vec<RawThreadRow> = [
+        RawThreadRow {
+            threadId: "t-1",
+            title: .Str { value: "Normal debugging chat" },
+            ..fixture_chat("2026-12-31T03:00:00Z")
+        },
+        RawThreadRow {
+            threadId: "t-2",
+            title: .Str { value: "Another normal chat" },
+            status: "completed",
+            ..fixture_chat("2026-12-31T02:30:00Z")
+        },
+        RawThreadRow {
+            threadId: "t-settled",
+            title: .Str { value: "Settled thread" },
+            status: "completed",
+            settledAt: .Some("2026-12-31T02:00:00Z"),
+            ..fixture_chat("2026-12-31T02:00:00Z")
+        },
+        RawThreadRow {
+            threadId: "t-archived",
+            title: .Str { value: "Archived thread" },
+            archivedAt: .Str { value: "2026-12-31T02:00:00Z" },
+            ..fixture_chat("2026-12-31T02:00:00Z")
+        },
+        RawThreadRow {
+            threadId: "t-snoozed",
+            title: .Str { value: "Snoozed thread" },
+            snoozedUntil: .Some("2026-12-31T12:00:00Z"),
+            ..fixture_chat("2026-12-31T02:00:00Z")
+        },
+        RawThreadRow {
+            threadId: "t-queued",
+            queuedRunCount: std.json.Value.from_i64(1),
+            title: .Str { value: "Queued chat" },
+            ..fixture_chat("2026-12-31T02:00:00Z")
+        },
+        RawThreadRow {
+            threadId: "t-pr-watch",
+            title: .Str { value: "PR thread" },
+            pendingBackgroundTasks: .List { items: std.buf.one(std.json.Value.Null) },
+            ..fixture_chat("2026-12-31T02:00:00Z")
+        },
+        RawThreadRow {
+            threadId: "t-vct",
+            title: .Str { value: "[VCT] Rollout" },
+            ..fixture_chat("2026-12-31T02:00:00Z")
+        },
+        RawThreadRow {
+            threadId: "t-warm-tz",
+            title: .Str { value: "Warm chat with +05:30 offset (only 15m old in UTC!)" },
+            ..fixture_chat("2026-12-31T10:15:00+05:30")
+        },
+    ]
+    let plan = plan_candidates(
+        threads,
+        [],
+        quota,
+        CandidateState {},
+        "2026-12-31T05:00:00Z",
+        default_candidates_policy(true),
+    )
+    assert plan.status == "ok"
+    assert plan.moves.len() == 2
+    assert plan.moves[0].threadId == "t-1" && plan.moves[0].to_lab == "claude"
+    assert plan.moves[1].threadId == "t-2" && plan.moves[1].to_lab == "openai"
+    assert plan.skipped.len() == 7
+}
+
+test "candidates unknown/stale/historicalBlock pool is never treated as emergency and lead rule enforced per destination" {
+    let q_unknown = QuotaReport {
+        action: "status",
+        now: "2026-12-31T05:00:00Z",
+        source: "fixture",
+        pools: QuotaPools {
+            claude: .Some(PoolState { degraded: .Some(false), stale: .Some(false), hold: .None, lab: "claude", viableAccounts: 2, quotaPressure: .Some(1.40), remaining: .Some(50.0), sessionRemaining: .Some(80.0), state: "ok" }),
+            openai: .Some(PoolState { degraded: .Some(false), stale: .Some(false), hold: .None, lab: "openai", viableAccounts: 2, quotaPressure: .Some(1.01), remaining: .Some(50.0), sessionRemaining: .Some(80.0), state: "ok" }),
+            google: .Some(PoolState { degraded: .Some(false), stale: .Some(false), hold: .None, sessionRemaining: .None, lab: "google", viableAccounts: 0, quotaPressure: .None, remaining: .None, state: "unknown" }),
+        },
+    }
+    let hot_u = detect_hot_pools(q_unknown, default_candidates_policy(true))
+    assert hot_u.is_empty()
+
+    // Lead rule check: Google at 0.80 requires dst >= 1.12; OpenAI at 1.06 must NOT be chosen even with delta bonus!
+    let q_lead = QuotaReport {
+        action: "status",
+        now: "2026-12-31T05:00:00Z",
+        source: "fixture",
+        pools: QuotaPools {
+            claude: .Some(PoolState { degraded: .Some(false), stale: .Some(false), hold: .None, lab: "claude", viableAccounts: 2, quotaPressure: .Some(1.2), remaining: .Some(50.0), sessionRemaining: .Some(80.0), state: "ok" }),
+            openai: .Some(PoolState { degraded: .Some(false), stale: .Some(false), hold: .None, lab: "openai", viableAccounts: 2, quotaPressure: .Some(1.06), remaining: .Some(50.0), sessionRemaining: .Some(80.0), state: "ok" }),
+            google: .Some(PoolState { degraded: .Some(false), stale: .Some(false), hold: .None, lab: "google", viableAccounts: 1, quotaPressure: .Some(0.80), remaining: .Some(50.0), sessionRemaining: .Some(80.0), state: "ok" }),
+        },
+    }
+    let t = RawThreadRow {
+        threadId: "t-lead",
+        title: .Str { value: "Lead check" },
+        seenLabs: ["openai"],
+        ..fixture_chat("2026-12-31T02:00:00Z")
+    }
+    let plan = plan_candidates([t], [], q_lead, CandidateState {}, "2026-12-31T05:00:00Z", default_candidates_policy(true))
+    assert plan.moves.len() == 1
+    assert plan.moves[0].to_lab == "claude"
+}
+
+test "candidates blocks degraded destination and emergency cooldown prevents flapping" {
+    let quota = QuotaReport {
+        action: "status",
+        now: "2026-12-31T05:00:00Z",
+        source: "fixture",
+        pools: QuotaPools {
+            claude: .Some(PoolState {
+                degraded: .Some(false), stale: .Some(false), hold: .None,
+                lab: "claude",
+                knownAccounts: 2,
+                viableAccounts: 2,
+                quotaPressure: .Some(1.10),
+                remaining: .Some(40.0),
+                sessionRemaining: .Some(80.0),
+                state: "ok",
+            }),
+            openai: .Some(PoolState {
+                degraded: .Some(true), stale: .Some(false), hold: .None,
+                lab: "openai",
+                knownAccounts: 2,
+                viableAccounts: 1,
+                quotaPressure: .Some(1.90),
+                remaining: .Some(90.0),
+                sessionRemaining: .Some(90.0),
+                state: "ok",
+            }),
+            google: .Some(PoolState {
+                degraded: .Some(false), stale: .Some(false), hold: .None, sessionRemaining: .None,
+                lab: "google",
+                knownAccounts: 1,
+                viableAccounts: 0,
+                quotaPressure: .None,
+                remaining: .Some(0.0),
+                state: "exhausted",
+            }),
+        },
+    }
+    let init_st = CandidateState {}
+    let st = record_confirmed_switch(
+        move init_st,
+        SwitchRecordEvent {
+            environmentId: "env-1",
+            threadId: "t-recent",
+            fromLab: "claude",
+            toLab: "google",
+            nowIso: "2026-12-31T04:45:00Z",
+        },
+    )
+    let threads: Vec<RawThreadRow> = [
+        RawThreadRow {
+            threadId: "t-recent",
+            title: .Str { value: "Recently switched" },
+            ..fixture_chat("2026-12-31T04:00:00Z")
+        },
+        RawThreadRow {
+            threadId: "t-ok",
+            title: .Str { value: "Eligible chat" },
+            ..fixture_chat("2026-12-31T04:00:00Z")
+        },
+    ]
+    let plan = plan_candidates(threads, [], quota, st, "2026-12-31T05:00:00Z", default_candidates_policy(true))
+    assert plan.moves.len() == 1
+    assert plan.moves[0].threadId == "t-ok" && plan.moves[0].to_lab == "claude" && plan.moves[0].emergency
+    assert plan.skipped.len() == 1 && plan.skipped[0].threadId == "t-recent" && plan.skipped[0].reason == "cooldown"
+}
+
+test "unreadable sources never trigger emergency moves" {
+    let stale = PoolState { degraded: .Some(false), stale: .Some(true), hold: .None, sessionRemaining: .None, lab: "google", state: "exhausted" }
+    assert !is_blocked_state(stale)
+}
+
+test "planner rejects invalid clocks and honors pressure-only with rows" {
+    let quota = fixture_hot_google_quota()
+    let row = RawThreadRow {
+        threadId: "chat",
+        ..fixture_chat("2026-12-31T02:00:00Z")
+    }
+    let policy = default_candidates_policy(true)
+    let invalid = plan_candidates([], [], quota, CandidateState {}, "invalid", policy)
+    assert invalid.status == "error_invalid_clock"
+    assert invalid.moves.is_empty() && !invalid.should_wake
+
+    policy.pressure_only = true
+    let pressure = plan_candidates([row], [], quota, CandidateState {}, quota.now, policy)
+    assert pressure.should_wake
+    assert pressure.moves.is_empty() && pressure.skipped.is_empty()
+}

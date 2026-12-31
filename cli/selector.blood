@@ -1,0 +1,911 @@
+namespace axstack
+
+@derive(std.Json)
+pub struct CandidateScore {
+    model_id: str
+    card_id: str
+    effort: str
+    effort_option: str
+    lab: str
+    driver: str
+    score: f64
+    strength_fit: f64
+    aa_index: f64
+    aa_cost_per_task_usd: f64
+    quota_pressure: f64
+    quota_remaining_pct: f64
+}
+
+@derive(std.Json)
+pub struct RejectedCandidate {
+    model_id: str
+    lab: str
+    reason: str
+}
+
+@derive(std.Json)
+pub struct DeviceDecision {
+    status: str
+    selected_host: Option<str> = .None
+    selected_host_alias: Option<str> = .None
+    pressure: Option<f64> = .None
+    eligible_hosts: Vec<str> = []
+    reason: str = ""
+}
+
+@derive(std.Json)
+pub struct SwitchDecision {
+    source: str = ""
+    snapshot_date: str = ""
+    status: str
+    reason: str = ""
+    owner: str
+    owner_fallback: bool
+    primary_strength: str
+    effective_tier: str
+    selected_model: Option<str> = .None
+    selected_card_id: Option<str> = .None
+    selected_effort: Option<str> = .None
+    selected_effort_option: Option<str> = .None
+    selected_lab: Option<str> = .None
+    selected_driver: Option<str> = .None
+    selected_score: Option<f64> = .None
+    device: DeviceDecision
+    ranked_candidates: Vec<CandidateScore> = []
+    rejected: Vec<RejectedCandidate> = []
+}
+
+pub struct SwitchPolicy {
+    role: str = "driver"
+    verifier_mode: str = "browser"
+    purpose_peer: bool = false
+    security: bool = false
+    allow_extended_effort: bool = false
+    allow_expanded_models: bool = false
+    excluded_labs: Vec<str> = []
+}
+
+pub const OWNER_MIN_QUOTA_PRESSURE: f64 = 0.60
+
+priv fn contains_str(list: Vec<str>, needle: str) -> bool {
+    for item in list {
+        if item == needle { return true }
+    }
+    false
+}
+
+priv fn is_valid_tier(tier: str) -> bool {
+    tier == "light" || tier == "standard" || tier == "frontier"
+}
+
+/// Exact Axstack roles.json / quota-pick.mjs binding table: checks whether `(dispatch_id, effort)`
+/// is a permitted binding for `norm_role` under `policy` and `tier`.
+/// - `owner`:    Neon high, Astra high, Opus (high if --security else medium); excludes pools < 0.60x pressure.
+/// - `driver`:   Astra high, Neon high, Opus (high if --security else medium).
+/// - `author`:   Sol high, Opus high, Neon high (no author purpose specified).
+/// - `reviewer`: Opus high, Astra high, Neon high (requires --exclude-lab unless --purpose peer).
+/// - `scout`:    Terra medium, Haiku medium, Helium medium ONLY (never high, even with --security/frontier).
+/// - `verifier`: Pinned by --mode: `video` -> Astra high ONLY; `browser`/`device` (default) -> Opus medium ONLY (never substitutes).
+/// - `sweeper`:  Neon medium, Opus medium, Astra medium ONLY.
+pub fn binding_allowed(
+    dispatch_id: str,
+    effort: str,
+    policy: SwitchPolicy,
+    norm_role: str,
+    tier: str,
+) -> bool {
+    // Axstack global ban: low / none / minimal / default are never valid bindings.
+    if effort == "low" || effort == "none" || effort == "minimal" || effort == "default" {
+        return false
+    }
+    if !policy.allow_extended_effort && (effort == "xhigh" || effort == "max" || effort == "persistent") {
+        return false
+    }
+
+    // Scout & verifier bindings stay pinned even in expanded mode (never substitute or promote scout to high).
+    if norm_role == "scout" {
+        return (dispatch_id == "gpt-6.1-terra"
+            || dispatch_id == "claude-haiku-5-5"
+            || dispatch_id == "gemini-helium")
+            && effort == "medium"
+    }
+    if norm_role == "verifier" {
+        if policy.verifier_mode == "video" {
+            return dispatch_id == "gpt-6.3-astra" && effort == "high"
+        }
+        return dispatch_id == "claude-opus-5-6" && effort == "medium"
+    }
+
+    // Strict mode (default): exact quota-pick.mjs (role, model, effort) table.
+    if !policy.allow_expanded_models {
+        let opus_coord_effort = if policy.security { "high" } else { "medium" }
+        if norm_role == "owner" || norm_role == "driver" {
+            if dispatch_id == "claude-opus-5-6" {
+                return effort == opus_coord_effort
+            }
+            if dispatch_id == "gpt-6.3-astra" || dispatch_id == "gemini-4-neon" {
+                return effort == "high"
+            }
+            return false
+        }
+        if norm_role == "author" {
+            if dispatch_id == "gpt-6.2-sol" || dispatch_id == "claude-opus-5-6" || dispatch_id == "gemini-4-neon" {
+                return effort == "high"
+            }
+            return false
+        }
+        if norm_role == "reviewer" {
+            return (dispatch_id == "claude-opus-5-6"
+                || dispatch_id == "gpt-6.3-astra"
+                || dispatch_id == "gemini-4-neon")
+                && effort == "high"
+        }
+        if norm_role == "sweeper" {
+            return (dispatch_id == "gemini-4-neon"
+                || dispatch_id == "claude-opus-5-6"
+                || dispatch_id == "gpt-6.3-astra")
+                && effort == "medium"
+        }
+        return false
+    }
+
+    // Expanded 9-card mode (opt-in via --allow-expanded-models; gpt-6-luna remains excluded).
+    if dispatch_id == "gpt-6-luna" {
+        return false
+    }
+    // Scout-class models (Terra, Haiku, Helium) stay medium-only per quota-pick.mjs line 178.
+    if dispatch_id == "gpt-6.1-terra" || dispatch_id == "claude-haiku-5-5" || dispatch_id == "gemini-helium" {
+        if norm_role == "reviewer" || policy.security || tier == "frontier" {
+            return false
+        }
+        return effort == "medium"
+    }
+    if norm_role == "reviewer" {
+        return (dispatch_id == "claude-opus-5-6"
+            || dispatch_id == "gpt-6.3-astra"
+            || dispatch_id == "gemini-4-neon")
+            && effort == "high"
+    }
+    if policy.security || tier == "frontier" {
+        let is_frontier = dispatch_id == "claude-opus-5-6"
+            || dispatch_id == "gpt-6.3-astra"
+            || dispatch_id == "gemini-4-neon"
+            || dispatch_id == "claude-fable-5-2"
+        return is_frontier && (effort == "high" || (policy.allow_extended_effort && (effort == "xhigh" || effort == "max")))
+    }
+    effort == "medium" || effort == "high"
+}
+
+priv fn domain_strength_value(ds: DomainStrengths, domain: str) -> f64 {
+    if domain == "coding_bugfix" { return ds.coding_bugfix }
+    if domain == "agentic_terminal" { return ds.agentic_terminal }
+    if domain == "frontend_ui_design" { return ds.frontend_ui_design }
+    if domain == "deep_reasoning_math" { return ds.deep_reasoning_math }
+    if domain == "long_context" { return ds.long_context }
+    if domain == "research_factuality" { return ds.research_factuality }
+    if domain == "writing_comms" { return ds.writing_comms }
+    0.0
+}
+
+priv fn weighted_strength_fit(ds: DomainStrengths, strength: StrengthPred) -> f64 {
+    let weighted_sum: f64 = 0.0
+    let prob_sum: f64 = 0.0
+    let keys = strength.probs.keys_view()
+    for i in 0..keys.len() {
+        let k = keys[i].clone()
+        let p = strength.probs.get(k) ?? 0.0
+        if p >= 0.25 {
+            let w = p * p
+            weighted_sum += w * domain_strength_value(ds, k)
+            prob_sum += w
+        }
+    }
+    if prob_sum > 0.0 {
+        return weighted_sum / prob_sum
+    }
+    domain_strength_value(ds, strength.primary)
+}
+
+/// Return ALL real names mapped to a neutral host alias (plus the neutral alias itself).
+priv fn reverse_alias_matches(neutral_host: str, aliases: Map<str, str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let keys = aliases.keys_view()
+    for i in 0..keys.len() {
+        let real_name = keys[i].clone()
+        let mapped = aliases.get(real_name) ?? ""
+        if mapped == neutral_host {
+            out.push(real_name)
+        }
+    }
+    if out.is_empty() {
+        out.push(neutral_host.clone())
+    }
+    out
+}
+
+pub fn pick_device(
+    placement: HostPlacementPred,
+    load: Option<LoadReport>,
+    aliases: Map<str, str>,
+) -> DeviceDecision {
+    if placement.status != "advisory_ready" {
+        return DeviceDecision {
+            status: "withheld_uncertain",
+            reason: "router withheld host placement due to uncertain owner or workload flags.",
+        }
+    }
+    let .Some(eligible_neutral) = placement.eligible_hosts else {
+        return DeviceDecision {
+            status: "withheld_uncertain",
+            reason: "No eligible hosts returned by router.",
+        }
+    }
+    if eligible_neutral.is_empty() {
+        return DeviceDecision {
+            status: "hold_no_capable_host",
+            reason: "No fleet host satisfies all required workload capability flags.",
+        }
+    }
+
+    let mapped_eligible: Vec<str> = []
+    for i in 0..eligible_neutral.len() {
+        let names = reverse_alias_matches(eligible_neutral[i], aliases)
+        for m in 0..names.len() {
+            if !contains_str(mapped_eligible, names[m]) {
+                mapped_eligible.push(names[m].clone())
+            }
+        }
+    }
+
+    let .Some(load_rep) = load else {
+        return DeviceDecision {
+            status: "selected_without_live_load",
+            selected_host: .Some(mapped_eligible[0].clone()),
+            selected_host_alias: .Some(eligible_neutral[0].clone()),
+            eligible_hosts: mapped_eligible,
+            reason: "Selected highest-priority capable host (live load.mjs not supplied).",
+        }
+    }
+
+    let best_idx: Option<u64> = .None
+    let best_alias = ""
+    let best_priority: i64 = 9999
+
+    for j in 0..load_rep.hosts.len() {
+        let h = load_rep.hosts[j]
+        if !h.eligible || !h.reachable || !h.headroom {
+            continue
+        }
+        let matched_alias: Option<str> = .None
+        for k in 0..eligible_neutral.len() {
+            if eligible_neutral[k] == h.host {
+                matched_alias = .Some(eligible_neutral[k].clone())
+                break
+            }
+            let candidates_for_alias = reverse_alias_matches(eligible_neutral[k], aliases)
+            if contains_str(candidates_for_alias, h.host) {
+                matched_alias = .Some(eligible_neutral[k].clone())
+                break
+            }
+        }
+        let .Some(alias_hit) = matched_alias else { continue }
+
+        let (priority, _) = h.settings()
+        // The fleet already ranks ties using CPU, disk and memory.
+        if best_idx.is_none() || priority < best_priority {
+            best_idx = .Some(j)
+            best_alias = alias_hit
+            best_priority = priority
+        }
+    }
+
+    if best_idx is .Some(idx) {
+        let chosen = load_rep.hosts[idx]
+        return DeviceDecision {
+            status: "selected",
+            selected_host: .Some(chosen.host.clone()),
+            selected_host_alias: .Some(best_alias),
+            pressure: .Some(chosen.pressure),
+            eligible_hosts: mapped_eligible,
+            reason: chosen.reason.clone(),
+        }
+    }
+
+    DeviceDecision {
+        status: "hold_no_healthy_host",
+        eligible_hosts: mapped_eligible,
+        reason: "Capable hosts exist, but none currently have reachable headroom in live load.mjs.",
+    }
+}
+
+pub fn select_route(
+    pred: RouterPrediction,
+    cards: ModelCards,
+    quota: QuotaReport,
+    load: Option<LoadReport>,
+    aliases: Map<str, str>,
+    policy: SwitchPolicy,
+) -> SwitchDecision {
+    let device = pick_device(pred.host_placement, load, aliases)
+
+    let .Some(norm_role) = normalize_role(policy.role) else {
+        return SwitchDecision {
+            status: "hold",
+            reason: "unknown_role",
+            owner: pred.owner.label.clone(),
+            owner_fallback: pred.owner.fallback,
+            primary_strength: pred.task_strength.primary.clone(),
+            effective_tier: pred.difficulty_tier.effective.clone(),
+            device,
+        }
+    }
+
+    let raw_tier = pred.difficulty_tier.effective.clone()
+    if !is_valid_tier(raw_tier) {
+        return SwitchDecision {
+            status: "hold",
+            reason: "unknown_difficulty_tier",
+            owner: pred.owner.label.clone(),
+            owner_fallback: pred.owner.fallback,
+            primary_strength: pred.task_strength.primary.clone(),
+            effective_tier: raw_tier,
+            device,
+        }
+    }
+    let effective_tier = if policy.security { "frontier" } else { raw_tier }
+
+    if norm_role == "reviewer" && policy.excluded_labs.is_empty() && !policy.purpose_peer {
+        return SwitchDecision {
+            status: "hold",
+            reason: "reviewer_requires_exclude_lab",
+            owner: pred.owner.label.clone(),
+            owner_fallback: pred.owner.fallback,
+            primary_strength: pred.task_strength.primary.clone(),
+            effective_tier,
+            device,
+        }
+    }
+
+    // Uniform cost unit across all models: aa_cost_per_task_usd (never mix per-turn & per-task!).
+    let cost_weight: f64 = if effective_tier == "light" {
+        3.0
+    } else if effective_tier == "standard" {
+        1.2
+    } else {
+        0.35
+    }
+    let aa_weight: f64 = if effective_tier == "light" {
+        0.2
+    } else if effective_tier == "standard" {
+        0.30
+    } else {
+        0.35
+    }
+    // Axstack quota-pace.mjs semantics: HIGHER quotaPressure = MORE spare capacity for remaining time!
+    let pressure_bonus_weight: f64 = 8.0
+
+    let candidates: Vec<CandidateScore> = []
+    let rejected: Vec<RejectedCandidate> = []
+
+    let card_ids = cards.models.keys_view()
+    for i in 0..card_ids.len() {
+        let cid = card_ids[i].clone()
+        let .Some(entry) = cards.models.get_view(cid) else { continue }
+        let dispatch_id = entry.dispatch_model_id.clone()
+        let lab = canonical_lab(entry.lab)
+
+        if !is_allowed_lab(lab) {
+            rejected.push(RejectedCandidate { model_id: dispatch_id, lab, reason: "disallowed_lab" })
+            continue
+        }
+        if contains_str(policy.excluded_labs, lab) {
+            rejected.push(RejectedCandidate { model_id: dispatch_id, lab, reason: "excluded_lab" })
+            continue
+        }
+
+        let .Some(pool) = pool_for_lab(quota, lab) else {
+            rejected.push(RejectedCandidate { model_id: dispatch_id, lab, reason: "missing_quota_pool" })
+            continue
+        }
+        if quota_block_reason(pool, dispatch_id) is .Some(block_why) {
+            rejected.push(RejectedCandidate { model_id: dispatch_id, lab, reason: block_why })
+            continue
+        }
+        let .Some(pressure) = pool.quotaPressure else {
+            rejected.push(RejectedCandidate { model_id: dispatch_id, lab, reason: "quota_pressure_unknown" })
+            continue
+        }
+        // quota-pick.mjs ownerPick: exclude any measured pool below 0.60x quotaPressure for axstack-owner.
+        if norm_role == "owner" && pressure < OWNER_MIN_QUOTA_PRESSURE {
+            rejected.push(RejectedCandidate { model_id: dispatch_id, lab, reason: "owner_quota_pressure_below_0_60x" })
+            continue
+        }
+
+        let rem_pct = pool.remaining ?? 0.0
+        let capped_pressure = std.num.clamp(pressure, 0.0, 3.0)
+        let strength_fit = weighted_strength_fit(entry.domain_strengths_0_100, pred.task_strength)
+        let driver = if entry.driver.is_empty() { provider_driver_for_lab(lab) } else { entry.driver.clone() }
+        let eff_opt = if entry.effort_option.is_empty() { effort_option_for_lab(lab) } else { entry.effort_option.clone() }
+
+        let matched_any_variant = false
+        for v_idx in 0..entry.variants.len() {
+            let v = entry.variants[v_idx]
+            if !binding_allowed(dispatch_id, v.effort, policy, norm_role, effective_tier) {
+                continue
+            }
+            matched_any_variant = true
+            let .Some(aa) = v.aa_index_v5_1_1 else { continue }
+            let .Some(aa_cost) = v.aa_cost_per_task_usd else { continue }
+            let total = strength_fit + aa_weight * aa + pressure_bonus_weight * capped_pressure - cost_weight * aa_cost
+            candidates.push(CandidateScore {
+                model_id: dispatch_id.clone(),
+                card_id: cid.clone(),
+                effort: v.effort.clone(),
+                effort_option: eff_opt.clone(),
+                lab: lab.clone(),
+                driver: driver.clone(),
+                score: total,
+                strength_fit,
+                aa_index: aa,
+                aa_cost_per_task_usd: aa_cost,
+                quota_pressure: pressure,
+                quota_remaining_pct: rem_pct,
+            })
+        }
+        if !matched_any_variant {
+            rejected.push(RejectedCandidate { model_id: dispatch_id, lab, reason: "role_or_effort_scope" })
+        }
+    }
+
+    candidates.sort_by(|a: CandidateScore, b: CandidateScore| {
+        if a.score > b.score { return .Less }
+        if a.score < b.score { return .Greater }
+        if a.model_id < b.model_id { return .Less }
+        if a.model_id > b.model_id { return .Greater }
+        if a.effort < b.effort { return .Less }
+        if a.effort > b.effort { return .Greater }
+        .Equal
+    })
+
+    if candidates.is_empty() {
+        return SwitchDecision {
+            status: "hold",
+            reason: "No candidate model passed hard quota, lab, and role/effort gates.",
+            owner: pred.owner.label.clone(),
+            owner_fallback: pred.owner.fallback,
+            primary_strength: pred.task_strength.primary.clone(),
+            effective_tier,
+            device,
+            ranked_candidates: candidates,
+            rejected,
+        }
+    }
+
+    let device_hold = device.status == "hold_no_capable_host" || device.status == "hold_no_healthy_host"
+    let top_model = candidates[0].model_id.clone()
+    let top_card = candidates[0].card_id.clone()
+    let top_effort = candidates[0].effort.clone()
+    let top_eff_opt = candidates[0].effort_option.clone()
+    let top_lab = candidates[0].lab.clone()
+    let top_driver = candidates[0].driver.clone()
+    let top_score = candidates[0].score
+
+    SwitchDecision {
+        status: if device_hold { "hold_device" } else { "ok" },
+        reason: if device_hold {
+            "Model passed quota gates, but device placement held (no capable/healthy host)."
+        } else {
+            "Selected highest strength-fit model passing hard live quota gates."
+        },
+        owner: pred.owner.label.clone(),
+        owner_fallback: pred.owner.fallback,
+        primary_strength: pred.task_strength.primary.clone(),
+        effective_tier,
+        selected_model: .Some(top_model),
+        selected_card_id: .Some(top_card),
+        selected_effort: .Some(top_effort),
+        selected_effort_option: .Some(top_eff_opt),
+        selected_lab: .Some(top_lab),
+        selected_driver: .Some(top_driver),
+        selected_score: .Some(top_score),
+        device,
+        ranked_candidates: candidates,
+        rejected,
+    }
+}
+
+priv fn fixture_cards() -> ModelCards {
+    let models = Map.new<str, ModelEntry>()
+    // Invented scores and costs for deterministic ordering.
+    models.insert("claude-opus-5.6", ModelEntry {
+        name: "Opus 5.6", dispatch_model_id: "claude-opus-5-6", lab: "claude", driver: "claudeAgent", effort_option: "effort",
+        domain_strengths_0_100: DomainStrengths {
+            coding_bugfix: 80.0, agentic_terminal: 80.0, frontend_ui_design: 80.0,
+            deep_reasoning_math: 80.0, long_context: 80.0, research_factuality: 80.0, writing_comms: 80.0,
+        },
+        variants: [
+            ModelVariant { variant_id: "claude-opus-5.6@medium", effort: "medium", aa_index_v5_1_1: .Some(50.0), aa_cost_per_task_usd: .Some(1.0) },
+            ModelVariant { variant_id: "claude-opus-5.6@high", effort: "high", aa_index_v5_1_1: .Some(50.0), aa_cost_per_task_usd: .Some(1.0) },
+            ModelVariant { variant_id: "claude-opus-5.6@low", effort: "low", aa_index_v5_1_1: .Some(50.0), aa_cost_per_task_usd: .Some(1.0) },
+        ],
+    })
+    models.insert("gpt-6.3-astra", ModelEntry {
+        name: "GPT-6.3 Astra", dispatch_model_id: "gpt-6.3-astra", lab: "openai", driver: "codex", effort_option: "reasoningEffort",
+        domain_strengths_0_100: DomainStrengths {
+            coding_bugfix: 70.0, agentic_terminal: 70.0, frontend_ui_design: 70.0,
+            deep_reasoning_math: 70.0, long_context: 70.0, research_factuality: 70.0, writing_comms: 70.0,
+        },
+        variants: [
+            ModelVariant { variant_id: "gpt-6.3-astra@medium", effort: "medium", aa_index_v5_1_1: .Some(50.0), aa_cost_per_task_usd: .Some(1.0) },
+            ModelVariant { variant_id: "gpt-6.3-astra@high", effort: "high", aa_index_v5_1_1: .Some(50.0), aa_cost_per_task_usd: .Some(1.0) },
+            ModelVariant { variant_id: "gpt-6.3-astra@max", effort: "max", aa_index_v5_1_1: .Some(50.0), aa_cost_per_task_usd: .Some(1.0) },
+        ],
+    })
+    models.insert("gemini-4-neon", ModelEntry {
+        name: "Gemini 4 Neon", dispatch_model_id: "gemini-4-neon", lab: "google", driver: "antigravity", effort_option: "thought_level",
+        domain_strengths_0_100: DomainStrengths {
+            coding_bugfix: 50.0, agentic_terminal: 50.0, frontend_ui_design: 50.0,
+            deep_reasoning_math: 50.0, long_context: 50.0, research_factuality: 50.0, writing_comms: 50.0,
+        },
+        variants: [
+            ModelVariant { variant_id: "gemini-4-neon@medium", effort: "medium", aa_index_v5_1_1: .Some(50.0), aa_cost_per_task_usd: .Some(1.0) },
+            ModelVariant { variant_id: "gemini-4-neon@high", effort: "high", aa_index_v5_1_1: .Some(50.0), aa_cost_per_task_usd: .Some(1.0) },
+        ],
+    })
+    models.insert("gpt-6.2-sol", ModelEntry {
+        name: "GPT-6.2 Sol", dispatch_model_id: "gpt-6.2-sol", lab: "openai", driver: "codex", effort_option: "reasoningEffort",
+        domain_strengths_0_100: DomainStrengths {
+            coding_bugfix: 40.0, agentic_terminal: 40.0, frontend_ui_design: 40.0,
+            deep_reasoning_math: 40.0, long_context: 40.0, research_factuality: 40.0, writing_comms: 40.0,
+        },
+        variants: [
+            ModelVariant { variant_id: "gpt-6.2-sol@medium", effort: "medium", aa_index_v5_1_1: .Some(50.0), aa_cost_per_task_usd: .Some(1.0) },
+            ModelVariant { variant_id: "gpt-6.2-sol@high", effort: "high", aa_index_v5_1_1: .Some(50.0), aa_cost_per_task_usd: .Some(1.0) },
+        ],
+    })
+    models.insert("gpt-6.1-terra", ModelEntry {
+        name: "GPT-6.1 Terra", dispatch_model_id: "gpt-6.1-terra", lab: "openai", driver: "codex", effort_option: "reasoningEffort",
+        domain_strengths_0_100: DomainStrengths {
+            coding_bugfix: 30.0, agentic_terminal: 30.0, frontend_ui_design: 30.0,
+            deep_reasoning_math: 30.0, long_context: 30.0, research_factuality: 30.0, writing_comms: 30.0,
+        },
+        variants: [
+            ModelVariant { variant_id: "gpt-6.1-terra@medium", effort: "medium", aa_index_v5_1_1: .Some(50.0), aa_cost_per_task_usd: .Some(1.0) },
+            ModelVariant { variant_id: "gpt-6.1-terra@high", effort: "high", aa_index_v5_1_1: .Some(50.0), aa_cost_per_task_usd: .Some(1.0) },
+        ],
+    })
+    models.insert("claude-sonnet-5.6", ModelEntry {
+        name: "Sonnet 5.6", dispatch_model_id: "claude-sonnet-5-6", lab: "claude", driver: "claudeAgent", effort_option: "effort",
+        domain_strengths_0_100: DomainStrengths {
+            coding_bugfix: 30.0, agentic_terminal: 30.0, frontend_ui_design: 30.0,
+            deep_reasoning_math: 30.0, long_context: 30.0, research_factuality: 30.0, writing_comms: 30.0,
+        },
+        variants: [
+            ModelVariant { variant_id: "claude-sonnet-5.6@medium", effort: "medium", aa_index_v5_1_1: .Some(50.0), aa_cost_per_task_usd: .Some(1.0) },
+            ModelVariant { variant_id: "claude-sonnet-5.6@high", effort: "high", aa_index_v5_1_1: .Some(50.0), aa_cost_per_task_usd: .Some(1.0) },
+        ],
+    })
+    models.insert("claude-haiku-5.5", ModelEntry {
+        name: "Haiku 5.5", dispatch_model_id: "claude-haiku-5-5", lab: "claude", driver: "claudeAgent", effort_option: "effort",
+        domain_strengths_0_100: DomainStrengths {
+            coding_bugfix: 20.0, agentic_terminal: 20.0, frontend_ui_design: 20.0,
+            deep_reasoning_math: 20.0, long_context: 20.0, research_factuality: 20.0, writing_comms: 20.0,
+        },
+        variants: [
+            ModelVariant { variant_id: "claude-haiku-5.5@medium", effort: "medium", aa_index_v5_1_1: .Some(50.0), aa_cost_per_task_usd: .Some(1.0) },
+            ModelVariant { variant_id: "claude-haiku-5.5@high", effort: "high", aa_index_v5_1_1: .Some(50.0), aa_cost_per_task_usd: .Some(1.0) },
+        ],
+    })
+    models.insert("gemini-4-helium", ModelEntry {
+        name: "Gemini 4 Helium", dispatch_model_id: "gemini-helium", lab: "google", driver: "antigravity", effort_option: "thought_level",
+        domain_strengths_0_100: DomainStrengths {
+            coding_bugfix: 60.0, agentic_terminal: 60.0, frontend_ui_design: 60.0,
+            deep_reasoning_math: 60.0, long_context: 60.0, research_factuality: 60.0, writing_comms: 60.0,
+        },
+        variants: [
+            ModelVariant { variant_id: "gemini-4-helium@medium", effort: "medium", aa_index_v5_1_1: .Some(50.0), aa_cost_per_task_usd: .Some(1.0) },
+            ModelVariant { variant_id: "gemini-4-helium@high", effort: "high", aa_index_v5_1_1: .Some(50.0), aa_cost_per_task_usd: .Some(1.0) },
+        ],
+    })
+    models.insert("claude-fable-5.2", ModelEntry {
+        name: "Fable 5.2", dispatch_model_id: "claude-fable-5-2", lab: "claude", driver: "claudeAgent", effort_option: "effort",
+        domain_strengths_0_100: DomainStrengths {
+            coding_bugfix: 100.0, agentic_terminal: 100.0, frontend_ui_design: 100.0,
+            deep_reasoning_math: 100.0, long_context: 100.0, research_factuality: 100.0, writing_comms: 100.0,
+        },
+        variants: [
+            ModelVariant { variant_id: "claude-fable-5.2@high", effort: "high", aa_index_v5_1_1: .Some(50.0), aa_cost_per_task_usd: .Some(1.0) },
+        ],
+    })
+    ModelCards { models }
+}
+
+priv fn fixture_pred(primary: str, tier: str, placement_status: str) -> RouterPrediction {
+    let probs = Map.new<str, f64>()
+    probs.insert(primary.clone(), 0.92)
+    RouterPrediction {
+        owner: OwnerPred { label: "proj-site", prob: 0.95 },
+        workload_flags: WorkloadPred { active: ["browser_test"] },
+        task_strength: StrengthPred { primary: primary.clone(), active: [primary.clone()], probs },
+        difficulty_tier: TierPred { label: tier.clone(), effective: tier.clone(), prob: 1.0 },
+        host_placement: HostPlacementPred {
+            status: placement_status.clone(),
+            required_flags: ["browser_test"],
+            eligible_hosts: .Some(["host-worker-gpu", "host-worker-test"]),
+        },
+    }
+}
+
+test "real quota.mjs JSON with null quotaPressure and null fable.used decodes cleanly" {
+    let json_claude_exh = r#"{"action":"status","now":"2026-12-30T21:41:24Z","source":"fixture","pools":{"claude":{"lab":"claude","driver":"claudeAgent","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":0,"quotaPressure":null,"remaining":0,"fable":null,"state":"exhausted"},"openai":{"lab":"openai","driver":"codex","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":1.5,"remaining":60,"fable":null,"state":"ok"},"google":{"lab":"google","driver":"antigravity","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":1,"quotaPressure":1,"remaining":55,"fable":null,"state":"ok"}}}"#
+    let q_exh = std.json.decode<QuotaReport>(json_claude_exh)?
+    let d_failover = select_route(
+        fixture_pred("long_context", "frontier", "advisory_ready"),
+        fixture_cards(),
+        q_exh,
+        .None,
+        Map.new<str, str>(),
+        SwitchPolicy { role: "driver" },
+    )
+    assert d_failover.status == "ok"
+    assert d_failover.selected_model == .Some("gpt-6.3-astra")
+    // Driver Astra MUST be high per quota-pick.mjs!
+    assert d_failover.selected_effort == .Some("high")
+
+    let json_all_exh = r#"{"action":"status","pools":{"claude":{"lab":"claude","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":0,"quotaPressure":null,"remaining":0,"state":"exhausted"},"openai":{"lab":"openai","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":0,"quotaPressure":null,"remaining":0,"state":"exhausted"},"google":{"lab":"google","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":0,"quotaPressure":null,"remaining":0,"state":"exhausted"}}}"#
+    let q_all = std.json.decode<QuotaReport>(json_all_exh)?
+    let d_hold = select_route(
+        fixture_pred("coding_bugfix", "standard", "advisory_ready"),
+        fixture_cards(),
+        q_all,
+        .None,
+        Map.new<str, str>(),
+        SwitchPolicy {},
+    )
+    assert d_hold.status == "hold"
+    assert d_hold.selected_model.is_none()
+
+    let json_nofable = r#"{"action":"status","pools":{"claude":{"lab":"claude","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":1,"quotaPressure":2.0,"remaining":60,"fable":{"used":null,"elapsed":0,"autoOk":false,"councilOk":true},"state":"ok"},"openai":{"lab":"openai","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":1,"quotaPressure":2.0,"remaining":60,"fable":null,"state":"ok"},"google":{"lab":"google","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":1,"quotaPressure":2.0,"remaining":60,"fable":null,"state":"ok"}}}"#
+    let q_nf = std.json.decode<QuotaReport>(json_nofable)?
+    let d_nf = select_route(
+        fixture_pred("long_context", "frontier", "advisory_ready"),
+        fixture_cards(),
+        q_nf,
+        .None,
+        Map.new<str, str>(),
+        SwitchPolicy { allow_expanded_models: true },
+    )
+    assert d_nf.status == "ok"
+    assert d_nf.selected_model == .Some("claude-opus-5-6")
+}
+
+test "higher quotaPressure is rewarded (Axstack surplus semantics)" {
+    let q_low_json = r#"{"action":"status","pools":{"claude":{"lab":"claude","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":0.1,"remaining":60,"state":"behind"},"openai":{"lab":"openai","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":2.0,"remaining":60,"state":"ok"},"google":{"lab":"google","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":1,"quotaPressure":0.5,"remaining":60,"state":"ok"}}}"#
+    let q_high_json = r#"{"action":"status","pools":{"claude":{"lab":"claude","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":3.5,"remaining":60,"state":"ok"},"openai":{"lab":"openai","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":0.6,"remaining":60,"state":"behind"},"google":{"lab":"google","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":1,"quotaPressure":0.5,"remaining":60,"state":"ok"}}}"#
+
+    let d_low = select_route(
+        fixture_pred("coding_bugfix", "standard", "advisory_ready"),
+        fixture_cards(),
+        std.json.decode<QuotaReport>(q_low_json)?,
+        .None,
+        Map.new<str, str>(),
+        SwitchPolicy { role: "driver" },
+    )
+    let d_high = select_route(
+        fixture_pred("coding_bugfix", "standard", "advisory_ready"),
+        fixture_cards(),
+        std.json.decode<QuotaReport>(q_high_json)?,
+        .None,
+        Map.new<str, str>(),
+        SwitchPolicy { role: "driver" },
+    )
+    assert d_low.selected_model == .Some("gpt-6.3-astra")
+    assert d_low.selected_effort == .Some("high")
+    assert d_high.selected_model == .Some("claude-opus-5-6")
+    assert d_high.selected_effort == .Some("medium")
+}
+
+test "exact quota-pick.mjs role table: scout, sweeper, author, owner 0.60x floor" {
+    let q_ok = r#"{"action":"status","pools":{"claude":{"lab":"claude","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":1.5,"remaining":60,"state":"ok"},"openai":{"lab":"openai","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":1.5,"remaining":60,"state":"ok"},"google":{"lab":"google","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":1,"quotaPressure":1.5,"remaining":60,"state":"ok"}}}"#
+
+    // 1. Scout NEVER emits high even on frontier tier + --security (always medium!).
+    let d_scout = select_route(
+        fixture_pred("deep_reasoning_math", "frontier", "advisory_ready"),
+        fixture_cards(),
+        std.json.decode<QuotaReport>(q_ok)?,
+        .None,
+        Map.new<str, str>(),
+        SwitchPolicy { role: "scout", security: true },
+    )
+    assert d_scout.status == "ok"
+    assert d_scout.selected_effort == .Some("medium")
+    assert d_scout.selected_model == .Some("gemini-helium")
+
+    // 2. Sweeper emits medium ONLY across {Neon, Opus, Astra}; with OpenAI-only picks Astra medium!
+    let q_oai_only = r#"{"action":"status","pools":{"claude":{"lab":"claude","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":0,"quotaPressure":null,"remaining":0,"state":"exhausted"},"openai":{"lab":"openai","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":1.5,"remaining":60,"state":"ok"},"google":{"lab":"google","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":0,"quotaPressure":null,"remaining":0,"state":"exhausted"}}}"#
+    let d_sweep_oai = select_route(
+        fixture_pred("coding_bugfix", "standard", "advisory_ready"),
+        fixture_cards(),
+        std.json.decode<QuotaReport>(q_oai_only)?,
+        .None,
+        Map.new<str, str>(),
+        SwitchPolicy { role: "sweeper" },
+    )
+    assert d_sweep_oai.status == "ok"
+    assert d_sweep_oai.selected_model == .Some("gpt-6.3-astra")
+    assert d_sweep_oai.selected_effort == .Some("medium")
+
+    // Sweeper never allows Sonnet, Helium, Haiku high, or Neon high.
+    assert !binding_allowed("claude-sonnet-5-6", "medium", SwitchPolicy {}, "sweeper", "standard")
+    assert !binding_allowed("gemini-helium", "medium", SwitchPolicy {}, "sweeper", "standard")
+    assert !binding_allowed("claude-haiku-5-5", "high", SwitchPolicy {}, "sweeper", "standard")
+    assert !binding_allowed("gemini-4-neon", "high", SwitchPolicy {}, "sweeper", "standard")
+
+    // 3. Author: Sol is high-only, Opus is high-only (never Sol medium or Opus medium!).
+    assert !binding_allowed("gpt-6.2-sol", "medium", SwitchPolicy {}, "author", "standard")
+    assert binding_allowed("gpt-6.2-sol", "high", SwitchPolicy {}, "author", "standard")
+    assert !binding_allowed("claude-opus-5-6", "medium", SwitchPolicy {}, "author", "standard")
+    assert binding_allowed("claude-opus-5-6", "high", SwitchPolicy {}, "author", "standard")
+
+    // 4. Owner 0.60x floor: Claude at 0.10 pressure on long-context MUST be excluded -> Astra high!
+    let q_owner_low_claude = r#"{"action":"status","pools":{"claude":{"lab":"claude","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":0.10,"remaining":60,"state":"behind"},"openai":{"lab":"openai","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":1.5,"remaining":60,"state":"ok"},"google":{"lab":"google","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":1,"quotaPressure":0.50,"remaining":60,"state":"behind"}}}"#
+    let d_owner = select_route(
+        fixture_pred("long_context", "frontier", "advisory_ready"),
+        fixture_cards(),
+        std.json.decode<QuotaReport>(q_owner_low_claude)?,
+        .None,
+        Map.new<str, str>(),
+        SwitchPolicy { role: "owner" },
+    )
+    assert d_owner.status == "ok"
+    assert d_owner.selected_model == .Some("gpt-6.3-astra")
+    assert d_owner.selected_effort == .Some("high")
+
+    // 5. Verifier pins Opus medium for browser/device (NEVER substitutes Astra even on frontend_ui_design or Claude exhausted!).
+    let d_ver_fe = select_route(
+        fixture_pred("frontend_ui_design", "standard", "advisory_ready"),
+        fixture_cards(),
+        std.json.decode<QuotaReport>(q_ok)?,
+        .None,
+        Map.new<str, str>(),
+        SwitchPolicy { role: "verifier", verifier_mode: "browser" },
+    )
+    assert d_ver_fe.status == "ok"
+    assert d_ver_fe.selected_model == .Some("claude-opus-5-6")
+    assert d_ver_fe.selected_effort == .Some("medium")
+
+    let d_ver_hold = select_route(
+        fixture_pred("frontend_ui_design", "standard", "advisory_ready"),
+        fixture_cards(),
+        std.json.decode<QuotaReport>(q_oai_only)?,
+        .None,
+        Map.new<str, str>(),
+        SwitchPolicy { role: "verifier", verifier_mode: "browser" },
+    )
+    assert d_ver_hold.status == "hold"
+    assert d_ver_hold.selected_model.is_none()
+
+    // Verifier --mode video pins Astra high ONLY (and holds if OpenAI exhausted).
+    let d_ver_vid = select_route(
+        fixture_pred("writing_comms", "light", "advisory_ready"),
+        fixture_cards(),
+        std.json.decode<QuotaReport>(q_ok)?,
+        .None,
+        Map.new<str, str>(),
+        SwitchPolicy { role: "verifier", verifier_mode: "video" },
+    )
+    assert d_ver_vid.status == "ok"
+    assert d_ver_vid.selected_model == .Some("gpt-6.3-astra")
+    assert d_ver_vid.selected_effort == .Some("high")
+
+    // 6. Expanded mode keeps scout working on frontier + --security!
+    let d_scout_exp = select_route(
+        fixture_pred("deep_reasoning_math", "frontier", "advisory_ready"),
+        fixture_cards(),
+        std.json.decode<QuotaReport>(q_ok)?,
+        .None,
+        Map.new<str, str>(),
+        SwitchPolicy { role: "scout", security: true, allow_expanded_models: true },
+    )
+    assert d_scout_exp.status == "ok"
+    assert d_scout_exp.selected_model == .Some("gemini-helium")
+    assert d_scout_exp.selected_effort == .Some("medium")
+}
+
+test "reviewer enforces exact model IDs, rejects invented IDs, and holds without exclusion" {
+    let q_ok = r#"{"action":"status","pools":{"claude":{"lab":"claude","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":1.5,"remaining":60,"state":"ok"},"openai":{"lab":"openai","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":1.5,"remaining":60,"state":"ok"},"google":{"lab":"google","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":1,"quotaPressure":1.5,"remaining":60,"state":"ok"}}}"#
+
+    let d_no_excl = select_route(
+        fixture_pred("coding_bugfix", "standard", "advisory_ready"),
+        fixture_cards(),
+        std.json.decode<QuotaReport>(q_ok)?,
+        .None,
+        Map.new<str, str>(),
+        SwitchPolicy { role: "Reviewer" },
+    )
+    assert d_no_excl.status == "hold"
+    assert d_no_excl.reason == "reviewer_requires_exclude_lab"
+
+    // Exact model IDs accepted; invented IDs like claude-bogus and typos rejected!
+    assert resolve_lab_or_model("claude-opus-5-6") == .Some("claude")
+    assert resolve_lab_or_model("gpt-6.3-astra") == .Some("openai")
+    assert resolve_lab_or_model("gemini-helium") == .Some("google")
+    assert resolve_lab_or_model("claude-bogus").is_none()
+    assert resolve_lab_or_model("anthropc").is_none()
+
+    let d_rev = select_route(
+        fixture_pred("coding_bugfix", "light", "advisory_ready"),
+        fixture_cards(),
+        std.json.decode<QuotaReport>(q_ok)?,
+        .None,
+        Map.new<str, str>(),
+        SwitchPolicy { role: "Reviewer", excluded_labs: ["claude", "openai"] },
+    )
+    assert d_rev.status == "ok"
+    assert d_rev.selected_model == .Some("gemini-4-neon")
+    assert d_rev.selected_effort == .Some("high")
+    assert d_rev.selected_effort_option == .Some("thought_level")
+}
+
+test "unknown tier holds fail-closed, multiple aliases match, and device holds exit 2" {
+    let q_ok = r#"{"action":"status","pools":{"claude":{"lab":"claude","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":1.5,"remaining":60,"state":"ok"},"openai":{"lab":"openai","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":1.5,"remaining":60,"state":"ok"},"google":{"lab":"google","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":1,"quotaPressure":1.5,"remaining":60,"state":"ok"}}}"#
+    let d_bad_tier = select_route(
+        fixture_pred("coding_bugfix", "ultra", "advisory_ready"),
+        fixture_cards(),
+        std.json.decode<QuotaReport>(q_ok)?,
+        .None,
+        Map.new<str, str>(),
+        SwitchPolicy {},
+    )
+    assert d_bad_tier.status == "hold"
+    assert d_bad_tier.reason == "unknown_difficulty_tier"
+
+    let aliases = Map.new<str, str>()
+    aliases.insert("gpu-nick", "host-worker-gpu")
+    aliases.insert("worker-a", "host-worker-gpu")
+    aliases.insert("worker-b", "host-worker-test")
+    let live_load = LoadReport {
+        hosts: [
+            HostLoad {
+                host: "worker-a", priority: .Some(1), eligible: true,
+                reachable: true, headroom: true, pressure: 0.25,
+                reason: "healthy",
+            },
+            HostLoad {
+                host: "worker-b", priority: .Some(2), eligible: true,
+                reachable: true, headroom: true, pressure: 0.10,
+                reason: "healthy",
+            },
+        ],
+    }
+    let d_host = select_route(
+        fixture_pred("coding_bugfix", "standard", "advisory_ready"),
+        fixture_cards(),
+        std.json.decode<QuotaReport>(q_ok)?,
+        .Some(live_load),
+        aliases,
+        SwitchPolicy {},
+    )
+    assert d_host.status == "ok"
+    assert d_host.device.selected_host == .Some("worker-a")
+
+    let dead_load = LoadReport {
+        hosts: [
+            HostLoad {
+                host: "worker-a", priority: .Some(1), eligible: true,
+                reachable: false, headroom: false, pressure: 1.0,
+                reason: "down",
+            },
+        ],
+    }
+    let d_dev_hold = select_route(
+        fixture_pred("coding_bugfix", "standard", "advisory_ready"),
+        fixture_cards(),
+        std.json.decode<QuotaReport>(q_ok)?,
+        .Some(dead_load),
+        aliases,
+        SwitchPolicy {},
+    )
+    assert d_dev_hold.status == "hold_device"
+    assert d_dev_hold.device.status == "hold_no_healthy_host"
+}

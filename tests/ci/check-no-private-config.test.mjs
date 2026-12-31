@@ -53,6 +53,21 @@ test('hygiene check reports tracked private config without printing its values',
   }
 });
 
+test('hygiene check rejects a home path in the CLI until removed', (t) => {
+  const { write, run } = fixture(t);
+  const home = ['', 'home', 'example-engineer', 'private'].join('/');
+  write('cli/config.json', JSON.stringify({ path: home }));
+  const { status, stderr, stdout } = run();
+
+  assert.equal(status, 1, stderr);
+  assert.match(stderr, /cli\/config\.json.*local home path/);
+  assert.ok(!`${stdout}${stderr}`.includes(home));
+
+  write('cli/config.json', '{}');
+  const clean = run();
+  assert.equal(clean.status, 0, clean.stderr);
+});
+
 test('hygiene check accepts license notices and synthetic test values', (t) => {
   const { write, run } = fixture(t);
   write('runtime/LICENSE', 'MIT License\nCopyright (c) 2026 Example Author\n');

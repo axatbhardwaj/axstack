@@ -1,0 +1,1762 @@
+"""Exercise the release binary with temporary state and synthetic inputs."""
+
+import fcntl
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from copy import deepcopy
+from fnmatch import fnmatchcase
+from pathlib import Path
+from typing import NamedTuple
+
+ROOT = Path(__file__).resolve().parents[1]
+CARDS = ROOT / "tests/fixtures/cards.json"
+NOW = "2026-01-01T05:00:00Z"
+LABS = ("claude", "openai", "google")
+SAFETY_FIELDS = dict(queuedRunCount=0, scheduled=False, pendingRequestCount=0,
+                     activeRunId=None, latestRunId="run-1", title="Draft notes",
+                     settledAt=None, snoozedUntil=None)
+SAFE = dict(SAFETY_FIELDS, providerInstanceId="antigravity")
+LINK = dict(host="forge.example", repository="org/project", number=7, watching=False)
+CHAT = dict(threadId="chat", environmentId="env-1", status="idle",
+            model="gemini-4-neon", providerInstanceId="antigravity", updatedAt="2026-01-01T04:00:00Z")
+
+
+class Field(NamedTuple):
+    clear: object
+    rule: str
+    block: object = ...  # Metadata has no blocking value.
+    losses: tuple = ()
+
+
+REQUIRED = "required"
+OMITTED = "T3 omits when clear"
+CALLER = "caller supplies only when set"
+PACED = "pacePools always writes it"
+# Exact exceptions for damaged blockers. A missing optional name uses
+# the same default as a clear row. Some also accept an explicit null.
+ABSENT = ("delete", "typo")
+CLEAR_NULL = ("null",)  # Explicit null confirms that the field is clear.
+NULLABLE = ABSENT + CLEAR_NULL
+# A different well-formed identity refers to another chat.
+OTHER_ID = ("changed", "added", "reversed")
+# A title is free text. Its prefix is only a second guard.
+FREE_TEXT = ("changed", "added", "reversed")
+RECENT = {"env-1::chat": {"lastSwitchedAt": NOW}}
+FIELDS = {
+    "RawThreadRow": {
+        "threadId": Field("chat", REQUIRED, "other", OTHER_ID),
+        "environmentId": Field("env-1", REQUIRED, "env-2", OTHER_ID),
+        "status": Field("idle", REQUIRED, "running"),
+        "updatedAt": Field(CHAT["updatedAt"], REQUIRED, NOW),
+        "model": Field(CHAT["model"], REQUIRED, "custom"),
+        "providerInstanceId": Field("antigravity", REQUIRED, "codex"),
+        "activeRunId": Field(None, REQUIRED, "running", CLEAR_NULL),
+        "latestRunId": Field("run", REQUIRED, None),
+        "queuedRunCount": Field(0, REQUIRED, 1),
+        "pendingRequestCount": Field(0, REQUIRED, 1),
+        "scheduled": Field(False, REQUIRED, True),
+        "title": Field("Notes", REQUIRED, "[CMD] Notes", FREE_TEXT),
+        "role": Field("", CALLER, "owner", NULLABLE),
+        "seenLabs": Field([], "optional handoff hint"),
+        "parentThreadId": Field(None, OMITTED, "parent", NULLABLE),
+        "relationshipToParent": Field(None, OMITTED, "fork", NULLABLE),
+        "delegatedFrom": Field(None, OMITTED, {"threadId": "parent"}, NULLABLE),
+        "movedTo": Field(None, OMITTED, {"threadId": "next"}, NULLABLE),
+        "settled": Field(False, "list omits flag, check settledAt", True, ABSENT),
+        "archived": Field(False, "list omits flag, check archivedAt", True, ABSENT),
+        "snoozed": Field(False, "list omits flag, check snoozedUntil", True, ABSENT),
+        "settledAt": Field(None, REQUIRED, NOW, CLEAR_NULL),
+        "archivedAt": Field("", OMITTED, NOW, ABSENT),
+        "snoozedUntil": Field(None, REQUIRED, NOW, CLEAR_NULL),
+        "pinned": Field(False, OMITTED, True, ABSENT),
+        "pinnedModel": Field(False, CALLER, True, ABSENT),
+        "readOnly": Field(False, OMITTED, True, ABSENT),
+        "waitingForInput": Field(False, OMITTED, True, ABSENT),
+        "blockedOnThreadWait": Field(False, OMITTED, True, ABSENT),
+        "pendingBackgroundTasks": Field([], OMITTED, [{"taskId": "task"}], ABSENT),
+        "pullRequestCount": Field(1, REQUIRED, 2),  # required with a list
+        "pullRequests": Field([LINK], REQUIRED, [dict(LINK, watching=True)]),
+        "openPullRequestCount": Field(0, OMITTED, 2, ABSENT),
+    },
+    "PullRequest": {
+        "host": Field(LINK["host"], REQUIRED, None),
+        "repository": Field(LINK["repository"], REQUIRED, None),
+        "number": Field(LINK["number"], REQUIRED, 0),
+        "watching": Field(False, REQUIRED, True),
+    },
+    "PoolState": {
+        "lab": Field("google", REQUIRED, "unknown"),
+        "state": Field("ok", REQUIRED, "unknown"),
+        "driver": Field("antigravity", PACED), "knownAccounts": Field(1, PACED),
+        "viableAccounts": Field(1, PACED, 0),
+        "degraded": Field(False, PACED, True),
+        "stale": Field(False, PACED, True),
+        "hold": Field(None, PACED, NOW, CLEAR_NULL),
+        "quotaPressure": Field(1, PACED, 0), "remaining": Field(60, PACED, 5),
+        "sessionRemaining": Field(10, PACED, 20, CLEAR_NULL),
+        "fable": Field(None, PACED),
+        "historicalBlock": Field(False, "pacePools writes only when true", True, ABSENT),
+    },
+    "ProtectedRef": {
+        "environmentId": Field("env-1", CALLER + " (wildcard otherwise)", "env-2", OTHER_ID),
+        "threadId": Field("other", REQUIRED, "chat", OTHER_ID),
+    },
+    "CandidateStateEnvelope": {"history": Field({}, REQUIRED, RECENT)},
+    "HistoryKey": {"environment::thread": Field("env-1::chat", REQUIRED, "env-1::target", OTHER_ID)},
+    "ThreadSwitchHistory": {
+        "lastSwitchedAt": Field("2026-01-01T01:00:00Z", REQUIRED, NOW),
+        "lastFromLab": Field("claude", "optional metadata"),
+        "lastToLab": Field("google", "optional metadata"),
+        "switchCount": Field(1, "optional counter"), "seenLabs": Field([], "optional handoff hint"),
+    },
+}
+
+
+def clear(kind):
+    return {name: deepcopy(fact.clear) for name, fact in FIELDS[kind].items()}
+
+
+POOL_DEFAULTS = dict(degraded=False, stale=False, hold=None, sessionRemaining=None)
+
+
+def quota(hot=None):
+    return {"now": NOW, "pools": {
+        lab: {**POOL_DEFAULTS, "lab": lab, "state": "ok", "viableAccounts": 1,
+              "quotaPressure": 1, "remaining": 60,
+              "sessionRemaining": 10 if hot == lab else 80}
+        for lab in LABS
+    }}
+
+
+class CliTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        cls.binary = Path(temp.name) / "axstack"
+        subprocess.run(["blood", "build", "--release", "-o", cls.binary],
+                       cwd=ROOT, check=True)
+        cls.node = Path(shutil.which("node") or "").resolve()
+        if not cls.node.is_file():
+            raise FileNotFoundError("node must be on PATH")
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.tmp = Path(temp.name)
+        self.env = {"HOME": temp.name, "PATH": os.defpath}
+        self.quota = self.write("quota.json", quota())
+        self.threads = self.write("threads.json", [])
+        self.state = self.tmp / "state.json"
+        self.record = ["candidates", "record", "--state", self.state,
+                       "--environment", "env-1", "--thread", "chat",
+                       "--from", "google", "--to", "claude"]
+
+    def write(self, name, data):
+        path = self.tmp / name
+        path.write_text(data if isinstance(data, str) else json.dumps(data))
+        return path
+
+    def cli(self, *args, code=0, error=None, shell=False, timeout=10):
+        command = [self.binary, *args]
+        if shell:
+            command = ["/bin/sh", "-c", 'exec "$@"', "gate", *command]
+        result = subprocess.run(command, cwd=self.tmp, env=self.env,
+                                capture_output=True, text=True, timeout=timeout)
+        self.assertEqual(result.returncode, code, (args, result.stderr, result.stdout))
+        if error:
+            self.assertIn(error, result.stderr)
+            self.assertNotIn("blood failure:", result.stderr)
+        return result.stdout
+
+    def test_mypriors_model_cards_contract_and_dispatch_ids(self) -> None:
+        import build_model_cards
+
+        cards_path = CARDS
+        self.assertTrue(cards_path.exists())
+        cards = json.loads(cards_path.read_text(encoding="utf-8"))
+        self.assertEqual(set(cards["models"].keys()), set(build_model_cards.TARGET_MODELS.keys()))
+
+        expected_dispatch = {
+            "claude-opus-5.6": "claude-opus-5-6",
+            "claude-fable-5.2": "claude-fable-5-2",
+            "claude-sonnet-5.6": "claude-sonnet-5-6",
+            "claude-haiku-5.5": "claude-haiku-5-5",
+            "gemini-4-helium": "gemini-helium",
+            "gemini-4-neon": "gemini-4-neon",
+            "gpt-6.3-astra": "gpt-6.3-astra",
+            "gpt-6.2-sol": "gpt-6.2-sol",
+            "gpt-6.1-terra": "gpt-6.1-terra",
+            "gpt-6-luna": "gpt-6-luna",
+        }
+        for cid, dispatch_id in expected_dispatch.items():
+            entry = cards["models"][cid]
+            self.assertEqual(entry["dispatch_model_id"], dispatch_id)
+            eff_map = {v["effort"]: v for v in entry["variants"]}
+            for eff in ("medium", "high"):
+                self.assertIn(eff, eff_map, f"{cid} missing {eff} variant")
+                self.assertIsNotNone(eff_map[eff]["aa_index_v5_1_1"], f"{cid}@{eff} missing AA index")
+                self.assertIsNotNone(eff_map[eff]["aa_cost_per_task_usd"], f"{cid}@{eff} missing uniform task cost")
+
+    def test_axstack_candidates_and_record_end_to_end(self) -> None:
+        """Verify `axstack candidates` handles raw T3 rows, load spreading, opt-in, and post-apply recording."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            axstack_bin = self.binary
+
+            quota_f = tmp_p / "quota.json"
+            quota_f.write_text(json.dumps({
+                "action": "status",
+                "now": "2026-12-31T05:00:00Z",
+                "source": "fixture",
+                "pools": {
+                    "claude": {**POOL_DEFAULTS, "lab": "claude", "viableAccounts": 2, "quotaPressure": 1.3, "remaining": 45.0, "sessionRemaining": 80.0, "state": "ok"},
+                    "openai": {**POOL_DEFAULTS, "lab": "openai", "viableAccounts": 2, "quotaPressure": 1.25, "remaining": 60.0, "sessionRemaining": 85.0, "state": "ok"},
+                    "google": {**POOL_DEFAULTS, "lab": "google", "viableAccounts": 1, "quotaPressure": 1.15, "remaining": 50.0, "sessionRemaining": 18.0, "state": "ok"},
+                },
+            }), encoding="utf-8")
+
+            # Raw T3 rows intentionally omit falsy/empty fields (settled, archived, pinned, pendingBackgroundTasks)
+            threads_f = tmp_p / "threads.json"
+            threads_f.write_text(json.dumps([
+                {**SAFE, "threadId": "t-a", "environmentId": "env-1", "title": "Ordinary chat A", "status": "idle", "model": "gemini-4-neon", "updatedAt": "2026-12-31T03:00:00Z"},
+                {**SAFE, "threadId": "t-b", "environmentId": "env-1", "title": "Ordinary chat B", "status": "completed", "model": "gemini-4-neon", "updatedAt": "2026-12-31T02:00:00Z"},
+                {**SAFE, "threadId": "t-q", "environmentId": "env-1", "title": "Queued chat", "status": "idle", "model": "gemini-4-neon", "queuedRunCount": 1, "updatedAt": "2026-12-31T02:00:00Z"},
+                {**SAFE, "threadId": "t-prot", "environmentId": "env-1", "title": "Explicit protected", "status": "idle", "model": "gemini-4-neon", "updatedAt": "2026-12-31T02:00:00Z"},
+            ]), encoding="utf-8")
+
+            prot_f = tmp_p / "protected.json"
+            prot_f.write_text(json.dumps([{"environmentId": "env-1", "threadId": "t-prot"}]), encoding="utf-8")
+            state_f = tmp_p / "state.json"
+            state_f.write_text('{"history":{}}')
+
+            # 1. --pressure-only gate returns should_wake=true
+            gate = subprocess.run([str(axstack_bin), "candidates", "--pressure-only", "--quota-json", str(quota_f)], capture_output=True, text=True, check=True)
+            gd = json.loads(gate.stdout)
+            self.assertTrue(gd["should_wake"])
+            self.assertEqual([h["lab"] for h in gd["hot"]], ["google"])
+
+            # 2. Without --include-ordinary-chats, ordinary chats are skipped fail-closed
+            deny = subprocess.run([str(axstack_bin), "candidates", "--threads", str(threads_f), "--protected", str(prot_f), "--quota-json", str(quota_f)], capture_output=True, text=True, check=True)
+            self.assertEqual(len(json.loads(deny.stdout)["moves"]), 0)
+
+            # 3. With --include-ordinary-chats, spreads 2 moves across claude & openai, skips queued + protected
+            plan = subprocess.run([str(axstack_bin), "candidates", "--threads", str(threads_f), "--protected", str(prot_f), "--state", str(state_f), "--quota-json", str(quota_f), "--include-ordinary-chats"], capture_output=True, text=True, check=True)
+            pd = json.loads(plan.stdout)
+            self.assertEqual(len(pd["moves"]), 2)
+            self.assertEqual({m["to_lab"] for m in pd["moves"]}, {"claude", "openai"})
+            self.assertEqual(state_f.read_text(), '{"history":{}}')
+
+            # 4. `candidates record` writes state and puts t-a into cooldown on next run
+            rec = subprocess.run([str(axstack_bin), "candidates", "record", "--state", str(state_f), "--environment", "env-1", "--thread", "t-a", "--from", "google", "--to", "claude", "--now", "2026-12-31T04:30:00Z"], capture_output=True, text=True, check=True)
+            self.assertEqual(json.loads(rec.stdout)["status"], "recorded")
+            plan2 = subprocess.run([str(axstack_bin), "candidates", "--threads", str(threads_f), "--protected", str(prot_f), "--state", str(state_f), "--quota-json", str(quota_f), "--include-ordinary-chats"], capture_output=True, text=True, check=True)
+            pd2 = json.loads(plan2.stdout)
+            self.assertEqual([m["threadId"] for m in pd2["moves"]], ["t-b"])
+            skip_map = {s["threadId"]: s["reason"] for s in pd2["skipped"]}
+            self.assertEqual(skip_map["t-a"], "cooldown")
+            self.assertEqual(skip_map["t-q"], "busy-queued-or-watched")
+            self.assertEqual(skip_map["t-prot"], "protected")
+
+    def test_candidates_safety_and_parallel_records(self) -> None:
+        """Check candidate eligibility, timestamps and time zones, stale or unknown pools, CLI validation, and parallel record writes."""
+        import concurrent.futures
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            axstack_bin = self.binary
+
+            quota_f = tmp_p / "quota.json"
+            quota_f.write_text(json.dumps({
+                "action": "status",
+                "now": "2026-12-31T05:00:00Z",
+                "source": "fixture",
+                "pools": {
+                    "claude": {**POOL_DEFAULTS, "lab": "claude", "viableAccounts": 2, "quotaPressure": 1.3, "remaining": 45.0, "sessionRemaining": 80.0, "state": "ok"},
+                    "openai": {**POOL_DEFAULTS, "lab": "openai", "viableAccounts": 2, "quotaPressure": 1.25, "remaining": 60.0, "sessionRemaining": 85.0, "state": "ok"},
+                    "google": {**POOL_DEFAULTS, "lab": "google", "viableAccounts": 1, "quotaPressure": 1.15, "remaining": 50.0, "sessionRemaining": 18.0, "state": "ok"},
+                },
+            }), encoding="utf-8")
+
+            # 1. Synthetic T3 rows: settledAt, archivedAt, snoozedUntil, omitted environmentId + --default-environment, [VCT]/[CMD]/[DVR]/[SQ] titles, +05:30 offset
+            rows_f = tmp_p / "rows.json"
+            rows_f.write_text(json.dumps({
+                "threads": [
+                    {**SAFE, "threadId": "t-set", "title": "Settled", "status": "completed", "model": "gemini-4-neon", "settledAt": "2026-12-30T23:48:45.057Z", "updatedAt": "2026-12-30T23:48:45.057Z"},
+                    {**SAFE, "threadId": "t-arc", "title": "Archived", "status": "idle", "model": "gemini-4-neon", "archivedAt": "2026-12-30T22:00:00Z", "updatedAt": "2026-12-30T22:00:00Z"},
+                    {**SAFE, "threadId": "t-snz", "title": "Snoozed", "status": "idle", "model": "gemini-4-neon", "snoozedUntil": "2026-12-31T12:00:00Z", "updatedAt": "2026-12-30T22:00:00Z"},
+                    {**SAFE, "threadId": "t-vct", "title": "[VCT] Rollout", "status": "idle", "model": "gemini-4-neon", "updatedAt": "2026-12-30T22:00:00Z"},
+                    {**SAFE, "threadId": "t-cmd", "title": "[CMD] Mission", "status": "idle", "model": "gemini-4-neon", "updatedAt": "2026-12-30T22:00:00Z"},
+                    {**SAFE, "threadId": "t-tz", "title": "Only 15m old in UTC", "status": "idle", "model": "gemini-4-neon", "updatedAt": "2026-12-31T10:15:00+05:30"},
+                ]
+            }), encoding="utf-8")
+            p_real = subprocess.run(
+                [str(axstack_bin), "candidates", "--threads", str(rows_f), "--default-environment", "env-1", "--quota-json", str(quota_f), "--include-ordinary-chats"],
+                capture_output=True, text=True, check=True,
+            )
+            rd = json.loads(p_real.stdout)
+            self.assertEqual(len(rd["moves"]), 0, f"expected 0 moves on inactive/protected/warm-TZ rows, got {rd['moves']}")
+            smap = {s["threadId"]: s["reason"] for s in rd["skipped"]}
+            self.assertEqual(smap["t-set"], "inactive")
+            self.assertEqual(smap["t-arc"], "inactive")
+            self.assertEqual(smap["t-snz"], "inactive")
+            self.assertEqual(smap["t-vct"], "protected")
+            self.assertEqual(smap["t-cmd"], "protected")
+            self.assertEqual(smap["t-tz"], "warm-cache-dwell")
+
+            # 2. Raw t3_thread_read {"thread": {...}} envelope works; unrelated {} object fails exit 1
+            read_f = tmp_p / "read_one.json"
+            read_f.write_text(json.dumps({"thread": {**SAFE, "threadId": "t-one", "environmentId": "env-1", "title": "One idle chat", "status": "idle", "model": "gemini-4-neon", "updatedAt": "2026-12-31T02:00:00Z"}}), encoding="utf-8")
+            p_one = subprocess.run([str(axstack_bin), "candidates", "--threads", str(read_f), "--quota-json", str(quota_f), "--include-ordinary-chats"], capture_output=True, text=True, check=True)
+            self.assertEqual([m["threadId"] for m in json.loads(p_one.stdout)["moves"]], ["t-one"])
+            bad_obj_f = tmp_p / "bad_obj.json"
+            bad_obj_f.write_text("{}", encoding="utf-8")
+            p_bad_obj = subprocess.run([str(axstack_bin), "candidates", "--threads", str(bad_obj_f), "--quota-json", str(quota_f)], capture_output=True, text=True, check=False)
+            self.assertEqual(p_bad_obj.returncode, 1)
+
+            # 3. Unknown / historicalBlock pool is NEVER emergency
+            q_unk = tmp_p / "q_unk.json"
+            q_unk.write_text(json.dumps({
+                "action": "status", "now": "2026-12-31T05:00:00Z", "source": "fixture",
+                "pools": {
+                    "claude": {**POOL_DEFAULTS, "lab": "claude", "viableAccounts": 2, "quotaPressure": 1.3, "remaining": 50.0, "sessionRemaining": 80.0, "state": "ok"},
+                    "openai": {**POOL_DEFAULTS, "lab": "openai", "viableAccounts": 0, "quotaPressure": None, "remaining": 0.0, "historicalBlock": True, "state": "exhausted"},
+                    "google": {**POOL_DEFAULTS, "lab": "google", "viableAccounts": 0, "quotaPressure": None, "remaining": None, "state": "unknown"},
+                },
+            }), encoding="utf-8")
+            p_unk = subprocess.run([str(axstack_bin), "candidates", "--pressure-only", "--quota-json", str(q_unk)], capture_output=True, text=True, check=True)
+            self.assertEqual(json.loads(p_unk.stdout)["hot"], [])
+
+            # 4. Bad clock exits 1 on both candidates and candidates record
+            self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "--pressure-only", "--quota-json", str(quota_f), "--now", "garbage"], capture_output=True, text=True, check=False).returncode, 1)
+            self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "record", "--state", str(tmp_p / "st_bad.json"), "--environment", "env-1", "--thread", "t-1", "--from", "google", "--to", "claude", "--now", "garbage"], capture_output=True, text=True, check=False).returncode, 1)
+
+            # 5. 40 parallel `candidates record` calls preserve all 40 updates under kernel flock!
+            flock_state = tmp_p / "flock_state.json"
+            def _rec(idx: int) -> int:
+                r = subprocess.run(
+                    [str(axstack_bin), "candidates", "record", "--state", str(flock_state), "--environment", "env-1", "--thread", f"t-{idx}", "--from", "google", "--to", "claude", "--now", "2026-12-31T04:50:00Z"],
+                    capture_output=True, text=True, check=False,
+                )
+                return r.returncode
+            with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
+                codes = list(pool.map(_rec, range(40)))
+            self.assertTrue(all(c == 0 for c in codes), f"some parallel record calls failed: {codes}")
+            saved = json.loads(flock_state.read_text(encoding="utf-8"))
+            self.assertEqual(len(saved["history"]), 40, f"lost updates under parallel flock: {len(saved['history'])}/40")
+
+            # 6. CLI flag validations: --threshold works, oversized int exits 1 (not 101), --cooldown-mins 0 exits 1, bogus lab exits 1, half-pair & bogus --strength exit 1
+            self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "--pressure-only", "--quota-json", str(quota_f), "--threshold", "0.50"], capture_output=True, text=True, check=False).returncode, 0)
+            self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "--pressure-only", "--quota-json", str(quota_f), "--max-moves", "99999999999999999999"], capture_output=True, text=True, check=False).returncode, 1)
+            self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "--pressure-only", "--quota-json", str(quota_f), "--cooldown-mins", "0"], capture_output=True, text=True, check=False).returncode, 1)
+            self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "record", "--state", str(flock_state), "--environment", "env-1", "--thread", "t-x", "--from", "nonsense", "--to", "claude", "--now", "2026-12-31T04:50:00Z"], capture_output=True, text=True, check=False).returncode, 1)
+            self.assertEqual(subprocess.run([str(axstack_bin), "route", "--cards", str(CARDS), "--quota-json", str(quota_f), "--prompt", "only prompt"], capture_output=True, text=True, check=False).returncode, 1)
+            self.assertEqual(subprocess.run([str(axstack_bin), "route", "--cards", str(CARDS), "--quota-json", str(quota_f), "--strength", "bogus_domain"], capture_output=True, text=True, check=False).returncode, 1)
+
+            # 7. [JOB]/[WRK]/[RES]/[SUB] protected, unrelated --state refused, monotonic record timestamp, non-ASCII/Feb-31 dates rejected, empty flags rejected
+            job_rows_f = tmp_p / "job_rows.json"
+            job_rows_f.write_text(json.dumps([
+                {**SAFE, "threadId": "t-job", "environmentId": "env-1", "title": "[JOB] Example job · 30 minutes", "status": "idle", "model": "gemini-4-neon", "updatedAt": "2026-12-31T04:50:00Z"},
+                {**SAFE, "threadId": "t-utf8", "environmentId": "env-1", "title": "Bad UTF8 date", "status": "idle", "model": "gemini-4-neon", "updatedAt": "2026-12-31T04:15:0éZ"},
+                {**SAFE, "threadId": "t-feb31", "environmentId": "env-1", "title": "Feb 31 date", "status": "idle", "model": "gemini-4-neon", "updatedAt": "2026-02-31T02:00:00Z"},
+            ]), encoding="utf-8")
+            p_job = subprocess.run([str(axstack_bin), "candidates", "--threads", str(job_rows_f), "--quota-json", str(quota_f), "--include-ordinary-chats"], capture_output=True, text=True, check=True)
+            jmap = {s["threadId"]: s["reason"] for s in json.loads(p_job.stdout)["skipped"]}
+            self.assertEqual(jmap["t-job"], "protected")
+            self.assertEqual(jmap["t-utf8"], "unknown-idle-age")
+            self.assertEqual(jmap["t-feb31"], "unknown-idle-age")
+
+            other_json = tmp_p / "important.json"
+            other_json.write_text('{"important": "do not overwrite"}', encoding="utf-8")
+            self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "record", "--state", str(other_json), "--environment", "env-1", "--thread", "t-1", "--from", "google", "--to", "claude", "--now", "2026-12-31T04:50:00Z"], capture_output=True, text=True, check=False).returncode, 1)
+            self.assertEqual(json.loads(other_json.read_text(encoding="utf-8")), {"important": "do not overwrite"})
+
+            # Monotonic timestamp + consistent labs + identical labs rejected
+            mono_state = tmp_p / "mono.json"
+            self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "record", "--state", str(mono_state), "--environment", "env-1", "--thread", "t-m", "--from", "google", "--to", "claude", "--now", "2026-12-31T04:50:00Z"], capture_output=True, text=True, check=False).returncode, 0)
+            self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "record", "--state", str(mono_state), "--environment", "env-1", "--thread", "t-m", "--from", "openai", "--to", "google", "--now", "2026-12-31T01:00:00Z"], capture_output=True, text=True, check=False).returncode, 0)
+            mono_entry = json.loads(mono_state.read_text(encoding="utf-8"))["history"]["env-1::t-m"]
+            self.assertEqual(mono_entry["lastSwitchedAt"], "2026-12-31T04:50:00Z")
+            self.assertEqual(mono_entry["lastFromLab"], "google")
+            self.assertEqual(mono_entry["lastToLab"], "claude")
+            self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "record", "--state", str(mono_state), "--environment", "env-1", "--thread", "t-m", "--from", "google", "--to", "google", "--now", "2026-12-31T04:50:00Z"], capture_output=True, text=True, check=False).returncode, 1)
+
+            # Empty and whitespace-only flag values rejected with exit 1 across all safety-critical flags
+            for bad_val in ("", "   "):
+                self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "--threads", str(read_f), "--protected", bad_val, "--quota-json", str(quota_f)], capture_output=True, text=True, check=False).returncode, 1)
+                self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "--threads", str(read_f), "--state", bad_val, "--quota-json", str(quota_f)], capture_output=True, text=True, check=False).returncode, 1)
+                self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "--pressure-only", "--quota-json", bad_val], capture_output=True, text=True, check=False).returncode, 1)
+                self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "--threads", str(read_f), "--default-environment", bad_val, "--quota-json", str(quota_f)], capture_output=True, text=True, check=False).returncode, 1)
+                self.assertEqual(subprocess.run([str(axstack_bin), "route", "--cards", str(CARDS), "--quota-json", bad_val], capture_output=True, text=True, check=False).returncode, 1)
+                self.assertEqual(subprocess.run([str(axstack_bin), "status", "--quota-json", bad_val], capture_output=True, text=True, check=False).returncode, 1)
+            self.assertEqual(subprocess.run([str(axstack_bin), "route", "--cards", str(CARDS), "--quota-json", str(quota_f), "--prompt", ""], capture_output=True, text=True, check=False).returncode, 1)
+            self.assertEqual(subprocess.run([str(axstack_bin), "route", "--cards", str(CARDS), "--quota-json", str(quota_f), "--router-json", ""], capture_output=True, text=True, check=False).returncode, 1)
+            self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "--pressure-only", "--quota-json", str(quota_f), "--now", ""], capture_output=True, text=True, check=False).returncode, 1)
+            self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "--pressure-only", "--quota-json", str(quota_f), "--now", "2026-12-31T04:15:0éZ"], capture_output=True, text=True, check=False).returncode, 1)
+            self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "--pressure-only", "--quota-json", str(quota_f), "--now", "2026-02-31T04:15:00Z"], capture_output=True, text=True, check=False).returncode, 1)
+
+    def test_picker_parity(self):
+        fixture = json.loads(subprocess.check_output(["node", ROOT / "tests/picker.mjs"]))
+        cases = fixture["cases"]
+        self.assertTrue(fixture["partial"]["google"]["degraded"])
+        for pools in (cases[0]["quota"]["pools"], fixture["partial"]):
+            for pool in pools.values():
+                for field, fact in FIELDS["PoolState"].items():
+                    if fact.rule == PACED:
+                        self.assertIn(field, pool)
+        for pair in fixture["pairs"]:
+            with self.subTest(pair=pair):
+                row = dict(CHAT | SAFE, model=pair["model"])
+                if pair["driver"] is None:
+                    del row["providerInstanceId"]
+                else:
+                    row["providerInstanceId"] = pair["driver"]
+                plan = self.plan([row], data=quota(pair["lab"]))
+                if pair["expected"]:
+                    self.assertEqual(plan["moves"][0]["from_lab"], pair["expected"])
+                else:
+                    self.assertEqual(plan["moves"], [])
+                    self.assertEqual(plan["skipped"][0]["reason"], "unknown-current-lab")
+        self.assertEqual(len(cases), 75)
+        for case in cases:
+            with self.subTest(case=case["name"]):
+                tier = case["tier"]
+                pred = self.write("prediction.json", {
+                    "owner": {"label": "site", "prob": 1},
+                    "workload_flags": {},
+                    "task_strength": {"primary": "frontend_ui_design",
+                                      "probs": {"frontend_ui_design": 1}},
+                    "difficulty_tier": {"label": tier, "effective": tier},
+                    "host_placement": {"status": "advisory_ready",
+                                       "eligible_hosts": ["host-worker-gpu"]},
+                })
+                allowed = case["allowed"]
+                q = self.write("paced.json", case["quota"])
+                chosen = json.loads(self.cli("route", "--router-json", pred, "--cards", CARDS,
+                                             "--quota-json", q, *case["args"], code=0 if allowed else 2))
+                if not allowed:
+                    self.assertIsNone(chosen["selected_model"])
+                    continue
+                def binding(model):
+                    return (model["model"], model["provider"], model["options"])
+                options = {chosen["selected_effort_option"]: chosen["selected_effort"]}
+                self.assertIn((chosen["selected_model"], chosen["selected_driver"], options),
+                              list(map(binding, allowed)))
+                for entry in chosen["ranked_candidates"]:
+                    self.assertIn((entry["model_id"], entry["driver"],
+                                   {entry["effort_option"]: entry["effort"]}), list(map(binding, allowed)))
+
+        for dest, source in zip(LABS, LABS[1:] + LABS[:1]):
+            with self.subTest(destination=dest):
+                def owner(lab):
+                    name = f"owner-{lab}-false--standard"
+                    return next(c for c in cases if c["name"] == name)["allowed"][0]
+                data = quota(source)
+                data["pools"] = {k: data["pools"][k] for k in (source, dest)}
+                threads = self.write("idle.json", [{
+                    **SAFE, "threadId": "chat", "environmentId": "env-1", "status": "idle",
+                    "providerInstanceId": owner(source)["instanceId"],
+                    "model": owner(source)["model"], "updatedAt": "2026-01-01T01:00:00Z",
+                }])
+                result = json.loads(self.cli("candidates", "--include-ordinary-chats",
+                                             "--threads", threads, "--quota-json", self.write("q", data)))
+                move, = result["moves"]
+                self.assertEqual(move["to_lab"], dest)
+                self.assertEqual(move["modelSelection"], owner(dest))
+
+    def test_route_cards_and_direct_input(self):
+        args = ["route", "--quota-json", self.quota]
+        self.cli(*args, code=1, error="build_model_cards.py --fetch")
+        result = json.loads(self.cli(*args, "--cards", CARDS, "--strength", "coding_bugfix",
+                                     "--tier", "standard", "--role", "driver"))
+        self.assertEqual(result["status"], "ok")
+        for key in ("source", "snapshot_date"):
+            cards = json.loads(CARDS.read_text())
+            self.assertEqual(result[key], cards[key])
+            for bad in (None, "", "   "):
+                with self.subTest(field=key, bad=bad):
+                    if bad is None:
+                        del cards[key]
+                    else:
+                        cards[key] = bad
+                    self.cli(*args, "--cards", self.write("bad.json", cards), code=1, error=key)
+        self.cli(*args, "--cards", CARDS, "--role", "scout", "--mode", "video", code=1, error="--mode")
+
+    def prediction(self, hosts):
+        return self.write("prediction", {
+            "owner": {"label": "unknown", "prob": 1},
+            "workload_flags": {},
+            "task_strength": {"primary": "coding_bugfix",
+                              "probs": {"coding_bugfix": 1}},
+            "difficulty_tier": {"label": "standard",
+                                "effective": "standard"},
+            "host_placement": {"status": "advisory_ready",
+                               "eligible_hosts": hosts},
+        })
+
+    def ranked_load(self, pool):
+        module = ROOT.parent / "runtime/fleet/ranking.mjs"
+        script = self.write("rank.mjs", """
+import {rankHosts} from %s;
+const sample = {
+  ok: true, cpus: 4, load: [1, 1, 1],
+  memTotalBytes: 8 * 2**30, memAvailableBytes: 4 * 2**30,
+};
+const hosts = ['preferred', 'spare', 'offline', 'outside', 'busy', 'disk'];
+console.log(JSON.stringify(rankHosts({
+  manifest: hosts.map(hostname => ({hostname})),
+  pool: %s,
+  hostPriority: ['preferred'], loadCaps: {spare: 1},
+  maxLoad: 1, minMemGib: 1, maxIops: 1000,
+  samples: {
+    preferred: sample, outside: sample, spare: sample,
+    disk: {...sample, load: [0, 0, 0], diskIops: 900},
+    busy: {...sample, load: [8, 8, 8]},
+  },
+})));
+""" % (json.dumps(module.as_uri()), json.dumps(pool)))
+        return json.loads(subprocess.check_output(
+            [self.node, script], cwd=self.tmp, env=self.env))
+
+    def stand_in(self, output, ending):
+        return self.write("helper.mjs", """
+import {writeFileSync} from 'node:fs';
+writeFileSync(1, %s);
+%s
+""" % (json.dumps(output), ending))
+
+    def test_ranked_load(self):
+        report = self.ranked_load(["preferred", "spare", "offline", "disk"])
+        self.assertEqual([h["host"] for h in report["hosts"][:3]],
+                         ["preferred", "spare", "disk"])
+        self.assertGreater(report["hosts"][1]["pressure"],
+                           report["hosts"][2]["pressure"])
+        args = ["route", "--cards", CARDS, "--quota-json", self.quota]
+        for hosts, expected in [
+            (["outside", "offline", "disk", "spare", "preferred"], "preferred"),
+            (["outside", "offline", "disk", "spare"], "spare"),
+        ]:
+            pred = self.prediction(hosts)
+            script = self.stand_in(json.dumps(report), "process.exitCode = 0")
+            for flags in (["--load-json", self.write("load.json", report)],
+                          ["--live-load", "--node", self.node,
+                           "--load-script", script]):
+                with self.subTest(hosts=hosts, flag=flags[0]):
+                    raw = self.cli(*args, "--router-json", pred, *flags)
+                    device = json.loads(raw)["device"]
+                    self.assertEqual(device["selected_host"], expected)
+        # Even a saved report out of order must honor explicit priority.
+        report["hosts"].reverse()
+        pred = self.prediction(["spare", "preferred"])
+        raw = self.cli(*args, "--router-json", pred,
+                       "--load-json", self.write("reversed", report))
+        self.assertEqual(json.loads(raw)["device"]["selected_host"], "preferred")
+
+    def check_no_host(self, script, host, report=None):
+        args = ["route", "--cards", CARDS, "--quota-json", self.quota]
+        for flags, code, status in [
+            (["--strength", "coding_bugfix"], 0, "ok"),
+            (["--router-json", self.prediction([host])], 2, "hold_device"),
+        ]:
+            with self.subTest(mode=flags[0]):
+                live = self.cli(*args, *flags, "--live-load", "--node",
+                                self.node, "--load-script", script, code=code)
+                self.assertEqual(json.loads(live)["status"], status)
+                if report is not None:
+                    saved = self.cli(*args, *flags, "--load-json",
+                                     self.write("load.json", report), code=code)
+                    self.assertEqual(json.loads(live), json.loads(saved))
+
+    def test_real_load(self):
+        script = ROOT.parent / "runtime/fleet/load.mjs"
+        self.cli("route", "--cards", CARDS, "--quota-json", self.quota,
+                 "--live-load", "--node", self.node, "--load-script",
+                 script, code=1, error="--load-script")
+        # Match the local probe exactly, without invoking SSH.
+        host = Path("/proc/sys/kernel/hostname").read_text().strip().split(".")[0]
+        config = self.tmp / ".config/axstack"
+        config.mkdir(parents=True)
+        self.write(config / "fleet.json",
+                   {"hosts": [{"hostname": host, "role": "worker"}]})
+        self.write(config / "fleet-routing.json", {"pool": []})
+        self.check_no_host(script, host)
+
+    def test_busy_load(self):
+        report = self.ranked_load(["busy", "offline"])
+        self.assertIsNone(report["recommendation"])
+        self.assertFalse(report["hosts"][0]["headroom"])
+        script = self.stand_in(json.dumps(report), "process.exitCode = 2")
+        self.check_no_host(script, "busy", report)
+        # Headroom alone never makes an unreachable host available.
+        offline = next(h for h in report["hosts"] if h["host"] == "offline")
+        offline["headroom"] = True
+        script = self.stand_in(json.dumps(report), "process.exitCode = 2")
+        self.check_no_host(script, "offline", report)
+
+    def test_bad_load_ending(self):
+        report = self.ranked_load(["busy"])
+        text = json.dumps(report)
+        missing = dict(report)
+        del missing["recommendation"]
+        conflict = deepcopy(report)
+        conflict["hosts"].append(dict(report["hosts"][0], host="free", headroom=True))
+        incomplete = deepcopy(report)
+        del incomplete["hosts"][0]["headroom"]
+        for name, output in [
+            ("empty", ""), ("partial", text[:-1]), ("invalid", "not json"),
+            ("no hosts", '{"recommendation":null,"noHeadroom":"busy"}'),
+            ("bad hosts", json.dumps(dict(report, hosts=[{}]))),
+            ("missing", json.dumps(missing)),
+            ("incomplete", json.dumps(incomplete)),
+            ("no reason", json.dumps(dict(report, noHeadroom=None))),
+            ("recommended", json.dumps(dict(report, recommendation={"host": "busy"}))),
+            ("available", json.dumps(conflict)),
+        ]:
+            with self.subTest(name=name):
+                self.reject_load(output, "process.exitCode = 2")
+        for ending in ["process.exitCode = 1", "process.exitCode = 3",
+                       "process.exitCode = 9", "await new Promise(() => {})",
+                       "process.kill(process.pid, 'SIGTERM')"]:
+            with self.subTest(ending=ending):
+                self.reject_load(text, ending)
+
+    def reject_load(self, output, ending):
+        script = self.stand_in(output, ending)
+        self.cli("route", "--cards", CARDS, "--quota-json", self.quota,
+                 "--live-load", "--node", self.node, "--load-script",
+                 script, code=1, error="--load-script")
+
+    def test_real_quota(self):
+        script = ROOT.parent / "runtime/allocation/quota.mjs"
+        flags = ["--node", self.node, "--quota-script", script]
+        for name, path in [("empty", None), ("settings", ".t3/userdata/settings.json"),
+                           ("cache", ".cache/axstack/quota.json")]:
+            home = self.tmp / name
+            home.mkdir()
+            self.env["HOME"] = str(home)
+            if path:
+                (home / path).parent.mkdir(parents=True)
+                self.write(home / path, "{")
+            for args in [["status"], ["candidates", "--pressure-only", "--gate"],
+                         ["candidates", "--threads", self.threads]]:
+                with self.subTest(home=name, args=args):
+                    result = json.loads(self.cli(*args, *flags, code=2))
+                    self.assertEqual(result["status"], "hold_unknown_quota")
+                    self.assertFalse(result["should_wake"])
+        # The real script rejects a cache that aliases its settings.
+        home = self.tmp / "cache"
+        self.env["HOME"] = str(home)
+        settings = home / ".t3/userdata/settings.json"
+        settings.parent.mkdir(parents=True)
+        os.link(home / ".cache/axstack/quota.json", settings)
+        self.cli("status", *flags, code=1, error="--quota-script")
+
+    def test_bad_quota_ending(self):
+        for code in (1, 2):
+            with self.subTest(code=code):
+                script = self.stand_in(json.dumps(quota()), f"process.exitCode = {code}")
+                self.cli("status", "--node", self.node, "--quota-script",
+                         script, code=1, error="--quota-script")
+
+    def test_gate_in_minimal_shell(self):
+        for name, data, code in [
+            ("hot", quota("google"), 0), ("cold", quota(), 3),
+            ("unknown", {"now": NOW, "pools": {}}, 2),
+            ("malformed", "{", 1), ("missing", None, 1),
+        ]:
+            with self.subTest(case=name):
+                path = self.write(name, data) if data else self.tmp / name
+                args = ["candidates", "--pressure-only", "--quota-json", path]
+                gated = self.cli(*args, "--gate", shell=True, code=code,
+                                 error="--quota-json" if code == 1 else None)
+                if code == 1:
+                    self.cli(*args, shell=True, code=1, error="--quota-json")
+                else:
+                    self.assertEqual(gated, self.cli(*args, code=2 if code == 2 else 0))
+                    self.assertEqual(json.loads(gated)["should_wake"], code == 0)
+        self.cli("candidates", "--gate", "--threads", self.threads, "--quota-json", self.quota,
+                 shell=True, code=1, error="--gate")
+
+    def test_config_and_overrides(self):
+        script = self.write("quota.mjs", f"console.log(JSON.stringify({json.dumps(quota())}))")
+        load = self.write("load.mjs", 'console.log(JSON.stringify({hosts: []}))')
+        config = dict(node=str(self.node), quota_script=str(script), load_script=str(load), cards=str(CARDS))
+        cfg = self.write("config.json", config)
+        self.cli("route", "--config", cfg, "--live-load")
+        self.cli("status", "--config", cfg)
+        self.cli("candidates", "--threads", self.threads, "--config", cfg)
+        self.cli("candidates", "--pressure-only", "--config", cfg)
+        self.cli(*self.record, "--config", cfg)
+        self.assertEqual(json.loads(self.state.read_text())["history"]["env-1::chat"]["lastSwitchedAt"], NOW)
+        self.write("config.json", {key: "/absent" for key in config})
+        self.cli("route", "--cards", CARDS, "--node", self.node, "--quota-script", script,
+                 "--load-script", load, "--live-load", "--config", cfg)
+        self.cli("status", "--config", cfg, "--quota-json", self.quota)
+        self.cli(*self.record, "--now", NOW)
+        self.cli("status", "--quota-json", self.quota)
+
+    def test_location_errors(self):
+        route = ["route", "--cards", CARDS, "--quota-json", self.quota, "--live-load"]
+        for command, error in [
+            (["status"], "--node"), (["status", "--node", self.node], "--quota-script"),
+            ([*route, "--node", self.node], "--load-script"),
+            (["status", "--node", "node"], "--node"),
+            (["status", "--node", self.node, "--quota-script", "quota.mjs"], "--quota-script"),
+            ([*route, "--node", self.node, "--load-script", "load.mjs"], "--load-script"),
+            (["status", "--node", "/absent", "--quota-script", self.quota], "--node"),
+            (["status", "--node", self.node, "--quota-script", "/absent"], "--quota-script"),
+            ([*route, "--node", self.node, "--load-script", "/absent"], "--load-script"),
+            ([*self.record], "--node"),
+        ]:
+            with self.subTest(command=command):
+                self.cli(*command, code=1, error=error)
+        for key in ("node", "quota_script", "load_script", "cards"):
+            with self.subTest(key=key):
+                cfg = self.write("config", {key: "relative"})
+                self.cli("status", "--config", cfg, "--quota-json", self.quota, code=1, error=key)
+
+    def test_file_errors(self):
+        for path in (self.tmp / "missing", self.write("bad", "{"), self.tmp):
+            for flag, command in [
+                ("--config", ["status", "--quota-json", self.quota]),
+                ("--cards", ["route", "--quota-json", self.quota]),
+                ("--quota-json", ["status"]),
+                ("--load-json", ["route", "--cards", CARDS, "--quota-json", self.quota]),
+                ("--threads", ["candidates", "--quota-json", self.quota]),
+                ("--protected", ["candidates", "--threads", self.threads, "--quota-json", self.quota]),
+                ("--state", ["candidates", "--threads", self.threads, "--quota-json", self.quota]),
+            ]:
+                with self.subTest(path=path, flag=flag):
+                    self.cli(*command, flag, path, code=1, error=flag)
+        self.state.write_text("{")
+        self.cli(*self.record, "--now", NOW, code=1, error="--state")
+        self.assertEqual(self.state.read_text(), "{")
+
+    def test_script_errors(self):
+        for body, reason in [('console.log("{")', "JSON"), ("process.exit(7)", "exit")]:
+            script = self.write("broken.mjs", body)
+            for args, flag in [(["status"], "--quota-script"),
+                               (["route", "--cards", CARDS, "--live-load",
+                                 "--quota-json", self.quota], "--load-script")]:
+                with self.subTest(flag=flag, reason=reason):
+                    proc = subprocess.run([self.binary, *args, "--node", self.node, flag, script],
+                                          capture_output=True, text=True, env=self.env)
+                    self.assertEqual(proc.returncode, 1)
+                    self.assertIn(flag, proc.stderr)
+                    self.assertIn(reason, proc.stderr)
+
+    def test_script_timeout(self):
+        script = self.write("hang.mjs", """
+import {writeFileSync} from 'node:fs';
+import {spawn} from 'node:child_process';
+const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 70000)'], {stdio:'inherit'});
+writeFileSync('pids', JSON.stringify([process.pid, child.pid]));
+setTimeout(()=>{}, 70000);
+""")
+        start = time.monotonic()
+        self.cli("candidates", "--pressure-only", "--gate", "--node", self.node,
+                 "--quota-script", script, code=1, error="timed out", timeout=55)
+        self.assertTrue(44 <= time.monotonic() - start < 55)
+        direct, descendant = json.loads((self.tmp / "pids").read_text())
+        for pid in (direct, descendant):
+            # A dead child can stay visible until its parent reaps it.
+            for _ in range(100):
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    break
+                try:
+                    stat = Path(f"/proc/{pid}/stat").read_bytes()
+                except OSError:
+                    pass
+                else:
+                    if stat.rpartition(b")")[2].startswith(b" Z "):
+                        break
+                time.sleep(0.01)
+            else:
+                self.fail(f"fixture process {pid} survived the timeout")
+
+    def test_builder(self):
+        import build_model_cards as builder
+
+        snapshot = {"date": "2026-01-01", "generatedAt": NOW, "benchmarks": [],
+                    "models": [], "variants": [], "observations": []}
+        for mid in builder.TARGET_MODELS:
+            snapshot["models"].append({"id": mid, "name": mid})
+            vid = mid + "@high"
+            snapshot["variants"].append({"id": vid, "modelId": mid, "effort": "high"})
+            for bench, score in [("aa-intelligence-index-v5.1.1", 50),
+                                 ("aa-cost-per-task-index", 1), ("bughunt", 10)]:
+                snapshot["observations"].append({"variantId": vid, "benchmarkId": bench, "value": score})
+        program = self.tmp / "build_model_cards.py"
+        shutil.copyfile(ROOT / program.name, program)
+        out = self.tmp / "model_cards.json"
+        subprocess.run([sys.executable, program, "--snapshot", self.write("snap", snapshot)],
+                       cwd=self.tmp.parent, check=True, capture_output=True)
+        cards = json.loads(out.read_text())
+        self.assertEqual(cards["source"], builder.SNAPSHOT_URL)
+        self.assertEqual(cards["snapshot_date"], snapshot["date"])
+        self.assertEqual(cards["generated_at"], NOW)
+        self.assertEqual(cards["models"]["gpt-6.2-sol"]["variants"][0]["aa_index_v5_1_1"], 50)
+        by_flag = self.cli("route", "--cards", out, "--quota-json", self.quota)
+        config = self.write("locations", {"cards": str(out)})
+        self.assertEqual(by_flag, self.cli("route", "--config", config, "--quota-json", self.quota))
+        self.assertEqual(json.loads(by_flag)["source"], cards["source"])
+        self.assertEqual(json.loads(by_flag)["snapshot_date"], cards["snapshot_date"])
+
+    def test_quota_script_is_read_only(self):
+        script = self.write("probe.mjs", """
+import {writeFileSync} from 'node:fs';
+writeFileSync("args", JSON.stringify(process.argv.slice(2)));
+console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
+""")
+        self.cli("status", "--node", self.node, "--quota-script", script, code=2)
+        self.assertEqual(json.loads((self.tmp / "args").read_text()), ["status", "--json", "--no-cache"])
+
+    def test_each_required_setting(self):
+        script = self.write("quota.mjs", f"console.log(JSON.stringify({json.dumps(quota())}))")
+        load = self.write("load.mjs", 'console.log(JSON.stringify({hosts: []}))')
+        full = dict(node=str(self.node), quota_script=str(script), load_script=str(load), cards=str(CARDS))
+        for missing in full:
+            settings = {k: v for k, v in full.items() if k != missing}
+            flags = [arg for k, v in settings.items() for arg in ("--" + k.replace("_", "-"), v)]
+            for args in [flags, ["--config", self.write("settings", settings)]]:
+                with self.subTest(missing=missing, args=args):
+                    self.cli("route", "--live-load", *args, code=1, error="--" + missing.replace("_", "-"))
+
+    def test_direct_and_router_inputs(self):
+        pred = self.write("prediction", {
+            "owner": {"label": "unknown", "prob": 1}, "workload_flags": {},
+            "task_strength": {"primary": "coding_bugfix", "probs": {"coding_bugfix": 1}},
+            "difficulty_tier": {"label": "standard", "effective": "standard"},
+            "host_placement": {"status": "withheld_uncertain"},
+        })
+        args = ["route", "--cards", CARDS, "--quota-json", self.quota]
+        direct = json.loads(self.cli(*args, "--strength", "coding_bugfix", "--tier", "standard"))
+        routed = json.loads(self.cli(*args, "--router-json", pred))
+        for key in ("selected_model", "selected_effort", "selected_lab"):
+            self.assertEqual(direct[key], routed[key])
+        self.cli(*args, "--router-json", pred, "--tier", "standard", code=1, error="--router-json")
+        for flag in ("--bundle", "--prompt", "--eval-script", "--eval-python"):
+            self.cli(*args, flag, "unused", code=1, error=flag)
+
+    def test_no_cards_or_home(self):
+        self.env = {"PATH": os.defpath}
+        q = self.write("hot", quota("google"))
+        args = ["--quota-json", q]
+        self.cli("route", *args, code=1, error="build_model_cards.py --fetch")
+        self.cli("status", *args)
+        plan = json.loads(self.cli("candidates", "--threads", self.threads, *args))
+        self.assertEqual(plan["moves"], [])
+        self.cli("candidates", "--pressure-only", *args)
+        self.cli("candidates", "--pressure-only", "--gate", *args)
+        self.cli(*self.record, "--now", NOW)
+
+    def test_gate_cannot_succeed_on_help_or_as_an_option_value(self):
+        for args in (["--gate", "--help"], ["--help", "--gate"],
+                     ["--pressure-only", "--gate", "-h"],
+                     ["--pressure-only", "--default-environment", "--gate"]):
+            with self.subTest(args=args):
+                self.cli("candidates", *args, "--quota-json", self.quota,
+                         code=1, shell=True, error="--gate")
+
+    def test_planner_boundaries_and_preconditions(self):
+        args = ["candidates", "--include-ordinary-chats", "--threads", self.threads,
+                "--quota-json", self.quota, "--state", self.state, "--max-moves", "1"]
+        row = dict(SAFE, threadId="chat", environmentId="env-1", status="idle", latestRunId="run-1",
+                   model="gemini-4-neon", providerInstanceId="antigravity", updatedAt="2026-01-01T04:00:00Z")
+        for emergency, before, boundary in [
+            (False, "02:00:01", "02:00:00"),
+            (True, "04:30:01", "04:30:00"),
+            (False, "02:00:00.001", "02:00:00.000"),
+            (True, "04:30:00.001", "04:30:00.000"),
+        ]:
+            data = quota("google")
+            if emergency:
+                data["pools"]["google"]["state"] = "exhausted"
+            self.write("quota.json", data)
+            for clock in (before, boundary):
+                with self.subTest(emergency=emergency, last=clock):
+                    history = {"env-1::chat": {"lastSwitchedAt": f"2026-01-01T{clock}Z"}}
+                    self.write("state.json", {"history": history})
+                    self.write("threads.json", [row, dict(row, threadId="second")])
+                    result = json.loads(self.cli(*args))
+                    move, = result["moves"]
+                    skip, = result["skipped"]
+                    self.assertEqual(move["emergency"], emergency)
+                    self.assertEqual(move["expect"], {"latestRunId": "run-1",
+                                                      "model": row["model"], "lab": "google"})
+                    if clock == before:
+                        self.assertEqual((skip["threadId"], skip["reason"]), ("chat", "cooldown"))
+                    else:
+                        self.assertEqual(move["threadId"], "chat")
+                        self.assertEqual(skip["reason"], "max-moves-reached")
+        self.write("quota.json", quota("google"))
+        self.write("threads.json", [dict(row, updatedAt="2026-01-01T04:00:01Z")])
+        self.assertEqual(json.loads(self.cli(*args))["skipped"][0]["reason"], "warm-cache-dwell")
+
+    def plan(self, rows, *flags, data=None, opt_in=True, now=NOW):
+        args = ["candidates", "--threads", self.write("rows", rows),
+                "--quota-json", self.write("pools", data or quota("google")),
+                "--now", now, *flags]
+        if opt_in:
+            args.append("--include-ordinary-chats")
+        return json.loads(self.cli(*args))
+
+    def test_fractional_idle_time(self):
+        for updated, now, reason in [
+            ("04:00:00.900Z", "05:00:00Z", "warm-cache-dwell"),
+            ("05:00:00.001Z", "05:00:00Z", "future-timestamp"),
+            ("04:00:00.9Z", "05:00:00.900Z", None),
+            ("05:00:00.1209+01:00", "05:00:00.12Z", None),
+        ]:
+            with self.subTest(updated=updated):
+                row = dict(CHAT | SAFE, updatedAt="2026-01-01T" + updated)
+                result = self.plan([row], now="2026-01-01T" + now)
+                self.assertEqual(len(result["moves"]), int(reason is None))
+                self.assertEqual([s["reason"] for s in result["skipped"]],
+                                 [reason] if reason else [])
+
+    def test_record_fractional_order(self):
+        later = "2026-01-01T05:00:00.120Z"
+        self.cli(*self.record, "--now", later)
+        self.cli(*self.record[:-4], "--from", "claude", "--to", "google",
+                 "--now", "2026-01-01T05:00:00.119Z")
+        entry = json.loads(self.state.read_text())["history"]["env-1::chat"]
+        self.assertEqual(entry["lastSwitchedAt"], later)
+        self.assertEqual(entry["lastFromLab"], "google")
+        self.assertEqual(entry["lastToLab"], "claude")
+
+    def test_record_refuses_symlink(self):
+        target = self.tmp / "target"
+        for exists in (False, True):
+            with self.subTest(exists=exists):
+                self.state.unlink(missing_ok=True)
+                self.state.symlink_to(target)
+                if exists:
+                    target.write_bytes(b'{"history":{}}')
+                self.cli(*self.record, "--now", NOW, code=1, error="symlink")
+                self.assertEqual(self.state.readlink(), target)
+                self.assertFalse((self.tmp / "state.json.lock").exists())
+                self.assertEqual(target.exists(), exists)
+                if exists:
+                    self.assertEqual(target.read_bytes(), b'{"history":{}}')
+
+        self.state.unlink()
+        self.write("state.json", {"history": {}})
+        lock = self.tmp / "state.json.lock"
+        with lock.open("w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            with subprocess.Popen([self.binary, *self.record, "--now", NOW], env=self.env,
+                                  stderr=subprocess.PIPE, text=True) as child:
+                try:
+                    # Opening this lock happens after the first path check.
+                    deadline = time.monotonic() + 5
+                    fds = Path(f"/proc/{child.pid}/fd")
+                    while not any(fd.resolve() == lock for fd in fds.iterdir()):
+                        self.assertIsNone(child.poll())
+                        self.assertLess(time.monotonic(), deadline)
+                        time.sleep(0.01)
+                    self.state.unlink()
+                    self.state.symlink_to(target)
+                finally:
+                    fcntl.flock(held, fcntl.LOCK_UN)
+                _, error = child.communicate(timeout=5)
+                self.assertEqual(child.returncode, 1, error)
+                self.assertIn("symlink", error)
+        self.assertEqual(self.state.readlink(), target)
+        self.assertEqual(target.read_bytes(), b'{"history":{}}')
+
+    def test_protected_ids(self):
+        row = dict(CHAT | SAFE, threadId=" chat ",
+                   environmentId=" env-1")
+        pools = self.write("q", quota("google"))
+        for wrapped in (False, True):
+            def file(entries):
+                data = {"protected": entries} if wrapped else entries
+                return self.write("protected", data)
+
+            for entry in [{}, {"threadId": None}, {"threadId": ""},
+                          {"threadId": " \t"}]:
+                with self.subTest(wrapped=wrapped, invalid=entry):
+                    path = file([{"threadId": "other"}, entry])
+                    self.cli("candidates", "--protected", path,
+                             "--threads", self.write("rows", [row]),
+                             "--quota-json", pools,
+                             "--include-ordinary-chats", code=1,
+                             error="--protected")
+            for env, matched in [(None, True), ("env-1 ", True),
+                                 ("env-2", False)]:
+                with self.subTest(wrapped=wrapped, environment=env):
+                    ref = {"threadId": "chat\t"}
+                    if env:
+                        ref["environmentId"] = env
+                    plan = self.plan([row], "--protected", file([ref]))
+                    self.assertEqual(bool(plan["moves"]), not matched)
+                    reasons = [s["reason"] for s in plan["skipped"]]
+                    expected = ["protected"] if matched else []
+                    self.assertEqual(reasons, expected)
+
+    def test_trimmed_history_key(self):
+        self.cli(*self.record, "--now", NOW)
+        row = dict(CHAT | SAFE, threadId=" chat ")
+        plan = self.plan([row], "--state", self.state)
+        self.assertEqual(plan["moves"], [])
+        skip, = plan["skipped"]
+        self.assertEqual(skip["reason"], "cooldown")
+        self.assertEqual(skip["threadId"], "chat")
+
+    def test_field_inventory(self):
+        source = (ROOT / "candidates.blood").read_text() + (ROOT / "quota_state.blood").read_text()
+        for kind, fields in FIELDS.items():
+            if kind not in ("PullRequest", "HistoryKey"):
+                body = source.split(f"struct {kind} {{", 1)[1].split("\n}", 1)[0]
+                self.assertEqual(set(re.findall(r"^\s*(\w+):", body, re.M)), set(fields), kind)
+
+    def probe_candidates(self, *args):
+        result = subprocess.run([self.binary, "candidates", "--quota-json", self.quota, *args],
+                                env=self.env, text=True, capture_output=True, timeout=10)
+        self.assertIn(result.returncode, (0, 1, 2, 3), result.stderr)
+        return result.returncode, json.loads(result.stdout) if result.stdout else {}
+
+    def test_lost_facts(self):
+        for gate in (0, 3, 2):
+            for kind, fields in FIELDS.items():
+                for field, fact in fields.items():
+                    value, rule = fact.clear, fact.rule
+                    garbled = -1 if type(value) is int else " "
+                    for change in ("clear", "delete", "null", "type", "garble", "typo"):
+                        if change == "clear" and (kind, field) != ("RawThreadRow", "threadId"):
+                            continue
+                        with self.subTest(gate=gate, kind=kind, field=field, change=change):
+                            row = clear("RawThreadRow")
+                            ref = clear("ProtectedRef")
+                            entry = clear("ThreadSwitchHistory")
+                            key = clear("HistoryKey")
+                            source = clear("PoolState")
+                            data = quota()
+                            data["pools"]["google"] = source
+                            if gate != 0:
+                                source["sessionRemaining"] = 80
+                            if gate == 2:
+                                for pool in data["pools"].values():
+                                    pool["state"] = "unknown"
+                            state = {"history": {key["environment::thread"]: entry}}
+                            target = {"RawThreadRow": row, "PullRequest": row["pullRequests"][0],
+                                      "PoolState": source, "ProtectedRef": ref,
+                                      "ThreadSwitchHistory": entry, "HistoryKey": key,
+                                      "CandidateStateEnvelope": state}[kind]
+                            if change == "delete":
+                                del target[field]
+                            elif change == "typo":
+                                target[field + "x"] = target.pop(field)
+                            elif change != "clear":
+                                wrong_type = {} if isinstance(value, list) else [False]
+                                target[field] = {"null": None, "type": wrong_type, "garble": garbled}[change]
+                            if kind == "HistoryKey":
+                                # JSON object names are always strings.
+                                name = "env-1:chat" if change == "typo" else str(key.get(field, ""))
+                                state = {"history": {name: entry}}
+                            self.write("quota.json", data)
+                            code, plan = self.probe_candidates(
+                                "--include-ordinary-chats", "--threads", self.write("rows", [row]),
+                                "--protected", self.write("refs", [ref]), "--state", self.write("state", state))
+                            exit_code, pressure = self.probe_candidates("--pressure-only", "--gate")
+                            if change == "clear":
+                                self.assertEqual(exit_code, gate)
+                                self.assertEqual(code, 2 if gate == 2 else 0)
+                                self.assertEqual(len(plan["moves"]), int(gate == 0))
+                            if gate:
+                                self.assertNotEqual(exit_code, 0)
+                            for result in (plan, pressure):
+                                if gate:
+                                    self.assertFalse(result.get("should_wake"))
+                                for item in result.get("hot", []) + result.get("moves", []):
+                                    self.assertFalse(item["emergency"])
+                            required = rule == REQUIRED and change != "clear"
+                            if change == "null" and "null" in fact.losses:
+                                required = False  # explicit null is the clear value
+                            self.assertLessEqual(len(plan.get("moves", [])), int(not gate and not required))
+
+    def test_damaged_protections(self):
+        for kind, fields in FIELDS.items():
+            for field, fact in fields.items():
+                if fact.block is ...:
+                    continue
+                with self.subTest(kind=kind, field=field):
+                    self.check_blocker(kind, field, fact)
+
+    def check_blocker(self, kind, field, fact):
+        row = clear("RawThreadRow")
+        ref = clear("ProtectedRef")
+        state = {"history": {}}
+        key = clear("HistoryKey")
+        entry = clear("ThreadSwitchHistory")
+        pools = quota("google")["pools"]
+        del pools["openai"]  # Only one destination can allow a wake.
+        destination = pools["claude"]
+        # For matching guards, hold the other side of the match fixed.
+        if kind == "RawThreadRow" and field == "environmentId":
+            ref.update(threadId="chat", environmentId="env-2")
+        if kind == "ProtectedRef" and field == "environmentId":
+            ref["threadId"] = "chat"
+            row["environmentId"] = "env-2"
+        if kind == "HistoryKey":
+            row["threadId"] = "target"
+            entry["lastSwitchedAt"] = NOW
+        if kind == "ThreadSwitchHistory":
+            state["history"]["env-1::chat"] = entry
+        target = {"RawThreadRow": row, "PullRequest": row["pullRequests"][0],
+                  "PoolState": destination, "ProtectedRef": ref,
+                  "ThreadSwitchHistory": entry, "HistoryKey": key,
+                  "CandidateStateEnvelope": state}[kind]
+
+        clear_value = target.get(field, fact.clear)
+        changes = {"clear": clear_value, "block": fact.block, "delete": ..., "typo": ...,
+                   "null": None, "type": {} if isinstance(fact.block, list) else [False],
+                   "blank": "  ", "negative": -1}
+        if isinstance(fact.block, str):
+            text = fact.block
+            changes.update(changed="x" + text[1:], added="x" + text, reversed=text[::-1])
+        losses = set()
+        for change, value in changes.items():
+            target.pop(field + "x", None)
+            if value is ...:
+                target.pop(field, None)
+                if change == "typo":
+                    target[field + "x"] = fact.block
+            else:
+                target[field] = value
+            if kind == "HistoryKey":
+                # JSON keys must be strings. A malformed separator is invalid.
+                name = "env-1:target" if change == "typo" else str(key.get(field, ""))
+                state["history"] = {name: entry}
+            self.write("quota.json", {"now": NOW, "pools": pools})
+            code, plan = self.probe_candidates(
+                "--include-ordinary-chats", "--threads", self.write("rows", [row]),
+                "--protected", self.write("refs", [ref]), "--state", self.write("state", state))
+            moves = plan.get("moves", [])
+            if change == "clear":
+                self.assertEqual(len(moves), 1)
+            elif change == "block":
+                self.assertEqual(code, 0)
+                self.assertEqual(moves, [])
+            elif moves:
+                losses.add(change)
+            # Chat eligibility cannot suppress a pool wake. For a pool
+            # blocker, check both the plan and the independent gate.
+            results = [plan]
+            if kind == "PoolState":
+                gate, pressure = self.probe_candidates("--pressure-only", "--gate")
+                results.append(pressure)
+                expected = change == "clear" or change in fact.losses
+                self.assertEqual(gate == 0, expected, change)
+                for result in results:
+                    self.assertEqual(bool(result.get("should_wake")), expected, change)
+            for result in results:
+                for item in result.get("hot", []) + result.get("moves", []):
+                    # An intact hold already marks the destination as blocked.
+                    if field == "hold" and change == "block" and item.get("lab") == "claude":
+                        continue
+                    self.assertFalse(item["emergency"], change)
+        self.assertEqual(losses, set(fact.losses))
+
+    def test_paths_cover_runtime_imports(self):
+        workflow = (ROOT.parent / ".github/workflows/ci.yml").read_text()
+        patterns = re.search(r"([^\s]+)\)\s+cli=true", workflow).group(1).split("|")
+        pending = [ROOT.parent / path for file in (ROOT / "tests").glob("*.*")
+                   if file.suffix in (".mjs", ".py")
+                   for path in re.findall(r"runtime/[\w./-]+\.mjs", file.read_text())]
+        seen = set()
+        while pending:
+            file = pending.pop().resolve()
+            if file in seen:
+                continue
+            seen.add(file)
+            pending.extend(file.parent / name for name in
+                           re.findall(r"""['"](\.{1,2}/[^'"]+\.mjs)['"]""", file.read_text()))
+        self.assertTrue(seen)
+        for file in seen:
+            path = file.relative_to(ROOT.parent).as_posix()
+            self.assertTrue(any(fnmatchcase(path, p) for p in patterns), path)
+        for file in (ROOT.parent / "native").rglob("*"):
+            self.assertFalse(any(fnmatchcase(file.relative_to(ROOT.parent).as_posix(), p)
+                                 for p in patterns), file)
+
+    def test_node_environment(self):
+        keys = ["NODE_OPTIONS", "NODE_COMPILE_CACHE", "NODE_V8_COVERAGE", "NODE_REDIRECT_WARNINGS"]
+        self.env.update(dict.fromkeys(keys, str(self.tmp / "output")))
+        self.env.update(NODE_OPTIONS="--no-warnings", NODE_OPTIONS_EXTRA="keep=me")
+        probe = self.write("probe.mjs", """
+import {writeFileSync} from 'node:fs';
+writeFileSync("env", JSON.stringify(process.env));
+console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
+""")
+        self.cli("status", "--node", self.node, "--quota-script", probe, code=2)
+        env = json.loads((self.tmp / "env").read_text())
+        self.assertEqual(set(keys).intersection(env), set())
+        for key in ("HOME", "PATH", "NODE_OPTIONS_EXTRA"):
+            self.assertEqual(env[key], self.env[key])
+
+    def test_missing_state(self):
+        args = ["candidates", "--threads", self.threads, "--quota-json", self.quota]
+        expected = self.cli(*args)
+        message = f'Missing --state file {self.state}. For a new history create it with {{"history":{{}}}}'
+        self.cli(*args, "--state", self.state, code=1, error=message)
+        for flags in ([], ["--gate"]):
+            with self.subTest(flags=flags):
+                self.cli("candidates", "--pressure-only", *flags, "--quota-json",
+                         self.quota, "--state", self.state, code=1, error=message)
+        self.assertFalse(self.state.exists())
+        self.write("state.json", {"history": {}})
+        self.assertEqual(self.cli(*args, "--state", self.state), expected)
+
+    def test_history_keys(self):
+        for key in ("", "chat", "::chat", "env::", " env::chat", "env::chat ", "env ::chat", "env:: chat"):
+            for action in (self.record + ["--now", NOW],
+                           ["candidates", "--threads", self.threads, "--state", self.state,
+                            "--quota-json", self.quota]):
+                with self.subTest(key=key, action=action[1]):
+                    self.write("state.json", {"history": {key: {}}})
+                    before = self.state.read_bytes()
+                    self.cli(*action, code=1, error="--state")
+                    self.assertEqual(self.state.read_bytes(), before)
+        self.write("state.json", {"history": {}})
+        before = self.state.read_bytes()
+        self.cli(*self.record[:5], "env ::alias", *self.record[6:], "--now", NOW, code=1, error="--state")
+        self.assertEqual(self.state.read_bytes(), before)
+        self.write("state.json", {"history": {"env-1::chat::more": {"lastSwitchedAt": NOW}}})
+        skip, = self.plan([dict(CHAT | SAFE, threadId="chat::more")], "--state", self.state)["skipped"]
+        self.assertEqual(skip["reason"], "cooldown")
+        self.cli(*self.record, "--now", NOW)
+
+    def test_record_lock(self):
+        with tempfile.TemporaryDirectory(dir=ROOT) as folder:
+            state = Path(folder) / "history"
+            lock = state.with_suffix(".lock")
+            args = [*self.record[:3], state, *self.record[4:], "--now", NOW]
+            with lock.open("w") as held:
+                fcntl.flock(held, fcntl.LOCK_SH)
+                with subprocess.Popen([self.binary, *args], env=self.env, stdout=subprocess.PIPE) as child:
+                    try:
+                        with self.assertRaises(subprocess.TimeoutExpired):
+                            child.wait(timeout=0.25)
+                        self.assertFalse(state.exists())
+                    finally:
+                        fcntl.flock(held, fcntl.LOCK_UN)
+                    self.assertEqual(child.wait(timeout=5), 0)
+            before = state.read_bytes()
+            lock.unlink()
+            lock.symlink_to(state)
+            self.cli(*args, code=1, error="lock")
+            self.assertEqual(state.read_bytes(), before)
+
+    def test_default_cap_and_stale_gate(self):
+        rows = [dict(CHAT | SAFE, threadId=str(i)) for i in range(3)]
+        plan = self.plan(rows)
+        self.assertEqual(len(plan["moves"]), 2)
+        self.assertEqual(plan["skipped"][0]["reason"], "max-moves-reached")
+        data = quota("google")
+        for pool in data["pools"].values():
+            pool["stale"] = True
+        self.cli("candidates", "--pressure-only", "--gate", "--quota-json", self.write("q", data), code=2)
+
+    def test_unidentified_provider(self):
+        for provider in (None, {}, "", "renamed", "codex"):
+            with self.subTest(provider=provider):
+                row = dict(CHAT | SAFE, providerInstanceId=provider)
+                skip, = self.plan([row])["skipped"]
+                self.assertEqual(skip["reason"], "unknown-current-lab")
+
+    def test_incomplete_links(self):
+        clear = LINK
+        for change in [
+            {"pullRequestCount": 1}, {"pullRequests": []}, {"pullRequests": [clear]},
+            {"pullRequestCount": 1, "pullRequests": [clear, dict(clear, number=8)]},
+            {"pullRequestCount": 2, "pullRequests": [clear]},
+            {"pullRequestCount": 1, "pullRequests": [{}]},
+            {"pullRequestCount": 0, "openPullRequestCount": 1},
+            {"pullRequestCount": 1, "openPullRequestCount": 2, "pullRequests": [clear]},
+            {"openPullRequestCount": 1},
+            *[{field: bad} for field in ("pullRequestCount", "openPullRequestCount")
+              for bad in (None, False, -1, 0.5, "0", {})],
+        ]:
+            with self.subTest(change=change):
+                skip, = self.plan([CHAT | SAFE | change])["skipped"]
+                self.assertEqual((skip["reason"], skip["missing_fields"]),
+                                 ("missing-safety-fields", ["pullRequests"]))
+        for change in [{}, {"pullRequestCount": 0}, {"pullRequestCount": 0, "pullRequests": []}]:
+            self.assertEqual(len(self.plan([CHAT | SAFE | change])["moves"]), 1)
+
+    def test_thread_inputs(self):
+        listing = {k: v for k, v in CHAT.items() if k != "environmentId"}
+        read = dict(listing, activeRunId=None, pendingRequestCount=0)
+        closed = [dict(LINK, number=n, state="closed") for n in range(1, 4)]
+        opened = [dict(LINK, number=n, state="open") for n in range(1, 15)]
+        for raw, reason, complete, movable in [
+            ({"threads": [listing]}, "missing-safety-fields", {}, True),
+            ({"thread": read}, "missing-safety-fields", {}, True),
+            ({"thread": dict(read, **SAFE, pullRequestCount=3)}, "missing-safety-fields",
+             {"pullRequests": closed, "pullRequestCount": 3}, True),
+            ({"thread": dict(read, **SAFE, pullRequestCount=14, openPullRequestCount=14,
+                             pullRequests=opened[:5])}, "missing-safety-fields",
+             {"pullRequests": opened, "pullRequestCount": 14}, True),
+            ({"thread": dict(read, **SAFE, pullRequestCount=2,
+                             pullRequests=[closed[0], dict(closed[1], watching=True)])},
+             "busy-queued-or-watched", {}, False),
+            ({"thread": dict(read, **SAFE, delegatedFrom={"environmentId": "elsewhere", "threadId": "parent"})},
+             "subagent-or-child", {}, False),
+            ({"thread": dict(read, **SAFE, movedTo={"environmentId": "elsewhere", "threadId": "next"})},
+             "inactive", {}, False),
+        ]:
+            with self.subTest(raw=raw):
+                flags = ("--default-environment", "env-1")
+                plan = self.plan(raw, *flags)
+                self.assertEqual(plan["moves"], [])
+                self.assertEqual(plan["skipped"][0]["reason"], reason)
+                row = raw.get("thread", listing) | SAFE | complete
+                self.assertEqual(bool(self.plan([row], *flags)["moves"]), movable)
+
+    def test_incomplete_pools_are_unknown(self):
+        for field in POOL_DEFAULTS:
+            with self.subTest(field=field):
+                data = quota("google")
+                del data["pools"]["google"][field]
+                self.assertEqual(self.plan([CHAT | SAFE], data=data)["hot"], [])
+                for pool in data["pools"].values():
+                    pool.pop(field, None)
+                path = self.write("q", data)
+                for args in [("candidates", "--pressure-only", "--gate"),
+                             ("candidates", "--threads", self.threads),
+                             ("status",), ("route", "--cards", CARDS)]:
+                    with self.subTest(command=args):
+                        self.cli(*args, "--quota-json", path, code=2)
+
+    def test_pool_inputs(self):
+        for change in [
+            *[{"state": word} for word in ("blocked", "hold", "unavailable", "OK", " ok ", "other")],
+            {"hold": ""}, {"hold": "2026-01-01T04:00:00"}, {"quotaPressure": -1},
+            *[{field: n} for field in ("remaining", "sessionRemaining") for n in (-1, 101)],
+        ]:
+            with self.subTest(change=change):
+                data = quota("google")
+                data["pools"]["google"].update(change)
+                self.assertEqual(self.plan([CHAT | SAFE], data=data)["hot"], [])
+                data["pools"] = {"google": data["pools"]["google"]}
+                path = self.write("q", data)
+                self.cli("candidates", "--pressure-only", "--gate", "--quota-json", path, code=2)
+                self.cli("route", "--cards", CARDS, "--quota-json", path, code=2)
+        for state in ("exhausted", "reserve", "throttled", "unknown", "behind", "ok"):
+            with self.subTest(state=state):
+                pool = dict(quota()["pools"]["google"], state=state)
+                path = self.write("q", {"now": NOW, "pools": {"google": pool}})
+                self.cli("route", "--cards", CARDS, "--quota-json", path,
+                         code=0 if state in ("behind", "ok") else 2)
+        for count in (0, None):
+            data = quota()
+            pool = data["pools"]["google"]
+            if count is None:
+                del pool["viableAccounts"]
+            else:
+                pool["viableAccounts"] = count
+            self.assertEqual(self.plan([CHAT | SAFE], data=data)["hot"], [])
+            pool["sessionRemaining"] = 10
+            move, = self.plan([CHAT | SAFE], data=data)["moves"]
+            self.assertFalse(move["emergency"])
+            pool["sessionRemaining"] = 80
+            data["pools"]["claude"]["sessionRemaining"] = 10
+            del data["pools"]["openai"]
+            self.assertFalse(self.plan([], data=data)["should_wake"])
+            data["pools"] = {"google": pool}
+            self.cli("route", "--cards", CARDS, "--quota-json", self.write("q", data), code=2)
+
+    def test_degraded_source(self):
+        for change, reason in [
+            ({"state": "exhausted"}, "pool-blocked-exhausted"),
+            ({"sessionRemaining": 10}, "session-5h-below-threshold"),
+            ({"state": "behind", "quotaPressure": 0.5}, "pressure-lead-gap"),
+        ]:
+            with self.subTest(reason=reason):
+                data = quota()
+                data["pools"]["google"].update(change, degraded=True)
+                plan = self.plan([CHAT | SAFE], data=data)
+                self.assertEqual(plan["moves"], [])
+                path = self.write("q", data)
+                gate = json.loads(self.cli("candidates", "--pressure-only", "--gate", "--quota-json", path, code=3))
+                status = json.loads(self.cli("status", "--quota-json", path))
+                for result in (gate, status, plan):
+                    self.assertFalse(result["should_wake"])
+                    hot, = result["hot"]
+                    self.assertEqual(hot["reason"], reason)
+                    self.assertFalse(hot["emergency"])
+                    self.assertEqual(hot["allowed_destinations"], [])
+                    self.assertEqual(hot["no_destination_reason"], "source-partly-unread")
+
+    def test_planner_single_destination_under_load(self):
+        # The load penalty eventually pushes the score below -1000.
+        data = quota("google")
+        del data["pools"]["openai"]
+        rows = [dict(CHAT | SAFE, threadId=str(i)) for i in range(7000)]
+        plan = self.plan(rows, "--max-moves", str(len(rows)), data=data)
+        self.assertEqual(len(plan["moves"]), len(rows))
+
+    def test_planner_history_and_handoff(self):
+        for origin in ("row", "history"):
+            with self.subTest(origin=origin):
+                row = CHAT | SAFE
+                entry = {"lastSwitchedAt": "2026-01-01T01:00:00Z"}
+                if origin == "row":
+                    row["seenLabs"] = ["openai"]
+                else:
+                    entry["seenLabs"] = ["openai"]
+                self.write("state.json", {"history": {"env-1::chat": entry}})
+                plan = self.plan([row], "--state", self.state)
+                move, = plan["moves"]
+                self.assertEqual((move["to_lab"], move["handoff"]),
+                                 ("openai", "delta"))
+
+        self.write("state.json", {"history": {"env-1::chat": {"lastSwitchedAt": "bad"}}})
+        plan = self.plan([CHAT | SAFE], "--state", self.state)
+        skip, = plan["skipped"]
+        self.assertEqual(skip["reason"], "corrupt-cooldown-timestamp")
+
+    def test_planner_thread_ids(self):
+        for prefix, kind, child in [
+            ("thread", "delegated-task", True),
+            ("thread", "example", False),
+            ("sample", "delegated-task", False),
+        ]:
+            with self.subTest(prefix=prefix, kind=kind):
+                row = dict(CHAT | SAFE, threadId=f"{prefix}:{kind}:example")
+                plan = self.plan([row])
+                self.assertEqual(len(plan["moves"]), 0 if child else 1)
+                self.assertEqual([s["reason"] for s in plan["skipped"]],
+                                 ["subagent-or-child"] if child else [])
+
+    def test_planner_empty_id_does_not_count_as_duplicate(self):
+        # Both rows would otherwise have the key env-1::alias::.
+        invalid = dict(CHAT | SAFE, environmentId="env-1::alias", threadId="")
+        valid = dict(CHAT | SAFE, threadId="alias::")
+        plan = self.plan([invalid, valid])
+        self.assertEqual([m["threadId"] for m in plan["moves"]], ["alias::"])
+        self.assertEqual([s["reason"] for s in plan["skipped"]], ["invalid-row"])
+
+    def test_planner_guards(self):
+        row = CHAT | SAFE
+        prefixes = ("CPT YK LKT VOA INS SCT ELD CRW CMD VCT DVR SQ "
+                    "REV RVW CNL JOB WRK RES SUB AUD").split()
+        child = "subagent-or-child"
+        cases = [
+            ([dict(row, threadId="")], "invalid-row"),
+            ([dict(row, status="")], "invalid-row"),
+            ([dict(row, environmentId="")], "missing-environment-id"),
+            ([dict(row, model="gpt-6.3-astra", providerInstanceId="codex")], "current-pool-healthy"),
+            ([dict(row, parentThreadId="parent")], child),
+            ([dict(row, relationshipToParent="fork")], child),
+            ([row, row], "duplicate-thread"),
+            ([dict(row, environmentId="env-1::alias"),
+              dict(row, threadId="alias::chat")], "duplicate-thread"),
+            ([row, dict(row, threadId=" chat ")], "duplicate-thread"),
+            ([row, dict(row, environmentId="env-2")],
+             "duplicate-thread"),
+            *[([row | {flag: True}], "inactive")
+              for flag in ("settled", "archived", "snoozed")],
+            *[([dict(row, title=f"[{prefix}] Notes")], "protected")
+              for prefix in prefixes],
+            ([row], "no-healthy-destination"),
+        ]
+        for rows, reason in cases:
+            with self.subTest(rows=rows, reason=reason):
+                data = quota("google")
+                if reason == "no-healthy-destination":
+                    data["pools"]["claude"]["remaining"] = 5
+                    data["pools"]["openai"]["remaining"] = 4
+                plan = self.plan(rows, data=data)
+                self.assertEqual(plan["moves"], [])
+                reasons = [s["reason"] for s in plan["skipped"]]
+                self.assertEqual(reasons, [reason] * len(rows))
+
+    def test_required_facts(self):
+        for names in [list(SAFETY_FIELDS), *([field] for field in SAFETY_FIELDS)]:
+            with self.subTest(missing=names):
+                row = CHAT | {k: v for k, v in SAFETY_FIELDS.items() if k not in names}
+                result = self.plan([row, dict(row | SAFE, threadId="complete")])
+                self.assertEqual([m["threadId"] for m in result["moves"]], ["complete"])
+                skip, = result["skipped"]
+                self.assertEqual(skip["reason"], "missing-safety-fields")
+                self.assertEqual(skip["missing_fields"], names)
+
+    def test_invalid_facts_are_local_to_one_row(self):
+        complete = dict(CHAT | SAFE, parentThreadId=None, relationshipToParent=None,
+                        settledAt=None, snoozedUntil=None)
+        for field in [*SAFETY_FIELDS, "pinned", "pendingBackgroundTasks", "blockedOnThreadWait",
+                      "pinnedModel", "readOnly", "waitingForInput", "archivedAt"]:
+            invalid = [None, {}, []] if field == "archivedAt" else [None, "false", {}]
+            if field in ("latestRunId", "title"):
+                invalid = [None, "", "  ", False, -1, {}, []]
+            if field in ("settledAt", "snoozedUntil"):
+                continue  # Both accept null and use the typed timestamp decoder.
+            if field == "activeRunId":
+                invalid = [False, {}, -1]
+            if field in ("queuedRunCount", "pendingRequestCount"):
+                invalid.extend([-1, False])
+            for value in invalid:
+                with self.subTest(field=field, value=value):
+                    result = self.plan([dict(complete, **{field: value}),
+                                        dict(complete, threadId="good")])
+                    self.assertEqual([m["threadId"] for m in result["moves"]], ["good"])
+                    skip, = result["skipped"]
+                    self.assertEqual(skip["reason"], "missing-safety-fields")
+                    self.assertEqual(skip["missing_fields"], [field])
+
+    def test_missing_fields_have_last_priority(self):
+        busy = "busy-queued-or-watched"
+        for field, value, reason in [
+            ("readOnly", True, "inactive"), ("waitingForInput", True, busy),
+            ("delegatedFrom", False, "subagent-or-child"), ("movedTo", {}, "inactive"),
+            ("queuedRunCount", 1, busy), ("pendingRequestCount", 1, busy),
+            ("activeRunId", "running", busy), ("blockedOnThreadWait", True, busy),
+            ("pendingBackgroundTasks", [{"taskId": "job"}], busy),
+            ("pinned", True, "pinned"), ("pinnedModel", True, "pinned"),
+            ("scheduled", True, "protected"), ("title", "[CMD] Notes", "protected"),
+            ("status", "running", busy),
+            ("model", "custom", "explicit-model-pinned"),
+        ]:
+            with self.subTest(field=field):
+                skip, = self.plan([CHAT | {field: value}])["skipped"]
+                self.assertEqual(skip["reason"], reason)
+                self.assertFalse(skip.get("missing_fields"))
+        data = quota("google")
+        for lab in ("claude", "openai"):
+            data["pools"][lab]["degraded"] = True
+        skip, = self.plan([CHAT], data=data)["skipped"]
+        self.assertEqual(skip["reason"], "no-healthy-destination")
+
+    def test_missing_fields_do_not_use_slots_or_change_spread(self):
+        rows = [dict(CHAT, threadId=f"unknown-{i}") for i in range(3)]
+        good = [dict(CHAT | SAFE, threadId=f"ready-{i}") for i in range(2)]
+        result = self.plan(rows + good)
+        self.assertEqual(result["moves"], self.plan(good)["moves"])
+        self.assertEqual([m["to_lab"] for m in result["moves"]], ["claude", "openai"])
+        self.assertEqual([s["missing_fields"] for s in result["skipped"]], [list(SAFETY_FIELDS)] * 3)
+
+    def test_emergency_idle_floor(self):
+        data = quota()
+        data["pools"]["google"]["state"] = "exhausted"
+        for stamp, reason in [("", "unknown-idle-age"), ("invalid", "unknown-idle-age"),
+                              ("2026-01-01T05:01:00Z", "future-timestamp"),
+                              ("2026-01-01T04:01:00Z", "warm-cache-dwell")]:
+            with self.subTest(stamp=stamp):
+                row = CHAT | SAFE
+                if stamp:
+                    row["updatedAt"] = stamp
+                else:
+                    del row["updatedAt"]
+                result = self.plan([row, dict(CHAT | SAFE, threadId="boundary")], data=data)
+                self.assertEqual([m["threadId"] for m in result["moves"]], ["boundary"])
+                self.assertEqual(result["skipped"][0]["reason"], reason)
+        for value in ("0", "59"):
+            self.cli("candidates", "--threads", self.threads, "--quota-json", self.quota,
+                     "--min-idle-mins", value, code=1, error="--min-idle-mins")
+        skip, = self.plan([CHAT | SAFE], "--min-idle-mins", "61", data=data)["skipped"]
+        self.assertEqual(skip["reason"], "warm-cache-dwell")
+
+    def test_managed_roles_and_prefixes(self):
+        for opt_in in (False, True):
+            for role in (" AxStack-Owner ", " AxStack-DRIVER ", "owner", "driver",
+                         "commander", "owenr", "  ", 7, {}, False, []):
+                with self.subTest(role=role, opt_in=opt_in):
+                    rows = [dict(CHAT | SAFE, role=role, threadId="managed"), CHAT | SAFE]
+                    result = self.plan(rows, opt_in=opt_in)
+                    self.assertEqual([m["threadId"] for m in result["moves"]],
+                                     ["chat"] if opt_in else [])
+                    self.assertEqual([s["reason"] for s in result["skipped"]],
+                                     ["protected"] + ([] if opt_in else ["ordinary-chat-opt-in-required"]))
+        for role in (None, ""):
+            with self.subTest(role=role):
+                self.assertEqual(len(self.plan([dict(CHAT | SAFE, role=role)])["moves"]), 1)
+        rows = [dict(CHAT | SAFE, title=title, threadId=str(i)) for i, title in
+                enumerate(("[cpt] Notes", "  [dVr] Notes", "Notes [CPT]"))]
+        result = self.plan(rows)
+        self.assertEqual([m["threadId"] for m in result["moves"]], ["2"])
+        self.assertEqual([s["reason"] for s in result["skipped"]], ["protected"] * 2)
+
+    def test_pull_request_identities(self):
+        row = dict(CHAT | SAFE, pullRequestCount=2)
+        for other in (dict(LINK, host="other.example"), dict(LINK, repository="org/other"),
+                      dict(LINK, number=8)):
+            with self.subTest(other=other):
+                plan = self.plan([dict(row, pullRequests=[LINK, other])])
+                self.assertEqual(len(plan["moves"]), 1)
+
+        invalid = [LINK, dict(LINK, host="FORGE.example"), dict(LINK, repository="Org/Project"),
+                   dict(LINK, host=" forge.example ", repository=" org/project ")]
+        for field in ("host", "repository", "number"):
+            invalid.append({k: v for k, v in LINK.items() if k != field})
+            for value in (None, "", " ", False, [], {}):
+                invalid.append(LINK | {field: value})
+        invalid.extend(dict(LINK, number=n) for n in (0, -1, "7", True, 1.5))
+        for other in invalid:
+            with self.subTest(other=other):
+                plan = self.plan([dict(row, pullRequests=[LINK, other])])
+                self.assertEqual(plan["moves"], [])
+                skip, = plan["skipped"]
+                self.assertEqual((skip["reason"], skip["missing_fields"]),
+                                 ("missing-safety-fields", ["pullRequests"]))
+
+    def test_pull_request_watches(self):
+        clear = LINK
+        for requests, reason in [
+            ([clear, {"watching": True}], "busy-queued-or-watched"),
+            ([{}, {"watching": True}], "busy-queued-or-watched"),
+            ([clear, clear, {"watching": True}], "busy-queued-or-watched"),
+            ([clear, dict(clear, watching=True)], "busy-queued-or-watched"),
+            *[(value, "missing-safety-fields") for value in
+              (None, {}, [{}], [None], [dict(clear, watching=None)], [dict(clear, watching=1)])],
+        ]:
+            with self.subTest(requests=requests):
+                row = CHAT | SAFE
+                del row["environmentId"]
+                result = self.plan({"threads": [dict(row, pullRequests=requests),
+                                                dict(row, threadId="clear", pullRequestCount=1, pullRequests=[clear])]},
+                                   "--default-environment", "env-1")
+                self.assertEqual([m["threadId"] for m in result["moves"]], ["clear"])
+                skip, = result["skipped"]
+                self.assertEqual(skip["reason"], reason)
+                if reason == "missing-safety-fields":
+                    self.assertEqual(skip["missing_fields"], ["pullRequests"])
+
+    def test_guard_hot_sources(self):
+        for change in [
+            {"hold": "2026-01-02T00:00:00Z"},
+            *[{"state": state} for state in
+              ("exhausted", "reserve", "throttled")],
+        ]:
+            with self.subTest(change=change):
+                data = quota()
+                data["pools"]["google"].update(change)
+                move, = self.plan([CHAT | SAFE], data=data)["moves"]
+                self.assertTrue(move["emergency"])
+
+        for change in [{"state": ""}, {"state": "unknown"}, {"stale": True},
+                       {"historicalBlock": True}]:
+            with self.subTest(change=change):
+                data = quota("google")
+                data["pools"]["google"].update(change)
+                plan = self.plan([CHAT | SAFE], data=data)
+                self.assertEqual(plan["hot"], [])
+                self.assertEqual(plan["skipped"], [])
+                self.assertEqual(plan["moves"], [])
+
+    def test_guard_destination_health(self):
+        for change in [
+            {"hold": "2026-01-02T00:00:00Z"}, {"stale": True}, {"historicalBlock": True},
+            {"state": "hold"}, {"state": "OK"}, {"viableAccounts": 0}, {"quotaPressure": None},
+            {"remaining": None}, {"sessionRemaining": 24},
+        ]:
+            with self.subTest(change=change):
+                data = quota("google")
+                data["pools"]["claude"].update(change)
+                data["pools"]["openai"]["sessionRemaining"] = 25
+                plan = self.plan([CHAT | SAFE], data=data)
+                source = next(h for h in plan["hot"] if h["lab"] == "google")
+                self.assertEqual(source["allowed_destinations"], ["openai"])
+                move, = plan["moves"]
+                self.assertEqual(move["to_lab"], "openai")
+
+    def test_guard_destination_selection(self):
+        data = quota()
+        del data["pools"]["claude"]
+        plan = self.plan([CHAT | SAFE], "--threshold", "0", data=data)
+        self.assertEqual([h["allowed_destinations"] for h in plan["hot"]],
+                         [["google"], ["openai"]])
+
+        data = quota("google")
+        data["pools"]["openai"]["quotaPressure"] = 2
+        plan = self.plan([CHAT | SAFE], "--exclude-destination", "openai", data=data)
+        self.assertEqual([h["allowed_destinations"] for h in plan["hot"]],
+                         [[], ["claude"]])
+        self.assertTrue(plan["should_wake"])
+
+    def test_destination_exclusions(self):
+        flag = "--exclude-destination"
+        result = self.plan([CHAT | SAFE], flag, "google", flag, "claude")
+        self.assertEqual([m["to_lab"] for m in result["moves"]], ["openai"])
+        for value in ("", "invented"):
+            self.cli("candidates", "--pressure-only", "--quota-json", self.quota,
+                     flag, value, code=1, error=flag)
+        self.cli(*self.record, "--now", NOW, flag, "google", code=1, error=flag)
+        self.assertFalse(self.state.exists())
+
+    def test_gate_requires_a_relative_lead(self):
+        data = quota()
+        del data["pools"]["openai"]
+        data["pools"]["google"]["quotaPressure"] = 0.70
+        for pressure, code in [(1.00, 0), (0.97, 3)]:
+            with self.subTest(pressure=pressure):
+                data["pools"]["claude"]["quotaPressure"] = pressure
+                self.cli("candidates", "--pressure-only", "--gate",
+                         "--quota-json", self.write("q", data), code=code)
+
+    def test_destination_gate_matches_plan(self):
+        for shape, excluded, destinations in [
+            ("blocked", (), ["claude", "openai"]),
+            ("blocked", ("claude",), ["openai"]),
+            ("blocked", ("openai", "claude"), []),
+            ("degraded", (), []), ("below-floor", (), []),
+            ("session", (), ["claude", "openai"]),
+            ("lead", (), ["claude"]), ("lead", ("claude",), []),
+        ]:
+            with self.subTest(shape=shape, excluded=excluded):
+                data = quota("google" if shape == "session" else None)
+                pools = data["pools"]
+                if shape == "lead":
+                    pools["google"]["quotaPressure"] = 0.75
+                    pools["claude"]["quotaPressure"] = 1.25
+                elif shape != "session":
+                    pools["google"]["state"] = "exhausted"
+                for lab in ("claude", "openai"):
+                    if shape == "degraded":
+                        pools[lab]["degraded"] = True
+                    if shape == "below-floor":
+                        pools[lab]["quotaPressure"] = 0.5
+                flags = [x for lab in excluded for x in ("--exclude-destination", lab)]
+                path = self.write("gate", data)
+                args = ["candidates", "--pressure-only", "--quota-json", path, *flags]
+                gated = json.loads(self.cli(*args, "--gate", shell=True,
+                                            code=0 if destinations else 3))
+                self.assertEqual(gated, json.loads(self.cli(*args, shell=True)))
+                plan = self.plan([CHAT | SAFE], *flags, data=data)
+                self.assertEqual(gated["hot"], plan["hot"])
+                self.assertEqual(gated["should_wake"], bool(plan["moves"]))
+                self.assertEqual(plan["should_wake"], bool(destinations))
+                hot, = gated["hot"]
+                self.assertEqual(hot["allowed_destinations"], destinations)
+                if destinations:
+                    self.assertIn(plan["moves"][0]["to_lab"], destinations)
+                else:
+                    reason = "all-destinations-excluded" if excluded else "no-healthy-destination"
+                    self.assertEqual(hot["no_destination_reason"], reason)
+                    self.assertEqual(plan["skipped"][0]["reason"], "no-healthy-destination")
+                if not excluded:
+                    status = json.loads(self.cli("status", "--quota-json", path))
+                    self.assertEqual(status["should_wake"], bool(destinations))
+                    self.assertEqual(status["hot"], gated["hot"])
+
+    def test_invalid_idle_type_only_skips_its_row(self):
+        for state in ("ok", "exhausted"):
+            with self.subTest(state=state):
+                data = quota("google")
+                data["pools"]["google"]["state"] = state
+                rows = [dict(CHAT | SAFE, threadId=str(i), updatedAt=value)
+                        for i, value in enumerate((None, 42, {}))]
+                result = self.plan(rows + [CHAT | SAFE], data=data)
+                self.assertEqual([m["threadId"] for m in result["moves"]], ["chat"])
+                self.assertEqual([s["reason"] for s in result["skipped"]], ["unknown-idle-age"] * 3)

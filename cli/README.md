@@ -1,0 +1,155 @@
+# Axstack CLI
+
+Build from this directory with Blood 0.0.26 and Clang 16 or newer.
+The offline tests also need Python 3 and Node on PATH.
+
+```sh
+mkdir -p build
+blood build --release -o build/axstack
+blood check
+blood lint
+BLOOD_NO_VERDICT_CACHE=1 blood test
+python3 -m unittest discover -s tests -v
+```
+
+## Cards and paths
+
+Only `route` needs model cards. Run `python3 build_model_cards.py --fetch`
+to create the ignored `model_cards.json` here, or use `--snapshot FILE`
+with a local snapshot. [Priors](https://mypriors.com/) and the benchmark
+publishers provide the data. Check their reuse terms before republishing
+any scores or generated cards. The test cards use invented scores.
+
+Pass a JSON file with `--config FILE`. For example, adapt these paths to
+your checkout and omit entries you do not use.
+
+```json
+{
+  "node": "/usr/bin/node",
+  "quota_script": "/opt/axstack/runtime/allocation/quota.mjs",
+  "load_script": "/opt/axstack/runtime/fleet/load.mjs",
+  "cards": "/opt/axstack/cli/model_cards.json"
+}
+```
+
+Flags `--node`, `--quota-script`, `--load-script` and `--cards` override
+the file. All config paths and Node and script flags must be absolute.
+The CLI has no default config or runtime paths. Each script has 45 seconds.
+
+Live reads run `quota.mjs status --json --no-cache`. The script needs
+`HOME` to find its settings. Without it, unknown pools give exit 2.
+For several commands in one pass, save a single reading and supply
+`--quota-json FILE` to each. Save the complete report, including nulls.
+It supplies its own clock.
+Never reuse it in a later pass. A missing reset time is invisible in
+the pool report. A pool with an unread account starts no moves.
+Use `--load-json FILE` for saved fleet data or `--live-load` to probe.
+
+## Commands
+
+```sh
+build/axstack route --config paths.json --strength coding_bugfix --tier standard
+build/axstack status --config paths.json
+build/axstack candidates --config paths.json --threads threads.json \
+  --state history.json --include-ordinary-chats
+build/axstack candidates --config paths.json --pressure-only --gate
+```
+
+- `route` ranks eligible models by strength, cost and quota. It reports
+  the card source, snapshot date and host decision. Use `--router-json FILE`
+  instead of direct inputs for a saved prediction. Strict roles follow the
+  repository picker with no author purpose. `--allow-expanded-models`
+  opts into a wider set outside the picker's table.
+- `status` reports quota availability and pools under pressure.
+- `candidates` only plans moves. It never switches a thread. Without
+  `--include-ordinary-chats` there are no moves. See Planner inputs for
+  how to protect managed owners and drivers.
+- `candidates --pressure-only` checks pools without reading chats. Repeat
+  `--exclude-destination LAB` in either mode to rule out receiving labs.
+  Chats can still move away from those labs.
+- Only `candidates record` writes history. Run it **after verifying a switch**.
+  Supply `--now` with a timezone or configure the quota script for its clock.
+  `record` keeps only the history fields it knows and leaves a `.lock` file
+  next to the history file.
+
+```sh
+build/axstack candidates record --config paths.json --state history.json \
+  --environment env-1 --thread chat-1 --from google --to claude
+```
+
+## Planner inputs
+
+Every chat must be idle for at least 60 minutes, even in an emergency.
+Use `--min-idle-mins` to wait longer. The default cooldown after a switch
+is 180 minutes, or 30 minutes for a blocked pool.
+Without `--state` there is no cooldown history. For planning with
+`--state`, the file must exist. Only `record` can create it. Each key
+must have two nonempty parts without outer spaces, split at the first
+`::` in `environment::thread`. Use this once to start a new file safely.
+
+```sh
+(set -C && printf '%s\n' '{"history":{}}' > history.json)
+```
+
+T3 omits `role`. Leave it out for ordinary chats. Any nonempty role
+protects the chat, including spaces and unexpected types. Only an
+absent role, null or the exact empty string passes this check. Without
+a role, use a protected title prefix or an entry in `--protected FILE`.
+
+The file accepts an array of entries or `{"protected":[...]}`.
+Each entry needs a nonempty `threadId`. Omit `environmentId` to match
+that thread in every environment. The planner trims both IDs.
+
+Supply `queuedRunCount` and `pendingRequestCount` as nonnegative integers,
+`scheduled` as a boolean and `activeRunId` as a string or explicit null
+for no run. You must also copy `latestRunId` from the single-thread read
+because list rows omit it. It must be a nonblank string. The plan returns
+it unchanged in `expect` for the check before a switch.
+If a safety value is unknown and all other checks pass, the planner
+skips the row with
+`missing-safety-fields` and lists the names in `missing_fields`.
+
+Copy `title`, `settledAt` and `snoozedUntil` from T3 as sent, including
+nulls. The title must be a nonblank string. A null time means clear.
+T3 may omit `pinned`, `blockedOnThreadWait`, `pendingBackgroundTasks`,
+`parentThreadId`, `relationshipToParent` and `archivedAt` when clear.
+The two parent fields may also be null. A non-null `delegatedFrom` or
+`movedTo` blocks a move, as does `readOnly` or `waitingForInput` set
+to true. Both flags must be booleans when present. The current model
+requires its own driver's exact `providerInstanceId` (Claude uses
+`claudeAgent`, OpenAI `codex` and Google `antigravity`).
+
+T3 can omit both `pullRequestCount` and `pullRequests` when there are
+no links. Before planning, replace `pullRequests` with all pages of
+`list_thread_pull_requests` without a state filter, with each pull request
+listed once by host, repository and number. Set `pullRequestCount`
+to the total number of entries. Every `watching` must be false, even on
+closed links. An `openPullRequestCount` above the total blocks a move.
+
+T3 has not been observed to send `pinnedModel`. The planner checks
+`pinnedModel` and `blockedOnThreadWait` as booleans when present.
+
+Each `hot` entry lists `allowed_destinations`. When the list is empty,
+`no_destination_reason` is `no-healthy-destination`,
+`all-destinations-excluded` or `source-partly-unread`.
+The gate, plan and `status` set `should_wake`
+only when some hot pool has an allowed destination. Chat eligibility
+is checked separately.
+
+## Exit codes
+
+Normally 0 means success, 1 means an input or runtime error and 2 means
+a hold, including unknown quota. With `--live-load`, a busy fleet puts
+a route that needs a host on hold (`hold_device`, exit 2). Routes that
+need no host are unaffected.
+
+Without `--gate`, hot and quiet checks
+both exit 0. With `--gate` (requires `candidates --pressure-only`), start
+the agent only on 0. The JSON is unchanged.
+
+| Gate exit | Meaning |
+| --- | --- |
+| 0 | A hot pool has an allowed destination |
+| 1 | Error |
+| 2 | Unknown quota |
+| 3 | No pool is hot or none has an allowed destination |
