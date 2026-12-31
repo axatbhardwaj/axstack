@@ -110,7 +110,7 @@ class CliTests(unittest.TestCase):
                 "now": "2026-12-31T05:00:00Z",
                 "source": "fixture",
                 "pools": {
-                    "claude": {"lab": "claude", "viableAccounts": 2, "quotaPressure": 130 / 100, "remaining": 45.0, "sessionRemaining": 80.0, "state": "ok"},
+                    "claude": {"lab": "claude", "viableAccounts": 2, "quotaPressure": 1.3, "remaining": 45.0, "sessionRemaining": 80.0, "state": "ok"},
                     "openai": {"lab": "openai", "viableAccounts": 2, "quotaPressure": 1.25, "remaining": 60.0, "sessionRemaining": 85.0, "state": "ok"},
                     "google": {"lab": "google", "viableAccounts": 1, "quotaPressure": 1.15, "remaining": 50.0, "sessionRemaining": 18.0, "state": "ok"},
                 },
@@ -171,7 +171,7 @@ class CliTests(unittest.TestCase):
                 "now": "2026-12-31T05:00:00Z",
                 "source": "fixture",
                 "pools": {
-                    "claude": {"lab": "claude", "viableAccounts": 2, "quotaPressure": 130 / 100, "remaining": 45.0, "sessionRemaining": 80.0, "state": "ok"},
+                    "claude": {"lab": "claude", "viableAccounts": 2, "quotaPressure": 1.3, "remaining": 45.0, "sessionRemaining": 80.0, "state": "ok"},
                     "openai": {"lab": "openai", "viableAccounts": 2, "quotaPressure": 1.25, "remaining": 60.0, "sessionRemaining": 85.0, "state": "ok"},
                     "google": {"lab": "google", "viableAccounts": 1, "quotaPressure": 1.15, "remaining": 50.0, "sessionRemaining": 18.0, "state": "ok"},
                 },
@@ -218,7 +218,7 @@ class CliTests(unittest.TestCase):
             q_unk.write_text(json.dumps({
                 "action": "status", "now": "2026-12-31T05:00:00Z", "source": "fixture",
                 "pools": {
-                    "claude": {"lab": "claude", "viableAccounts": 2, "quotaPressure": 130 / 100, "remaining": 50.0, "sessionRemaining": 80.0, "state": "ok"},
+                    "claude": {"lab": "claude", "viableAccounts": 2, "quotaPressure": 1.3, "remaining": 50.0, "sessionRemaining": 80.0, "state": "ok"},
                     "openai": {"lab": "openai", "viableAccounts": 0, "quotaPressure": None, "remaining": 0.0, "historicalBlock": True, "state": "exhausted"},
                     "google": {"lab": "google", "viableAccounts": 0, "quotaPressure": None, "remaining": None, "state": "unknown"},
                 },
