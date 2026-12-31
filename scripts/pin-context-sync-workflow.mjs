@@ -51,4 +51,9 @@ function packagePins() {
   ]));
 }
 
-console.log(JSON.stringify(packagePins(), null, 2));
+if (process.argv.length > 2) {
+  console.error('Usage: node scripts/pin-context-sync-workflow.mjs');
+  process.exitCode = 2;
+} else {
+  console.log(JSON.stringify(packagePins(), null, 2));
+}
