@@ -176,7 +176,7 @@ test('only a stated source and complete history allow a bypass with no call', (t
   ], { read: { ...read, cut: [5] } }));
   assert.equal(data.unknownCauses[noRun], 1);
   assert.deepEqual(data.sources.bypassed, {
-    'by instruction': 1, 'by thread': 1, 'source absent': 0,
+    'by instruction': 1, 'by thread': 1,
   });
   assert.equal(
     data.summary['Overrides and bypasses without stated instructions'],
@@ -287,20 +287,20 @@ test('count each timing anomaly once per comparison', (t) => {
   assert.equal(data.overridden, 1);
 });
 
-function checkShared(data, beyond, most, within) {
-  assert.deepEqual(data.reuseMinimums, {
-    'additional launches after first use': beyond,
-    'peak launches per pick': most,
-    'peak per pick in ten minutes': within,
+function checkGroups(data, beyond, most, within) {
+  assert.deepEqual(data.followedGroups, {
+    'launches after the first in each group': beyond,
+    'largest group': most,
+    'most in one group in ten minutes': within,
   });
 }
 
-test('sharing uses inclusive ten-minute spans and excludes mismatches', (t) => {
+test('include both endpoints and exclude mismatches', (t) => {
   const { report } = fixture(t);
   const launches = [25, 0, 10, 5].map((minute, i) => launch(i + 2, { at: timeAt(minute) }));
-  checkShared(report(source([dispatch(1)], [...launches, start(6, b)])), 3, 4, 3);
-  checkShared(report(source([pick(1, target, target)], [launch(2), launch(3)])), 0, 1, 1);
-  checkShared(report(source([dispatch(1)], [start(2, b)])), 0, 0, 0);
+  const rows = [...launches, start(6, b)];
+  checkGroups(report(source([dispatch(1)], rows)), 3, 4, 3);
+  checkGroups(report(source([dispatch(1)], [start(2, b)])), 0, 0, 0);
 });
 
 function timedGroup(id, copies, minutes) {
@@ -308,31 +308,46 @@ function timedGroup(id, copies, minutes) {
   return source([dispatch(1, { picks: Array(copies).fill(target) })], launches, { id });
 }
 
-test('equal picks divide both total launches and the ten-minute count, rounding up', (t) => {
+for (const size of [2, 3]) {
+  test(`two identical answers followed by ${size} launches`, (t) => {
+    const runs = [dispatch(1), dispatch(2)];
+    const rows = Array.from({ length: size }, (_, i) => launch(i + 3));
+    const data = fixture(t).report(source(runs, rows));
+    assert.equal(data.followed, size);
+    checkGroups(data, size - 1, size, size);
+  });
+}
+
+test('identical picks in one command leave the group intact', (t) => {
   const { report } = fixture(t);
-  checkShared(report(timedGroup('a', 2, [0, 1, 2, 20, 40, 60])), 4, 3, 2);
-  checkShared(report(timedGroup('b', 2, [0, 0, 0, 120, 300])), 3, 3, 2);
+  const pair = source([pick(1, target, target)],
+    [launch(2), launch(3)]);
+  checkGroups(report(pair), 1, 2, 2);
+  const six = timedGroup('a', 2, [0, 1, 2, 20, 40, 60]);
+  checkGroups(report(six), 5, 6, 3);
+  const five = timedGroup('b', 2, [0, 0, 0, 120, 300]);
+  checkGroups(report(five), 4, 5, 3);
 });
 
-test('the ten-minute maximum can come from a group with fewer launches per pick', (t) => {
+test('a smaller group has the busiest ten minutes', (t) => {
   const { report } = fixture(t);
   const dense = timedGroup('a', 1, [0, 1, 2, 3]);
   const spread = timedGroup('b', 2, [0, 20, 40, 60, 80]);
-  checkShared(report(dense, spread), 6, 4, 4);
+  checkGroups(report(dense, spread), 7, 5, 4);
   const larger = timedGroup('c', 1, [0, 20, 40, 60, 80]);
-  checkShared(report(larger, dense), 7, 5, 4);
-  checkShared(report(dense, larger), 7, 5, 4);
+  checkGroups(report(larger, dense), 7, 5, 4);
+  checkGroups(report(dense, larger), 7, 5, 4);
 });
 
-test('sharing separates calls, roles, coordinators and settings and resolves tied maxima', (t) => {
+test('group by command, role, thread and settings', (t) => {
   const { report } = fixture(t);
   const first = source([pick(1, target, target, b), dispatch(1, { order: 1, role: 'axstack-driver' }), dispatch(8)], [
     launch(2), launch(3), launch(4, { at: timeAt(15) }), start(5, b),
     launch(6, { role: 'axstack-driver' }), launch(9),
   ]);
   const second = source([dispatch(1)], [launch(11), launch(12)], { id: 'second' });
-  checkShared(report(first, second), 2, 2, 2);
-  checkShared(report(second, first), 2, 2, 2);
+  checkGroups(report(first, second), 3, 3, 2);
+  checkGroups(report(second, first), 3, 3, 2);
 });
 
 test('empty samples and dispatcher runs alone measure nothing', (t) => {
@@ -455,7 +470,8 @@ test('text and JSON report the same totals under read-only permissions', (t) => 
   });
   const groups = Object.fromEntries(rows.slice(3, -1).map(([name, ...cells]) => [name, counts(cells)]));
   assert.deepEqual(groups, {
-    'Minimum pick reuse': data.reuseMinimums,
+    'Followed launches by thread, role, settings and latest command':
+      data.followedGroups,
     'Why unknown': data.unknownCauses,
     'Model source for bypassed': data.sources.bypassed,
     'Model source for overridden': data.sources.overridden,
@@ -599,7 +615,7 @@ for (const [gap, extra] of [
   ['missing role', { role: null }],
   ['partial command', null],
 ]) {
-  test(`no proven reuse with ${gap}`, (t) => {
+  test(`count both matches with ${gap}`, (t) => {
     const runs = [dispatch(1)];
     if (extra) runs.push(dispatch(1, { order: 1, ...extra }));
     const bounds = { read: { ...read, cut: extra ? [] : [1] } };
@@ -607,7 +623,7 @@ for (const [gap, extra] of [
       source(runs, [launch(2), launch(3)], bounds),
     );
     assert.equal(data.followed, 2);
-    checkShared(data, 0, 1, 1);
+    checkGroups(data, 1, 2, 2);
   });
 }
 
@@ -631,4 +647,23 @@ test('rejects a negative order in a command', (t) => {
   const file = fixture(t).write(sample(source(runs)));
   assert.equal(run(['--input', file], 1),
     'Invalid input 1 at coordinators[].dispatches[].order\n');
+});
+
+test('reject a UTF-8 byte order mark', (t) => {
+  const bytes = Buffer.from('\uFEFF' + JSON.stringify(sample()));
+  const file = fixture(t).write(bytes);
+  assert.equal(run(['--input', file], 1),
+    'Invalid input 1 at document\n');
+});
+
+test('require an explicit null for a missing reply', (t) => {
+  const row = launch(1);
+  delete row.returned;
+  const file = fixture(t).write(sample(source([], [row])));
+  assert.equal(run(['--input', file], 1),
+    'Invalid input 1 at coordinators[].launches[].returned\n');
+});
+
+test('reject --json in place of an input path', () => {
+  assert.match(run(['--input', '--json'], 1), /run node/i);
 });
