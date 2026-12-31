@@ -115,7 +115,7 @@ for (const held of [true, false]) test('stable holds unknown prefix across every
     for (const cmd of [...commands, repair, apply + answers]) {
       const r = call(cmd, { path });
       stopped(r, cmd);
-      assert.match(r.stderr, /host administrator.*regular file.*set.*holds again/s);
+      assert.match(r.stderr, /host administrator.*who put it there.*regular file.*set.*holds again/s);
       assert.equal(fs.lstatSync(path).ino, original);
       assert.equal(bytes(cache), raw);
       assert.equal(bytes(settings), before);
@@ -128,7 +128,12 @@ test('unreadable cache', { skip: process.getuid?.() === 0 && 'root can read mode
   for (const prior of [holds, {}]) {
     seed({ ...healthy, holds: prior });
     fs.chmodSync(cache, 0);
-    for (const cmd of commands) stopped(call(cmd), cmd);
+    for (const cmd of commands) {
+      const r = call(cmd);
+      stopped(r, cmd);
+      assert.doesNotMatch(r.stderr, /who put it there/);
+      assert.match(r.stderr, /set the holds again/);
+    }
     fs.chmodSync(cache, 0o600);
     assert.deepEqual(JSON.parse(bytes(cache)).holds, prior);
   }
@@ -223,9 +228,11 @@ test('disappearance and damage between reads stop readers, writers and the timer
   const { call, cache, seed, settings } = fixture(t);
   const before = bytes(settings);
   for (const action of ["fs.unlinkSync('cache')", "fs.writeFileSync('cache','{')"]) {
-    for (const cmd of [pick, dispatch, timer, hold, 'quota rebalance --threads threads --record']) {
+    for (const cmd of [pick, dispatch, timer, hold, 'quota rebalance --threads threads', 'quota rebalance --threads threads --record']) {
       seed({ ...healthy, holds: {} });
-      stopped(call(cmd, { hook: after('readFileSync', 'args[0]===' + json(cache), action) }), cmd);
+      const r = call(cmd, { hook: after('readFileSync', 'args[0]===' + json(cache), action) });
+      stopped(r, cmd);
+      if (action.includes('unlink')) assert.doesNotMatch(r.stderr, /who put it there/);
       assert.equal(fs.existsSync(cache) ? bytes(cache) : '', action.includes('unlink') ? '' : '{');
       assert.equal(bytes(settings), before);
     }
@@ -421,4 +428,45 @@ for (const cmd of [hold, apply + answers]) test('last check before rename protec
   const condition = cmd === hold ? 'true' : "fs.readdirSync('.').some(p=>p.startsWith('cache.original-'))";
   stopped(call(cmd, { hook: after('fsyncSync', condition, "fs.writeFileSync('cache','[')") }), cmd);
   assert.equal(bytes(cache), '[');
+});
+
+test('a cache lost after lstat cannot pass as first use', t => {
+  const { call, cache, seed } = fixture(t);
+  seed(healthy);
+  const r = call(dispatch, { path: 'cache', hook: after('lstatSync', "args[0]==='cache'", "fs.unlinkSync('cache')") });
+  stopped(r);
+  assert.equal(fs.existsSync(cache), false);
+  assert.doesNotMatch(r.stderr, /who put it there/);
+  assert.match(r.stderr, /set the holds again/);
+});
+
+test('repair commands work outside the starting directory', t => {
+  const { call, cache, seed } = fixture(t);
+  seed('{');
+  for (const cmd of [pick, repair]) {
+    const r = call(cmd, { path: 'cache' });
+    assert.ok((r.stdout + r.stderr).includes("quota.mjs repair --cache-file '" + cache + "'"));
+  }
+});
+
+const expired = '2020-01-01T00:00:00Z';
+test('an expired hold allows healthy picks and can be renewed during repair', t => {
+  const { call, seed, disk } = fixture(t);
+  seed({ ...healthy, holds: { openai: expired } });
+  assert.equal(call(pick).status, 0);
+  seed({ version: 1, accounts: {}, holds: { openai: expired, openAI: until } });
+  const view = call(repair);
+  assert.doesNotMatch(view.stdout, /Unclear hold: openai/);
+  assert.match(view.stdout, /Answers needed: claude, openai, google/);
+  assert.equal(call(apply + answers).status, 0);
+  assert.deepEqual(disk().holds, { openai: new Date(until).toISOString() });
+  assert.equal(call(pick).status, 2);
+});
+
+test('three expired holds cannot authorize repair without answers', t => {
+  const { call, seed, disk } = fixture(t);
+  const bad = { version: 2, accounts: {}, holds: { claude: expired, openai: expired, google: expired } };
+  seed(bad);
+  assert.equal(call(apply).status, 1);
+  assert.deepEqual(disk(), bad);
 });
