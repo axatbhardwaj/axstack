@@ -750,15 +750,70 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
                 self.assertEqual(len(proc.stderr.splitlines()), 1)
                 self.assertIn(str(self.state), proc.stderr)
 
+    def test_planner_single_destination_under_load(self):
+        # The load penalty eventually pushes the score below -1000.
+        data = quota("google")
+        del data["pools"]["openai"]
+        rows = [dict(CHAT | SAFE, threadId=str(i)) for i in range(7000)]
+        plan = self.plan(rows, "--max-moves", str(len(rows)), data=data)
+        self.assertEqual(len(plan["moves"]), len(rows))
+
+    def test_planner_history_and_handoff(self):
+        for origin in ("row", "history"):
+            with self.subTest(origin=origin):
+                row = CHAT | SAFE
+                entry = {"lastSwitchedAt": "2026-01-01T01:00:00Z"}
+                if origin == "row":
+                    row["seenLabs"] = ["openai"]
+                else:
+                    entry["seenLabs"] = ["openai"]
+                self.write("state.json", {"history": {"env-1::chat": entry}})
+                plan = self.plan([row], "--state", self.state)
+                move, = plan["moves"]
+                self.assertEqual((move["to_lab"], move["handoff"]),
+                                 ("openai", "delta"))
+
+        self.write("state.json", {"history": {"env-1::chat": {"lastSwitchedAt": "bad"}}})
+        plan = self.plan([CHAT | SAFE], "--state", self.state)
+        skip, = plan["skipped"]
+        self.assertEqual(skip["reason"], "corrupt-cooldown-timestamp")
+
+    def test_planner_thread_ids(self):
+        for prefix, kind, child in [
+            ("thread", "delegated-task", True),
+            ("thread", "example", False),
+            ("sample", "delegated-task", False),
+        ]:
+            with self.subTest(prefix=prefix, kind=kind):
+                row = dict(CHAT | SAFE, threadId=f"{prefix}:{kind}:example")
+                plan = self.plan([row])
+                self.assertEqual(len(plan["moves"]), 0 if child else 1)
+                self.assertEqual([s["reason"] for s in plan["skipped"]],
+                                 ["subagent-or-child"] if child else [])
+
+    def test_planner_empty_id_does_not_count_as_duplicate(self):
+        # Both rows would otherwise have the key env-1::alias::.
+        invalid = dict(CHAT | SAFE, environmentId="env-1::alias", threadId="")
+        valid = dict(CHAT | SAFE, threadId="alias::")
+        plan = self.plan([invalid, valid])
+        self.assertEqual([m["threadId"] for m in plan["moves"]], ["alias::"])
+        self.assertEqual([s["reason"] for s in plan["skipped"]], ["invalid-row"])
+
     def test_planner_guards(self):
         row = CHAT | SAFE
         prefixes = ("CPT YK LKT VOA INS SCT ELD CRW CMD VCT DVR SQ "
                     "REV RVW CNL JOB WRK RES SUB AUD").split()
         child = "subagent-or-child"
         cases = [
+            ([dict(row, threadId="")], "invalid-row"),
+            ([dict(row, status="")], "invalid-row"),
+            ([dict(row, environmentId="")], "missing-environment-id"),
+            ([dict(row, model="gpt-6.3-astra")], "current-pool-healthy"),
             ([dict(row, parentThreadId="parent")], child),
             ([dict(row, relationshipToParent="fork")], child),
             ([row, row], "duplicate-thread"),
+            ([dict(row, environmentId="env-1::alias"),
+              dict(row, threadId="alias::chat")], "duplicate-thread"),
             ([row, dict(row, threadId=" chat ")], "duplicate-thread"),
             ([row, dict(row, environmentId="env-2")],
              "duplicate-thread"),
@@ -893,6 +948,58 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
                 self.assertEqual(skip["reason"], reason)
                 if reason == "missing-safety-fields":
                     self.assertEqual(skip["missing_fields"], ["pullRequests"])
+
+    def test_guard_hot_sources(self):
+        for change in [
+            {"hold": "pause"}, {"viableAccounts": 0},
+            *[{"state": state} for state in
+              ("blocked", "exhausted", "hold", "unavailable", "reserve", "throttled")],
+        ]:
+            with self.subTest(change=change):
+                data = quota()
+                data["pools"]["google"].update(change)
+                move, = self.plan([CHAT | SAFE], data=data)["moves"]
+                self.assertTrue(move["emergency"])
+
+        for change in [{"state": ""}, {"state": "unknown"}, {"stale": True},
+                       {"historicalBlock": True}]:
+            with self.subTest(change=change):
+                data = quota("google")
+                data["pools"]["google"].update(change)
+                plan = self.plan([CHAT | SAFE], data=data)
+                self.assertEqual(plan["hot"], [])
+                self.assertEqual(plan["skipped"], [])
+                self.assertEqual(plan["moves"], [])
+
+    def test_guard_destination_health(self):
+        for change in [
+            {"hold": "pause"}, {"stale": True}, {"historicalBlock": True},
+            {"state": "hold"}, {"viableAccounts": 0}, {"quotaPressure": None},
+            {"remaining": None}, {"sessionRemaining": 24},
+        ]:
+            with self.subTest(change=change):
+                data = quota("google")
+                data["pools"]["claude"].update(change)
+                data["pools"]["openai"]["sessionRemaining"] = 25
+                plan = self.plan([CHAT | SAFE], data=data)
+                source = next(h for h in plan["hot"] if h["lab"] == "google")
+                self.assertEqual(source["allowed_destinations"], ["openai"])
+                move, = plan["moves"]
+                self.assertEqual(move["to_lab"], "openai")
+
+    def test_guard_destination_selection(self):
+        data = quota()
+        del data["pools"]["claude"]
+        plan = self.plan([CHAT | SAFE], "--threshold", "0", data=data)
+        self.assertEqual([h["allowed_destinations"] for h in plan["hot"]],
+                         [["google"], ["openai"]])
+
+        data = quota("google")
+        data["pools"]["openai"]["quotaPressure"] = 2
+        plan = self.plan([CHAT | SAFE], "--exclude-destination", "openai", data=data)
+        self.assertEqual([h["allowed_destinations"] for h in plan["hot"]],
+                         [[], ["claude"]])
+        self.assertTrue(plan["should_wake"])
 
     def test_destination_exclusions(self):
         flag = "--exclude-destination"
