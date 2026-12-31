@@ -52,9 +52,9 @@ unclear. Use one reviewable packet when both spec and plan are requested.
   slice to the integration branch and verify it before branching
   dependent work from it.
 
-Have both outside families check the spec against the original request,
+Have required outside reviewers check the spec against the original request,
 amendments, research and approved scope, then check the plan against that
-spec. Require both approvals for each substantial deliverable. A sound plan
+spec. Require approval per Observe for each substantial deliverable. A sound plan
 can implement the wrong spec. Reopen the earliest mistaken decision and
 repeat affected checks. Verify authority separately before filing tickets
 or implementing.

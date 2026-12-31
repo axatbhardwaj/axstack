@@ -1,10 +1,8 @@
 #!/usr/bin/env -S -u NODE_OPTIONS -u NODE_COMPILE_CACHE -u NODE_V8_COVERAGE node
 // Adapted from Axstack 12.0.0, tools/axnet-load/axnet-load.js. Copyright (c) 2026 Axat Bhardwaj (MIT, see LICENSE).
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { text } from 'node:stream/consumers';
+import { execFile } from 'node:child_process';
 // axnet-load: sample past load on every axnet host and recommend where to start a thread.
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync,
+import { closeSync, constants, fstatSync, lstatSync, openSync,
   readSync } from 'node:fs';
 import {
   DEFAULT_HOST_CEILINGS,
@@ -15,9 +13,9 @@ import {
   parseProbe,
   rankHosts,
   rankPlacement,
-  sshArgs,
   validHostName,
 } from './ranking.mjs';
+import { clip, formatHolds, formatJsonReport, holdWarnings, isHostName, kernelHostName, loadProbeArgs, readBounded, readHolds, sampleFleet } from './holds.mjs';
 import { MAX_PLACEMENT_EVIDENCE_BYTES, parsePlacementEvidence } from './placement-evidence.mjs';
 import { validPlacementPolicy } from './placement-capacity.mjs';
 
@@ -44,23 +42,38 @@ A host also needs io PSI within the scaled --max-io-psi and usable
 MemAvailable >= --min-mem-gib. Disk IOPS above the scaled --max-iops limit
 block headroom unless weighted IO PSI is below 5% and IOPS are below 3x
 that limit. These brief spikes still affect ranking and emit a warning.
-Every manifest host is sampled and listed; hosts in both the manifest and the
+Every manifest host is listed; hosts in both the manifest and the
 routing pool are eligible. Unreachable hosts are reported and the others are
 still ranked.
+
+Host holds are read before sampling and again before ranking. A fully held host
+is listed but never contacted, and a lightly held host is never recommended. If
+the hold record or its last context sync can't be trusted, hold state is
+unknown: no other host is contacted and none is recommended. No option bypasses
+a hold. While this machine is fully held, no host is recommended.
+A host must also be confirmed by the default fleet manifest, as its exact short
+name or that name plus the manifest's tailnet. IP addresses and other aliases
+are listed but never contacted.
 
 Probes are read-only: '${PROBE_COMMAND}'.
 The local host is read directly; others use 'ssh <short-name>' with
 BatchMode=yes, a connect timeout, no forwarding and your ssh config's host keys.
+SSH config can't redirect, proxy or share these connections.
 No files or scratch are written. No T3 calls, worker launches, scheduling,
 or service changes occur. Placement evidence is read once per invocation.
 
 Options:
   --json               Print the JSON report instead of the table
+  --holds              Print only the host holds and the hosts that may be
+                       offered. Contacts nothing and reads no load. Combine only
+                       with --json and --local. Exits 2 if hold state is unknown
   --fleet and --routing require regular files containing UTF-8 JSON.
+                       Neither file may exceed 64 KiB
   --fleet <path>       Fleet manifest. Default ~/.config/axstack/fleet.json
                        Only if absent, read ~/.config/haoshoku/fleet.json
                        Implicit manifests reject symlinks. Use an explicit
-                       --fleet path for intentional links.
+                       --fleet path for intentional links. The default manifest
+                       still decides which of its hosts are confirmed.
   --routing <path>     Override both defaults, including invalid ones.
                        Default ~/.config/axstack/fleet-routing.json
                        Only if absent, read ~/.config/haoshoku/fleet-routing.json
@@ -69,6 +82,7 @@ Options:
                        pools stop before probes. No migration writes.
   --local <host>       Name of this host (default: kernel hostname); a name not in
                        the manifest probes every host over ssh
+                       (holds always follow the kernel hostname)
   --timeout <sec>      Per-host probe limit in seconds (default 8)
   --max-load <n>       Use one pressure limit for all hosts, scaled by ceilings.
                        Setting it turns every load cap off. Hosts without a
@@ -99,7 +113,8 @@ Options:
   --help               Show this help
 
 Exit codes: 0 recommendation made, 1 invalid input or error,
-            2 no eligible host has headroom or no eligible placement route.
+            2 no eligible host has headroom, no eligible placement route, every
+            eligible host is held or hold state is unknown.
 
 Run: node load.mjs --json
 `;
@@ -130,6 +145,7 @@ function parseArgs(argv) {
   const opts = {
     json: false,
     help: false,
+    holds: false,
     fleet: null,
     routing: null,
     local: null,
@@ -147,6 +163,7 @@ function parseArgs(argv) {
     const flag = argv[i];
     if (flag === '--json') opts.json = true;
     else if (flag === '--help' || flag === '-h') opts.help = true;
+    else if (flag === '--holds') opts.holds = true;
     else if (flag === '--placement-evidence') {
       if (opts.placementEvidence !== null) throw new Error(`duplicate ${flag}`);
       const path = argv[++i];
@@ -164,7 +181,8 @@ function parseArgs(argv) {
       opts.hostPriority = parsePriority(value);
     } else if (Object.hasOwn(NUMBER_FLAGS, flag) || Object.hasOwn(PATH_FLAGS, flag)) {
       const value = argv[++i];
-      if (value === undefined) throw new Error(`${flag} needs a value`);
+      if (!value || value.startsWith('--')) throw new Error(`${flag} needs a value`);
+      if (flag === '--local' && !isHostName(value)) throw new Error('--local needs a valid host name');
       if (Object.hasOwn(PATH_FLAGS, flag)) opts[PATH_FLAGS[flag]] = value;
       else {
         const number = Number(value);
@@ -173,6 +191,10 @@ function parseArgs(argv) {
         if (flag === '--max-load') opts.useLoadCaps = false;
       }
     } else throw new Error(`unknown option ${flag}`);
+  }
+  const allowed = ['--holds', '--json', '--help', '-h', '--local'];
+  if (opts.holds && argv.some((flag, i) => !allowed.includes(flag) && argv[i - 1] !== '--local')) {
+    throw new Error('--holds accepts only --json and --local');
   }
   return opts;
 }
@@ -215,7 +237,8 @@ function readJson(path, what, implicit = false) {
     const flags = constants.O_RDONLY | constants.O_NONBLOCK | (implicit ? constants.O_NOFOLLOW : 0);
     fd = openSync(path, flags);
     if (!fstatSync(fd).isFile()) throw new Error(reason);
-    const bytes = readFileSync(fd);
+    reason = 'file is over 64 KiB or changed while reading';
+    const bytes = readBounded(fd);
     reason = 'invalid JSON or UTF-8';
     return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   } catch (error) {
@@ -303,62 +326,43 @@ function loadConfig(opts) {
   return { manifest, pool: routing.pool, hostCeilings, loadCaps, hostPriority, placementPolicy };
 }
 
-function localHostName() {
-  try {
-    return readFileSync('/proc/sys/kernel/hostname', 'utf8').trim().split('.')[0];
-  } catch {
-    return null;
-  }
-}
-
 // Runs one probe, bounded by a hard kill; output is ignored after a timeout.
 async function runProbe(command, timeoutSec) {
-  const child = spawn(command[0], command.slice(1), { stdio: ['ignore', 'pipe', 'pipe'] });
-  const output = Promise.all([text(child.stdout), text(child.stderr), once(child, 'close')]);
-  let timer;
-  const timeout = new Promise((resolve) => {
-    timer = setTimeout(() => resolve(null), timeoutSec * 1000);
+  const { stdout, stderr, error } = await new Promise((resolve) => {
+    const child = execFile(command[0], command.slice(1), {
+      timeout: Math.ceil(timeoutSec * 1000), killSignal: 'SIGKILL', maxBuffer: 1024 * 1024,
+    }, (error, stdout, stderr) => resolve({ stdout, stderr,
+      // A subprocess that still holds the pipes at the deadline counts as a timeout.
+      error: error ?? (child.stdout.readableEnded && child.stderr.readableEnded ? null : { killed: true }) }));
+    child.stdin?.end();
   });
-  let settled;
-  try {
-    settled = await Promise.race([output, timeout]);
-  } finally {
-    clearTimeout(timer);
-    if (!settled) {
-      // A subprocess may keep its parent's pipes open past the deadline.
-      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-      child.stdout.destroy();
-      child.stderr.destroy();
-    }
-  }
-  if (!settled) {
-    return { ok: false, error: `timed out after ${timeoutSec}s` };
-  }
-  const [stdout, stderr, [code]] = settled;
+  if (error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return { ok: false, error: 'probe output exceeded 1 MiB' };
+  if (error?.killed || error?.signal) return { ok: false, error: `timed out after ${timeoutSec}s` };
+  const code = error ? error.code : 0;
   if (code !== 0) {
-    const detail = stderr.trim().split('\n').pop() || 'no error output';
+    const detail = clip(stderr.trim().split('\n').pop() || 'no error output', 256);
     return { ok: false, error: `exit ${code}: ${detail}` };
   }
   try {
     return { ok: true, ...parseProbe(stdout) };
   } catch (error) {
-    return { ok: false, error: error.message };
+    return { ok: false, error: clip(error.message, 256) };
   }
 }
 
-async function sample(host, local, timeoutSec) {
+async function sample(host, probe, timeoutSec, settings) {
   const sampledAt = Date.now();
-  const isLocal = host === local;
-  const command = isLocal
+  const command = probe === 'local'
     ? ['sh', '-c', PROBE_COMMAND]
-    : ['ssh', ...sshArgs(host, Math.max(1, Math.min(5, Math.floor(timeoutSec))))];
-  const probe = isLocal ? 'local' : 'ssh';
-  try {
-    const result = await runProbe(command, timeoutSec);
-    return { ...result, probe, sampledAt };
-  } catch (error) {
-    return { ok: false, probe, error: `${probe}: ${error.message}` };
-  }
+    : ['ssh', ...loadProbeArgs(host, timeoutSec, PROBE_COMMAND, settings)];
+  return { ...(await runProbe(command, timeoutSec)), probe, sampledAt };
+}
+
+function printHolds(json, localLabel) {
+  const holds = readHolds({ localLabel });
+  for (const warning of holdWarnings(holds)) process.stderr.write(`Warning: ${warning}\n`);
+  process.stdout.write(json ? `${JSON.stringify({ schemaVersion: 1, ...holds }, null, 2)}\n` : `${formatHolds(holds).join('\n')}\n`);
+  return holds.state === 'valid' ? 0 : 2;
 }
 
 async function main() {
@@ -367,14 +371,14 @@ async function main() {
     process.stdout.write(HELP);
     return 0;
   }
+  if (opts.holds) return printHolds(opts.json, opts.local);
   const evidence = opts.placementEvidence
     ? readPlacementEvidence(opts.placementEvidence) : null;
   const config = loadConfig(opts);
   const { manifest, pool, placementPolicy } = config;
-  const local = opts.local ?? localHostName();
-  const entries = await Promise.all(
-    manifest.map(async (host) => [host.hostname, await sample(host.hostname, local, opts.timeout)]),
-  );
+  const local = opts.local ?? kernelHostName();
+  const { entries, holds } = await sampleFleet(manifest,
+    (host, probe, settings) => sample(host, probe, opts.timeout, settings), { localLabel: opts.local });
   const capacity = {
     manifest,
     pool,
@@ -387,13 +391,14 @@ async function main() {
     loadCaps: opts.useLoadCaps ? Object.fromEntries(Object.entries(config.loadCaps)
       .filter(([host]) => !Object.hasOwn(opts.hostCeilings, host))) : {},
     hostPriority: opts.hostPriority ?? config.hostPriority,
+    holds,
   };
   const now = Date.now();
   const result = evidence
     ? rankPlacement({ ...capacity, evidence, localHost: local, now, placementPolicy })
     : rankHosts(capacity);
   const report = { generatedAt: new Date(now).toISOString(), localHost: local, probeCommand: PROBE_COMMAND, ...result };
-  process.stdout.write(opts.json ? `${JSON.stringify(report, null, 2)}\n` : formatTable(report));
+  process.stdout.write(opts.json ? formatJsonReport(report) : formatTable(report));
   return result.recommendation ? 0 : 2;
 }
 

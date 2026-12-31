@@ -2,7 +2,7 @@
 // Quota inputs: settings, catalogs, usage snapshots, live hub, native Antigravity cache and private cache.
 import * as fs from 'node:fs';
 import {
-  accountKey, activeHolds, cohortFor, cohortsFor, FRESH_TTL, fillFailed, freshTtlFor, fromCache, mergeCache, readCacheState,
+  accountKey, activeHolds, CacheDamage, cohortFor, cohortsFor, FRESH_TTL, fillFailed, freshTtlFor, fromCache, mergeCache, readCacheState,
   reconcileDriverPool, remember, restorableCache, STALE_TTL, updateCache, validPersistedAt,
 } from './quota-cache.mjs';
 import { DRIVERS, LAB_OF, normalizeWindow, pacePool, pacePools, usable } from './quota-pace.mjs';
@@ -92,25 +92,13 @@ function summarySource({ hub, agy }) {
  * @param {{ settings?: any, settingsPath?: string, agySettingsPath?: string, usage?: any[] | null, cachePath?: string | null, noCache?: boolean, readOnly?: boolean,
  *   readingClock?: boolean, outlook?: boolean, now: number }} o */
 export async function probeQuota(o) {
-  const warnings = [];
   let initialCache = null;
   let initialCachePresent = false;
-  let initialError = null;
   if (o.cachePath) {
-    try {
-      const initial = readCacheState(o.cachePath);
-      initialCachePresent = !initial.missing;
-      if (!initial.ok && !initial.missing && initial.error && !warnings.includes(initial.error)) {
-        warnings.push(initial.error);
-      }
-      initialCache = restorableCache(initial.cache, o.now);
-    } catch (error) {
-      initialCachePresent = true;
-      initialError = error;
-      if (!warnings.includes(error.message)) warnings.push(error.message);
-    }
+    const initial = readCacheState(o.cachePath);
+    initialCachePresent = !initial.missing;
+    initialCache = restorableCache(initial.cache, o.now);
   }
-  const initialHolds = initialCache ? activeHolds(initialCache, o.now) : {};
   const sources = { hub: 'usage-file', agy: 'usage-file' };
   let accounts = [];
   let hubError = null;
@@ -168,9 +156,6 @@ export async function probeQuota(o) {
     o,
     initialCache,
     initialCachePresent,
-    initialError,
-    initialHolds,
-    warnings,
     sources,
     accounts,
     hubError,
@@ -259,7 +244,7 @@ export function finalizeQuota(probe, authoritative, holds, extraWarnings = []) {
   }
   if (hubError) for (const lab of ['claude', 'openai']) if (!supersededLabs.has(lab)) pools[lab].degraded = true;
   if (agyError && !supersededLabs.has('google')) pools.google.degraded = true;
-  const warnings = [...new Set([...probe.warnings, ...extraWarnings.filter(Boolean)])];
+  const warnings = [...new Set(extraWarnings.filter(Boolean))];
   return {
     source: summarySource(sources),
     sources,
@@ -274,59 +259,26 @@ export function finalizeQuota(probe, authoritative, holds, extraWarnings = []) {
 /** readingClock adds pools[lab].oldestCheckedAt for quota status only, so that other callers keep their output bytes.
  * @param {{ settings?: any, settingsPath?: string, agySettingsPath?: string, usage?: any[] | null, cachePath?: string | null, noCache?: boolean, readOnly?: boolean,
  *   readingClock?: boolean, outlook?: boolean, now: number }} o */
-export async function gather(o) {
+export async function gather(o, rememberPresence = undefined) {
   const probe = await probeQuota(o);
-  const extraWarnings = [];
-  const warn = (message) => {
-    if (message && !probe.warnings.includes(message) && !extraWarnings.includes(message)) {
-      extraWarnings.push(message);
-    }
-  };
-  let holds = { ...probe.initialHolds };
   let authoritative = null;
-  const reloadInMemory = (merge) => {
-    const state = readCacheState(o.cachePath);
-    if (!state.ok) {
-      if (!(state.missing && !probe.initialCachePresent)) warn(state.error);
-      holds = { ...holds, ...activeHolds(state.cache, o.now) };
-      authoritative = null;
-      return;
-    }
-    const disk = state.cache;
-    holds = activeHolds(disk, o.now);
-    authoritative = merge ? mergeProbeIntoDisk(probe, disk, false) : disk;
-  };
+  const warnings = [];
   if (probe.initialCache) {
-    if (o.readOnly || o.noCache) {
-      // A hold may have changed during either probe. Merge purely in memory with zero disk writes.
+    if (!o.readOnly && !o.noCache && probe.shouldMerge) {
       try {
-        reloadInMemory(probe.shouldMerge);
+        authoritative = updateCache(o.cachePath, disk => mergeProbeIntoDisk(probe, disk, true),
+          { requireValid: probe.initialCachePresent });
       } catch (error) {
-        warn(error.message);
-        authoritative = null;
+        if (error instanceof CacheDamage) throw error;
+        warnings.push(error.message);
       }
-    } else if (probe.shouldMerge) {
-      // Merge concurrent holds under the lock. Only a successful hub inventory renews the hub clock.
-      try {
-        const next = updateCache(
-          o.cachePath,
-          (disk) => mergeProbeIntoDisk(probe, disk, true),
-          { requireValid: probe.initialCachePresent },
-        );
-        authoritative = next;
-        holds = activeHolds(next, o.now);
-      } catch (error) {
-        warn(error.message);
-        try {
-          reloadInMemory(true);
-        } catch (readError) {
-          warn(readError.message);
-          authoritative = null;
-        }
-      }
-    } else {
-      authoritative = probe.initialCache;
+    }
+    // A healthy cache can still be locked. Merge in memory only after verifying it again.
+    if (!authoritative) {
+      const state = readCacheState(o.cachePath, probe.initialCachePresent);
+      if (!state.missing) authoritative = mergeProbeIntoDisk(probe, state.cache, false);
     }
   }
-  return finalizeQuota(probe, authoritative, holds, extraWarnings);
+  rememberPresence?.(probe.initialCachePresent || Boolean(authoritative));
+  return finalizeQuota(probe, authoritative, activeHolds(authoritative ?? {}, o.now), warnings);
 }

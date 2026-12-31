@@ -142,14 +142,44 @@ completion instructions.
 
 ## Evidence and Council
 
-For substantial work one model family owns each result. Both other families
-review independently. Each reviewer first reads the user's original request
+Whenever outside review is required (including substantial or sensitive work,
+published articles, integrated slice heads and kept optimization winners), one
+model family owns each result and, by default, independent review and approval
+from two distinct fresh high-effort blind outside labs are required (two
+reviewers or approvals from one lab never suffice). Unrelated smaller tasks
+follow their project review rules. Each reviewer first reads the user's
+original request
 and amendments, then checks direction, exclusions and observed effects.
 A passing test can prove the wrong outcome. Reopen the earliest mistaken
 phase on contrary evidence and repeat the checks that depend on it.
 
-Check every attempt, including failures and replacements. Two reported
-approvals can hide a third review requesting changes.
+**Quota fallback for own work.** This rule also governs the reviewer
+reservation rule in Shared rules above. Only for an own change (including
+Axstack itself), when a second outside lab is unavailable solely due to an
+actual quota hold and an applicable owner exception is independently verified
+at source (standing scope is possible, never assumed or granted automatically,
+and a link alone is insufficient), one fresh high-effort blind outside
+approval at the exact head or identical final artifact with the original proof
+satisfies outside review. Never deliberately reduce seats, wait by default for
+a quota reset or override held assignments. Plan writer and reviewer together
+before editing or repairs (preferring Gemini Neon at high effort for authoring
+and repairs and a fresh OpenAI Astra at high effort for review when available)
+and obtain a fresh review after every repair. Exclude every lab that ever
+wrote, edited during integration or repaired the change, including discarded
+work, while preserving Act's edit-free merge proof rule. If no independent
+outside seat remains, report the real block and stop.
+
+This fallback never covers peer PRs, unresolved dissent (a missing lab never
+erases dissent), pending, unfinished or failed reviews, missing evidence,
+non-quota holds, tests, CI, external checks, stricter project or human
+requirements, repository protections, consent, live effects, releases or
+installs. Lane votes, Council, research, design or scope challenges, scope,
+publication and delivery gates stay unchanged. No change can self-authorize
+past base stop policy, and changes to the stop-policy file
+(`.axstack/stops.json`) still require paired enhanced review.
+
+Check every attempt, including failures and replacements. Reported approvals
+can hide another review requesting changes.
 
 1. From before the first launch through the decision, page each coordinating
    thread's `t3_thread_read` activity with `nextPosition`. Reconcile every

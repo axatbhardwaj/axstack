@@ -2,7 +2,7 @@
 import * as fs from 'node:fs';
 
 // Cooperating writers share this lock; non-cooperating T3 writes are compared immediately before rename.
-export function commit(path, original, selection) {
+export function commit(path, original, selection, verify) {
   const lock = `${path}.axstack-default-sync.lock`;
   try { fs.mkdirSync(lock, { mode: 0o700 }); }
   catch (error) { if (error.code === 'EEXIST') return 'locked'; throw error; }
@@ -26,6 +26,7 @@ export function commit(path, original, selection) {
     if (latest.ino !== info.ino || latest.dev !== info.dev || latest.mode !== info.mode
       || fs.readFileSync(path, 'utf8') !== original) return 'concurrent-edit';
     // A non-cooperating writer still has a small compare-to-rename race; no file API provides CAS.
+    verify?.();
     fs.renameSync(temp, path); temp = undefined;
     if (fs.readFileSync(path, 'utf8') !== next) throw Error('settings read-back mismatch');
     return 'updated';

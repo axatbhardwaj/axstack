@@ -8,6 +8,7 @@ import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { syncHolds } from './fleet-holds.test.mjs';
 
 function scratch(t) {
   const home = mkdtempSync(join(tmpdir(), 'axstack-voa-reserve-'));
@@ -657,6 +658,7 @@ test('reserve requires complete fleet inventory and filters local-only origins a
 
 function startPlacementSession(t) {
   const home = scratch(t);
+  syncHolds(home);
   const config = join(home, '.config/axstack');
   const { placementPolicy } = placementFixture(100_000);
   writeJson(join(config, 'fleet.json'), {

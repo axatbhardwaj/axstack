@@ -18,7 +18,7 @@ design to Decide. Keep unrelated work moving.
 ## Deliver and prove
 
 Choose workers by capability and quota. Keep one writing family per PR
-so both outside families can review. For delegated multi-file PRs or
+so required outside labs can review. For delegated multi-file PRs or
 tickets, the Commander assigns disjoint file sets. Workers from that family
 implement independent slices in parallel with isolated worktrees, ports
 and test data. Preserve existing work, notices and controls.
@@ -35,8 +35,8 @@ glue edits to a worker from the writing family. A merge proven edit-free
 not count as authorship. Any conflict resolution or glue edit adds the
 editing family to the writing set. If edit-free merge proof is missing
 or fails, count the merging family as a writer too. Hold until the
-review requirements can be met. Obtain fresh blind reviews from both
-outside families on the exact integrated head.
+review requirements can be met. Obtain the required fresh blind outside
+reviews on the exact integrated head.
 
 **Optimization swarm.** Split only the build work. One writing family
 builds distinct candidates in parallel in isolated worktrees. Each worker
@@ -52,8 +52,8 @@ baseline and repeat all earlier measurements.
 Keep only correct candidates whose gains exceed noise. Drop the rest.
 Combine compatible winners and measure again against the baseline,
 because gains can overlap. Keep the best single winner if the combination
-fails either check or gains less. Get fresh blind reviews from both
-outside families on the result you keep.
+fails either check or gains less. Get the required fresh blind outside
+reviews on the result you keep.
 
 Prefer direct code over single-use wrappers and comments that restate
 the code. Remove replaced paths once no live or external caller needs
@@ -91,14 +91,14 @@ unavailable checks and simulated results explicitly. Never treat a green
 command as proof of the underlying effect.
 
 For substantial or sensitive work, freeze the base, head, diff and proof.
-Have fresh reviewers from both outside families compare that same result
+Have the required fresh outside reviewers compare that same result
 with the original request, amendments, research, requirements, spec and plan.
 Have them judge added checks by the shared rules.
 Exclude every lab that wrote, repaired or edited the change during
 integration, including any lab whose edit-free merge proof is missing
 or failed. Verify
 [all review attempts](../axstack-observe/SKILL.md#evidence-and-council)
-and require both approvals. After repairs rerun affected checks and obtain
+and require approval per Observe. After repairs rerun affected checks and obtain
 fresh reviews of the new head. Follow project review rules for smaller work.
 
 Report the result, proof, limits, rollback and owner of open work. Stop at

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { hold, openHolds, syncHolds, thisHost } from './fleet-holds.test.mjs';
 
 const loadPath = fileURLToPath(new URL('../runtime/fleet/load.mjs', import.meta.url));
 const factsPath = fileURLToPath(new URL('../runtime/review/facts.mjs', import.meta.url));
@@ -17,10 +18,12 @@ function scratch(t) {
 
 function fleetCli(t) {
   const home = scratch(t);
+  syncHolds(home);
   const bin = join(home, 'bin');
   mkdirSync(bin);
   for (const command of ['sh', 'ssh']) {
     writeFileSync(join(bin, command), `#!/bin/sh
+echo "$@" >> "$HOME/${command}.log"
 printf '%s\\n' '0.50 0.50 0.50 1/100 1' \\
   'MemTotal: 16777216 kB' 'MemAvailable: 12582912 kB' '4' \\
   '---IO---' 'full avg10=0 avg60=0 avg300=0 total=0' \\
@@ -68,6 +71,7 @@ test('fleet ranking applies pool eligibility, load caps, and host priority', asy
   });
   const ranked = rankHosts({
     manifest: ['preferred', 'quiet', 'busy', 'outside'].map(hostname => ({ hostname })),
+    holds: openHolds(['preferred', 'quiet', 'busy', 'outside']),
     pool: ['quiet', 'preferred', 'busy', 'missing'],
     samples: { quiet: sample(0.5), preferred: sample(1), busy: sample(3), outside: sample(0) },
     hostPriority: ['busy', 'preferred'],
@@ -92,6 +96,8 @@ test('fleet load CLI shows help before reading config or running probes', () => 
   assert.match(result.stdout, /^Usage: node load\.mjs/);
   assert.match(result.stdout, /--fleet <path>/);
   assert.match(result.stdout, /--routing <path>/);
+  assert.match(result.stdout, /--holds /);
+  assert.match(result.stdout, /default manifest\s+still decides which of its hosts are confirmed/);
 });
 
 test('fleet load CLI prefers Axstack config, supports legacy and explicit paths, and rejects invalid policy', (t) => {
@@ -99,7 +105,7 @@ test('fleet load CLI prefers Axstack config, supports legacy and explicit paths,
   const axstack = join(home, '.config', 'axstack');
   const legacy = join(home, '.config', 'haoshoku');
   mkdirSync(axstack, { recursive: true });
-  mkdirSync(legacy);
+  mkdirSync(legacy, { mode: 0o700 });
   const axstackFleet = join(axstack, 'fleet.json');
   const legacyFleet = join(legacy, 'fleet.json');
   const legacyRouting = join(legacy, 'fleet-routing.json');
@@ -141,7 +147,7 @@ test('fleet load CLI prefers Axstack config, supports legacy and explicit paths,
   assert.equal(report('--fleet', legacyFleet, '--routing', legacyRouting).recommendation.host, 'fixture');
 });
 
-test('fleet load CLI accepts manifest symlinks only with an explicit fleet path', (t) => {
+test('fleet load CLI accepts a linked --fleet manifest but confirms hosts by the default one', (t) => {
   const { home, run } = fleetCli(t);
   const manifest = join(home, 'manifest.json');
   const routing = join(home, 'routing.json');
@@ -150,13 +156,21 @@ test('fleet load CLI accepts manifest symlinks only with an explicit fleet path'
 
   for (const owner of ['axstack', 'haoshoku']) {
     const config = join(home, '.config', owner);
-    mkdirSync(config, { recursive: true });
+    mkdirSync(config, { recursive: true, mode: 0o700 });
     const link = join(config, 'fleet.json');
     symlinkSync(manifest, link);
     const implicit = run('--routing', routing);
     assert.equal(implicit.status, 1, `${owner}: ${implicit.stderr}`);
     assert.match(implicit.stderr, /fleet manifest.*unsafe file.*--fleet/);
-    const explicit = run('--routing', routing, '--fleet', link);
+    // A linked default manifest confirms no host, even when --fleet names it.
+    const unconfirmed = run('--routing', routing, '--fleet', link);
+    assert.equal(unconfirmed.status, 2, unconfirmed.stderr);
+    assert.equal(JSON.parse(unconfirmed.stdout).noHeadroom, 'host identity not confirmed');
+    rmSync(link);
+    writeJson(link, { hosts: [{ hostname: 'fixture' }] });
+    const linked = join(home, `${owner}-link.json`);
+    symlinkSync(manifest, linked);
+    const explicit = run('--routing', routing, '--fleet', linked);
     assert.equal(explicit.status, 0, explicit.stderr);
     assert.equal(JSON.parse(explicit.stdout).recommendation.host, 'fixture');
     rmSync(link);
@@ -171,6 +185,7 @@ test('fleet load CLI refuses a dangling Axstack directory link before legacy fal
   mkdirSync(legacy, { recursive: true });
   writeJson(join(legacy, 'fleet.json'), { hosts: [{ hostname: 'fixture' }] });
   writeJson(routing, { pool: ['fixture'] });
+  rmSync(join(config, 'axstack'), { recursive: true });
   symlinkSync(join(home, 'absent'), join(config, 'axstack'));
 
   const result = run('--routing', routing);
@@ -183,6 +198,7 @@ test('fleet load CLI rejects a percentage entered as a per-CPU load cap', (t) =>
   const manifest = join(home, 'manifest.json');
   const routing = join(home, 'routing.json');
   const fleet = { hosts: [{ hostname: 'fixture' }] };
+  writeJson(join(home, '.config/axstack/fleet.json'), fleet);
   writeJson(routing, { pool: ['fixture'] });
   writeJson(manifest, { ...fleet, loadCaps: { fixture: 75 } });
   const result = run('--fleet', manifest, '--routing', routing);
@@ -385,6 +401,7 @@ test('placement evidence CLI holds missing and partial policies and enforces a v
   const routing = join(home, 'routing.json');
   const evidencePath = join(home, 'evidence.json');
   const fleet = { hosts: policy.hosts.map(hostname => ({ hostname })) };
+  writeJson(join(home, '.config/axstack/fleet.json'), fleet);
   writeJson(routing, { pool: policy.hosts });
   writeJson(evidencePath, evidence);
 
@@ -407,6 +424,45 @@ test('placement evidence CLI holds missing and partial policies and enforces a v
   const allowed = report({ localOnlyOrigins: [], closedLidHosts: [] }, 0);
   assert.equal(allowed.recommendation.host, 'compute');
   assert.deepEqual(allowed.placement.routes[0].reasons, []);
+});
+
+test('placement never offers a held host, including as the local fallback', async (t) => {
+  const { rankPlacement } = await import('../runtime/fleet/ranking.mjs');
+  const { home, run } = fleetCli(t);
+  const { evidence, policy } = livePlacementFixture(Date.now());
+  const [peer] = evidence.routes;
+  const { checkoutPath, ...identity } = evidence.local;
+  const binding = { ...peer.binding, environmentId: identity.environmentId, projectId: identity.projectId };
+  const [{ entries: [project], ...page }] = peer.fleet.projects;
+  const projects = [{ ...page, entries: [{ ...project, id: identity.projectId, checkoutPath }] }];
+  evidence.routes.push({ ...peer, ...identity, binding, dispatch: { ...peer.dispatch, clock: 'driver', binding },
+    fleet: { ...peer.fleet, clock: 'driver', projects, inputs: { ...peer.fleet.inputs, checkoutPath, clean: true } } });
+  const [routing, evidencePath] = [join(home, 'routing.json'), join(home, 'evidence.json')];
+  writeJson(join(home, '.config/axstack/fleet.json'), { ...policy, hosts: policy.hosts.map(hostname => ({ hostname })) });
+  writeJson(routing, { pool: policy.hosts });
+  writeJson(evidencePath, evidence);
+  function place(holds, status) {
+    if (holds) syncHolds(home, holds);
+    else rmSync(join(home, '.config/axstack/context/modules/yonkos/host-holds.md'));
+    writeFileSync(join(home, 'ssh.log'), '');
+    const result = run('--routing', routing, '--placement-evidence', evidencePath);
+    assert.equal(result.status, status, result.stderr || result.stdout);
+    const { placement, noHeadroom } = JSON.parse(result.stdout);
+    return { noHeadroom, routes: placement.routes.map(({ host }) => host), contacted: readFileSync(join(home, 'ssh.log'), 'utf8').includes(' compute '),
+      excluded: Object.fromEntries(placement.excluded.map(({ host, reasons }) => [host, reasons])) };
+  }
+  const [full, light] = ['held (full)', 'held, light work by hand only'].map((said) => `${said}: Battery fault; source: device owner (device)`);
+  assert.deepEqual(place([], 0).routes, ['compute']);
+  assert.deepEqual(place([hold('compute', 'full')], 0), { noHeadroom: null, routes: ['fixture'], contacted: false, excluded: { compute: [full] } });
+  assert.deepEqual(place([hold('compute', 'full'), hold(thisHost, 'light')], 2),
+    { noHeadroom: 'all eligible hosts are held', routes: [], contacted: false, excluded: { compute: [full], fixture: [light] } });
+  const { noHeadroom, routes, excluded } = place([hold(thisHost)], 2);
+  assert.deepEqual([noHeadroom, routes, excluded.compute], ['this machine is fully held', [], ['this machine is fully held']]);
+  const unknown = place(null, 2);
+  assert.equal(unknown.noHeadroom, 'hold state unknown');
+  assert.ok(Object.values(unknown.excluded).every(([reason]) => reason === 'hold state unknown'));
+  assert.throws(() => rankPlacement({ evidence, localHost: 'fixture', now: Date.now(), placementPolicy: policy,
+    manifest: [], pool: [], samples: {}, maxLoad: 1, minMemGib: 1 }), /hold decision/);
 });
 
 test('PR gate reads CODEOWNERS at the base of a real Git comparison', async (t) => {
