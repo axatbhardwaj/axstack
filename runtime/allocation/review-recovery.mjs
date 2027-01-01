@@ -267,7 +267,7 @@ function checkHistory(owner, invocation, councilOpen, councilClosed) {
   if (!validCustody(owner.custody, invocation) || !Array.isArray(owner.rounds)
     || owner.rounds.length !== invocation.round - 1) return 'complete cumulative T3 review history is required';
   if (release && !empty(owner.unresolvedObjections)) return 'cumulative release or PR objections remain unverified';
-  const candidates = new Map(release ? [[release.reviewId, release]] : []);
+  const releaseRequests = new Map(release ? [[release.reviewId, releasePacket(release).request]] : []);
   let writers = [];
   let previous = time(owner.custody[0].from);
   for (const [index, round] of owner.rounds.entries()) {
@@ -281,10 +281,10 @@ function checkHistory(owner, invocation, councilOpen, councilClosed) {
       const { target } = round;
       if (!sameAuthors(packet, round.writerLabs) || target.source.repo !== release.source.repo
         || !retainsWriters(writers, target.writerHistory)
-        || (candidates.has(target.reviewId) && !isDeepStrictEqual(candidates.get(target.reviewId), target)))
+        || (releaseRequests.has(target.reviewId) && releaseRequests.get(target.reviewId) !== packet.request))
         return 'prior release candidate identity or cumulative writers differ';
       writers = target.writerHistory;
-      candidates.set(target.reviewId, target);
+      releaseRequests.set(target.reviewId, packet.request);
     }
     const beforeCouncil = round.round < recoveryRound;
     const earliest = beforeCouncil ? previous : Math.max(previous, councilClosed);
