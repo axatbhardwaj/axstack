@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { verifyCouncilRecord } from './council-record.mjs';
 import { readPriorAttempt, readPriorReview } from './council-t3.mjs';
 import { instantOf } from './lib/instant.mjs';
-import { DRIVERS, LABS, pacePoolViews } from './quota-pace.mjs';
+import { DRIVERS, LABS, freshTtlFor, normalizeWindow, pacePoolViews, poolBasis } from './quota-pace.mjs';
 import { REVIEWER_MODELS, labOf, modelSpec, pick } from './quota-pick.mjs';
 import { reviewBudget } from './review-budget.mjs';
 
@@ -185,6 +185,29 @@ function validHolds(holds) {
       LABS.includes(lab) && instantOf(until) !== null && Number.isFinite(Date.parse(until)));
 }
 
+function fullFamilyDeadline(lab, accounts, { now, inventory, workBlocked }) {
+  const { driver, healthy, oldestCheckedAt } = poolBasis(lab, accounts, { now, inventory });
+  if (!healthy.some(({ account, paced }) => paced.workViable && !workBlocked.has(account.id))) return NaN;
+  let deadline = time(oldestCheckedAt) + freshTtlFor(driver);
+  for (const { account } of healthy) {
+    for (const window of account.usageLimits.windows) {
+      const { kind, resetsAt } = window;
+      if (resetsAt == null || (kind !== 'weekly' && kind !== 'session')) continue;
+      // Only Fable and Opus scoped weekly windows affect the recovery picker.
+      if (kind === 'weekly' && normalizeWindow(window).id === 'seven_day_other') continue;
+      if (instantOf(resetsAt) === null) return NaN;
+      deadline = Math.min(deadline, Date.parse(resetsAt));
+    }
+  }
+  return deadline;
+}
+
+function samePanel(left, right) {
+  return isDeepStrictEqual(left.roster.labs, right.roster.labs)
+    && isDeepStrictEqual(left.proposals, right.proposals)
+    && isDeepStrictEqual(left.judges, right.judges);
+}
+
 function replayStage(stage) {
   const now = time(stage?.checkedAt);
   const validUntil = time(stage?.validUntil);
@@ -206,13 +229,18 @@ function replayStage(stage) {
     const accounts = stage.accounts.filter(account => account.driver === driver);
     const blocked = stage.workBlocked?.[driver] ?? [];
     if (stage.inventory[driver]?.ok !== true || !arrayOf(blocked, text)) return null;
-    const view = pacePoolViews(lab, accounts, {
+    const replayOptions = {
       now, inventory: stage.inventory, holdUntil: stage.holds[lab],
       workBlocked: new Set(blocked),
-    });
+    };
+    const view = pacePoolViews(lab, accounts, replayOptions);
     const window = view.familyEvidence;
-    if (!window || !(validUntil <= time(window.validUntil))
-      || !isDeepStrictEqual(window, evidence.value[lab])) return null;
+    if (!Object.hasOwn(evidence.value, lab) || !isDeepStrictEqual(window, evidence.value[lab])) return null;
+    // A verified full panel can lack reduction evidence. The usable readings
+    // must still cover the original launch window.
+    const deadline = window === null
+      ? fullFamilyDeadline(lab, accounts, replayOptions) : time(window.validUntil);
+    if (!(validUntil <= deadline)) return null;
     pools[lab] = view.workPool;
     familyEvidence[lab] = window;
   }
@@ -222,8 +250,9 @@ function replayStage(stage) {
   const numerical = pick({ ...options, pools, familyEvidence });
   // Keep the original pools so cache and model-specific vetoes remain attached to their identities.
   const result = pick({ ...options, pools: effective, familyEvidence: evidence.value });
-  return numerical.action === 'pick' && result.action === 'pick'
-    && isDeepStrictEqual(numerical.roster.labs, result.roster.labs) ? { now, validUntil, result } : null;
+  if (numerical.action !== 'pick' || result.action !== 'pick' || !samePanel(numerical, result)) return null;
+  if (result.roster.omittedLab !== null && Object.values(familyEvidence).includes(null)) return null;
+  return { now, validUntil, result };
 }
 
 function derivePlan(council, history, start, end) {
@@ -236,9 +265,7 @@ function derivePlan(council, history, start, end) {
   const proposalEnd = Math.max(...council.activity.attempts.filter(attempt => attempt.kind === 'proposal')
     .map(attempt => time(attempt.completedAt)));
   if (!proposals || !judges || !(proposals.now <= proposalEnd && proposalEnd <= judges.now)
-    || !isDeepStrictEqual(proposals.result.roster.labs, judges.result.roster.labs)
-    || !isDeepStrictEqual(proposals.result.proposals, judges.result.proposals)
-    || !isDeepStrictEqual(proposals.result.judges, judges.result.judges)
+    || !samePanel(proposals.result, judges.result)
     || !council.activity.attempts.every(attempt => {
       const stage = attempt.kind === 'proposal' ? proposals : judges;
       const requested = time(attempt.requestedAt);

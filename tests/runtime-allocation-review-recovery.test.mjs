@@ -8,8 +8,8 @@ import { COUNCIL_RECORD_FORMAT } from '../runtime/allocation/council-record.mjs'
 import { dispatch, parseArgs } from '../runtime/allocation/dispatch.mjs';
 import { planLaunch } from '../runtime/allocation/launch.mjs';
 import { raceEvidence, racePlan, RACE_FORMAT } from '../runtime/allocation/race-dispatch.mjs';
-import { DRIVERS, LABS } from '../runtime/allocation/quota-pace.mjs';
-import { modelSpec } from '../runtime/allocation/quota-pick.mjs';
+import { DRIVERS, LABS, freshTtlFor } from '../runtime/allocation/quota-pace.mjs';
+import { modelSpec, pick } from '../runtime/allocation/quota-pick.mjs';
 import { finalizeQuota, mergeProbeIntoDisk } from '../runtime/allocation/quota-sources.mjs';
 import { verifyReviewRecovery } from '../runtime/allocation/review-recovery.mjs';
 
@@ -123,7 +123,7 @@ function cachedVeto(stage) {
   return g;
 }
 
-function fixture({ reduced = true, operation = 'reviewer', round = 5, security = true } = {}) {
+function fixture({ reduced = true, operation = 'reviewer', round = 5, security = true, claudeFallback } = {}) {
   const payloads = {};
   const workId = 'example/axstack#42';
   const work = `Recovery Council for the review stream at ${baseRef}.`;
@@ -134,7 +134,7 @@ function fixture({ reduced = true, operation = 'reviewer', round = 5, security =
   const record = { format: COUNCIL_RECORD_FORMAT, ...location, phase: 'recovery', budget: false,
     work, brief, briefDigest: sha256(brief) };
   const activity = { ...location, from: notBefore, through: notAfter, attempts: [], dissent: [] };
-  const models = reduced ? ['fable', 'astra'] : ['fable', 'astra', 'neon'];
+  const models = [claudeFallback ? 'opus' : 'fable', 'astra', ...(reduced ? [] : ['neon'])];
   const labels = ['A', 'B', 'C'].slice(0, models.length);
 
   function councilSeat(key, kind, index) {
@@ -160,7 +160,9 @@ function fixture({ reduced = true, operation = 'reviewer', round = 5, security =
       evidence: ['t3:failure'] });
     threadProof(payloads, threadId, { model, providerInstanceId: provider }, role, request, output, requestedAt, completedAt);
     return { threadId, runId: run, lab, model, providerInstanceId: provider, effort: 'high', role, request, output,
-      outputDigest: sha256(output), startedAt, completedAt, ...(proposal ? { label } : { reads }) };
+      outputDigest: sha256(output), startedAt, completedAt,
+      ...(key === 'opus' ? { fallback: { from: modelSpec('fable').model, reason: claudeFallback } } : {}),
+      ...(proposal ? { label } : { reads }) };
   }
 
   record.proposals = models.map((key, index) => councilSeat(key, 'proposal', index));
@@ -501,4 +503,164 @@ test('keeps honest absent, failed and interrupted attempts in the history', asyn
   }
   install(evidence.payloads);
   assert.deepEqual(await check(evidence), { action: 'verified', authority: false, errors: [] });
+});
+
+const claudeRow = accounts => accounts.find(row => row.driver === DRIVERS.claude);
+const fableClosed = 'Fable council gate closed';
+const scopedWeekly = (id, usedPercent) => ({ id, kind: 'weekly', usedPercent, windowDurationMins: 10080 });
+const ordinaryPanelCases = [
+  { label: 'a duplicate subscription row', change: accounts => accounts.push(structuredClone(claudeRow(accounts))) },
+  { label: 'a failed secondary probe', change: accounts => accounts.push({
+    ...structuredClone(claudeRow(accounts)), id: 'subscription-claude-secondary', attempt: { ok: false },
+  }) },
+  { label: 'an unrelated scoped cap', change: accounts => claudeRow(accounts).usageLimits.windows.push({
+    ...scopedWeekly('seven_day_other', 100), resetsAt: iso(origin + 2_000),
+  }) },
+  { label: 'a closed Fable allowance', claudeFallback: fableClosed, change: accounts =>
+    claudeRow(accounts).usageLimits.windows.push(scopedWeekly('seven_day_fable', 96)) },
+];
+
+function councilPick(stage) {
+  const { g, settings, catalogs, checkedAt } = stage;
+  return pick({ role: 'axstack-council', phase: 'recovery', budget: false, newWork: true,
+    now: checkedAt, settings, catalogs, pools: g.workPools ?? g.pools, familyEvidence: g.familyEvidence });
+}
+
+function updateCouncilStages({ owner }, update) {
+  for (const group of ['proposals', 'judges']) {
+    const stage = owner.council[group];
+    update(stage);
+    stage.g = finalizeQuota(launchProbe(stage), null, stage.holds);
+  }
+}
+
+for (const { label, claudeFallback, change } of ordinaryPanelCases) {
+  test(`replays a valid full Council with ${label}`, async t => {
+    const evidence = fixture({ reduced: false, claudeFallback });
+    updateCouncilStages(evidence, stage => change(stage.accounts));
+    for (const group of ['proposals', 'judges']) {
+      const stage = evidence.owner.council[group];
+      assert.equal(stage.g.familyEvidence.claude, null);
+      const picked = councilPick(stage);
+      assert.equal(picked.action, 'pick');
+      assert.deepEqual(picked[group].map(seat => seat.lab), LABS);
+      assert.deepEqual(picked[group][0].fallback,
+        claudeFallback ? { from: modelSpec('fable').model, reason: claudeFallback } : undefined);
+    }
+    t3Fixture(t)(evidence.payloads);
+    assert.deepEqual(await check(evidence), { action: 'verified', authority: false, errors: [] });
+  });
+
+  test(`holds a requested reduction with ${label}`, async t => {
+    const evidence = fixture();
+    updateCouncilStages(evidence, stage => change(stage.accounts));
+    for (const group of ['proposals', 'judges']) {
+      const stage = evidence.owner.council[group];
+      assert.equal(stage.g.familyEvidence.claude, null);
+      const picked = councilPick(stage);
+      assert.equal(picked.action, 'held');
+      assert.equal(picked.roster.omittedLab, null);
+    }
+    t3Fixture(t)(evidence.payloads);
+    assert.equal((await check(evidence)).action, 'held');
+  });
+}
+
+function fullPanelWithReadAge(age) {
+  const evidence = fixture({ reduced: false });
+  updateCouncilStages(evidence, stage => {
+    const claude = claudeRow(stage.accounts);
+    claude.usageLimits.checkedAt = iso(stage.checkedAt - age);
+    stage.accounts.push(structuredClone(claude));
+  });
+  return evidence;
+}
+
+test('full Council holds stale readings and a deadline beyond the oldest healthy reading', async t => {
+  const install = t3Fixture(t);
+  const ttl = freshTtlFor(DRIVERS.claude);
+  const stale = fullPanelWithReadAge(ttl + 1);
+  install(stale.payloads);
+  assert.equal((await check(stale)).action, 'held');
+
+  const evidence = fullPanelWithReadAge(20_000);
+  const stage = evidence.owner.council.judges;
+  stage.validUntil = stage.checkedAt - 20_000 + ttl;
+  install(evidence.payloads);
+  assert.equal((await check(evidence)).action, 'verified');
+  stage.validUntil += 1;
+  assert.equal((await check(evidence)).action, 'held');
+});
+
+test('full Council honors resets from the healthy reading with no reduction evidence', async t => {
+  const evidence = fullPanelWithReadAge(10);
+  updateCouncilStages(evidence, stage => {
+    claudeRow(stage.accounts).usageLimits.windows[1].resetsAt = iso(stage.validUntil);
+  });
+  t3Fixture(t)(evidence.payloads);
+  assert.equal((await check(evidence)).action, 'verified');
+  evidence.owner.council.proposals.validUntil += 1;
+  assert.equal((await check(evidence)).action, 'held');
+  evidence.owner.council.proposals.validUntil -= 1;
+  updateCouncilStages(evidence, stage => {
+    claudeRow(stage.accounts).usageLimits.windows[1].resetsAt = 'invalid-reset';
+  });
+  assert.equal((await check(evidence)).action, 'held');
+});
+
+test('full Council expires at the reset of a scoped allowance used in its fallback', async t => {
+  const evidence = fixture({ reduced: false, claudeFallback: fableClosed });
+  updateCouncilStages(evidence, stage => {
+    claudeRow(stage.accounts).usageLimits.windows.push({
+      ...scopedWeekly('seven_day_fable', 96), resetsAt: iso(stage.validUntil),
+    });
+  });
+  t3Fixture(t)(evidence.payloads);
+  assert.equal((await check(evidence)).action, 'verified');
+  evidence.owner.council.judges.validUntil += 1;
+  assert.equal((await check(evidence)).action, 'held');
+});
+
+test('full Council still needs exact independent evidence and identical bindings', async t => {
+  const install = t3Fixture(t);
+  const evidence = fullPanelWithReadAge(10);
+  const stage = evidence.owner.council.proposals;
+  assert.equal(stage.g.familyEvidence.claude, null);
+  delete stage.g.familyEvidence.claude;
+  install(evidence.payloads);
+  assert.equal((await check(evidence)).action, 'held');
+
+  const forged = fixture({ reduced: false });
+  const clean = forged.owner.council.judges;
+  clean.g.familyEvidence.openai.validUntil = iso(clean.validUntil + 100);
+  install(forged.payloads);
+  assert.equal((await check(forged)).action, 'held');
+
+  const altered = fixture({ reduced: false, claudeFallback: fableClosed });
+  updateCouncilStages(altered, stage => stage.accounts.push(structuredClone(claudeRow(stage.accounts))));
+  for (const group of ['proposals', 'judges']) {
+    const stage = altered.owner.council[group];
+    const otherAccounts = structuredClone(stage.accounts);
+    claudeRow(otherAccounts).usageLimits.windows.push(scopedWeekly('seven_day_fable', 96));
+    stage.g = finalizeQuota(launchProbe(stage, stage.checkedAt, otherAccounts), null, stage.holds);
+    assert.equal(councilPick(stage)[group][0].fallback.reason, fableClosed);
+  }
+  install(altered.payloads);
+  assert.equal((await check(altered)).action, 'held');
+});
+
+test('full Council keeps effective cache and manual hold vetoes', async t => {
+  const install = t3Fixture(t);
+  const cached = fullPanelWithReadAge(10);
+  const stage = cached.owner.council.judges;
+  stage.g = cachedVeto(stage);
+  assert.equal(councilPick(stage).action, 'held');
+  install(cached.payloads);
+  assert.equal((await check(cached)).action, 'held');
+
+  const held = fullPanelWithReadAge(10);
+  updateCouncilStages(held, stage => { stage.holds.claude = iso(stage.validUntil + 1_000); });
+  assert.equal(councilPick(held.owner.council.proposals).action, 'held');
+  install(held.payloads);
+  assert.equal((await check(held)).action, 'held');
 });
