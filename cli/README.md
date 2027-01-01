@@ -96,9 +96,10 @@ A saved report works without Node for model selection.
 | Sweeper | Take the first eligible `ok` pool in Neon, Opus, Astra order, then the best paced eligible `behind` pool. Both use medium effort. `--purpose maintenance --tokens N` requires Haiku medium and holds above 80000. |
 | Scout | Rank individual medium proposal seats. With `--tokens N`, hold above the panel limit of 80000. Without a count this is an advisory shortlist. Dispatch requires a count and a complete panel with judges. Council has no single-seat route. |
 
-Only reviewers accept `--purpose release`. It selects an independent
-reviewer for a mandatory installation or release review. It grants no
-authority to install or release.
+Only reviewers accept `--purpose release`. Blood can recommend one
+independent reviewer for a mandatory installation or release review.
+It cannot plan a Council, reduce review counts, verify recovery or
+authorize a launch, installation or release.
 
 Repeat `--author-lab` for every writer, including labs that edited the
 change during integration, repairs or discarded attempts. Only
@@ -135,6 +136,86 @@ so a lower reported score can rank first. Fixed sweeps ignore scores.
 `--allow-expanded-models` widens only routine unpinned driver, owner and
 author recommendations beyond the dispatch table. Extended efforts require
 that opt-in too. These exploratory choices still need dispatch validation.
+
+## Council and review in Node
+
+Plan a recovery Council from the repository root using current T3 capabilities.
+Choose the corresponding phase for other work.
+
+```sh
+node runtime/allocation/dispatch.mjs --council --phase recovery --capabilities FILE --json
+```
+
+For catalog-based planning, `node runtime/allocation/quota.mjs pick
+--council --phase recovery --catalog-dir DIR` also checks the roster.
+
+Expect three families. The [two-family rule](../native/skills/axstack-observe/SKILL.md#two-eligible-families)
+requires one below 5% by quota alone and two eligible above 10%. For example,
+4.99% session remaining binds even with 95% weekly. Verify both roles for
+each family, including the omitted one. Keep the same roster for proposals
+and fresh high-effort judges. Follow any capability reread request before
+launch. Never shrink a failed panel.
+
+Even a clean, recent legacy hub cache can hide distinct subscriptions.
+A restored-only read can still serve a complete three-family Council.
+Withhold the smaller roster until the decision itself has a complete fresh
+observation checked against disk and holds. A previous status refresh or
+cache rewrite cannot prove this. Use the next normal fresh read after the
+90-second hub cache expires. `quota.mjs pick --no-cache` skips hub reuse
+on its own planning read. Dispatch has no such flag. Keep T3's published
+Google reading, disk checks and holds. Never add probes.
+
+The owner verifies either panel size with
+`verifyCouncilRecord(record, plan, ownerActivity)` in
+[`council-record.mjs`](../runtime/allocation/council-record.mjs).
+Derive the plan independently from the work and both original selections.
+Reconcile all coordinator and child T3 activity, actual bindings, ordered
+packet reads, outputs and objections. Council `--evidence FILE` checks
+three-family records offline. Recorded race comparisons are offline too.
+Neither establishes live eligibility or approval.
+
+### Later review rounds
+
+Always supply the actual `--round`. The cap is two rounds, three with
+`--security`. For **each** later own or peer round add `--after-council`
+in the owner's process. The CLI alone holds. Use
+`dispatch(parseArgs(argv), options)` in [dispatch](../runtime/allocation/dispatch.mjs)
+for reviewers and both race modes, or `planLaunch(argv, options)` in
+[launch](../runtime/allocation/launch.mjs) for single roles including named
+models. Set `options.recovery` to `{ work, record, reconcileOwner }`.
+
+- Bind `work` to the real `workId`, fresh `requestId`, `requestedAt`,
+  `location` and `target` (base, head and digest). Supply the recovery
+  Council `record` separately.
+- In `reconcileOwner(actual)`, independently verify the exact invocation,
+  including purpose, selection, writers and exclusions. Return
+  `{ invocation, custody, rounds, council }` from original sources. Page T3
+  across coordinators, children and handoffs. Reject prior request use
+  across processes because the replay guard is process-local. For round
+  five include rounds one through four in order with each target, every
+  attempt, failure, resumed run, verdict and resolution. Exclude release reviews.
+- For `council.proposals` and `council.judges` retain each stage's original
+  in-memory quota result `g` and its pools. Supply the actual raw accounts,
+  inventory, holds, settings, effective catalogs and validity times alongside
+  it. Verify both launches against activity and capability rereads. Hold
+  if originals are missing. Clones, claims and digests cannot replace them.
+  See the [round four and five examples](../tests/runtime-allocation-review-recovery.test.mjs).
+
+### Independent release review
+
+For a qualifying release use `--role axstack-reviewer --purpose release`
+with every `--author-lab`. Pass `{ releaseReview }` to either Node entry
+point above. Without the callback this only selects a reviewer.
+`releaseReview({ flags, selection })` checks the real inputs and returns
+the independently frozen release candidate with its full writer history.
+Assign the exact `result.delegateArgs.task` before
+`result.releaseReview.validUntil`.
+Call the returned `verifyReleaseReview(seat, ownerActivity, asOf)` with
+independent T3 history through the decision so it checks the original
+selection. Require one fresh high-effort approval outside all writers on
+the exact source, artifact, target, proof and rollback. Resolve objections.
+Keep all other gates. Neither PR recovery nor the own PR quota fallback
+applies here. Installation alone never qualifies.
 
 ## Route host selection
 
