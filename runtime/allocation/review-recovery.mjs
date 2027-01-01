@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { verifyCouncilRecord } from './council-record.mjs';
-import { readPriorReview } from './council-t3.mjs';
+import { readPriorAttempt, readPriorReview } from './council-t3.mjs';
+import { instantOf } from './lib/instant.mjs';
 import { DRIVERS, LABS, pacePoolViews } from './quota-pace.mjs';
 import { REVIEWER_MODELS, labOf, modelSpec, pick } from './quota-pick.mjs';
 import { reviewBudget } from './review-budget.mjs';
@@ -54,8 +55,11 @@ function validInvocation(invocation) {
 // A transfer must identify the external T3 handoff. A different parent alone proves nothing.
 function validCustody(custody, invocation) {
   if (!arrayOf(custody, entry => hasLocation(entry) && time(entry.from) < time(entry.through))
-    || !custody.length || !sameLocation(custody.at(-1), invocation.location)
-    || !(time(custody.at(-1).through) >= time(invocation.requestedAt))) return false;
+    || !custody.length) return false;
+  const current = custody.at(-1);
+  const requestedAt = time(invocation.requestedAt);
+  if (!sameLocation(current, invocation.location)
+    || !(time(current.from) <= requestedAt && requestedAt <= time(current.through))) return false;
   return custody.every((entry, index) => !index || (
     text(entry.transferRef) && time(custody[index - 1].through) === time(entry.from)
     && !sameLocation(custody[index - 1], entry)
@@ -65,6 +69,14 @@ function validCustody(custody, invocation) {
 function inCustody(custody, location, from, through) {
   return custody.some(entry => sameLocation(entry, location)
     && time(entry.from) <= from && from < time(entry.through) && through <= time(entry.through));
+}
+
+function addIdentities(history, ...identities) {
+  for (const identity of identities) {
+    if (!id(identity) || history.identities.has(identity)) return false;
+    history.identities.add(identity);
+  }
+  return true;
 }
 
 function terminalRun(run, threadId, index, effortKey, attempt, earliest, latest) {
@@ -79,8 +91,23 @@ function terminalRun(run, threadId, index, effortKey, attempt, earliest, latest)
     && [attempt.model, `${attempt.model}-high`].includes(run.executedModel);
 }
 
-function checkFormalReview(attempt, round, latest, invokedAt) {
+function readbackMatches(observed, attempt, latest) {
+  return observed.status === 'pass' && observed.runCount === attempt.runs.length
+    && time(attempt.launchedAt) <= time(observed.createdAt)
+    && time(attempt.runs[0].requestedAt) >= time(observed.createdAt)
+    && time(latest.completedAt) <= time(observed.settledAt ?? observed.updatedAt);
+}
+
+function checkReviewReadback(attempt, round, latest, invokedAt) {
   const { threadId, parentThreadId, projectId, providerInstanceId, model } = attempt;
+  const expected = { threadId, parentThreadId, projectId, providerInstanceId, model, runId: latest.runId };
+  const options = { location: attempt };
+  if (attempt.formalReview === null) {
+    if (!text(attempt.noReviewRef)) return 'prior review attempt has no reconciled disposition';
+    const observed = readPriorAttempt({ ...expected, status: latest.status }, options);
+    return readbackMatches(observed, attempt, latest) ? null : 'direct T3 readback did not confirm the no-review disposition';
+  }
+  if (!object(attempt.formalReview)) return 'missing prior formal review verdict';
   const { verdict, resolution } = attempt.formalReview;
   if (latest.status !== 'completed' || !['APPROVE', 'REQUEST_CHANGES', 'INCOMPLETE'].includes(verdict))
     return 'formal review requires a completed run and a recognized verdict';
@@ -90,19 +117,15 @@ function checkFormalReview(attempt, round, latest, invokedAt) {
   const { base, head, digest } = round.target;
   const target = `base=${base} head=${head} digest=${digest}`;
   const observed = readPriorReview({
-    threadId, parentThreadId, projectId, providerInstanceId, model, runId: latest.runId,
+    ...expected,
     requestLine: `Axstack-Review: ${target}`,
     replyLine: `Axstack-Review: ${verdict} lane=${round.lane} ${target}`,
-  });
-  return observed.status === 'pass' && observed.runCount === attempt.runs.length
-    && time(attempt.launchedAt) <= time(observed.createdAt)
-    && time(attempt.runs[0].requestedAt) >= time(observed.createdAt)
-    && time(latest.completedAt) <= time(observed.settledAt ?? observed.updatedAt)
-    ? null : 'direct T3 prior review readback differs from reconciled history';
+  }, options);
+  return readbackMatches(observed, attempt, latest) ? null : 'direct T3 prior review readback differs from reconciled history';
 }
 
 function checkAttempt(attempt, round, earliest, latest, history) {
-  if (!hasLocation(attempt) || !id(attempt.taskId) || history.tasks.has(attempt.taskId)
+  if (!hasLocation(attempt) || !addIdentities(history, attempt.taskId)
     || !REVIEWER_MODELS.includes(attempt.model) || !id(attempt.providerInstanceId)
     || !Array.isArray(attempt.runs)) return 'invalid or repeated prior review attempt';
   const lab = labOf(attempt.model);
@@ -114,29 +137,25 @@ function checkAttempt(attempt, round, earliest, latest, history) {
     || !isDeepStrictEqual(attempt.options, { [effortKey]: 'high' })
     || !(earliest <= launchedAt && launchedAt <= endedAt && endedAt <= latest)
     || !inCustody(history.custody, attempt, launchedAt, endedAt)) return 'prior review binding or timing differs';
-  history.tasks.add(attempt.taskId);
   if (attempt.threadId === null) {
     return attempt.runs.length === 0 && attempt.formalReview === null && text(attempt.noReviewRef)
       ? null : 'unreconciled prior launch without a T3 thread';
   }
-  if (!id(attempt.threadId) || history.threads.has(attempt.threadId) || !attempt.runs.length)
+  if (!addIdentities(history, attempt.threadId) || !attempt.runs.length)
     return 'missing or repeated prior review thread';
-  history.threads.add(attempt.threadId);
   let previous = launchedAt;
   for (const [index, run] of attempt.runs.entries()) {
-    if (!terminalRun(run, attempt.threadId, index, effortKey, attempt, previous, endedAt))
+    if (!terminalRun(run, attempt.threadId, index, effortKey, attempt, previous, endedAt)
+      || !addIdentities(history, run.runId))
       return 'incomplete or misordered prior review runs';
     previous = time(run.completedAt);
   }
-  if (attempt.formalReview === null)
-    return text(attempt.noReviewRef) ? null : 'prior review attempt has no reconciled disposition';
-  if (!object(attempt.formalReview)) return 'missing prior formal review verdict';
-  return checkFormalReview(attempt, round, attempt.runs.at(-1), history.invokedAt);
+  return checkReviewReadback(attempt, round, attempt.runs.at(-1), history.invokedAt);
 }
 
 function checkHistory(owner, invocation, councilOpen, councilClosed) {
   const history = { custody: owner.custody, invokedAt: time(invocation.requestedAt), purpose: invocation.purpose,
-    tasks: new Set(), threads: new Set() };
+    identities: new Set([invocation.requestId]) };
   const { recoveryRound } = owner.council;
   if (!validCustody(owner.custody, invocation) || !Array.isArray(owner.rounds)
     || owner.rounds.length !== invocation.round - 1) return 'complete cumulative T3 review history is required';
@@ -160,13 +179,25 @@ function checkHistory(owner, invocation, councilOpen, councilClosed) {
   return history;
 }
 
+function validHolds(holds) {
+  return object(holds) && [Object.prototype, null].includes(Object.getPrototypeOf(holds))
+    && Object.entries(holds).every(([lab, until]) =>
+      LABS.includes(lab) && instantOf(until) !== null && Number.isFinite(Date.parse(until)));
+}
+
 function replayStage(stage) {
   const now = time(stage?.checkedAt);
   const validUntil = time(stage?.validUntil);
   if (!(now < validUntil) || !object(stage.settings) || !Array.isArray(stage.catalogs)
-    || !object(stage.inventory) || !object(stage.holds) || !arrayOf(stage.accounts, account =>
+    || !object(stage.inventory) || !validHolds(stage.holds) || !arrayOf(stage.accounts, account =>
       object(account) && Object.values(DRIVERS).includes(account.driver) && text(account.id)
       && arrayOf(account.usageLimits?.windows, object))) return null;
+
+  const g = stage.g;
+  const effective = g?.workPools ?? g?.pools;
+  const evidence = object(g) && Object.getOwnPropertyDescriptor(g, 'familyEvidence');
+  if (!object(effective) || evidence?.enumerable !== false || !object(evidence.value)
+    || !validHolds(g.holds) || !isDeepStrictEqual(stage.holds, g.holds)) return null;
 
   const pools = {};
   const familyEvidence = {};
@@ -180,14 +211,19 @@ function replayStage(stage) {
       workBlocked: new Set(blocked),
     });
     const window = view.familyEvidence;
-    if (!window || validUntil > time(window.validUntil)) return null;
+    if (!window || !(validUntil <= time(window.validUntil))
+      || !isDeepStrictEqual(window, evidence.value[lab])) return null;
     pools[lab] = view.workPool;
     familyEvidence[lab] = window;
   }
 
-  const result = pick({ role: 'axstack-council', phase: 'recovery', budget: false, newWork: true,
-    now, pools, familyEvidence, settings: stage.settings, catalogs: stage.catalogs });
-  return result.action === 'pick' ? { now, validUntil, result } : null;
+  const options = { role: 'axstack-council', phase: 'recovery', budget: false, newWork: true,
+    now, settings: stage.settings, catalogs: stage.catalogs };
+  const numerical = pick({ ...options, pools, familyEvidence });
+  // Keep the original pools so cache and model-specific vetoes remain attached to their identities.
+  const result = pick({ ...options, pools: effective, familyEvidence: evidence.value });
+  return numerical.action === 'pick' && result.action === 'pick'
+    && isDeepStrictEqual(numerical.roster.labs, result.roster.labs) ? { now, validUntil, result } : null;
 }
 
 function derivePlan(council, history, start, end) {
@@ -207,7 +243,7 @@ function derivePlan(council, history, start, end) {
       const stage = attempt.kind === 'proposal' ? proposals : judges;
       const requested = time(attempt.requestedAt);
       return stage.now <= requested && requested < stage.validUntil
-        && !history.threads.has(attempt.threadId) && !history.tasks.has(attempt.taskId);
+        && addIdentities(history, attempt.taskId, attempt.threadId, attempt.runId);
     })) return null;
 
   const cohort = proposals.result.roster.omittedLab === null ? undefined : {
@@ -224,7 +260,8 @@ function derivePlan(council, history, start, end) {
  * captures its actual arguments in invocation, including any selection fields.
  * Only record comes from the evidence submitter. The owner-side reconcile
  * callback independently obtains the exact invocation, complete prior review
- * stream and original Council launch facts. It must page T3 activity across
+ * stream and original Council launch facts, including the original gather
+ * result (`g`) for each stage without copying its pools. It must page T3 activity across
  * coordinators and all children, check attempts, transfer and work continuity,
  * reconcile actual effects, catalog/capability rereads, quotas and dissent, and
  * reject missing sources. It must never be constructed from the submitted file,
