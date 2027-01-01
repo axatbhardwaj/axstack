@@ -7,6 +7,7 @@ import { seatRules, sha256, slices } from '../runtime/allocation/council-evidenc
 import { COUNCIL_RECORD_FORMAT } from '../runtime/allocation/council-record.mjs';
 import { DRIVERS, LABS } from '../runtime/allocation/quota-pace.mjs';
 import { modelSpec } from '../runtime/allocation/quota-pick.mjs';
+import { finalizeQuota, mergeProbeIntoDisk } from '../runtime/allocation/quota-sources.mjs';
 import { verifyReviewRecovery } from '../runtime/allocation/review-recovery.mjs';
 
 const origin = Date.parse('2027-01-01T10:00:00.000Z');
@@ -82,7 +83,7 @@ function priorRound(round, start, payloads, counts) {
 
 function launchEvidence(checkedAt, reduced) {
   const modelKeys = ['astra', 'fable', 'opus', 'neon'].map(modelSpec);
-  return {
+  const stage = {
     checkedAt, validUntil: checkedAt + 500, holds: {},
     settings: { providerInstances: Object.fromEntries(Object.values(DRIVERS).map(driver =>
       [driver, { driver, enabled: true }])) },
@@ -98,6 +99,25 @@ function launchEvidence(checkedAt, reduced) {
         slug: model, capabilities: { optionDescriptors: [{ id: option, options: [{ id: 'high' }] }] },
       })) })),
   };
+  stage.g = finalizeQuota(launchProbe(stage), null, stage.holds);
+  return stage;
+}
+
+function launchProbe(stage, now = stage.checkedAt, accounts = stage.accounts) {
+  return { o: { now, usage: [] }, accounts, inventoryUpdate: stage.inventory,
+    hubSeen: true, shouldMerge: true, refreshed: Object.values(DRIVERS),
+    sources: { hub: 'usage-file', agy: 'usage-file' } };
+}
+
+function cachedVeto(stage) {
+  const newer = structuredClone(stage.accounts.find(account => account.driver === DRIVERS.openai));
+  const now = stage.checkedAt + 1_000;
+  newer.usageLimits.checkedAt = iso(now);
+  Object.assign(newer.usageLimits.windows[0], { usedPercent: 100, resetsAt: iso(now + 3_600_000) });
+  const cache = mergeProbeIntoDisk(launchProbe(stage, now, [newer]), { version: 1, accounts: {}, holds: {} });
+  const g = finalizeQuota(launchProbe(stage), cache, stage.holds);
+  assert.equal(g.familyEvidence.openai, null, 'the authoritative cache vetoed the healthy raw input');
+  return g;
 }
 
 function fixture({ reduced = true, operation = 'reviewer', round = 5 } = {}) {
@@ -231,4 +251,100 @@ test('requires matching original eligibility, complete Council activity and dire
     install(evidence.payloads);
     assert.equal((await check(evidence)).action, 'held', String(edit));
   }
+});
+
+const priorThread = 'thread:prior:1:0';
+const cases = {
+  'prior review worktree differs in T3': e => { e.payloads[priorThread].thread.worktreePath = '/private/other'; },
+  'prior review environment differs in T3': e => { e.payloads[priorThread].environmentId = 'other-environment'; },
+  'formal dissent is labeled as a missing review': e => {
+    Object.assign(e.owner.rounds[0].attempts[0], { formalReview: null, noReviewRef: 't3:no-review' });
+  },
+  'manual hold has an invalid timestamp': e => { e.owner.council.proposals.holds = { google: 'unknown' }; },
+  'manual hold uses an unrecognized lab key': e => { e.owner.council.judges.holds = { neon: iso(origin + 9_000) }; },
+  'active authoritative hold is absent in the raw replay': e => {
+    const stage = e.owner.council.proposals;
+    stage.g = finalizeQuota(launchProbe(stage), null, { claude: iso(origin + 8_000) });
+  },
+  'owning coordinator takes custody after the request': e => {
+    const [prior] = e.owner.custody;
+    const pending = { ...prior, from: prior.through + 1, through: prior.through + 100,
+      transferRef: 't3:handoff', parentThreadId: 'later-parent' };
+    prior.through = pending.from;
+    e.owner.custody.push(pending);
+    e.invocation.location = { ...location, parentThreadId: pending.parentThreadId };
+    e.owner.invocation.location = structuredClone(e.invocation.location);
+  },
+};
+
+test('holds wrong locations, disguised dissent, unknown holds and late custody', async (t) => {
+  const install = t3Fixture(t);
+  const outcomes = [];
+  for (const [label, change] of Object.entries(cases)) {
+    const evidence = fixture();
+    change(evidence);
+    install(evidence.payloads);
+    outcomes.push([label, (await check(evidence)).action]);
+  }
+  assert.deepEqual(outcomes, Object.keys(cases).map(label => [label, 'held']));
+});
+
+test('holds request IDs shared with any prior review or Council identity', async (t) => {
+  const install = t3Fixture(t);
+  const evidence = fixture();
+  install(evidence.payloads);
+  const [prior] = evidence.owner.rounds[0].attempts;
+  const [council] = evidence.owner.council.activity.attempts;
+  const ids = [prior.taskId, prior.threadId, prior.runs[0].runId, council.taskId, council.threadId, council.runId];
+  const outcomes = [];
+  for (const id of ids) {
+    evidence.invocation.requestId = id;
+    evidence.owner.invocation.requestId = id;
+    outcomes.push([id, (await check(evidence)).action]);
+  }
+  assert.deepEqual(outcomes, ids.map(id => [id, 'held']));
+});
+
+test('holds if original effective Council quota is blocked or loses its evidence', async (t) => {
+  const install = t3Fixture(t);
+  const outcomes = [];
+  for (const group of ['proposals', 'judges']) {
+    const evidence = fixture();
+    install(evidence.payloads);
+    const stage = evidence.owner.council[group];
+    const original = stage.g;
+    stage.g = cachedVeto(stage);
+    outcomes.push([group, 'cache veto', (await check(evidence)).action]);
+    stage.g = structuredClone(original);
+    outcomes.push([group, 'missing original evidence', (await check(evidence)).action]);
+  }
+  assert.deepEqual(outcomes, ['proposals', 'judges'].flatMap(group =>
+    ['cache veto', 'missing original evidence'].map(reason => [group, reason, 'held'])));
+});
+
+test('keeps honest absent, failed and interrupted attempts in the history', async (t) => {
+  const install = t3Fixture(t);
+  const evidence = fixture();
+  const [round] = evidence.owner.rounds;
+  const [prior] = round.attempts;
+  prior.formalReview = null;
+  prior.noReviewRef = 't3:completed-without-verdict';
+  evidence.payloads[prior.threadId].messages.at(-1).text = 'Unable to give a formal verdict.';
+  round.attempts.push({ ...prior, taskId: 'task:failed-launch', threadId: null, runs: [], noReviewRef: 't3:launch-failed' });
+  for (const status of ['failed', 'interrupted']) {
+    const [attempt] = priorRound(1, prior.launchedAt, {}, [['opus', 1]]).attempts;
+    attempt.threadId = `thread:prior:${status}`;
+    attempt.taskId = `task:review:${status}`;
+    Object.assign(attempt.runs[0], { status, runId: runId(attempt.threadId, 1) });
+    attempt.formalReview = null;
+    attempt.noReviewRef = `t3:${status}`;
+    threadProof(evidence.payloads, attempt.threadId, attempt.runs[0], 'review', 'Check the patch.',
+      'The run did not finish.', attempt.launchedAt + 1, attempt.endedAt);
+    const payload = evidence.payloads[attempt.threadId];
+    payload.thread.status = status;
+    payload.messages.pop();
+    round.attempts.push(attempt);
+  }
+  install(evidence.payloads);
+  assert.deepEqual(await check(evidence), { action: 'verified', authority: false, errors: [] });
 });
