@@ -690,3 +690,231 @@ test('each byte of an unfinished Codex line preserves the prior readings', t => 
 });
 
 const task = { type: 'event_msg', timestamp: iso(-30), payload: { type: 'task_started', turn_id: 'one' } };
+const counterFields = ['input_tokens', 'cached_input_tokens', 'cache_write_input_tokens', 'output_tokens'];
+const logFields = ['type', 'timestamp', 'payload', 'payload.type', 'payload.info',
+  ...['last_token_usage', 'total_token_usage'].flatMap(block =>
+    ['', ...counterFields.map(key => '.' + key)].map(tail => 'payload.info.' + block + tail))];
+for (const recent of [true, false]) for (const cancelled of [true, false]) {
+  test('Codex layout changes, recent=' + recent + ', cancelled=' + cancelled, t => {
+    const f = fixture(t), file = rollout(f);
+    f.turn({ ...finish(), start: -30 });
+    if (cancelled) f.turn(done('cancel', x, 0, { session: 's', status: 'cancelled', start: -4, end: -1, ...absent }));
+    const probe = lines => {
+      fs.rmSync(f.out, { force: true });
+      fs.rmSync(file, { force: true });
+      append(file, ...recent ? [context('old', -100), codex(10, -95)] : [], ...lines);
+      const bytes = [file, f.path, f.path + '-wal'].map(path => fs.readFileSync(path));
+      f.verify = () => assert.deepEqual([file, f.path, f.path + '-wal'].map(path => fs.readFileSync(path)), bytes);
+      preserve(f, changed);
+    };
+    for (const [record, paths] of [[codex(20, -8), logFields], [task, ['payload.turn_id', 'payload.type']],
+      [context('one', -30), ['payload.turn_id', 'type']]]) {
+      for (const path of paths) for (const mode of ['remove', 'rename', 'type']) {
+        const copy = structuredClone(record), parts = path.split('.'), key = parts.pop();
+        const obj = parts.reduce((v, k) => v[k], copy);
+        if (mode === 'rename') obj.changed = obj[key];
+        if (mode === 'type') obj[key] = ['private-marker-value'];
+        else delete obj[key];
+        probe(record.payload.info ? [task, copy] : [copy, codex(20, -8)]);
+      }
+    }
+    for (const field of ['type', 'payload']) {
+      const reading = codex(20, -8);
+      (field === 'type' ? reading : reading.payload).type = 'new-kind';
+      probe([task, reading]);
+    }
+    probe([{ ...task, payload: { ...task.payload, type: 'new-kind' } }, codex(20, -8)]);
+    probe([{ ...context('one', -30), type: 'new-kind' }, codex(20, -8)]);
+    probe([42]);
+    probe([codex(20, -8)]);
+    probe([task, { ...codex(20, -8), timestamp: 'invalid' }]);
+  });
+}
+
+test('Codex damage and links cannot publish a smaller sum', t => {
+  const f = fixture(t), folder = join(f.home, 'logs'), file = rollout(f, 's', folder);
+  const args = ['--codex-logs', folder, '--codex-logs', join(f.home, 'more')];
+  f.turn(start());
+  append(file, task, codex(10, -12));
+  fs.appendFileSync(file, 'private-marker-command\n');
+  append(file, codex(20, -2));
+  const check = () => {
+    const [row] = f.collect({ args }).rows;
+    assert.equal(row.usage, null);
+    assert.match(row.reason, /broken-log|missing-log/);
+  };
+  check();
+  f.collect({ args, file: join(folder, 'output'), status: 1 });
+  const alias = join(f.home, 'alias');
+  fs.symlinkSync(folder, alias);
+  f.collect({ args: ['--codex-logs', alias], file: join(folder, 'output'), status: 1 });
+  const outside = join(f.home, 'private-marker-copy');
+  fs.renameSync(file, outside);
+  append(outside, task, codex(30, -1));
+  fs.symlinkSync(outside, file);
+  check();
+  fs.unlinkSync(file);
+  append(file, task, codex(10, -5));
+  const bytes = () => [file, f.path, f.path + '-wal'].map(path => fs.readFileSync(path));
+  const before = bytes();
+  assert.equal(f.collect({ args }).rows[0].requests, 1);
+  assert.deepEqual(bytes(), before);
+});
+
+test('file and export limits erase dependent live amounts', t => {
+  const f = fixture(t);
+  for (let i = 0; i < 5; i++) {
+    const id = 'large' + i, file = rollout(f, id);
+    f.turn({ ...start(id, id), reading: reading(-1) });
+    append(file, context(id, -90));
+    fs.truncateSync(file, 257 * 1024 ** 2);
+    fs.appendFileSync(file, '\n');
+    append(file, context(id, -30), codex(10, -1));
+  }
+  const { rows } = f.collect();
+  assert.deepEqual([...new Set(rows.map(r => r.reason))].sort(), ['export-limit', 'file-limit']);
+  assert.ok(rows.every(r => r.usage === null && r.requests === null));
+});
+
+test('seeded Codex histories match original calls before duplication', t => {
+  const f = fixture(t), checks = [];
+  let seed = 49217;
+  const random = n => (seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) % n;
+  for (let i = 0; i < 87; i++) {
+    const session = 's' + i, file = rollout(f, session);
+    const begin = [-190, -180, -179.5, -179, -50][random(5)], end = begin - random(90) / 60;
+    let cumulative = 100, count = 10;
+    append(file, context('base', -250), codex(cumulative, -240));
+    for (const [id, at, until, times] of [
+      ['old' + i, end - 10, end, [end - 3, end + random(59) / 60]],
+      ['next' + i, begin, i % 2 ? null : 0, [begin + (random(120) - 60) / 60, -3, -1]],
+    ]) {
+      const calls = times.map(time => ({ time, input: 5 + random(100) }));
+      const sum = list => list.reduce((n, call) => n + call.input, 0), n = calls.length;
+      f.turn({ id, provider: x, session, start: at, end: until, total: until === null ? undefined :
+        { ...total(sum(calls)), cachedInputTokens: 2 * n, cacheCreationTokens: n, outputTokens: 4 * n } });
+      append(file, context(id, at - 1), codex(cumulative, at - 1, 10, count));
+      for (const call of calls) {
+        const event = codex(cumulative += call.input, call.time, call.input, ++count);
+        append(file, event, event);
+      }
+      checks.push(rows => {
+        const row = rows.find(r => r.turnId === id);
+        if (until !== null && until < -180) return assert.equal(row, undefined);
+        const inside = at < -180 || until === null ? calls.filter(call => call.time >= -180) : calls;
+        assert.equal(row.usage?.inp ?? 0, sum(inside), id);
+        if (inside.length) assert.equal(row.requests, inside.length);
+      });
+    }
+  }
+  const { rows } = f.collect();
+  for (const check of checks) check(rows);
+});
+
+test('Codex stops reading after a baseline before the relevant turns', t => {
+  const f = fixture(t), file = rollout(f);
+  f.turn({ ...start(), start: -10 });
+  append(file, 42, context('old', -100), codex(10, -95), task, codex(10, -10),
+    { type: 'event_msg', timestamp: iso(-8), payload: { type: 'token_count', info: null } },
+    { type: 'extension', timestamp: iso(-8), payload: { text: 'private-marker-extension' } }, codex(20, -1));
+  assert.equal(f.collect().rows[0].requests, 1);
+});
+
+test('flat totals add nothing even when last usage changes', t => {
+  const f = fixture(t), original = codex(10, -10), conflict = structuredClone(original);
+  f.turn(start());
+  conflict.payload.info.last_token_usage.input_tokens = 9;
+  append(rollout(f), task, original, conflict);
+  const [row] = f.collect().rows;
+  assert.deepEqual([row.usage, row.requests], [amount(10), 1]);
+});
+
+test('a just-ended turn cannot mask an older Codex layout change', t => {
+  const f = fixture(t);
+  f.turn({ ...finish(), start: -30 });
+  f.turn(done('latest', x, 10, { start: -2, end: -0.5, session: 's' }));
+  append(rollout(f), task, context('latest', -2), codex(10, -1));
+  preserve(f, changed);
+});
+
+test('a missing native reference affects only the dependent Codex measurement', t => {
+  const f = fixture(t);
+  f.turn({ ...start(), nativeId: null });
+  f.turn({ ...finish(), id: 'two', start: -30, nativeId: null });
+  append(rollout(f), task, codex(10, -10));
+  const result = f.collect().rows;
+  assert.deepEqual(result.map(r => [r.usage?.inp, r.requests]), [[undefined, null], [30, null]]);
+});
+
+test('a failed second file in a Codex session cannot hide use', t => {
+  const f = fixture(t), other = rollout(f, 's', join(f.home, '.codex/archived_sessions'));
+  f.turn(start());
+  append(rollout(f), task, codex(10, -10));
+  append(other, task, codex(20, -1));
+  assert.equal(f.collect().rows[0].requests, 2);
+  const preload = hook(`const open = fs.openSync;
+    fs.openSync = (file, ...args) => {
+      if (file === ${JSON.stringify(other)}) throw Error('private-marker-failure');
+      return open(file, ...args);
+    };`);
+  const [row] = f.collect({ preload }).rows;
+  assert.deepEqual([row.usage, row.reason], [null, 'broken-log']);
+});
+
+test('zero Codex readings reset the baseline without adding requests', t => {
+  const f = fixture(t), zero = codex(100, -5);
+  f.turn(start());
+  for (const key of counterFields) zero.payload.info.last_token_usage[key] = 0;
+  append(rollout(f), context('old', -210), codex(100, -209), task, zero);
+  assert.equal(f.collect().rows[0].usage, null);
+  append(rollout(f), codex(100, -4), codex(110, -2));
+  assert.equal(f.collect().rows[0].requests, 1);
+});
+
+test('partial and nested T3 amounts keep their marks even with matching requests', t => {
+  const f = fixture(t);
+  for (const [id, extra] of [['partial', { usageStatus: 'partial' }], ['subagents', { hasSubagents: true }]]) {
+    f.turn(done(id, x, 10, { session: id, total: { ...total(10), ...extra } }));
+    append(rollout(f, id), context(id, -20), codex(10, -18 + 0.9 / 60));
+  }
+  for (const row of f.collect().rows) assert.deepEqual([row.reason, row.requests, row.usage], [row.turnId, null, amount(10)]);
+});
+
+test('positive T3 input still requires a Codex request when a cache count is absent', t => {
+  const f = fixture(t);
+  f.turn(done('one', x, 10, { session: 's', total: { ...total(10), cachedInputTokens: undefined } }));
+  append(rollout(f));
+  preserve(f, wait);
+});
+
+test('an oversized line alone provides no request evidence', t => {
+  const f = fixture(t);
+  f.turn({ ...start(), reading: reading(-1) });
+  append(rollout(f), task, { type: 'image', timestamp: iso(-5), payload: 'x'.repeat(9 * 1024 ** 2) });
+  preserve(f, wait);
+});
+
+for (const mode of ['home link', 'root link', 'alias', 'hard link', 'dangling']) test('Codex folder ' + mode, t => {
+  const f = fixture(t), root = join(f.home, 'logs'), link = join(f.home, '.codex');
+  const folder = mode === 'home link' ? join(root, 'sessions') : root;
+  const args = mode === 'home link' ? [] : ['--codex-logs', link];
+  f.turn(mode === 'dangling' ? start() : { ...start(), reading: reading(-1) });
+  const file = rollout(f, 's', folder);
+  append(file, task, codex(10, -5));
+  if (mode === 'hard link') {
+    fs.mkdirSync(link);
+    fs.linkSync(file, rollout(f, 's', link));
+  } else fs.symlinkSync(mode === 'dangling' ? root + '-missing' : root, link);
+  if (mode === 'alias' || mode === 'hard link') args.push('--codex-logs', root);
+  const preload = hook(`const read = fs.readSync; let calls = 0;
+    fs.readSync = (...args) => {
+      if (args[4] === 0 && ++calls > 1) throw Error('repeated file read');
+      return read(...args);
+    };`);
+  const doc = f.collect({ args, preload });
+  assert.deepEqual(doc.issues, {});
+  const row = doc.rows[0];
+  if (mode === 'dangling') return assert.equal(row.reason, 'missing-log');
+  assert.deepEqual([row.requests, row.usage], [1, amount(10)]);
+  if (mode === 'root link') for (const dir of [link, root]) f.collect({ args, file: join(dir, 'out'), status: 1 });
+});
