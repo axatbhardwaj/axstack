@@ -591,7 +591,7 @@ class CliTests(unittest.TestCase):
                 self.assertGreater(result["ranked_candidates"][1]["score"], result["selected_score"])
 
     def test_route_cards_and_direct_input(self):
-        args = ["route", "--quota-json", self.quota]
+        args = ["route", "--node", self.node, *self.route_quota()]
         self.cli(*args, code=1, error="build_model_cards.py --fetch")
         result = json.loads(self.cli(*args, "--cards", CARDS, "--strength", "coding_bugfix",
                                      "--tier", "standard", "--role", "driver"))
@@ -633,7 +633,7 @@ try {{
 
         def route(**kwargs):
             return self.cli(
-                "route", "--cards", path, "--quota-json", self.quota,
+                "route", "--cards", path, "--node", self.node, *self.route_quota(),
                 "--strength", "coding_bugfix", **kwargs)
 
         for strength in tuple(luna):
@@ -708,8 +708,14 @@ if (process.argv.includes('--holds')) {{
 }}
 """)
 
+    def route_quota(self):
+        folder = self.tmp / "allocation"
+        folder.mkdir(exist_ok=True)
+        script = self.write(folder / "quota.mjs", f"console.log({json.dumps(self.quota.read_text())})")
+        return ["--quota-script", script]
+
     def route(self, hosts, script, *flags, code=0):
-        args = ["route", "--cards", CARDS, "--quota-json", self.quota,
+        args = ["route", "--cards", CARDS, *self.route_quota(),
                 "--node", self.node, "--load-script", script]
         if hosts is not None:
             args.extend(["--router-json", self.prediction(hosts)])
@@ -842,7 +848,7 @@ console.log('{"hosts":[]}');
         (self.tmp / ".local/state/axstack/context/last-sync.json").unlink()
         script = ROOT.parent / "runtime/fleet/load.mjs"
         missing = self.tmp / "missing.mjs"
-        args = ["route", "--cards", CARDS, "--quota-json", self.quota]
+        args = ["route", "--cards", CARDS, "--node", self.node, *self.route_quota()]
         for flags in [(), ("--live-load",)]:
             with self.subTest(flags=flags):
                 result = self.route(["worker-held"], script, *flags, code=2)
@@ -857,8 +863,7 @@ console.log('{"hosts":[]}');
             *args, "--router-json", self.prediction(["worker-held"]), code=2))
         self.assertEqual(result["status"], "hold_device")
         self.assertIsNotNone(result["selected_model"])
-        self.cli(*args, "--live-load", "--node", self.node,
-                 "--load-script", missing, code=1, error="--load-script")
+        self.cli(*args, "--live-load", "--load-script", missing, code=1, error="--load-script")
         self.assertFalse((self.tmp / "ssh.log").exists())
 
     def test_only_exact_holds_diagnostics_get_failure_kinds(self):
@@ -941,13 +946,48 @@ console.log(JSON.stringify(rankHosts({
         return self.write("helper.mjs",
                           "import {writeFileSync} from 'node:fs';\n" + body)
 
+    def test_saved_quota_with_host_advice(self):
+        prediction = self.prediction(["first", "second"])
+        args = ["route", "--quota-json", self.quota, "--router-json", prediction]
+        held = json.loads(self.cli(*args, "--cards", CARDS, code=2))
+        self.assertEqual(held["status"], "hold_device")
+        self.assertIsNotNone(held["selected_model"])
+        config = self.write("paths.json", {"cards": str(CARDS)})
+        self.assertEqual(json.loads(self.cli(*args, "--config", config, code=2)), held)
+
+        report = self.healthy_load("worker-b", "worker-a")
+        aliases = self.write("aliases.json", {"aliases": {"worker-a": "first", "worker-b": "second"}})
+        script = self.stand_in(json.dumps(report), "process.exitCode = 0",
+                               offerable=["worker-a", "worker-b"])
+        script.write_text("""
+import {appendFileSync} from 'node:fs';
+appendFileSync('calls', process.argv.slice(2).join(' ') + '\\n');
+""" + script.read_text())
+        trace = self.tmp / "calls"
+        for flags in [("--live-load",), ("--load-json", self.write("load.json", report))]:
+            with self.subTest(mode=flags[0]):
+                trace.write_text("")
+                result = json.loads(self.cli(*args, "--cards", CARDS, "--node", self.node,
+                                             "--load-script", script, "--aliases", aliases, *flags))
+                self.assertEqual(result["device"]["selected_host"], "worker-b")
+                self.assertEqual(result["device"]["selected_host_alias"], "second")
+                self.assertEqual(result["selected_model"], held["selected_model"])
+                probes = ["--json"] if flags[0] == "--live-load" else []
+                self.assertEqual(trace.read_text().splitlines(),
+                                 ["--holds --json", *probes, "--holds --json"])
+
+        self.cli(*args, "--cards", CARDS, "--load-json", self.write("bad", "{"),
+                 code=1, error="--load-json")
+        self.cli(*args, "--cards", CARDS, "--node", self.node, "--live-load",
+                 code=1, error="--load-script")
+
     def test_ranked_load(self):
         report = self.ranked_load(["preferred", "spare", "offline", "disk"])
         self.assertEqual([h["host"] for h in report["hosts"][:3]],
                          ["preferred", "spare", "disk"])
         self.assertGreater(report["hosts"][1]["pressure"],
                            report["hosts"][2]["pressure"])
-        args = ["route", "--cards", CARDS, "--quota-json", self.quota]
+        args = ["route", "--cards", CARDS, *self.route_quota()]
         script = self.stand_in(json.dumps(report), "process.exitCode = 0",
                                offerable=[row["host"] for row in report["hosts"]])
         for hosts, expected in [
@@ -971,7 +1011,7 @@ console.log(JSON.stringify(rankHosts({
         self.assertEqual(json.loads(raw)["device"]["selected_host"], "preferred")
 
     def check_no_host(self, script, host, report=None):
-        args = ["route", "--cards", CARDS, "--quota-json", self.quota,
+        args = ["route", "--cards", CARDS, *self.route_quota(),
                 "--node", self.node, "--load-script", script]
         for flags, code, status in [
             (["--strength", "coding_bugfix"], 0, "ok"),
@@ -990,7 +1030,7 @@ console.log(JSON.stringify(rankHosts({
         self.sync_holds([])
         (self.tmp / ".config/axstack/fleet.json").unlink()
         script = ROOT.parent / "runtime/fleet/load.mjs"
-        self.cli("route", "--cards", CARDS, "--quota-json", self.quota,
+        self.cli("route", "--cards", CARDS, *self.route_quota(),
                  "--live-load", "--node", self.node, "--load-script",
                  script, code=1, error="--load-script")
         # Match the local probe exactly, without invoking SSH.
@@ -1043,7 +1083,7 @@ console.log(JSON.stringify(rankHosts({
 
     def reject_load(self, output, ending):
         script = self.stand_in(output, ending, offerable=[])
-        self.cli("route", "--cards", CARDS, "--quota-json", self.quota,
+        self.cli("route", "--cards", CARDS, *self.route_quota(),
                  "--live-load", "--node", self.node, "--load-script",
                  script, code=1, error="--load-script", hide_path=script)
 
@@ -1443,9 +1483,9 @@ console.log(JSON.stringify({hosts: []}));
         for flag, args in [
             ("--node", ["status"]),
             ("--quota-script", ["status", "--node", self.node]),
-            ("--load-script", ["route", "--cards", CARDS, "--quota-json", self.quota,
+            ("--load-script", ["route", "--cards", CARDS, *self.route_quota(),
                                "--live-load", "--node", self.node]),
-            ("--cards", ["route", "--quota-json", self.quota]),
+            ("--cards", ["route", "--node", self.node, *self.route_quota()]),
         ]:
             with self.subTest(flag=flag):
                 result = subprocess.run([self.binary, *args], cwd=self.tmp, env=self.env,
@@ -1460,7 +1500,7 @@ console.log(JSON.stringify({hosts: []}));
         self.assertTrue(trace.exists())
 
     def test_location_errors(self):
-        route = ["route", "--cards", CARDS, "--quota-json", self.quota, "--live-load"]
+        route = ["route", "--cards", CARDS, *self.route_quota(), "--live-load"]
         for command, error in [
             (["status"], "--node"), (["status", "--node", self.node], "--quota-script"),
             ([*route, "--node", self.node], "--load-script"),
@@ -1483,9 +1523,10 @@ console.log(JSON.stringify({hosts: []}));
         for path in (self.tmp / "missing", self.write("bad", "{"), self.tmp):
             for flag, command in [
                 ("--config", ["status", "--quota-json", self.quota]),
-                ("--cards", ["route", "--quota-json", self.quota]),
+                ("--cards", ["route", "--node", self.node, *self.route_quota()]),
                 ("--quota-json", ["status"]),
-                ("--load-json", ["route", "--cards", CARDS, "--quota-json", self.quota]),
+                ("--load-json", ["route", "--cards", CARDS, "--node", self.node,
+                                 *self.route_quota()]),
                 ("--threads", ["candidates", "--quota-json", self.quota]),
                 ("--protected", ["candidates", "--threads", self.threads, "--quota-json", self.quota]),
                 ("--state", ["candidates", "--threads", self.threads, "--quota-json", self.quota]),
@@ -1498,7 +1539,7 @@ console.log(JSON.stringify({hosts: []}));
 
     def script_args(self, flag, script):
         args = (["status"] if flag == "--quota-script" else
-                ["route", "--cards", CARDS, "--quota-json", self.quota, "--live-load"])
+                ["route", "--cards", CARDS, *self.route_quota(), "--live-load"])
         return [*args, "--node", self.node, flag, script]
 
     def assert_failure(self, args, message):
@@ -1796,7 +1837,7 @@ process.stderr.write("x".repeat({err}));
         for body, reason in [('console.log("{")', "JSON"), ("process.exit(7)", "exit")]:
             for args, flag in [(["status"], "--quota-script"),
                                (["route", "--cards", CARDS, "--live-load",
-                                 "--quota-json", self.quota], "--load-script")]:
+                                 *self.route_quota()], "--load-script")]:
                 with self.subTest(flag=flag, reason=reason):
                     script = (self.load_fixture(body) if flag == "--load-script"
                               else self.write("broken.mjs", body))
@@ -1875,7 +1916,7 @@ setTimeout(()=>{}, 70000);
         self.assertEqual(cards["generated_at"], NOW)
         sol = cards["models"]["gpt-6.2-sol"]["variants"][0]
         self.assertEqual(sol["aa_index_v5_1_1"], 50)
-        args = ["route", "--quota-json", self.quota]
+        args = ["route", "--node", self.node, *self.route_quota()]
         by_flag = self.cli(*args, "--cards", out)
         config = self.write("locations", {"cards": str(out)})
         self.assertEqual(by_flag, self.cli(*args, "--config", config))
@@ -2030,7 +2071,7 @@ setTimeout(()=>{}, 70000);
                 self.assertTrue(all(type(v) in (int, float)
                                     for v in scores.values()))
         after = self.write("old-cards.json", cards)
-        args = ["route", "--quota-json", self.quota]
+        args = ["route", "--node", self.node, *self.route_quota()]
         self.assertEqual(self.cli(*args, "--cards", before),
                          self.cli(*args, "--cards", after))
 
@@ -2061,7 +2102,7 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
             "difficulty_tier": {"label": "standard", "effective": "standard"},
             "host_placement": {"status": "withheld_uncertain"},
         })
-        args = ["route", "--cards", CARDS, "--quota-json", self.quota]
+        args = ["route", "--cards", CARDS, "--node", self.node, *self.route_quota()]
         direct = json.loads(self.cli(*args, "--strength", "coding_bugfix", "--tier", "standard"))
         routed = json.loads(self.cli(*args, "--router-json", pred))
         for key in ("selected_model", "selected_effort", "selected_lab"):
