@@ -93,10 +93,10 @@ const PREFER = {
   'axstack-owner': { '': ['claude'] },
   'axstack-driver': { '': ['openai'], performance: ['google'], investigation: ['google'] },
   'axstack-author': { '': ['openai'], complex: ['openai'], performance: ['google'], investigation: ['google'] },
-  'axstack-reviewer': { '': ['openai', 'google'], peer: ['google'] },
+  'axstack-reviewer': { '': ['openai', 'google'], peer: ['google'], release: ['openai', 'google'] },
   'axstack-sweeper': { maintenance: ['claude'] },
 };
-export const PURPOSES = ['performance', 'investigation', 'peer', 'complex', 'maintenance'];
+export const PURPOSES = ['performance', 'investigation', 'peer', 'release', 'complex', 'maintenance'];
 
 // Planning is a council question, so that no single seat silently plans alone.
 export function preferredLab(role, purpose, banned = new Set()) {
@@ -286,10 +286,11 @@ function candidate(ctx, key, value, scope = ctx.role) {
 export function poolBlock(pool, { newWork = false, allowReserve = false } = {}) {
   if (newWork && (pool.stale || pool.historicalBlock)) return 'pool stale';
   if (pool.state === 'emergency') return EMERGENCY_ONLY;
-  const reserve = allowReserve && pool.state === 'reserve' && !pool.stale && !pool.historicalBlock && !pool.hold;
-  if (BLOCKED.has(pool.state) && !reserve) return `pool ${pool.state}`;
+  const reserve = pool.state === 'reserve';
+  if (!reserve && BLOCKED.has(pool.state)) return `pool ${pool.state}`;
   if (newWork && (!Number.isFinite(pool.remaining)
     || (reserve ? !Number.isFinite(pool.quotaPressure) : !measuredPool(pool)))) return 'pool unknown';
+  if (reserve && (!allowReserve || pool.stale || pool.historicalBlock || pool.hold)) return 'pool reserve';
   return null;
 }
 
@@ -398,7 +399,7 @@ function choose(role, ctx, o) {
         const source = o.reviewCatalogs && MODELS[key][0] !== o.lab ? { ...ctx, catalogs: o.reviewCatalogs } : ctx;
         return candidate(source, key, 'high');
       }).filter(Boolean);
-      const required = o.purpose === 'peer' || !o.exclude?.length;
+      const required = o.purpose === 'peer' || o.purpose === 'release' || !o.exclude?.length;
       const eligible = usable(ctx, cands, required && !cands.some((c) => !poolBlock(c.pool, { newWork: true })));
       if (!o.lab) return best(ctx, eligible, prefer);
       ctx.why = `pin: --lab ${o.lab}`;
