@@ -1136,6 +1136,11 @@ test('a clean reply on the same release packet supplies history without authorit
   delete attempt.replies[0].resolution;
   t3Fixture(t)(evidence.payloads);
   assert.deepEqual(await check(evidence), { action: 'verified', authority: false, errors: [] });
+  prior.target = { ...prior.target, notAfter: origin + 2_500 };
+  attempt.replies[0].resolution = attempt.resolution = { at: attempt.endedAt, sourceRef: 't3:review-window-renewed' };
+  assert.deepEqual(await check(evidence), { action: 'verified', authority: false, errors: [] });
+  delete attempt.resolution;
+  assert.equal((await check(evidence)).action, 'held', 'the prior window supplies no current verdict');
 });
 
 test('holds release recovery on missing attempts, altered bindings or unresolved history', async t => {
