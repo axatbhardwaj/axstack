@@ -171,7 +171,7 @@ test('a verified newer zero excludes that seat even while its family remains hea
   assert.equal(Object.hasOwn(quota, 'workPools'), false);
 });
 
-async function nativeQuota(t, kind, remaining, weekly) {
+async function nativeQuota(t, kind, remaining, weekly, reset) {
   const base = mkdtempSync(join(tmpdir(), 'axstack-work-pools-'));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   mkdirSync(join(base, 'caches'));
@@ -180,14 +180,15 @@ async function nativeQuota(t, kind, remaining, weekly) {
   const settingsPath = join(base, 'userdata', 'settings.json');
   const cachePath = join(base, 'quota.json');
   writeFileSync(settingsPath, JSON.stringify(settings));
-  const publish = (value, checkedAt, resetAt = now + hour, weekly = kind === 'weekly' ? value : 70) => writeFileSync(join(base, 'caches', 'antigravity.json'), JSON.stringify({
-    usageLimits: { checkedAt: iso(checkedAt), windows: [
-      window('weekly', weekly, iso(resetAt), 'gemini_weekly'),
-      ...(kind === 'session' && value !== null ? [window('session', value, iso(resetAt), 'gemini_5h')] : []),
-    ] },
-  }));
+  const publish = (value, checkedAt, resetAt = now + hour, weekly = kind === 'weekly' ? value : 70) => {
+    const resetTime = resetAt === null ? undefined : iso(resetAt);
+    const weeklyReset = kind === 'weekly' ? resetTime : (resetTime ?? iso(now + hour));
+    const windows = [window('weekly', weekly, weeklyReset, 'gemini_weekly')];
+    if (kind === 'session' && value !== null) windows.push(window('session', value, resetTime, 'gemini_5h'));
+    writeFileSync(join(base, 'caches', 'antigravity.json'), JSON.stringify({ usageLimits: { checkedAt: iso(checkedAt), windows } }));
+  };
   const writeQuota = (at = now) => gather({ now: at, cachePath, settingsPath, settings });
-  publish(remaining, now - 1_000, undefined, weekly);
+  publish(remaining, now - 1_000, reset, weekly);
   await writeQuota(now - 1_000);
   const dispatch = async (at = now) => (await readInputs({
     '--now': iso(at), '--cache-file': cachePath, '--settings': settingsPath,
@@ -244,24 +245,30 @@ for (const kind of ['weekly', 'session']) {
     assert.equal(work(quota).viableAccounts, 2);
   });
 
+  const reset = now + hour;
   const equalTimeCases = [
-    [0, 1, 'exhausted', 0], [0, 7.59, 'exhausted', 0], [4, 8, 'emergency', 4],
+    [0, 1, 'exhausted', 0],
+    [0, 7.59, 'exhausted', 0, { clocks: [reset, reset + 1_000], label: 'different resets' }],
+    [4, 8, 'emergency', 4, { clocks: [reset, reset + 1_000], label: 'different resets' }],
+    [4, 8, 'emergency', 4, { clocks: [null, reset], label: 'no reset on the stricter reading' }],
+    [4, 8, 'emergency', 4, { clocks: [reset, null], label: 'no reset on the looser reading' }],
     ...(kind === 'session' ? [
-      [4, null, 'emergency', 4], [0, null, 'exhausted', 0, 70, 12],
-      [4, 70, 'emergency', 4, 70, 8, 8], [10, 70, 'reserve', 10, 70, 12],
+      [4, null, 'emergency', 4], [0, null, 'exhausted', 0, { weeklies: [70, 12] }],
+      [4, 70, 'emergency', 4, { weeklies: [70, 8, 8] }], [10, 70, 'reserve', 10, { weeklies: [70, 12] }],
     ] : []),
   ];
-  for (const [a, b, state, lower, weeklyA, weeklyB, expectedWeekly] of equalTimeCases) {
-    for (const [[cached, cachedWeekly], [published, publishedWeekly]] of [
-      [[a, weeklyA], [b, weeklyB]], [[b, weeklyB], [a, weeklyA]],
+  for (const [a, b, state, lower, options = {}] of equalTimeCases) {
+    const { clocks: [resetA, resetB] = [reset, reset], weeklies: [weeklyA, weeklyB, expectedWeekly] = [], label } = options;
+    for (const [[cached, cachedWeekly, cachedReset], [published, publishedWeekly, publishedReset]] of [
+      [[a, weeklyA, resetA], [b, weeklyB, resetB]], [[b, weeklyB, resetB], [a, weeklyA, resetA]],
     ]) {
       const describe = (level, weekly) => {
         const remaining = level === null ? 'missing' : `${level}%`;
         return weekly === undefined ? remaining : `${remaining} (weekly ${weekly}%)`;
       };
       const order = `${describe(cached, cachedWeekly)} then ${describe(published, publishedWeekly)}`;
-      test(`equal-time native ${kind} readings at ${order} keep ${lower}%`, async (t) => {
-        const { cachePath, publish, dispatch, writeQuota, saved } = await nativeQuota(t, kind, cached, cachedWeekly);
+      test(`equal-time native ${kind} readings at ${order}${label ? ` with ${label}` : ''} keep ${lower}%`, async (t) => {
+        const { cachePath, publish, dispatch, writeQuota, saved } = await nativeQuota(t, kind, cached, cachedWeekly, cachedReset);
         const checkedAt = now - 1_000;
         const metric = kind === 'weekly' ? 'remaining' : 'sessionRemaining';
         const assertWork = (quota) => {
@@ -277,7 +284,7 @@ for (const kind of ['weekly', 'session']) {
           }
         };
 
-        publish(published, checkedAt, undefined, publishedWeekly);
+        publish(published, checkedAt, publishedReset, publishedWeekly);
         const before = readFileSync(cachePath);
         await t.test('current work', async () => {
           assertWork(await dispatch());
@@ -291,7 +298,9 @@ for (const kind of ['weekly', 'session']) {
           assert.equal(reading.checkedAt, iso(checkedAt));
           assert.equal(reading.usageLimits.checkedAt, iso(checkedAt));
           const windows = reading.usageLimits.windows;
-          close(100 - windows.find((w) => w.kind === kind)?.usedPercent, lower);
+          const stricter = windows.find((w) => w.kind === kind);
+          close(100 - stricter?.usedPercent, lower);
+          assert.equal(stricter.resetsAt, resetA === null ? undefined : iso(resetA));
           if (expectedWeekly !== undefined) close(100 - windows.find((w) => w.kind === 'weekly').usedPercent, expectedWeekly);
           assertWork(status);
         });
@@ -335,6 +344,15 @@ for (const [kind, lower, conflict, restricted, refills] of [
     }
   });
 }
+
+test('an expired cached native reset does not override an equal-time publication', async (t) => {
+  const { publish, dispatch, writeQuota, saved } = await nativeQuota(t, 'weekly', 4, undefined, now);
+  publish(8, now - 1_000, now + hour);
+  close(work(await dispatch(), 'google').remaining, 8);
+  await writeQuota(now + 1_000);
+  assert.equal(saved().usageLimits.windows[0].resetsAt, iso(now + hour));
+  close(work(await dispatch(now + 2_000), 'google').remaining, 8);
+});
 
 test('a later unexpired reset preserves the newer restriction when legacy ranks tie', async (t) => {
   const { publish, dispatch } = await nativeQuota(t, 'weekly', 4);

@@ -641,18 +641,18 @@ function mergeHubDriver({
   };
 }
 
-// For one observation, another publication can tighten a window but cannot report
-// a refill before the same reset or clear a binding session by omitting it.
+// For one observation, keep the stricter binding native window with its original reset.
 function keepEqualNativeRestrictions(previous, current, now) {
   const restricted = previous.windows.filter((w) => (
     ((w.kind === 'weekly' && w.id === 'gemini_weekly') || (w.kind === 'session' && w.id === 'gemini_5h'))
-    && canonical(w.resetsAt) && Date.parse(w.resetsAt) > now && atLeast(10, 100 - w.usedPercent)
+    && (w.resetsAt === undefined || (canonical(w.resetsAt) && Date.parse(w.resetsAt) > now))
+    && atLeast(10, 100 - w.usedPercent)
   ));
   if (!restricted.length) return current;
 
   const windows = current.windows.map((w) => {
-    const prior = restricted.find((p) => p.kind === w.kind && p.id === w.id && p.resetsAt === w.resetsAt);
-    return prior && prior.usedPercent > w.usedPercent ? { ...w, usedPercent: prior.usedPercent } : w;
+    const prior = restricted.find((p) => p.kind === w.kind && p.id === w.id);
+    return prior && prior.usedPercent > w.usedPercent ? normalizeWindow(prior) : w;
   });
   const session = restricted.find((w) => w.kind === 'session');
   if (session && !windows.some((w) => w.kind === 'session')) windows.push(normalizeWindow(session));
