@@ -335,15 +335,61 @@ export function pacePool(lab, accounts, { now = Date.now(), ...opts } = {}) {
   return pacePoolFromBasis(lab, poolBasis(lab, accounts, { now, inventory: opts.inventory }), { now, ...opts });
 }
 
+// A family reduction needs proof from every seat, including those omitted from the work averages.
+function familyQuotaEvidence(basis, workPool, hasViableSeats, { now, decisionNow = now, workBlocked }) {
+  if (now !== decisionNow || !basis.healthy.length || workPool.hold || workPool.degraded || basis.duplicates) return null;
+
+  const ids = new Set();
+  const ttl = freshTtlFor(basis.driver);
+  let validUntil = Date.parse(basis.oldestCheckedAt) + ttl;
+  for (const { account, paced } of basis.healthy) {
+    const { id, usageLimits } = account;
+    const stableId = account.workspaceId ?? account.email ?? id;
+    if (typeof id !== 'string' || !id.trim() || typeof stableId !== 'string' || !stableId.trim()
+      || ids.has(id) || workBlocked?.has(id)) return null;
+    ids.add(id);
+    if (paced.sessionRemaining !== null && usageLimits.notApplicable?.session != null) return null;
+
+    for (const window of usageLimits.windows) {
+      if (!percent(window.usedPercent) || !Number.isFinite(window.windowDurationMins) || window.windowDurationMins <= 0) return null;
+      const familyWindow = (window.kind === 'weekly' && !isScoped(window)) || window.kind === 'session';
+      if (!familyWindow && (window.usedPercent === 100 || (isFable(window) && !fableAllowanceOpen(window.usedPercent)))) {
+        return null;
+      }
+      if (window.resetsAt != null) {
+        const reset = Date.parse(window.resetsAt);
+        if (!Number.isFinite(reset)) return null;
+        validUntil = Math.min(validUntil, reset);
+      }
+    }
+  }
+  if (validUntil <= now) return null;
+
+  let remaining;
+  let bindingWindow;
+  if (hasViableSeats) {
+    const sessionBinds = (workPool.sessionRemaining ?? Infinity) < workPool.remaining;
+    remaining = sessionBinds ? workPool.sessionRemaining : workPool.remaining;
+    bindingWindow = sessionBinds ? 'session' : 'weekly';
+  } else {
+    if (!basis.healthy.every(({ paced }) => paced.remaining === 0 || paced.sessionRemaining === 0)) return null;
+    remaining = 0;
+    if (basis.healthy.every(({ paced }) => paced.remaining === 0)) bindingWindow = 'weekly';
+    else if (basis.healthy.every(({ paced }) => paced.sessionRemaining === 0)) bindingWindow = 'session';
+    else bindingWindow = 'mixed';
+  }
+  return { remaining, bindingWindow, oldestCheckedAt: basis.oldestCheckedAt, validUntil: new Date(validUntil).toISOString() };
+}
+
 /** Apply both policies to the same verified readings and preserve historical and manual holds. */
 export function pacePoolViews(lab, accounts, { now = Date.now(), ...opts } = {}) {
   const basis = poolBasis(lab, accounts, { now, inventory: opts.inventory });
   const pool = pacePoolFromBasis(lab, basis, { now, ...opts });
   const same = { pool, workPool: pool };
-  if (!pool.knownAccounts || pool.hold) return same;
+  if (!pool.knownAccounts || pool.hold) return { ...same, familyEvidence: null };
 
   const viable = basis.healthy.filter(({ account, paced }) => paced.workViable && !opts.workBlocked?.has(account.id));
-  if (!viable.length) return same;
+  if (!viable.length) return { ...same, familyEvidence: familyQuotaEvidence(basis, pool, false, { now, ...opts }) };
   const workPool = { ...pool };
   const membershipChanged = viable.length !== pool.viableAccounts;
   if (membershipChanged) {
@@ -362,7 +408,8 @@ export function pacePoolViews(lab, accounts, { now = Date.now(), ...opts } = {})
     workPool.fable = { ...gate, autoOk: gate.autoOk && pool.fable.autoOk,
       councilOk: gate.councilOk && fableAllowanceOpen(pool.fable.used) };
   }
-  return membershipChanged || workPool.state !== pool.state ? { pool, workPool } : same;
+  const views = membershipChanged || workPool.state !== pool.state ? { pool, workPool } : same;
+  return { ...views, familyEvidence: familyQuotaEvidence(basis, views.workPool, true, { now, ...opts }) };
 }
 
 function fableAllowanceOpen(used) {
