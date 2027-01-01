@@ -124,3 +124,119 @@ function totals(value, required) {
   const reason = value.usageStatus === 'partial' ? 'partial' : value.hasSubagents ? 'subagents' : 'requests-unknown';
   return { usage: { inp, cached, created, outp }, reason };
 }
+
+const prefix = 'orchestration_v2_projection_';
+const live = "status IN ('queued','preparing','starting','running','waiting')";
+const finished = ['completed', 'interrupted', 'failed', 'cancelled'];
+
+function activity(doc, row, steps, reading) {
+  let latest = null;
+  function observe(at) {
+    if (at !== null && at <= doc.now && (latest === null || at > latest)) latest = at;
+  }
+  observe(reading);
+  if (row.status === 'running' && row.runId !== null) {
+    for (const step of steps.iterate(row.runId, row.turnId)) {
+      requireShape(step.updated_at !== null);
+      observe(time(step.updated_at));
+    }
+  }
+  return { lastActivityAt: iso(latest), active: latest !== null && doc.now - latest <= 15 * minute };
+}
+
+function project(doc, row, steps) {
+  const hasTurn = row.turnId !== null;
+  const start = time(row.start), end = time(row.end);
+  const open = !hasTurn || row.status === 'pending' || row.status === 'running';
+  const turn = hasTurn ? payload(row.turnData) : null;
+  const ref = turn?.nativeTurnRef;
+  const reading = turn?.tokenUsage;
+  if (hasTurn) {
+    requireShape(open || finished.includes(row.status));
+    requireShape(ref === null || object(ref) && text(ref.driver));
+    requireShape(reading == null || object(reading) && reading.updatedAt != null);
+  }
+  const latest = reading == null ? null : time(reading.updatedAt);
+  const driver = ref?.driver;
+  const required = row.status === 'completed' && ['claudeAgent', 'codex', 'antigravity'].includes(driver);
+  const total = totals(turn?.turnTokenUsage, required);
+  if (!open && end !== null && end < doc.from) return;
+  if (hasTurn && row.attempt === null) return issue(doc, 'subagents');
+
+  const selection = row.runData === null ? null : payload(row.runData).modelSelection;
+  const config = row.runData === null ? { model: field(doc, model, turn?.model), effort: null, tier: null }
+    : settings(doc, selection, turn?.model);
+  const tid = hasTurn && row.runTid !== null && row.runTid !== row.tid ? issue(doc, 'invalid')
+    : field(doc, id, hasTurn ? row.tid : row.runTid);
+  const result = {
+    tid, runId: field(doc, id, row.runId), turnId: field(doc, id, row.turnId),
+    startedAt: iso(start), completedAt: open ? null : iso(end), ...config,
+    lastActivityAt: null, active: false, requests: null, usage: null, state: 'unknown', reason: total.reason,
+  };
+  if (open) {
+    Object.assign(result, activity(doc, row, steps, latest));
+    result.reason = 'not-measured';
+    if (driver === 'antigravity') {
+      result.reason = 'until-ended';
+      result.state = 'pending';
+    }
+  } else if (start === null || end === null || start > end || end > doc.now) {
+    result.reason = 'unavailable';
+  } else if (total.usage) {
+    if (start < doc.from && driver !== 'claudeAgent') result.reason = 'unsplit';
+    else if (driver !== 'antigravity' && start < doc.from + minute) result.reason = 'window-boundary';
+    else {
+      result.usage = total.usage;
+      result.state = 'incomplete';
+      if (turn.turnTokenUsage.hasSubagents && result.reason === 'partial') issue(doc, 'subagents');
+    }
+  }
+  doc.rows.push(result);
+}
+
+function projections(db, doc) {
+  for (const table of ['runs', 'provider_turns', 'turn_items', 'run_attempts']) {
+    const columns = db.prepare('SELECT name, type FROM pragma_table_info(?)').all(prefix + table);
+    for (const { name, type } of columns) {
+      if (['status', 'started_at', 'completed_at', 'updated_at', 'payload_json', 'thread_id',
+        'run_id', 'run_attempt_id', 'attempt_id', 'provider_turn_id'].includes(name)) requireShape(/^TEXT$/i.test(type));
+    }
+  }
+  const steps = db.prepare(`SELECT updated_at FROM ${prefix}turn_items INDEXED BY ${prefix}turn_items_run_ordinal_idx
+    WHERE run_id=? AND provider_turn_id=?`);
+  const columns = `t.provider_turn_id turnId, t.thread_id tid, t.run_attempt_id attempt, t.status,
+    t.started_at start, t.completed_at end, CAST(t.payload_json AS BLOB) turnData,
+    r.run_id runId, r.thread_id runTid, r.status runStatus, CAST(r.payload_json AS BLOB) runData`;
+  const current = db.prepare(`SELECT ${columns} FROM ${prefix}runs r INDEXED BY ${prefix}runs_recovery_idx
+    LEFT JOIN ${prefix}run_attempts a ON a.run_id=r.run_id
+    LEFT JOIN ${prefix}provider_turns t ON t.run_attempt_id=a.attempt_id WHERE r.${live}`);
+  const joined = `SELECT ${columns} FROM ${prefix}provider_turns t
+    LEFT JOIN ${prefix}run_attempts a ON a.attempt_id=t.run_attempt_id
+    LEFT JOIN ${prefix}runs r ON r.run_id=a.run_id`;
+  const history = db.prepare(joined + ' ORDER BY t.rowid DESC');
+  const seen = new Set(), pending = new Map(), started = new Set();
+  function include(row) {
+    if (row.runId !== null) requireShape([...finished, 'rolled_back', 'preparing', 'queued', 'starting',
+      'running', 'waiting'].includes(row.runStatus));
+    if (row.turnId === null) {
+      pending.set(row.runId, row);
+      return;
+    }
+    if (seen.has(row.turnId)) return;
+    seen.add(row.turnId);
+    if (seen.size > 20000) throw limit;
+    started.add(row.runId);
+    project(doc, row, steps);
+  }
+  for (const row of current.iterate()) include(row);
+  // A turn can outlive the recovery status of its run.
+  for (const row of db.prepare(joined + " WHERE t.status IN ('running','pending')").iterate()) include(row);
+  let old = 0;
+  for (const row of history.iterate()) {
+    const start = time(row.start);
+    old = start !== null && start < doc.from - 24 * hour ? old + 1 : 0;
+    include(row);
+    if (old >= 32) break;
+  }
+  for (const [key, row] of pending) if (!started.has(key)) project(doc, row, steps);
+}
