@@ -200,7 +200,7 @@ priv fn check_no_host(label: str, raw: str) fails { InputError } {
     }
 }
 
-priv fn script_output(
+pub fn script_output(
     paths: Locations, flag: str, script: str, args: Vec<str>,
 ) -> (std.sys.BytesOutput, str)
     needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InputError } {
