@@ -135,6 +135,29 @@ test('Fable still needs 20% weekly capacity after admitting a 1% seat', async ()
   assert.equal(work(quota, 'claude').fable.autoOk, false);
 });
 
+for (const kind of ['weekly', 'session']) {
+  for (const [newer, delayed, newerUsed, delayedUsed, councilOk] of [
+    [14, 4, 20, 20, true], [14, 0, 20, 20, true], [7.59, 4, 20, 20, true], [7.59, 0, 20, 20, true],
+    [7.59, 4, 95, 20, false], [14, 4, 20, 95, false], [14, 0, 20, 95, false],
+  ]) {
+    test(`reconciled ${kind} Fable gate uses ${newer}% over ${delayed}% with Fable usage ${newerUsed}% and ${delayedUsed}%`, async () => {
+      const usage = (remaining, used, checked) => [{ accounts: [seat('shared', kind === 'weekly' ? remaining : 70,
+        kind === 'session' ? remaining : 70, {
+          driver: 'claudeAgent', checked, scoped: [window('weekly', 100 - used, iso(now + hour), 'seven_day_fable')],
+        })] }];
+      const current = await probeQuota({ now: now - 1_000, usage: usage(newer, newerUsed, now - 1_000) });
+      const disk = mergeProbeIntoDisk(current, { version: 1, accounts: {}, holds: {} });
+      const older = await probeQuota({ now, usage: usage(delayed, delayedUsed, now - 3_000) });
+      const quota = finalizeQuota(older, mergeProbeIntoDisk(older, disk), {}, [], disk);
+      const pool = work(quota, 'claude');
+      close(kind === 'weekly' ? pool.remaining : pool.sessionRemaining, newer);
+      assert.equal(pool.fable.used, newerUsed);
+      assert.equal(pool.fable.councilOk, councilOk);
+      assert.equal(pool.fable.autoOk, false);
+    });
+  }
+}
+
 async function reconcile(localWeekly, newerWeekly, session, stable = null) {
   const usage = (weekly, checked) => [{ accounts: [
     seat('shared', weekly, session, { checked }),
@@ -360,6 +383,33 @@ for (const kind of ['weekly', 'session']) {
         const subsequent = work(await dispatch(later + 1_000), 'google');
         assert.equal(subsequent.state, state);
         close(subsequent[metric], stricter);
+      });
+    }
+  }
+
+  for (const [label, early] of [['shorter', now + 120_000], ['expired', now - 2_000], ['missing', null]]) {
+    const later = now + 2 * hour;
+    for (const [cached, published] of [[early, later], [later, early]]) {
+      const order = cached === early ? `${label} then later` : `later then ${label}`;
+      test(`equal-time native ${kind} keeps the later reset through clock skew (${order})`, async (t) => {
+        const { cachePath, publish, dispatch, writeQuota, saved } = await nativeQuota(t, kind, 8, undefined, cached);
+        await writeQuota(now + 5_000);
+        const before = JSON.parse(readFileSync(cachePath, 'utf8'));
+        const reading = saved();
+        publish(8, now - 1_000, published);
+        await writeQuota(now + 1_000);
+        const stored = saved();
+        const after = JSON.parse(readFileSync(cachePath, 'utf8'));
+        assert.deepEqual(stored.attempt, reading.attempt);
+        assert.deepEqual(after.inventory.antigravity, before.inventory.antigravity);
+        assert.deepEqual(after.cohorts.antigravity, before.cohorts.antigravity);
+        assert.equal(stored.checkedAt, reading.checkedAt);
+        assert.equal(stored.usageLimits.checkedAt, reading.usageLimits.checkedAt);
+        assert.equal(stored.usageLimits.windows.find((w) => w.kind === kind).resetsAt, iso(later));
+
+        const stale = (await dispatch(now + 620_000)).pools.google;
+        assert.equal(stale.state, kind === 'weekly' ? 'reserve' : 'throttled');
+        assert.equal(stale.historicalBlock, true);
       });
     }
   }
