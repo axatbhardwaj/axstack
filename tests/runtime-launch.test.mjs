@@ -862,8 +862,9 @@ describe('launch helper', { concurrency: 2 }, () => {
     }
     save(live, { providers: [null] });
     await run([...reviewer, '--round', '5', '--capabilities', live], 1);
-    const after = await run([...reviewer, '--round', '5', '--after-council']);
-    assert.equal(after.delegateArgs.role, 'review');
+    const after = await run([...reviewer, '--round', '5', '--after-council'], 2);
+    assert.equal(after.delegateArgs, undefined);
+    assert.match(after.reason, /Council/);
     const maintenance = await run([...role('sweeper'), ...task('other'), '--purpose', 'maintenance', '--tokens', '90000'], 2);
     assert.match(maintenance.purposeReason, /without.*tokens/i);
   });
