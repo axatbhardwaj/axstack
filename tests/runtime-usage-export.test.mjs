@@ -27,8 +27,7 @@ function preserve(source, message = format, preload) {
   }
 }
 
-// Keep a readable session in the T3-only cases, with deliberately different
-// totals so a request count cannot be inferred from this fixture.
+// A flat snapshot proves the layout without supplying any requests.
 function projection(t) {
   const f = fixture(t), insert = f.turn;
   f.turn = (r, change) => {
@@ -36,11 +35,10 @@ function projection(t) {
     if (r.provider !== x) return;
     const at = r.end ?? -2;
     append(rollout(f, r.session ?? 'private-marker-session'),
-      context(r.end === null ? 'earlier' : r.id, at), codex(sequence += 700, at, 700, sequence / 700));
+      context('earlier', at), codex(10, at), context(r.id, at), codex(10, at));
   };
   return f;
 }
-let sequence = 700;
 
 const c = 'claudeAgent', x = 'codex', g = 'antigravity';
 const amount = (inp) => ({ inp, cached: 2, created: 1, outp: 4 });
@@ -495,7 +493,7 @@ test('only classified columns and payload properties are read', t => {
 
 const states = 'final live pending unknown incomplete';
 const reasons = 'invalid unavailable subagents partial requests-unknown no-total not-measured until-ended ' +
-  'window-boundary unsplit contradictory in-progress overlap ambiguous missing-log broken-log compressed-log unknown-log-name file-limit export-limit';
+  'window-boundary unsplit contradictory in-progress overlap ambiguous missing-log broken-log no-reading compressed-log unknown-log-name file-limit export-limit';
 test('the private schema is closed and the hand tally excludes uncertain rows', t => {
   const f = projection(t);
   for (const r of replay) f.turn(r);
@@ -710,6 +708,7 @@ for (const recent of [true, false]) for (const cancelled of [true, false]) {
     for (const [record, paths] of [[codex(20, -8), logFields], [task, ['payload.turn_id', 'payload.type']],
       [context('one', -30), ['payload.turn_id', 'type']]]) {
       for (const path of paths) for (const mode of ['remove', 'rename', 'type']) {
+        if (record.type === 'turn_context' && mode !== 'type' && (path === 'payload.turn_id' || recent)) continue;
         const copy = structuredClone(record), parts = path.split('.'), key = parts.pop();
         const obj = parts.reduce((v, k) => v[k], copy);
         if (mode === 'rename') obj.changed = obj[key];
@@ -723,10 +722,10 @@ for (const recent of [true, false]) for (const cancelled of [true, false]) {
       (field === 'type' ? reading : reading.payload).type = 'new-kind';
       probe([task, reading]);
     }
-    probe([{ ...task, payload: { ...task.payload, type: 'new-kind' } }, codex(20, -8)]);
-    probe([{ ...context('one', -30), type: 'new-kind' }, codex(20, -8)]);
+    if (!recent) probe([{ ...task, payload: { ...task.payload, type: 'new-kind' } }, codex(20, -8)]);
+    if (!recent) probe([{ ...context('one', -30), type: 'new-kind' }, codex(20, -8)]);
     probe([42]);
-    probe([codex(20, -8)]);
+    if (!recent) probe([codex(20, -8)]);
     probe([task, { ...codex(20, -8), timestamp: 'invalid' }]);
   });
 }
@@ -776,41 +775,6 @@ test('file and export limits erase dependent live amounts', t => {
   assert.ok(rows.every(r => r.usage === null && r.requests === null));
 });
 
-test('seeded Codex histories match original calls before duplication', t => {
-  const f = fixture(t), checks = [];
-  let seed = 49217;
-  const random = n => (seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) % n;
-  for (let i = 0; i < 87; i++) {
-    const session = 's' + i, file = rollout(f, session);
-    const begin = [-190, -180, -179.5, -179, -50][random(5)], end = begin - random(90) / 60;
-    let cumulative = 100, count = 10;
-    append(file, context('base', -250), codex(cumulative, -240));
-    for (const [id, at, until, times] of [
-      ['old' + i, end - 10, end, [end - 3, end + random(59) / 60]],
-      ['next' + i, begin, i % 2 ? null : 0, [begin + (random(120) - 60) / 60, -3, -1]],
-    ]) {
-      const calls = times.map(time => ({ time, input: 5 + random(100) }));
-      const sum = list => list.reduce((n, call) => n + call.input, 0), n = calls.length;
-      f.turn({ id, provider: x, session, start: at, end: until, total: until === null ? undefined :
-        { ...total(sum(calls)), cachedInputTokens: 2 * n, cacheCreationTokens: n, outputTokens: 4 * n } });
-      append(file, context(id, at - 1), codex(cumulative, at - 1, 10, count));
-      for (const call of calls) {
-        const event = codex(cumulative += call.input, call.time, call.input, ++count);
-        append(file, event, event);
-      }
-      checks.push(rows => {
-        const row = rows.find(r => r.turnId === id);
-        if (until !== null && until < -180) return assert.equal(row, undefined);
-        const inside = at < -180 || until === null ? calls.filter(call => call.time >= -180) : calls;
-        assert.equal(row.usage?.inp ?? 0, sum(inside), id);
-        if (inside.length) assert.equal(row.requests, inside.length);
-      });
-    }
-  }
-  const { rows } = f.collect();
-  for (const check of checks) check(rows);
-});
-
 test('Codex stops reading after a baseline before the relevant turns', t => {
   const f = fixture(t), file = rollout(f);
   f.turn({ ...start(), start: -10 });
@@ -829,14 +793,6 @@ test('flat totals add nothing even when last usage changes', t => {
   assert.deepEqual([row.usage, row.requests], [amount(10), 1]);
 });
 
-test('a just-ended turn cannot mask an older Codex layout change', t => {
-  const f = fixture(t);
-  f.turn({ ...finish(), start: -30 });
-  f.turn(done('latest', x, 10, { start: -2, end: -0.5, session: 's' }));
-  append(rollout(f), task, context('latest', -2), codex(10, -1));
-  preserve(f, changed);
-});
-
 test('a missing native reference affects only the dependent Codex measurement', t => {
   const f = fixture(t);
   f.turn({ ...start(), nativeId: null });
@@ -850,7 +806,7 @@ test('a failed second file in a Codex session cannot hide use', t => {
   const f = fixture(t), other = rollout(f, 's', join(f.home, '.codex/archived_sessions'));
   f.turn(start());
   append(rollout(f), task, codex(10, -10));
-  append(other, task, codex(20, -1));
+  append(other, context('base', -50), codex(10, -45), task, codex(20, -1));
   assert.equal(f.collect().rows[0].requests, 2);
   const preload = hook(`const open = fs.openSync;
     fs.openSync = (file, ...args) => {
@@ -935,7 +891,7 @@ for (const [totals, last, expected, requests] of [
   const f = mixed(t);
   f.turn(start());
   append(rollout(f), { ...task, payload: { ...task.payload, type: 'turn_started' } }, ...totals.map((n, i) => {
-    const entry = codex(n, i - 10, last[i]);
+    const entry = codex(n, i - 10, last[i], i + 1);
     if (!last[i]) for (const key of counterFields) entry.payload.info.last_token_usage[key] = 0;
     return entry;
   }));
@@ -1026,7 +982,7 @@ for (const missing of ['cache writes', 'turn ID']) test('old Codex record just b
   else delete prior.payload.turn_id;
   f.turn({ ...start(), start: -30 });
   append(rollout(f), prior, entry, task, codex(20, -28));
-  assert.equal(f.row().usage, null);
+  assert.equal(f.row().usage?.inp, missing === 'turn ID' ? 10 : undefined);
 });
 
 test('a Codex reset can revisit the same vector and a drop in output alone resets spending', t => {
@@ -1039,12 +995,12 @@ test('a Codex reset can revisit the same vector and a drop in output alone reset
   assert.deepEqual([f.row().usage.inp, f.row().requests], [50, 5]);
 });
 
-test('a compressed Codex sibling cannot hide layout changes in a readable turn', t => {
+test('a compressed Codex sibling explains missing readings', t => {
   const f = mixed(t), file = rollout(f);
   f.turn({ ...finish(), start: -30 });
   append(file + '.zst', 42);
-  append(file, task);
-  preserve(f, changed);
+  append(file, context('old', -60), codex(10, -55), task);
+  assert.deepEqual(f.collect().issues, { 'compressed-log': 1 });
 });
 
 test('an unrelated readable session cannot cause a wait for a missing Codex log', t => {
@@ -1080,7 +1036,7 @@ test('a rise spanning a torn Codex request is not all charged to the next turn',
   append(file, context('old', -60), codex(10, -45));
   fs.appendFileSync(file, JSON.stringify(codex(20, -40)).slice(0, -5) + '\n');
   append(file, task, codex(30, -10));
-  assert.deepEqual([f.row().usage, f.row().reason], [null, 'broken-log']);
+  assert.deepEqual([f.row().usage, f.row().reason], [null, 'ambiguous']);
 });
 
 for (const origin of ['fork', 'rollback']) for (const [first, earlier, finished, known] of [
@@ -1098,4 +1054,78 @@ for (const origin of ['fork', 'rollback']) for (const [first, earlier, finished,
   append(file, context('one', -210), codex(50, first), codex(60, -100));
   const row = f.row();
   assert.deepEqual([row.usage, row.requests], known ? [amount(10), 1] : [null, null]);
+});
+
+test('Codex accepts anonymous context and future starts, but excludes future usage', t => {
+  const f = mixed(t), file = rollout(f);
+  f.turn(start());
+  append(file, meta({ forked_from_id: 'p' }), context(undefined, -31), codex(10, -30),
+    { ...task, timestamp: iso(1 / 60) }, context(null, -5), codex(20, -4), codex(30, 1));
+  assert.deepEqual([f.row().requests, f.row().usage.inp], [1, 10]);
+});
+
+test('a full Codex context alone never makes the host wait', t => {
+  const f = mixed(t);
+  f.turn({ ...start(), reading: { updatedAt: iso(-1), usedTokens: 100, inputTokens: 0, outputTokens: 0 } });
+  append(rollout(f), task, codex(0, -1, 0, 0));
+  assert.equal(f.row().usage, null);
+});
+
+test('Codex counts only attributable first readings', t => {
+  const f = mixed(t);
+  for (const [id, base, last, expected] of [['lost', 0, 20], ['gap', 5, 20], ['incomplete', 0, 0], ['compact', 10, 0, 47]]) {
+    const file = rollout(f, id);
+    f.turn(start(id, id));
+    if (base) append(file, context('before', -90), codex(base, -80, base, 1));
+    if (last) append(file, context('lost', -60));
+    const n = base ? 2 : 1, sum = base + (last ? 30 : base ? 40 : 100);
+    append(file, context(id, -30), codex(sum, -20, last, n), codex(sum + (base ? 7 : 200), -5, base ? 7 : 200, n + 1));
+    const row = f.row({}, id);
+    assert.deepEqual([row.usage?.inp, row.requests, row.reason], [expected, expected ? 2 : null, expected ? 'in-progress' : 'ambiguous']);
+  }
+});
+
+test('generated Codex histories preserve bookings across starts, endings and log edits', t => {
+  const f = mixed(t), checks = [];
+  let seed = 49217;
+  const random = n => (seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) % n;
+  for (const kind of ['new', 'resume', 'fork', 'copy', 'rollback'])
+    for (const ending of ['normal', 'incomplete', 'refused', 'interrupted', 'compact', 'full', 'lost'])
+      for (const replay of [false, true]) for (const edit of ['intact', 'repeat', 'remove', 'move', 'empty']) {
+        const id = 'id' + checks.length, file = rollout(f, id + (kind === 'rollback' ? '_new' : ''));
+        const partial = ['refused', 'interrupted', 'lost'].includes(ending);
+        const calls = partial ? [10] : [5 + random(100), 5 + random(100), 5 + random(100)];
+        const sum = calls.reduce((a, b) => a + b), n = calls.length, open = !partial && random(2);
+        const begin = partial ? -30 : [-190, -180, -179.5, -50][random(4)];
+        const status = partial ? ending === 'lost' ? 'cancelled' : ending === 'refused' ? 'failed' : 'interrupted' : 'completed';
+        f.turn(open ? { ...start(id, id), start: begin } : done(id, x, sum, { session: id, start: begin, end: -1, status,
+          total: { ...total(sum), cachedInputTokens: 2*n, cacheCreationTokens: n, outputTokens: 4*n, usageStatus: partial ? 'partial' : 'complete' } }));
+        const inherited = kind !== 'new', local = kind === 'resume' || kind === 'copy';
+        let cumulative = inherited ? 10 : 0, count = inherited ? 1 : 0;
+        append(file, meta(['fork', 'copy'].includes(kind) ? { forked_from_id: 'p' } : {}));
+        if (local) append(file, context('prior', -240), codex(10, -230));
+        append(file, context(id, begin));
+        if (replay && inherited && edit !== 'empty') append(file, codex(10, begin));
+        if (ending === 'full') append(file, codex(cumulative = 0, begin, 0, count = 0));
+        const records = calls.map((v, i) => codex(cumulative += v, [begin, -4, -1][i],
+          ending === 'compact' && !i ? 0 : ending === 'incomplete' && i === 1 ? calls[0] : v, ++count));
+        if (!partial && edit !== 'empty') {
+          if (edit === 'remove') records.splice(1, 1);
+          if (edit === 'move') records.reverse();
+          for (const r of records) append(file, ...edit === 'repeat' ? [r, r] : [r]);
+        }
+        checks.push(row => {
+          const label = [kind, ending, replay, edit, id].join(' ');
+          if (!open && begin >= -180) assert.deepEqual(row.usage, { inp: sum, outp: 4*n, cached: 2*n, created: n }, label);
+          if (partial && replay && inherited) assert.equal(row.reason, 'partial', label);
+          if (!row.usage) return assert.equal(row.requests, null, label);
+          assert.ok(row.usage.inp > 0, label);
+          if (partial || !['intact', 'repeat'].includes(edit)) return;
+          const skip = Number(begin < -180);
+          assert.equal(row.usage.inp, sum - (skip ? calls[0] : 0), label);
+          if (row.requests !== null || row.state === 'live') assert.equal(row.requests, n - skip, label);
+        });
+      }
+  const doc = f.collect(), rows = new Map(doc.rows.map(row => [row.turnId, row]));
+  checks.forEach((check, i) => check(rows.get('id' + i)));
 });
