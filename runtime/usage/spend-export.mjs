@@ -13,7 +13,10 @@ Run once on the host where T3 is running. Keep the output private.
 The default database is ~/.t3/userdata/statev2.sqlite.
 The window ends at the snapshot and covers 3 hours by default (1 to 23 whole hours).
 The search starts 24 hours before the window and can miss longer finished turns.
-The exporter stops after 20,000 turns. Open turns have no age cutoff.
+The exporter stops above 20,000 turns. Indexed live runs have no age cutoff.
+Open turns on ended runs are visible only within the history search.
+A renamed run status can escape detection outside the newest 20,000 runs
+if the history search does not encounter a turn for that run.
 A reading or matching step in the last 15 minutes confirms activity, including
 the cutoff. A single Google step can stay silent longer, so activity can go
 unconfirmed even while work continues.
@@ -135,7 +138,8 @@ function totals(value, required) {
 const prefix = 'orchestration_v2_projection_';
 const live = "status IN ('queued','preparing','starting','running','waiting')";
 const finished = ['completed', 'interrupted', 'failed', 'cancelled'];
-const terminal = "status IN ('completed','interrupted','failed','cancelled')";
+const runStates = new Set([...finished, 'rolled_back', 'queued', 'preparing', 'starting', 'running', 'waiting']);
+const historyLimit = 20000;
 
 function activity(doc, row, steps, reading) {
   let latest = null;
@@ -210,38 +214,37 @@ function projections(db, doc) {
         'run_id', 'run_attempt_id', 'attempt_id', 'provider_turn_id'].includes(name)) requireShape(/^TEXT$/i.test(type));
     }
   }
-  // A renamed status can otherwise hide a queued run before its first turn.
-  const unexpected = db.prepare(`SELECT 1 FROM ${prefix}runs WHERE status IS NULL
-    OR NOT (${live} OR ${terminal} OR status='rolled_back') LIMIT 1`);
-  requireShape(!unexpected.get());
+  // Check even turnless runs, with the limit applied before testing the status.
+  const recent = db.prepare(`SELECT status FROM ${prefix}runs ORDER BY rowid DESC LIMIT ${historyLimit}`);
+  for (const run of recent.iterate()) requireShape(runStates.has(run.status));
   const steps = db.prepare(`SELECT updated_at FROM ${prefix}turn_items INDEXED BY ${prefix}turn_items_run_ordinal_idx
     WHERE run_id=? AND provider_turn_id=?`);
   const columns = `t.provider_turn_id turnId, t.thread_id tid, t.run_attempt_id attempt, t.status,
     t.started_at start, t.completed_at end, CAST(t.payload_json AS BLOB) turnData,
-    r.run_id runId, r.thread_id runTid, CAST(r.payload_json AS BLOB) runData`;
+    r.run_id runId, r.thread_id runTid, r.status runStatus, CAST(r.payload_json AS BLOB) runData`;
   const current = db.prepare(`SELECT ${columns} FROM ${prefix}runs r INDEXED BY ${prefix}runs_recovery_idx
-    LEFT JOIN ${prefix}run_attempts a ON a.run_id=r.run_id
-    LEFT JOIN ${prefix}provider_turns t ON t.run_attempt_id=a.attempt_id WHERE r.${live}`);
+    LEFT JOIN ${prefix}run_attempts a INDEXED BY ${prefix}run_attempts_run_ordinal_idx ON a.run_id=r.run_id
+    LEFT JOIN ${prefix}provider_turns t INDEXED BY ${prefix}provider_turns_attempt_idx ON t.run_attempt_id=a.attempt_id
+    WHERE r.${live}`);
   const joined = `SELECT ${columns} FROM ${prefix}provider_turns t
     LEFT JOIN ${prefix}run_attempts a ON a.attempt_id=t.run_attempt_id
     LEFT JOIN ${prefix}runs r ON r.run_id=a.run_id`;
-  const history = db.prepare(joined + ' ORDER BY t.rowid DESC');
+  // One extra row detects overflow without silently truncating the result.
+  const history = db.prepare(joined + ` ORDER BY t.rowid DESC LIMIT ${historyLimit + 1}`);
   const seen = new Set(), pending = new Map(), started = new Set();
   function include(row) {
+    if (row.runId !== null) requireShape(runStates.has(row.runStatus));
     if (row.turnId === null) {
       pending.set(row.runId, row);
       return;
     }
     if (seen.has(row.turnId)) return;
     seen.add(row.turnId);
-    if (seen.size > 20000) throw limit;
+    if (seen.size > historyLimit) throw limit;
     started.add(row.runId);
     project(doc, row, steps);
   }
   for (const row of current.iterate()) include(row);
-  // A turn can outlive the recovery status of its run.
-  const open = db.prepare(joined + ` WHERE t.status IS NULL OR NOT (t.${terminal})`);
-  for (const row of open.iterate()) include(row);
   let old = 0;
   for (const row of history.iterate()) {
     const start = time(row.start);
@@ -270,7 +273,9 @@ function snapshot(path, hours) {
   try {
     verify();
     db.exec('PRAGMA busy_timeout=200; PRAGMA query_only=ON; BEGIN');
-    const { migration } = db.prepare('SELECT max(migration_id) migration FROM effect_sql_migrations').get();
+    // T3 defines migration_id as INTEGER PRIMARY KEY, the rowid alias.
+    const migration = db.prepare('SELECT migration_id FROM effect_sql_migrations ORDER BY rowid DESC LIMIT 1')
+      .get()?.migration_id;
     requireShape(Number.isSafeInteger(migration) && migration >= 0);
     const now = BigInt(Date.now()) * millisecond;
     const doc = { migration, now, from: now - BigInt(hours) * hour, issues: {}, rows: [] };
