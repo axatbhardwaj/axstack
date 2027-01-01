@@ -289,6 +289,7 @@ priv fn complete_work_pool(row: std.json.Value, pool: PoolState, lab: str) -> bo
     }
     if state != "ok" && state != "behind" && state != "reserve" && state != "emergency" { return false }
     if pool.viableAccounts == 0 || pool.quotaPressure.is_none() || pool.remaining.is_none() { return false }
+    if pool.remaining == .Some(0.0) || pool.sessionRemaining == .Some(0.0) { return false }
     if state == "emergency" { return emergency_quota(pool) }
     !emergency_quota(pool) && (state == "reserve") == review_reserve(pool)
 }
