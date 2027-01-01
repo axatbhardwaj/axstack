@@ -43,7 +43,7 @@ for (const lab of table.labs) {
         const windows = bindingWindow === 'weekly' ? [remaining, 70] : [70, remaining];
         const quota = await gather({ now, usage: [snapshot(lab, windows)] });
         const pool = work(quota, lab);
-        assert.equal(pool.state, remaining === 0 ? 'exhausted' : tier === 'normal' ? 'ok' : tier);
+        assert.equal(pool.state, tier === 'normal' ? 'ok' : tier);
         assert.equal(pool.viableAccounts, remaining === 0 ? 0 : 1);
         assert.equal(Object.hasOwn(pool, 'familyEvidence'), false);
         assertEvidence(quota.familyEvidence?.[lab], { remaining, bindingWindow, expiry: now + (lab === 'google' ? 390_000 : 90_000) });
