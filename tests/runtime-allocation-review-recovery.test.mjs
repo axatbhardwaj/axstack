@@ -1,0 +1,234 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { seatRules, sha256, slices } from '../runtime/allocation/council-evidence.mjs';
+import { COUNCIL_RECORD_FORMAT } from '../runtime/allocation/council-record.mjs';
+import { DRIVERS, LABS } from '../runtime/allocation/quota-pace.mjs';
+import { modelSpec } from '../runtime/allocation/quota-pick.mjs';
+import { verifyReviewRecovery } from '../runtime/allocation/review-recovery.mjs';
+
+const origin = Date.parse('2027-01-01T10:00:00.000Z');
+const iso = value => new Date(value).toISOString();
+const runId = (id, ordinal) => `run:thread:${encodeURIComponent(id)}:ordinal:${ordinal}`;
+const baseRef = 'a'.repeat(40);
+const location = {
+  parentThreadId: 'thread:fixture:coordinator', projectId: 'project:fixture',
+  environmentId: 'environment:fixture', worktreePath: '/private/fixture',
+};
+
+function ticketTarget(round) {
+  return { base: (round < 4 ? 'b' : 'c').repeat(40), head: String(round).repeat(40), digest: String(round).repeat(64) };
+}
+
+function t3Fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'axstack-review-recovery-'));
+  const originalPath = process.env.PATH;
+  process.env.PATH = `${dir}:${originalPath}`;
+  t.after(() => {
+    process.env.PATH = originalPath;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const reader = `#!/bin/sh
+test "$#" = 6 && test "$1" = thread && test "$2" = show &&
+test "$4" = --messages && test "$5" = 1000 && test "$6" = --json || exit 91
+exec /bin/cat "${dir}/$3.json"
+`;
+  writeFileSync(join(dir, 't3'), reader, { mode: 0o700 });
+  return payloads => {
+    for (const [thread, payload] of Object.entries(payloads)) {
+      writeFileSync(join(dir, `${thread}.json`), JSON.stringify(payload));
+    }
+  };
+}
+
+function threadProof(payloads, threadId, binding, role, request, reply, createdAt, completedAt, count = 1) {
+  const thread = { ...location, threadId, model: binding.model, providerInstanceId: binding.providerInstanceId,
+    createdBy: 'agent', creationSource: 'mcp', relationshipToParent: 'subagent', status: 'completed',
+    activeRunId: null, pendingRequestCount: 0, latestRunId: runId(threadId, count), runCount: count, itemCount: 2,
+    createdAt: iso(createdAt), updatedAt: iso(completedAt + 1), settled: false, settledAt: null };
+  payloads[threadId] = { thread, error: null, messages: [
+    { createdBy: 'agent', runId: runId(threadId, 1), role: 'user', creationSource: 'mcp',
+      senderThreadId: location.parentThreadId, text: `Act as the ${role} sub-agent for this task.\n\n${request}` },
+    { createdBy: 'agent', runId: runId(threadId, count), role: 'assistant', creationSource: 'provider',
+      senderThreadId: null, text: reply },
+  ] };
+}
+
+function priorRound(round, start, payloads, counts) {
+  const target = ticketTarget(round);
+  const attempts = counts.map(([key, count], index) => {
+    const { lab, model, provider, option } = modelSpec(key);
+    const threadId = `thread:prior:${round}:${index}`;
+    const launchedAt = start + index;
+    const runs = Array.from({ length: count }, (_, ordinal) => {
+      const requestedAt = launchedAt + 4 + ordinal * 20;
+      return { runId: runId(threadId, ordinal + 1), requestedAt, startedAt: requestedAt + 1,
+        completedAt: requestedAt + 10, status: 'completed', providerInstanceId: provider, model,
+        executedModel: `${model}-high`, options: { [option]: 'high' } };
+    });
+    const targetLine = `base=${target.base} head=${target.head} digest=${target.digest}`;
+    const verdict = round === 1 ? 'REQUEST_CHANGES' : 'APPROVE';
+    const formalReview = { verdict, resolution: round === 1 ? { at: origin + 2_500, sourceRef: 't3:repair' } : undefined };
+    const endedAt = runs.at(-1).completedAt;
+    threadProof(payloads, threadId, runs[0], 'review', `Review this exact change\nAxstack-Review: ${targetLine}`,
+      `Axstack-Review: ${verdict} lane=sensitive ${targetLine}\nExact review result.`, launchedAt + 1, endedAt, count);
+    return { ...location, threadId, lab, launchedAt, endedAt, taskId: `task:prior:${round}:${index}`,
+      providerInstanceId: provider, model, options: { [option]: 'high' }, role: 'review', purpose: 'own', runs, formalReview };
+  });
+  return { round, target, lane: 'sensitive', writerLabs: ['openai'], excludeLabs: [], attempts };
+}
+
+function launchEvidence(checkedAt, reduced) {
+  const modelKeys = ['astra', 'fable', 'opus', 'neon'].map(modelSpec);
+  return {
+    checkedAt, validUntil: checkedAt + 500, holds: {},
+    settings: { providerInstances: Object.fromEntries(Object.values(DRIVERS).map(driver =>
+      [driver, { driver, enabled: true }])) },
+    inventory: Object.fromEntries(Object.values(DRIVERS).map(driver => [driver, { ok: true }])),
+    accounts: LABS.map(lab => ({ driver: DRIVERS[lab], id: `subscription-${lab}`, attempt: { ok: true },
+      usageLimits: { checkedAt: iso(checkedAt - 10), windows: [
+        { kind: 'weekly', usedPercent: reduced && lab === 'google' ? 96 : 45, windowDurationMins: 10080 },
+        { kind: 'session', usedPercent: 30, windowDurationMins: 300 },
+      ] } })),
+    catalogs: Object.values(DRIVERS).map(driver => ({ instanceId: driver, driver,
+      enabled: true, installed: true, status: 'ready',
+      models: modelKeys.filter(item => item.provider === driver).map(({ model, option }) => ({
+        slug: model, capabilities: { optionDescriptors: [{ id: option, options: [{ id: 'high' }] }] },
+      })) })),
+  };
+}
+
+function fixture({ reduced = true, operation = 'reviewer', round = 5 } = {}) {
+  const payloads = {};
+  const workId = 'example/axstack#42';
+  const work = `Recovery Council for the review stream at ${baseRef}.`;
+  const brief = `${work}\nTrace the unchanged approval limits.\n${seatRules}`;
+  const judgeRequest = `Read the frozen packet.\n${seatRules}`;
+  const notBefore = origin + 3_000;
+  const notAfter = origin + 6_000;
+  const record = { format: COUNCIL_RECORD_FORMAT, ...location, phase: 'recovery', budget: false,
+    work, brief, briefDigest: sha256(brief) };
+  const activity = { ...location, from: notBefore, through: notAfter, attempts: [], dissent: [] };
+  const models = reduced ? ['fable', 'astra'] : ['fable', 'astra', 'neon'];
+  const labels = ['A', 'B', 'C'].slice(0, models.length);
+
+  function councilSeat(key, kind, index) {
+    const { lab, model, provider, option } = modelSpec(key);
+    const proposal = kind === 'proposal';
+    const role = proposal ? 'design' : 'review';
+    const label = labels[index];
+    const threadId = `thread:council:${kind}:${index}`;
+    const requestedAt = notBefore + (proposal ? 100 : 1_100) + index;
+    const startedAt = requestedAt + 1;
+    const completedAt = requestedAt + 50;
+    const run = runId(threadId, 1);
+    const request = proposal ? brief : judgeRequest;
+    const output = proposal ? `Approach ${label} checks the actual behavior.` :
+      JSON.stringify({ rank: labels, objections: [{ label: 'A', evidence: 'Observe the failure.' }],
+        strongestIdea: 'Reproduce the original failure.', resolution: 'Require the check on the exact revision.' });
+    const reads = proposal ? undefined : slices(record.packet);
+    activity.attempts.push({ ...location, kind, lab, role, threadId, runId: run, taskId: `task:${kind}:${index}`,
+      requestedAt, startedAt, completedAt, status: 'completed', isolation: 'shared',
+      target: { providerInstanceId: provider, model, options: { [option]: 'high' } },
+      executedModel: `${model}-high`, taskExecutedModel: model, options: [{ id: option, value: 'high' }], reads });
+    if (!proposal) activity.dissent.push({ runId: run, output, status: 'resolved', reason: 'Captured failing run.',
+      evidence: ['t3:failure'] });
+    threadProof(payloads, threadId, { model, providerInstanceId: provider }, role, request, output, requestedAt, completedAt);
+    return { threadId, runId: run, lab, model, providerInstanceId: provider, effort: 'high', role, request, output,
+      outputDigest: sha256(output), startedAt, completedAt, ...(proposal ? { label } : { reads }) };
+  }
+
+  record.proposals = models.map((key, index) => councilSeat(key, 'proposal', index));
+  record.packet = [brief, ...record.proposals.map(seat => `Proposal ${seat.label}\n${seat.output}`)].join('\n\n');
+  record.packetDigest = sha256(record.packet);
+  record.judges = models.map((key, index) => councilSeat(key, 'judge', index));
+
+  const invocation = { operation, workId, requestId: 'task:current', purpose: 'own', round, security: true, afterCouncil: true,
+    excludeLabs: [], writerLabs: ['openai'], target: ticketTarget(round), requestedAt: origin + 8_000, location,
+    ...(operation === 'named-launch' ? { selection: { model: modelSpec('opus').model } } : {}) };
+  const owner = { invocation: structuredClone(invocation),
+    custody: [{ ...location, from: origin, through: invocation.requestedAt }],
+    rounds: [
+      priorRound(1, origin + 500, payloads, [['neon', 1]]),
+      priorRound(2, origin + 1_100, payloads, [['neon', 1], ['opus', 1]]),
+      priorRound(3, origin + 1_800, payloads, [['neon', 3]]),
+      ...(round === 5 ? [priorRound(4, notAfter + 200, payloads, [['opus', 1]])] : []),
+    ],
+    council: { workId, purpose: invocation.purpose, security: invocation.security, recoveryRound: 4, baseRef,
+      work, brief, judgeRequest, location, notBefore, notAfter, activity,
+      proposals: launchEvidence(notBefore, reduced), judges: launchEvidence(notBefore + 1_000, reduced) },
+  };
+  return { invocation, owner, record, payloads };
+}
+
+const check = ({ invocation, owner, record }) => verifyReviewRecovery(invocation, record, () => owner);
+
+test('verifies both panel sizes, parallel prior reviews and resumed runs for rounds four and five', async (t) => {
+  const install = t3Fixture(t);
+  for (const options of [{ round: 4 }, { operation: 'launch', reduced: false },
+    { operation: 'named-launch' }, { operation: 'standard-race' }, { operation: 'budget-race', reduced: false }]) {
+    const evidence = fixture(options);
+    install(evidence.payloads);
+    assert.deepEqual(await check(evidence), { action: 'verified', authority: false, errors: [] });
+  }
+});
+
+test('requires a clean invocation and independent history for the same work, purpose and selection', async () => {
+  for (const [field, value] of Object.entries({ workId: 'elsewhere/repo#42', purpose: 'peer',
+    security: false, round: 4, operation: 'standard-race', writerLabs: ['claude'], excludeLabs: ['claude'],
+    target: ticketTarget(2), requestId: 'task:other', requestedAt: origin + 9_000 })) {
+    const evidence = fixture();
+    evidence.invocation[field] = value;
+    assert.equal((await check(evidence)).action, 'held', field);
+  }
+  const { invocation, record, owner } = fixture({ operation: 'named-launch' });
+  assert.equal((await verifyReviewRecovery(invocation, record, owner)).action, 'held');
+  assert.equal((await verifyReviewRecovery(invocation, undefined, () => owner)).action, 'held');
+  assert.equal((await verifyReviewRecovery({ ...invocation, afterCouncil: false }, record, () => owner)).action, 'held');
+  invocation.selection.model = modelSpec('neon').model;
+  assert.equal((await verifyReviewRecovery(invocation, record, () => owner)).action, 'held');
+});
+
+test('holds missing, incomplete, duplicate, reordered, release and forged prior reviews', async (t) => {
+  const install = t3Fixture(t);
+  for (const edit of [
+    e => e.owner.rounds.splice(1, 1),
+    e => e.owner.rounds[1].attempts[0].purpose = 'release',
+    e => e.owner.rounds[2].attempts[0].runs.splice(1, 1),
+    e => e.owner.rounds[2].attempts[0].runs.pop(),
+    e => e.owner.rounds[1].attempts[1].taskId = e.owner.rounds[0].attempts[0].taskId,
+    e => e.owner.rounds[0].attempts[0].formalReview.resolution = null,
+    e => e.owner.rounds[3].attempts[0].launchedAt = origin + 4_000,
+    e => e.owner.rounds[0].writerLabs = ['openai', 'google'],
+    e => e.payloads['thread:prior:1:0'].messages.at(-1).text = 'Forged verdict.',
+  ]) {
+    const evidence = fixture();
+    edit(evidence);
+    install(evidence.payloads);
+    assert.equal((await check(evidence)).action, 'held', String(edit));
+  }
+});
+
+test('requires matching original eligibility, complete Council activity and direct T3 output', async (t) => {
+  const install = t3Fixture(t);
+  for (const edit of [
+    e => e.owner.council.recoveryRound = 5,
+    e => e.owner.council.judges.checkedAt = origin + 3_120,
+    e => e.owner.council.workId = 'unrelated-work',
+    e => e.owner.council.activity.attempts[0].requestedAt = e.owner.council.proposals.validUntil,
+    e => e.owner.council.proposals.accounts[0].usageLimits.checkedAt = iso(origin - 1_000_000),
+    e => e.owner.council.judges.accounts.find(a => a.driver === DRIVERS.google).usageLimits.windows[0].usedPercent = 80,
+    e => e.owner.council.judges.catalogs.find(c => c.driver === DRIVERS.google).models = [],
+    e => e.owner.council.activity.dissent[0].status = 'open',
+    e => e.owner.council.activity.attempts[0].taskId = e.owner.rounds[0].attempts[0].taskId,
+    e => e.record.proposals[0].runId = runId(e.record.proposals[0].threadId, 2),
+    e => e.payloads['thread:council:judge:0'].messages.at(-1).text = 'Changed decision.',
+  ]) {
+    const evidence = fixture();
+    edit(evidence);
+    install(evidence.payloads);
+    assert.equal((await check(evidence)).action, 'held', String(edit));
+  }
+});
