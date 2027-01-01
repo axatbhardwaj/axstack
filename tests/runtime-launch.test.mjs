@@ -935,7 +935,8 @@ describe('launch helper', { concurrency: 2 }, () => {
       const extra = option === '--usage-file' ? [] : [option, path];
       writeFileSync(path, '{');
       for (const args of [[...role('driver'), ...task('unknown')], [...driver, '--purpose', 'unknown'],
-        [...role('reviewer'), ...task('other')], [...reviewer, '--round', '3']]) {
+        [...role('reviewer'), ...task('other')], [...reviewer, '--round', '3'],
+        [...reviewer, '--round', '5', '--after-council']]) {
         assert.match(await run([...args, ...extra], 1), /invalid JSON/i);
       }
     });
