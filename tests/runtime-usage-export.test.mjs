@@ -1087,7 +1087,7 @@ test('Codex counts only attributable first readings', t => {
 test('generated Codex histories preserve bookings across starts, endings and log edits', t => {
   const f = mixed(t), checks = [], successors = [];
   let seed = 49217;
-  const random = n => (seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) % n;
+  const random = n => Math.floor((seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) * n / 2 ** 32);
   for (const kind of ['new', 'resume', 'fork', 'copy', 'rollback'])
     for (const ending of ['normal', 'incomplete', 'refused', 'interrupted', 'compact', 'full', 'lost'])
       for (const replay of [false, true]) for (const edit of ['intact', 'repeat', 'remove', 'move', 'empty']) {
@@ -1123,12 +1123,13 @@ test('generated Codex histories preserve bookings across starts, endings and log
           const label = [kind, ending, replay, edit, id].join(' ');
           if (!open && begin >= -180) assert.deepEqual(row.usage, { inp: sum, outp: 4 * n, cached: 2 * n, created: n }, label);
           if (partial) assert.equal(row.reason, 'partial', label);
+          if (!partial && ['intact', 'repeat'].includes(edit) && local) assert.ok(row.usage, label);
           if (!row.usage) return assert.equal(row.requests, null, label);
           assert.ok(row.usage.inp > 0, label);
           if (partial || !['intact', 'repeat'].includes(edit)) return;
           const skip = Number(begin < -180);
           assert.equal(row.usage.inp, sum - (skip ? calls[0] : 0), label);
-          if (row.requests !== null || row.state === 'live') assert.equal(row.requests, n - skip, label);
+          if (local || row.requests !== null || row.state === 'live') assert.equal(row.requests, n - skip, label);
         });
       }
   const doc = f.collect(), rows = new Map(doc.rows.map(row => [row.turnId, row]));
