@@ -2,8 +2,10 @@
 // Adapted from Axstack 12.0.0, skills/axstack/scripts/quota-spend.js. Copyright (c) 2026 Axat Bhardwaj (MIT, see LICENSE).
 // node runtime/allocation/quota.mjs spend: price-weighted T3 turn spend by work type, lab and host from export documents.
 import * as fs from 'node:fs';
+import { decodeUtf8 } from './lib/strict-input.mjs';
 
 export const FORMAT = 'axstack-spend-export/1';
+const RECENT = 'axstack-spend-export/2';
 const TOOL = 'axstack-quota-spend';
 const FALLBACK = 'Building';
 const STALE_MS = 24 * 3600e3;
@@ -23,9 +25,26 @@ export const DEFAULT_CATEGORIES = Object.freeze([
 
 export const help = `Usage:
   node runtime/allocation/quota.mjs spend report --input FILE [--input FILE ...] [--exclude REGEX]
-    [--categories FILE] [--json]
+    [--categories FILE] [--expected-host NAME ...] [--json]
 
-Input: one ${FORMAT} JSON document per host, made outside this helper:
+Recent usage: one ${RECENT} file per host from spend-export.mjs.
+  Repeat --expected-host NAME to detect missing hosts. Supply equal window
+  lengths (1–23 hours, default 3). Snapshots may differ by at most 5 minutes
+  and be at most 15 minutes old or 5 minutes ahead. Thread labels refer to
+  the first included row in that host's private file, counting from 1.
+  Only running threads with a confirmed sign in the last 15 minutes count
+  as active. Older signs within the window and missing signs leave activity
+  unknown. Signs before the window are omitted. Rank by input plus output
+  tokens. Percentages show each share of measured price-weighted usage.
+  Large totals use decimal strings to preserve precision.
+  Live usage is partial. A missing request count prevents a per-request
+  average even when every token is accounted for. IDs stay in the private file.
+  Exit 0 if all sources were read, even when some measurements are unknown.
+  Exit 2 for missing, stale, malformed, repeated or unreadable sources.
+  Exit 1 for invalid arguments, mixed formats or incompatible window lengths.
+  Title options apply only to the old format.
+
+Legacy input: one ${FORMAT} JSON document per host, made outside this helper:
   {format:"${FORMAT}", host, days, exportedAt,
    rows:[{title, model, inp, cached, created, outp, tid}]}
   Each row is one completed provider turn: thread title, first model, input,
@@ -73,13 +92,13 @@ Side effects: Writes nothing. Reads only the named input and category
 files. No database, no network calls, no SSH. Output never grants authority
 (grantsAuthority: false).`;
 
-const FLAGS = ['--input', '--exclude', '--categories', '--json'];
+const FLAGS = ['--input', '--exclude', '--categories', '--json', '--expected-host'];
 
 // Messages name only known flags, so that no argument text reaches stderr.
 export function parseArgs(argv) {
   const [mode, ...rest] = argv;
   if (mode !== 'report') throw Error('unknown mode; see --help');
-  const f = { mode, '--input': [] };
+  const f = { mode, '--input': [], '--expected-host': [] };
   for (let i = 0; i < rest.length; i++) {
     const flag = rest[i];
     if (!FLAGS.includes(flag)) throw Error('unknown argument; see --help');
@@ -90,11 +109,12 @@ export function parseArgs(argv) {
     }
     const v = rest[++i];
     if (v === undefined || v === '' || v.startsWith('--')) throw Error(`missing value for ${flag}`);
-    if (flag === '--input') f[flag].push(v);
+    if (flag === '--input' || flag === '--expected-host') f[flag].push(v);
     else if (Object.hasOwn(f, flag)) throw Error(`duplicate ${flag}`);
     else f[flag] = v;
   }
   if (f['--input'].length === 0) throw Error('report needs --input');
+  if (!f['--expected-host'].every(validHost)) throw Error('invalid --expected-host');
   f.exclude = f['--exclude'] === undefined ? null : regex(f['--exclude'], '--exclude');
   f.categories = f['--categories'] === undefined ? DEFAULT_CATEGORIES : readCategories(f['--categories']);
   return f;
@@ -165,17 +185,29 @@ export function documentProblems(doc) {
     rows: Array.isArray(doc.rows) ? rowProblems(doc.rows) : [] };
 }
 
-// Loads every input and grades it, so that a bad file is reported as a term rather than a crash.
+function readDocument(path) {
+  try {
+    const bytes = fs.readFileSync(path);
+    const decoded = decodeUtf8(bytes);
+    if (decoded !== null) return JSON.parse(decoded);
+    // Keep the original decoder only for old files.
+    const legacy = JSON.parse(bytes.toString('utf8'));
+    return legacy?.format === FORMAT ? legacy : undefined;
+  } catch { return undefined; }
+}
+
 export function loadInputs(paths, now) {
+  return legacyInputs(paths.map(readDocument), now);
+}
+
+function legacyInputs(paths, now) {
   const docs = [];
   const found = { inputs: [], complete: [], fresh: [] };
   const skipped = { inputs: [], complete: [], fresh: [] };
   const hosts = new Set();
-  paths.forEach((path, i) => {
+  paths.forEach((doc, i) => {
     const at = `input ${i + 1}`;
-    let doc;
-    try { doc = JSON.parse(fs.readFileSync(path, 'utf8')); }
-    catch { found.inputs.push(`${at}: unreadable`); skipped.complete.push(at); skipped.fresh.push(at); return; }
+    if (doc === undefined) { found.inputs.push(`${at}: unreadable`); skipped.complete.push(at); skipped.fresh.push(at); return; }
     const { header, rows } = documentProblems(doc);
     const repeated = !header.length && hosts.has(doc.host);
     if (header.length) found.inputs.push(`${at}: ${header.join(', ')}`);
@@ -238,8 +270,281 @@ export function report(docs, options = {}) {
     dropped: { turns: t.droppedTurns, weighted: shown(t.dropped), share: share(t.dropped, t.total + t.dropped) } };
 }
 
+const matches = (rx, s) => typeof s === 'string' && rx.test(s);
+const validHost = (s) => matches(/^[a-zA-Z0-9](?:[a-zA-Z0-9.-]{0,61}[a-zA-Z0-9])?$/, s);
+const validId = (s) => s === null || matches(/^[a-zA-Z0-9][a-zA-Z0-9_.:%-]{0,1023}$/, s);
+const aboveHigh = new Set(['xhigh', 'extra_high', 'very_high', 'max', 'ultra', 'ultracode', 'ultrathink',
+  'persistent', 'highest', 'extreme']);
+const efforts = new Set([null, 'none', 'minimal', 'low', 'medium', 'high', 'adaptive', ...aboveHigh]);
+const readFailures = ['missing-log', 'broken-log', 'file-limit', 'export-limit'];
+const headerFields = ['format', 'host', 'hours', 'exportedAt', 'migration', 'issues', 'rows'];
+const issueKeys = [...readFailures, 'invalid', 'subagents'];
+const unknownReasons = [...readFailures, 'invalid', 'ambiguous', 'unavailable', 'partial', 'subagents',
+  'unsplit', 'overlap', 'no-total', 'window-boundary',
+  'not-measured', 'contradictory'];
+const rowFields = ['tid', 'turnId', 'runId', 'model', 'effort', 'tier', 'startedAt', 'completedAt',
+  'lastActivityAt', 'active', 'usage', 'requests', 'state', 'reason'];
+
+const ms = 1000000n, minute = 60000n * ms;
+function timestamp(value) {
+  if (!matches(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/, value)) return null;
+  const time = Date.parse(value);
+  if (!Number.isFinite(time) || new Date(time).toISOString().slice(0, 19) !== value.slice(0, 19)) return null;
+  return BigInt(time) * ms + BigInt(value.slice(23, -1).padEnd(6, '0'));
+}
+
+function validRecentRow(row) {
+  if (!isObject(row) || !Object.keys(row).every((key) => rowFields.includes(key))) return false;
+  const { tid, turnId, runId, model, effort, tier, active, usage, requests, state, reason } = row;
+  if (!validId(tid ?? null) || !validId(turnId) || !validId(runId) || typeof active !== 'boolean'
+    || ![row.startedAt, row.completedAt].every(v => v === null || timestamp(v) !== null)
+    || !(model === null || matches(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/, model))
+    || !efforts.has(effort)
+    || !(tier === null || matches(/^[a-z][a-z0-9_-]{0,31}$/, tier))) return false;
+  if (state === 'pending') return row.completedAt === null && usage === null && requests === null && reason === 'until-ended';
+  if (state === 'unknown') return usage === null && requests === null && unknownReasons.includes(reason);
+  if (!isObject(usage) || Object.keys(usage).length !== 4
+    || ![usage.inp, usage.cached, usage.created, usage.outp].every(count)
+    || usage.cached + usage.created > usage.inp) return false;
+  if (state === 'incomplete') return requests === null && ['partial', 'subagents', 'requests-unknown'].includes(reason)
+    && (reason !== 'requests-unknown' || row.completedAt !== null);
+  if (!count(requests) || !requests || !row.startedAt) return false;
+  if (state === 'live') return reason === 'in-progress' && row.completedAt === null;
+  return state === 'final' && reason === null && row.completedAt !== null;
+}
+
+// Keep file positions across replacement and filtering. A turnless restart
+// shares a run with the previous turn but has no turn identity to replace.
+function snapshot(doc) {
+  const end = timestamp(doc.exportedAt);
+  if (!Object.keys(doc).every(key => headerFields.includes(key)) || doc.format !== RECENT || !count(doc.migration) || end === null
+    || !count(doc.hours) || doc.hours < 1 || doc.hours > 23
+    || !isObject(doc.issues) || !Object.entries(doc.issues).every(([k, n]) => issueKeys.includes(k) && count(n) && n > 0)
+    || !Array.isArray(doc.rows)) return null;
+  const from = end - BigInt(doc.hours) * 60n * minute;
+  const turns = new Map(), rows = [];
+  for (const [i, row] of doc.rows.entries()) {
+    if (!validRecentRow(row)) return null;
+    const start = timestamp(row.startedAt), finish = timestamp(row.completedAt);
+    if (row.usage && (start === null || start > end ||
+      finish !== null && (finish < from || finish > end || finish < start))) return null;
+    const previous = turns.get(row.turnId);
+    if (previous) {
+      if (previous.paired || previous.tid !== row.tid || previous.runId !== row.runId
+        || !!previous.completedAt === !!row.completedAt) return null;
+      previous.paired = row.paired = true;
+      if (previous.completedAt) continue;
+      previous.replaced = true;
+    }
+    if (row.turnId !== null) turns.set(row.turnId, row);
+    row.position = i + 1;
+    rows.push(row);
+  }
+  return { ...doc, rows: rows.filter(row => !row.replaced), from, end };
+}
+
+function coverage(inputs, expected, now) {
+  const sources = new Map(), problems = [];
+  for (const [i, doc] of inputs.entries()) {
+    if (!validHost(doc?.host)) {
+      problems.push('input ' + (i + 1) + (doc === undefined ? ' unreadable' : ' malformed'));
+      continue;
+    }
+    const data = snapshot(doc);
+    const reason = sources.has(doc.host) ? 'repeated' : !data ? 'malformed' : null;
+    sources.set(doc.host, { host: doc.host, doc: data, reason });
+  }
+  for (const host of expected) if (!sources.has(host)) sources.set(host, { host, reason: 'missing' });
+  let hours = null, newest = null;
+  const skew = BigInt(SKEW_MS) * ms;
+  for (const source of sources.values()) {
+    if (source.reason) continue;
+    const doc = source.doc;
+    if (hours !== null && hours !== doc.hours) throw Error('incompatible reporting windows');
+    hours = doc.hours;
+    source.time = doc.end;
+    if (source.time > now + skew || now - source.time > 15n * minute) source.reason = 'stale';
+    else if (newest === null || source.time > newest) newest = source.time;
+  }
+  for (const source of sources.values()) {
+    if (!source.reason && newest - source.time > skew) source.reason = 'stale';
+  }
+  return { sources, problems, hours };
+}
+
+const descriptions = {
+  'until-ended': 'unknown until the turn ends', 'in-progress': 'still running',
+  'not-measured': 'not measured', contradictory: 'contradictory counters',
+  'window-boundary': 'too close to or across the window boundary', 'no-total': 'no final total',
+  overlap: 'possible overlap with another turn', unsplit: 'usage on either side of the cutoff cannot be separated',
+  subagents: 'child usage excluded', partial: 'partial provider total', unavailable: 'no measurement',
+  ambiguous: 'conflicting request records', invalid: 'invalid data',
+};
+const describe = reason => descriptions[reason] ?? reason;
+const missingUse = row => !row.usage || row.reason !== 'requests-unknown' && row.state !== 'final';
+const partial = 'partial and growing';
+const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+const safeNumber = (n) => n <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(n) : null;
+
+// Aggregate only measured vectors. Missing counts invalidate the denominator
+// without hiding a known token amount or inventing a zero.
+function summary(rows, missing = [], unavailable = false) {
+  const runs = new Set(), flags = new Set(), gaps = new Set(missing);
+  let tokens = null, cost = null, requests = 0n, input = 0n, known = true, identified = true;
+  for (const row of rows) {
+    if (row.runId === null) { identified = false; gaps.add('run unknown'); }
+    else runs.add(row.runId);
+    if (row.requests === null) known = false;
+    else requests += BigInt(row.requests);
+    if (row.usage) {
+      cost = (cost ?? 0n) + units(row.usage);
+      input += BigInt(row.usage.inp);
+      tokens = (tokens ?? 0n) + BigInt(row.usage.inp) + BigInt(row.usage.outp);
+    }
+    if (missingUse(row)) gaps.add(describe(row.reason));
+    if (row.tier && row.tier !== 'default') flags.add('tier ' + row.tier);
+    if (aboveHigh.has(row.effort)) flags.add('effort ' + row.effort);
+    for (const field of ['model', 'effort', 'tier']) if (!row[field]) gaps.add(field + ' unknown');
+    if (!row.tid) gaps.add('unidentified');
+  }
+  const sourceGap = unavailable || missing.some(gap => readFailures.includes(gap) || gap === descriptions.subagents);
+  if (!rows.length && !sourceGap) tokens = cost = 0n;
+  const n = known && !sourceGap && cost !== null ? safeNumber(requests) : null;
+  if (known && !sourceGap && cost !== null && n === null) gaps.add('request overflow');
+  const growing = rows.some(row => row.usage && !row.completedAt);
+  const incomplete = rows.some(missingUse) || sourceGap;
+  return { cost, tokens, requests: n, runs: identified && (rows.length || cost !== null) ? runs.size : null,
+    measurement: tokens === null ? 'unknown' : growing ? partial : incomplete ? 'partial' : null,
+    averageInput: n && safeNumber(input) !== null ? Number(input) / n : null,
+    flags: [...flags].sort(), missing: [...gaps].sort() };
+}
+
+function groupThreads(doc, now) {
+  const groups = new Map(), unknown = [], included = [];
+  let oldRows = 0;
+  for (const row of doc.rows) {
+    const sign = row.completedAt ? null : timestamp(row.lastActivityAt);
+    if (sign !== null && sign < doc.from) { oldRows++; continue; }
+    row.sign = sign !== null && sign <= doc.end ? sign : null;
+    const age = row.sign === null ? null : row.sign > now ? 0n : now - row.sign;
+    row.active = row.active && age !== null && age <= 15n * minute;
+    included.push(row);
+    if (!row.tid) { unknown.push(row); continue; }
+    if (!groups.has(row.tid)) groups.set(row.tid, []);
+    groups.get(row.tid).push(row);
+  }
+  const running = new Map(), threads = [];
+  for (const rows of groups.values()) {
+    // Prefer a confirmed sign, then an open turn, then the latest known sign.
+    const current = rows.reduce((a, b) => {
+      if (a.active !== b.active) return a.active ? a : b;
+      if (!!a.completedAt !== !!b.completedAt) return a.completedAt ? b : a;
+      return b.sign !== null && (a.sign === null || b.sign > a.sign) ? b : a;
+    });
+    const model = current.model ?? 'unknown', effort = current.effort ?? 'unknown';
+    if (current.active) {
+      const key = model + '/' + effort;
+      if (!running.has(key)) running.set(key, { model, effort, count: 0 });
+      running.get(key).count++;
+    }
+    const position = rows[0].position;
+    threads.push({ host: doc.host, position, label: 'thread at row ' + position, active: current.active,
+      activity: current.active ? 'active' : current.completedAt ? 'ended' : 'unknown',
+      lastActivityAt: current.sign === null ? null : current.lastActivityAt,
+      model, effort, tier: current.tier ?? 'unknown', ...summary(rows) });
+  }
+  const counts = [...running.values()].sort((a, b) => b.count - a.count || compare(a.model, b.model) || compare(a.effort, b.effort));
+  const identified = !unknown.some(row => !row.completedAt);
+  const confirmed = identified ? threads.filter(t => t.active).length : null;
+  const unknownActivity = identified ? threads.filter(t => t.activity === 'unknown').length : null;
+  return { threads, running: counts, confirmed, unknownActivity, oldRows, included, unknown };
+}
+
+function weightedAmount(cost) {
+  if (cost === null) return null;
+  if (safeNumber(cost) !== null) return shown(cost);
+  const fraction = String(cost % 20n * 5n).padStart(2, '0').replace(/0+$/, '');
+  return String(cost / 20n) + (fraction ? '.' + fraction : '');
+}
+
+function measured(items, total) {
+  const order = (a, b) => compare(b.tokens ?? -1n, a.tokens ?? -1n) || compare(a.host, b.host) || a.position - b.position;
+  return items.sort(order).map(({ cost, tokens, ...fields }) => ({ ...fields, tokens: exact(tokens),
+    weighted: weightedAmount(cost), share: cost === null || total === null ? null : share(cost, total) }));
+}
+
+const exact = n => n === null ? null : safeNumber(n) ?? String(n);
+function unidentifiedUsage(rows, unavailable) {
+  const { tokens, measurement } = summary(rows, [], unavailable);
+  return { unidentifiedTokens: exact(tokens), unidentifiedMeasurement: measurement };
+}
+
+const scope = "Amounts cover only the main agent and exclude Claude's compaction and helper calls.";
+const activityNote = 'More threads may be working. A long Google step can go quiet for over 15 minutes.';
+function recentReport(inputs, expected, now) {
+  const { sources, problems, hours } = coverage(inputs, expected, now);
+  const hosts = [], threads = [], affectedTurns = [], unidentified = [];
+  let failed = problems.length > 0, total = null, tokens = null, missingCounts = false;
+  let oldRows = 0, excludedChildren = 0;
+  for (const { host, doc, reason } of sources.values()) {
+    if (reason) {
+      failed = true;
+      hosts.push({ host, ...summary([], [reason], true), exportedAt: null, ...unidentifiedUsage([], true),
+        running: null, confirmed: null, unknownActivity: null, range: null });
+      continue;
+    }
+    const group = groupThreads(doc, now);
+    oldRows += group.oldRows;
+    // A partial total with nested work also increments the header counter.
+    // Only the excess over all possible matches proves additional turns.
+    const nested = doc.issues.subagents ?? 0;
+    const partialRows = group.included.filter(row => row.reason === 'partial').length;
+    const possibleOverlap = Math.min(nested, partialRows);
+    const children = nested - possibleOverlap;
+    excludedChildren += children;
+    for (const row of group.included) {
+      if (row.usage && row.requests === null) missingCounts = true;
+      if (missingUse(row)) affectedTurns.push({ host, position: row.position,
+        measurement: !row.usage ? 'unknown' : row.completedAt ? 'partial' : partial, reason: describe(row.reason) });
+    }
+    const stats = summary(group.included, Object.keys(doc.issues).map(describe));
+    if (stats.tokens !== null && group.included.length) {
+      tokens = (tokens ?? 0n) + stats.tokens;
+      total = (total ?? 0n) + stats.cost;
+    }
+    if (stats.missing.some(gap => readFailures.includes(gap))) failed = true;
+    for (const row of group.unknown) unidentified.push(row);
+    for (const thread of group.threads) threads.push(thread);
+    const { confirmed, unknownActivity } = group;
+    hosts.push({ host, ...stats, exportedAt: doc.exportedAt, running: group.running,
+      confirmed, unknownActivity, range: confirmed === null ? null : [confirmed, confirmed + unknownActivity],
+      oldRows: group.oldRows, possibleOverlap, excludedChildren: children, ...unidentifiedUsage(group.unknown, false) });
+  }
+  const affectedCount = affectedTurns.length + excludedChildren;
+  const affectedCountIsMinimum = hosts.some(host => host.possibleOverlap > 0);
+  const incomplete = failed || affectedCount > 0;
+  if (!incomplete && tokens === null) tokens = total = 0n;
+  const countNote = missingCounts ? 'Request count unknown for some turns. Their average input cannot be calculated.' : null;
+  const code = failed ? 2 : 0;
+  const ranked = measured(threads, total);
+  return { code, out: { schemaVersion: 2, tool: TOOL, mode: 'report', grantsAuthority: false, exitCode: code,
+    hours, work: 'unknown', coverage: incomplete ? 'incomplete coverage' : 'complete coverage', problems,
+    tokens: exact(tokens), ranking: incomplete ? 'incomplete' : 'complete', countNote, scope, activityNote,
+    affectedTurns, affectedCount, affectedCountIsMinimum, excludedChildren, oldRows,
+    measurement: tokens === null ? 'unknown' : hosts.some(h => h.measurement === partial) ? partial : incomplete ? 'partial' : null,
+    shareBasis: 'Shares cover measured usage weighted by price.', weighted: weightedAmount(total),
+    ...unidentifiedUsage(unidentified, failed),
+    hosts: measured(hosts, total), threads: ranked, activeThreads: ranked.filter(t => t.active) } };
+}
+
 function runReport(f) {
-  const { docs, terms } = loadInputs(f['--input'], Date.now());
+  const now = Date.now(), documents = f['--input'].map(readDocument);
+  if (documents.some((doc) => doc?.format === RECENT) || f['--expected-host'].length) {
+    if (documents.some((doc) => doc?.format === FORMAT)) throw Error('mixed formats or legacy input with --expected-host');
+    if (f.exclude || f['--categories']) throw Error('recent files have no titles to filter');
+    return recentReport(documents, f['--expected-host'], BigInt(now) * ms);
+  }
+  const { docs, terms } = legacyInputs(documents, now);
   const base = { schemaVersion: 1, tool: TOOL, mode: 'report', terms, grantsAuthority: false };
   if (terms.some((t) => t.state !== 'pass')) return { code: 2, out: base };
   const inputs = docs.map((d) => ({ host: d.host, days: d.days, exportedAt: d.exportedAt, rows: d.rows.length }));
@@ -247,7 +552,61 @@ function runReport(f) {
 }
 
 const line = (label, list) => `${label}\n${list.map((x) => `  ${x.name.padEnd(12)} ${x.share.toFixed(1).padStart(5)}%`).join('\n')}`;
+function recentText(out) {
+  const value = v => v ?? 'unknown';
+  const unidentified = r => 'unidentified ' + value(r.unidentifiedTokens) + ' tokens' +
+    (r.unidentifiedTokens !== null && r.unidentifiedMeasurement ? ' (' + r.unidentifiedMeasurement + ')' : '');
+  const usage = r => [
+    'tokens ' + value(r.tokens) + (r.measurement && r.tokens !== null ? ' (' + r.measurement + ')' : ''),
+    'weighted ' + value(r.weighted), r.share === null ? 'share unknown' : r.share.toFixed(1) + '%',
+    'requests ' + value(r.requests), 'runs ' + value(r.runs), 'average input ' + value(r.averageInput),
+    ...r.flags, ...r.missing,
+  ].join('  ');
+  const lines = [
+    `Recent spend · ${value(out.hours)} hours · work type unknown · exit ${out.exitCode}`,
+    `${out.ranking === 'complete' ? 'Complete coverage' : 'Incomplete coverage'} · ranking ${out.ranking}`,
+    `Tokens ${value(out.tokens)}${out.measurement && out.tokens !== null ? ' (' + out.measurement + ')' : ''} · weighted ${value(out.weighted)} · ${unidentified(out)}`,
+    out.shareBasis, out.scope, ...(out.countNote ? [out.countNote] : []),
+    ...out.problems, 'Running threads by host',
+  ];
+  for (const host of out.hosts) {
+    if (!host.range) {
+      lines.push(`  ${host.host}  working count unknown  ${host.running ? 'unidentified open work' : host.missing[0]}`);
+    } else {
+      const range = host.range.join(' to ');
+      lines.push(`  ${host.host}  ${host.confirmed} confirmed  ${host.unknownActivity} with activity unknown  working ${range}`);
+    }
+    for (const { count, model, effort } of host.running ?? []) lines.push(`    ${count}  ${model}  ${effort}`);
+  }
+  lines.push(out.activityNote);
+  for (const active of [true, false]) {
+    lines.push(active ? 'Active threads' : 'Other threads in the window');
+    if (!out.threads.some(r => r.active === active)) lines.push('  No matching rows in the available files.');
+    for (const r of out.threads) {
+      if (r.active !== active) continue;
+      const sign = r.activity === 'unknown' ? 'activity unknown, ' + (r.lastActivityAt ?? 'time unknown') : r.activity;
+      lines.push(`  ${r.host}  ${r.label}  ${sign}  ${r.model}  ${r.effort}  tier ${r.tier}  ${usage(r)}`);
+    }
+  }
+  lines.push('Hosts');
+  for (const host of out.hosts) {
+    lines.push(`  ${host.host}  ${usage(host)}  ${unidentified(host)}  snapshot ${value(host.exportedAt)}`);
+  }
+  if (out.affectedCount) {
+    const prefix = out.affectedCountIsMinimum ? 'At least ' : '';
+    lines.push(`${prefix}${out.affectedCount} ${out.affectedCount === 1 ? 'turn' : 'turns'} with missing or partial usage`);
+    for (const r of out.affectedTurns) lines.push(`  ${r.host}  row ${r.position}  ${r.measurement}  ${r.reason}`);
+    for (const h of out.hosts) {
+      if (h.excludedChildren) lines.push(`  ${h.host}  ${h.excludedChildren} excluded child ${h.excludedChildren === 1 ? 'turn' : 'turns'}`);
+      if (h.possibleOverlap) lines.push(`  ${h.host}  Nested work may overlap with partial turns already listed (up to ${h.possibleOverlap}).`);
+    }
+  }
+  if (out.oldRows) lines.push(`${out.oldRows} old running ${out.oldRows === 1 ? 'row' : 'rows'} omitted`);
+  return [...lines, 'grantsAuthority: false'].join('\n');
+}
+
 export function text(out) {
+  if (out.schemaVersion === 2) return recentText(out);
   const terms = out.terms.map((t) => `${t.term} ${t.state}: ${t.evidence}`).join('\n');
   if (out.work === undefined) return `${terms}\ngrantsAuthority: false`;
   const d = out.dropped;
@@ -265,10 +624,10 @@ export async function main(argv) {
     console.log(help);
     return 0;
   }
-  let f;
-  try { f = parseArgs(argv); }
+  let f, result;
+  try { f = parseArgs(argv); result = runReport(f); }
   catch (error) { console.error(`axstack-quota spend: ${error.message}`); return 1; }
-  const { code, out } = runReport(f);
+  const { code, out } = result;
   console.log(f['--json'] ? JSON.stringify(out) : text(out));
   return code;
 }

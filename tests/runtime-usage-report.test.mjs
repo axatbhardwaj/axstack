@@ -1,0 +1,464 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import { join, resolve } from 'node:path';
+import { test } from 'node:test';
+import { fixture, now, iso } from './usage-fixture.mjs';
+
+const cli = ['runtime/allocation/quota.mjs', 'spend', 'report'];
+const tid = 'hidden-id-thread';
+function run(home, args, status, preload = '', flags = []) {
+  const script = 'Date.now = () => ' + now + ';\n' + preload;
+  const result = spawnSync(process.execPath, [...flags, '--import=data:text/javascript,' + encodeURIComponent(script), ...args],
+    { encoding: 'utf8', env: { HOME: home, PATH: process.env.PATH }, timeout: 10000 });
+  assert.doesNotMatch(result.stdout + result.stderr, /hidden-id|private-marker|fixture-title-marker/);
+  assert.equal(result.status, status, result.error?.message ?? result.stderr + result.stdout);
+  return result;
+}
+const write = (f, name, doc) => {
+  const file = join(f.home, name);
+  fs.writeFileSync(file, JSON.stringify(doc));
+  return file;
+};
+function report(f, files = [f.out], status = 0, args = [], preload, flags) {
+  const cmd = [...cli, ...files.flatMap((file) => ['--input', file]), ...args];
+  const text = run(f.home, cmd, status, preload, flags);
+  const json = run(f.home, [...cmd, '--json'], status, preload, flags);
+  if (status === 1) {
+    assert.equal(text.stderr, json.stderr);
+    return text.stderr;
+  }
+  const out = JSON.parse(json.stdout);
+  assert.equal(out.exitCode, status);
+  assert.match(text.stdout, new RegExp('exit ' + status));
+  assert.equal(out.grantsAuthority, false);
+  return { ...out, text: text.stdout };
+}
+
+test('fresh Claude activity survives an unmeasured running turn', t => {
+  const f = fixture(t);
+  f.turn({ id: 'hidden-id-turn', thread: tid, provider: 'claudeAgent', start: -5, end: null, steps: [-1] });
+  assert.equal(f.collect().rows[0].reason, 'not-measured');
+  const result = report(f);
+  assert.equal(result.hosts[0].confirmed, 1);
+  assert.equal(result.tokens, null);
+  assert.equal(result.threads[0].tokens, null);
+  assert.equal(result.ranking, 'incomplete');
+  assert.match(result.text, /not measured/i);
+});
+
+const snapshot = (rows, extra = {}) => ({ format: 'axstack-spend-export/2', host: 'alpha',
+  exportedAt: iso(), hours: 3, migration: 28, issues: {}, rows, ...extra });
+const prices = (inp, outp) => ({ inp, outp, cached: 0, created: 0 });
+function ended(id, inp, outp = 4, extra = {}) {
+  return { tid: tid + id, turnId: 'hidden-id-turn-' + id, runId: 'hidden-id-run-' + id,
+    model: 'claude-test', effort: 'high', tier: 'default', startedAt: iso(-30), completedAt: iso(-10),
+    lastActivityAt: null, active: false, state: 'incomplete', reason: 'requests-unknown',
+    usage: prices(inp, outp), requests: null, ...extra };
+}
+function live(id, sign, extra = {}) {
+  return ended(id, 0, 0, { startedAt: iso(-240), completedAt: null, usage: null, state: 'unknown',
+    active: sign !== null && sign >= -15, lastActivityAt: iso(sign), reason: 'not-measured', ...extra });
+}
+const claude = ended(1, 50);
+const codex = ended(2, 20, 4, { model: 'gpt-test' });
+const measured = ended(3, 60, 12, { model: 'gpt-test', requests: 3, state: 'final', reason: null });
+const google = { model: 'gemini-test', state: 'pending', reason: 'until-ended' };
+const pair = [claude, codex];
+const millisecond = 1 / 60000;
+
+function replay(t, docs, status = 0, args = [], preload) {
+  const f = fixture(t);
+  const files = docs.map((doc, i) => write(f, 'input-' + i, doc));
+  return report(f, files, status, args, preload);
+}
+
+const examples = [
+  ['known totals without request detail', pair, 78, 0, 0, 0, result => {
+    assert.equal(result.ranking, 'complete');
+    assert.deepEqual(result.threads.map(r => [r.tokens, r.requests, r.averageInput]), [[54, null, null], [24, null, null]]);
+    assert.match(result.text, /request count unknown/i);
+    assert.doesNotMatch(result.text, /incomplete coverage/i);
+  }],
+  ['Codex starts another turn', [...pair, live(4, -1, { tid: codex.tid, model: codex.model })], 78, 1, 0, 1, result => {
+    const thread = result.threads[1];
+    assert.deepEqual([thread.tokens, thread.measurement, thread.active], [24, 'partial', true]);
+    assert.deepEqual([result.measurement, result.hosts[0].measurement], ['partial', 'partial']);
+    assert.match(result.text, /Active threads\n.*row 2.*24.*partial/i);
+  }],
+  ['silent Google step', [live(1, -16, google)], null, 0, 1, 1, result => {
+    assert.match(result.text, /activity unknown.*11:44/i);
+    assert.match(result.text, /0 to 1/);
+    assert.equal(result.threads[0].lastActivityAt, iso(-16));
+  }],
+  ['sign at the window boundary', [live(1, -180), live(2, -180 - millisecond)], null, 0, 1, 1, result => {
+    assert.equal(result.threads.length, 1);
+    assert.equal(result.oldRows, 1);
+    assert.match(result.text, /1 old/i);
+  }],
+  ['old work alone', [live(1, -181)], 0, 0, 0, 0, result => {
+    assert.equal(result.ranking, 'complete');
+    assert.equal(result.threads.length, 0);
+    assert.equal(result.oldRows, 1);
+  }],
+  ['no sign', [live(1, null)], null, 0, 1, 1, result => {
+    assert.equal(result.threads[0].lastActivityAt, null);
+    assert.match(result.text, /activity unknown.*time unknown/i);
+  }],
+  ['one confirmed row wins', [live(1, -18), live(2, -5, { tid: claude.tid })], null, 1, 0, 2],
+  ['restart between turns', [ended(1, 30), live(2, null, {
+    tid: claude.tid, runId: claude.runId, turnId: null, startedAt: null,
+  })], 34, 0, 1, 1, result => {
+    assert.equal(result.threads.length, 1);
+    assert.equal(result.threads[0].runs, 1);
+    assert.equal(result.hosts[0].runs, 1);
+  }],
+  ['three actual requests', [measured], 72, 0, 0, 0, result => {
+    assert.equal(result.hosts[0].averageInput, 20);
+    assert.equal(result.threads[0].averageInput, 20);
+  }],
+  ['only one average is known', [measured, claude], 126, 0, 0, 0, result => {
+    assert.equal(result.threads[0].averageInput, 20);
+    assert.equal(result.hosts[0].averageInput, null);
+    assert.equal(result.ranking, 'complete');
+  }],
+  ['unreadable sign', [live(1, -1, { lastActivityAt: 'private-marker-time' })], null, 0, 1, 1, result => {
+    assert.equal(result.threads[0].lastActivityAt, null);
+  }],
+  ['known use while waiting', [claude, live(2, -16, { tid: claude.tid })], 54, 0, 1, 1, result => {
+    assert.equal(result.threads[0].tokens, 54);
+    assert.equal(result.threads[0].lastActivityAt, iso(-16));
+    assert.match(result.text, /more threads may be working/i);
+  }],
+  ['live sum grows', [live(1, -1, { usage: prices(30, 2), requests: 2, state: 'live', reason: 'in-progress' })],
+    32, 1, 0, 1, result => {
+      for (const r of [result, result.hosts[0], result.threads[0]]) assert.match(r.measurement, /partial.*growing/);
+    }],
+  ['replacement at completion', [live(1, -12, { usage: prices(9, 1), requests: 1, state: 'live', reason: 'in-progress' }),
+    claude], 54, 0, 0, 0],
+];
+for (const [name, rows, tokens, confirmed, unknown, affected, check] of examples) test(name, t => {
+  const result = replay(t, [snapshot(rows)]);
+  const host = result.hosts[0];
+  assert.deepEqual([result.tokens, host.tokens, host.confirmed, host.unknownActivity], [tokens, tokens, confirmed, unknown]);
+  assert.equal(result.threads.filter(r => r.active).length, confirmed);
+  assert.equal(result.threads.filter(r => r.activity === 'unknown').length, unknown);
+  assert.equal(result.affectedCount, affected);
+  assert.equal(result.ranking, affected ? 'incomplete' : 'complete');
+  assert.match(result.text, affected ? /Incomplete coverage/ : /Complete coverage/);
+  assert.match(result.text, /main agent/i);
+  check?.(result);
+});
+
+test('same identifier on different hosts and price order opposite token order', t => {
+  const alpha = snapshot([ended(1, 30, 2)]);
+  const beta = snapshot([ended(1, 5, 15)], { host: 'beta' });
+  const result = replay(t, [beta, alpha]);
+  for (const list of [result.hosts, result.threads]) {
+    assert.deepEqual(list.map(r => [r.host, r.tokens, r.weighted]), [['alpha', 32, 40], ['beta', 20, 80]]);
+  }
+  assert.deepEqual(result.threads, replay(t, [alpha, beta]).threads);
+});
+
+test('stale and absent hosts leave the available amount partial', t => {
+  const stale = snapshot([{ ...claude, completedAt: iso(-20) }], { exportedAt: iso(-16), host: 'beta' });
+  const result = replay(t, [snapshot(pair), stale], 2, ['--expected-host', 'gamma']);
+  assert.equal(result.tokens, 78);
+  assert.equal(result.ranking, 'incomplete');
+  for (const [host, reason] of [['beta', 'stale'], ['gamma', 'missing']]) {
+    const entry = result.hosts.find(r => r.host === host);
+    assert.equal(entry.tokens, null);
+    assert.equal(entry.confirmed, null);
+    assert.deepEqual(entry.missing, [reason]);
+    assert.match(result.text, new RegExp(host + '.*' + reason));
+  }
+});
+
+test('old command replays byte-identical text, JSON, exclusions and errors', (t) => {
+  const f = fixture(t);
+  const old = write(f, 'old', { format: 'axstack-spend-export/1', host: 'alpha', days: 1, exportedAt: iso(),
+    rows: [{ title: 'review fixture-title-marker', tid, model: 'gpt-test', inp: 20, cached: 5, created: 3, outp: 2 },
+      { title: 'status', tid: null, model: 'claude-test', inp: 11, cached: 1, created: 0, outp: 0 }] });
+  // SHA-256 of stdout, NUL, stderr captured with the original command and the same clock.
+  for (const [flags, code, digest] of [
+    [[], 0, '1fe4f90996bd82e8ab34d01ce5ac84f608a2437cecfdd2b6bbcad55bf5d29ac2'],
+    [['--json'], 0, '87ac00ec9618df05a3f31c3f658462657a63748713dc974250a2577bb459da40'],
+    [['--exclude', 'review', '--json'], 0, '82a352c61479f386e31a34a84fa04acf8a839557476d3d43bbbb50e151089c7a'],
+    [['--input', join(f.home, 'missing')], 2, '75635b393808595a6e55270b2b53cd341f2e1b13483a2fbd800c204b71c008cc'],
+    [['--input', old, '--json'], 2, '3bede02b3a228299737f6ba1624d9c9f716e9eff6fdb7e9f8c71d7c194a0942c'],
+    [['--exclude', '['], 1, 'd5206aa8ad33e7ee0ac688b9e132cd578d1e0fed0cc4d604b298540784c0186e'],
+  ]) {
+    const result = run(f.home, [...cli, '--input', old, ...flags], code);
+    assert.equal(createHash('sha256').update(result.stdout + '\0' + result.stderr).digest('hex'), digest);
+  }
+  f.collect();
+  assert.match(report(f, [old, f.out], 1), /mixed/);
+  assert.match(report(f, [f.out], 1, ['--exclude', 'fixture-title-marker']), /titles/);
+});
+
+test('the three-provider export feeds a restricted report directly', t => {
+  const f = fixture(t);
+  const closed = (id, provider, start, end, input, thread) => f.turn({ id, provider, start, end, thread,
+    total: { usageStatus: 'complete', hasSubagents: false, inputTokens: input,
+      outputTokens: 4, cachedInputTokens: 2, cacheCreationTokens: 1 } });
+  closed('hidden-id-edge', 'claudeAgent', -180, -70, 99, tid);
+  closed('hidden-id-next', 'claudeAgent', -70, -20, 50, tid);
+  closed('hidden-id-codex', 'codex', -30, -10, 20, tid + 'x');
+  closed('hidden-id-google', 'antigravity', -25, -5, 10, tid + 'g');
+  for (const [provider, thread, sign] of [['claudeAgent', tid, -1], ['codex', tid + 'x', -2], ['antigravity', tid + 'g', -16]]) {
+    f.turn({ id: 'hidden-id-open-' + provider, provider, thread, start: -20, end: null, steps: [sign] });
+  }
+  assert.equal(f.collect().rows.length, 7);
+  const before = fs.readFileSync(f.out);
+  const flags = ['--permission', '--allow-fs-read=' + resolve('runtime'), '--allow-fs-read=' + f.out];
+  const preload = `import { registerHooks } from 'node:module';
+    registerHooks({ resolve(specifier, context, next) {
+      if (specifier === 'node:sqlite' || specifier.endsWith('spend-export.mjs')) process.exit(90);
+      return next(specifier, context);
+    } });
+    for (const permission of ['fs.write', 'net', 'child']) if (process.permission.has(permission)) process.exit(91);
+    if (process.permission.has('fs.read', ${JSON.stringify(f.path)})) process.exit(92);`;
+  const result = report(f, [f.out], 0, [], preload, flags);
+  assert.deepEqual(fs.readFileSync(f.out), before);
+  assert.equal(result.work, 'unknown');
+  assert.match(result.text, /work type unknown/i);
+  assert.deepEqual(result.threads.map(r => [r.tokens, r.active]), [[54, true], [24, true], [14, false]]);
+  assert.deepEqual([result.tokens, result.hosts[0].confirmed, result.hosts[0].unknownActivity], [92, 2, 1]);
+  assert.equal(result.affectedCount, 4);
+  assert.equal(result.ranking, 'incomplete');
+  assert.equal(result.hosts[0].averageInput, null);
+  assert.equal(result.affectedTurns.filter(r => /not measured/.test(r.reason)).length, 2);
+  assert.match(result.text, /unknown until the turn ends/i);
+  assert.match(result.text, /window boundary/i);
+});
+
+for (const model of ['claude-test', 'gpt-test', 'gemini-test']) test(model + ' activity cutoffs', t => {
+  const rows = [-15 + millisecond, -15, -15 - millisecond].map((sign, i) => live(i, sign, { model, active: true }));
+  rows.push(live(4, -2, { model, active: false }), live(5, 1, { model }), ended(6, 12, 4, { model, active: true, lastActivityAt: iso(-1) }));
+  const result = replay(t, [snapshot(rows)]);
+  assert.deepEqual(result.hosts[0].running, [{ model, effort: 'high', count: 2 }]);
+  assert.equal(result.hosts[0].unknownActivity, 3);
+  assert.equal(result.threads.find(r => r.position === 5).lastActivityAt, null);
+  const later = replay(t, [snapshot(rows)], 0, [], 'Date.now = () => ' + (now + 1));
+  assert.equal(later.hosts[0].confirmed, 1);
+});
+
+test('missing settings preserve their known counterpart', t => {
+  const rows = [live(1, -2, { effort: null }), live(2, -2, { model: null }), live(3, -2, { model: null, effort: null })];
+  const result = replay(t, [snapshot(rows), snapshot([live(4, -1)], { host: 'beta' })]);
+  const groups = result.hosts.map(h => h.running.map(r => [r.model, r.effort, r.count].join('/')).sort());
+  assert.deepEqual(groups, [['claude-test/unknown/1', 'unknown/high/1', 'unknown/unknown/1'], ['claude-test/high/1']]);
+});
+
+test('both forms of unidentified usage stay outside the thread list', t => {
+  const omitted = { ...claude };
+  delete omitted.tid;
+  const result = replay(t, [snapshot([omitted, { ...codex, tid: null }])]);
+  assert.equal(result.threads.length, 0);
+  assert.deepEqual([result.tokens, result.unidentifiedTokens, result.hosts[0].unidentifiedTokens], [78, 78, 78]);
+  assert.match(result.text, /unidentified 78/i);
+});
+
+test('run identity and denominators span multiple turns', t => {
+  const rows = [measured, { ...measured, turnId: 'other', requests: 2, usage: prices(30, 2) },
+    { ...measured, turnId: 'another', runId: 'second', requests: 1, usage: prices(6, 2) }];
+  const result = replay(t, [snapshot(rows)]);
+  for (const r of [result.hosts[0], result.threads[0]]) {
+    assert.deepEqual([r.runs, r.requests, r.averageInput], [2, 6, 16]);
+  }
+  const mixed = replay(t, [snapshot([...rows, { ...claude, tid: measured.tid }])]);
+  for (const r of [mixed.hosts[0], mixed.threads[0]]) {
+    assert.deepEqual([r.runs, r.requests, r.averageInput], [3, null, null]);
+  }
+});
+
+test('each expensive setting stays visible across runs', t => {
+  const efforts = ['xhigh', 'extra_high', 'very_high', 'max', 'ultra', 'ultracode', 'ultrathink', 'persistent', 'highest', 'extreme'];
+  const tiers = ['priority', 'flex', 'fast', 'scale'];
+  const rows = efforts.map((effort, i) => live(i, -1, { tid, effort, tier: tiers[i] ?? 'default' }));
+  rows.push(live(20, -1, { tid }), live(21, -1, { tid, tier: null }));
+  const result = replay(t, [snapshot(rows)]);
+  for (const r of [result.hosts[0], result.threads[0]]) {
+    assert.deepEqual(r.flags, [...efforts.map(s => 'effort ' + s), ...tiers.map(s => 'tier ' + s)].sort());
+    for (const flag of r.flags) assert.ok(result.text.includes(flag));
+  }
+});
+
+test('missing data never turns into measured zero', t => {
+  const unknown = replay(t, [snapshot([live(1, -3, { tid: null })])]);
+  assert.equal(unknown.unidentifiedTokens, null);
+  assert.equal(unknown.hosts[0].confirmed, null);
+  assert.equal(unknown.weighted, null);
+  const known = replay(t, [snapshot([ended(1, 0, 0)])]);
+  assert.equal(known.tokens, 0);
+  assert.equal(known.ranking, 'complete');
+  assert.equal(known.hosts[0].requests, null);
+});
+
+test('one broken input leaves other hosts visible', t => {
+  const f = fixture(t);
+  const good = write(f, 'good', snapshot([claude]));
+  const bad = join(f.home, 'private-marker-missing');
+  const other = { host: 'beta' };
+  const expected = ['--expected-host', 'beta'];
+  for (const file of [bad, write(f, 'corrupt', snapshot([{}], other)),
+    write(f, 'ahead', snapshot([], { ...other, exportedAt: iso(5 + millisecond) })),
+    write(f, 'skew', snapshot([], { ...other, exportedAt: iso(-5 - millisecond) }))]) {
+    const result = report(f, [good, file], 2, expected);
+    assert.equal(result.tokens, 54);
+    assert.equal(result.threads.length, 1);
+    assert.equal(result.hosts.find(r => r.host === 'beta').tokens, null);
+    assert.equal(result.ranking, 'incomplete');
+  }
+  assert.equal(report(f, [bad], 2, expected).tokens, null);
+  assert.equal(report(f, [good, good], 2).tokens, null);
+  assert.match(report(f, [good, write(f, 'other', snapshot([], { ...other, hours: 2 }))], 1), /windows/);
+  assert.match(report(f, [good], 1, ['--expected-host', '../private-marker']), /expected-host/);
+});
+
+test('all fixed reasons and source counts are recognized', t => {
+  const reasons = ['invalid', 'ambiguous', 'unavailable', 'partial', 'subagents', 'unsplit', 'overlap',
+    'no-total', 'window-boundary', 'contradictory', 'missing-log', 'broken-log', 'file-limit', 'export-limit'];
+  const rows = reasons.map((reason, i) => live(i, -1, { reason }));
+  const result = replay(t, [snapshot(rows)], 2);
+  assert.equal(result.affectedCount, reasons.length);
+  assert.equal(result.affectedTurns.length, reasons.length);
+  const children = replay(t, [snapshot([claude], { issues: { subagents: 2 } })]);
+  assert.equal(children.ranking, 'incomplete');
+  assert.equal(children.affectedCount, 2);
+  assert.equal(children.hosts[0].measurement, 'partial');
+  assert.match(children.text, /2 .*child/i);
+  const limited = replay(t, [snapshot([claude], { issues: { 'file-limit': 1 } })], 2);
+  assert.equal(limited.ranking, 'incomplete');
+  assert.equal(limited.hosts[0].measurement, 'partial');
+  assert.equal(replay(t, [snapshot([claude], { issues: { invalid: 1 } })]).ranking, 'complete');
+});
+
+test('times retain nanosecond precision on both sides of the reporting window', t => {
+  const stamp = '2026-03-08T12:00:00.000000002Z';
+  const at = n => '2026-03-08T09:00:00.00000000' + n + 'Z';
+  const rows = [live(1, -180, { lastActivityAt: at(1) }), live(2, -180, { lastActivityAt: at(2) }),
+    { ...claude, turnId: 'distinct', tid: 'other', startedAt: at(3), completedAt: '2026-03-08T10:00:00.1Z' }];
+  const result = replay(t, [snapshot(rows, { exportedAt: stamp })]);
+  assert.equal(result.oldRows, 1);
+  assert.equal(result.threads.find(r => !r.tokens).lastActivityAt, at(2));
+  assert.equal(result.tokens, 54);
+});
+
+test('invalid fields, repeated turns and impossible measurements stay private', t => {
+  const corrupt = [
+    { ...claude, title: 'private-marker-title' }, { ...claude, state: 'private-marker-state' },
+    { ...claude, reason: 'private-marker-reason' }, { ...claude, usage: prices(-1, 5) },
+    { ...claude, usage: { ...claude.usage, cached: 51 } }, { ...claude, completedAt: iso(1) },
+    { ...claude, startedAt: iso(-200), completedAt: iso(-181) }, { ...measured, completedAt: null },
+    { ...live(1, -1), state: 'live', reason: null }, { ...claude, tid: '../private-marker-id' },
+    ...['model', 'effort', 'tier'].map(key => ({ ...claude, [key]: 'bad private-marker-setting' })),
+  ];
+  for (const rows of [[claude, claude], ...corrupt.map(row => [row])]) {
+    const result = replay(t, [snapshot(rows)], 2);
+    assert.deepEqual(result.hosts[0].missing, ['malformed']);
+    assert.equal(result.tokens, null);
+  }
+  const doc = snapshot([claude], { issues: { 'private-marker-issue': 1 } });
+  assert.equal(replay(t, [doc], 2).threads.length, 0);
+});
+
+test('request detail survives partial coverage across three providers', t => {
+  const rows = [claude, live(10, -1, { tid: claude.tid }), measured,
+    live(11, -1, { tid: measured.tid, model: measured.model, usage: prices(40, 2),
+      requests: 2, state: 'live', reason: 'in-progress' }),
+    ended(5, 10, 4, { model: google.model }), live(12, -16, { ...google, tid: tid + 5 })];
+  const result = replay(t, [snapshot(rows)]);
+  assert.deepEqual(result.activeThreads.map(r => [r.tokens, r.averageInput]), [[114, 20], [54, null]]);
+  assert.equal(result.hosts[0].averageInput, null);
+  assert.equal(result.tokens, 182);
+  assert.equal(result.affectedCount, 3);
+  assert.equal(result.ranking, 'incomplete');
+});
+
+test('empty peers cannot turn an unknown total into zero', t => {
+  const result = replay(t, [snapshot([]), snapshot([live(1, -2)], { host: 'beta' })]);
+  assert.equal(result.tokens, null);
+  assert.equal(result.weighted, null);
+  assert.equal(result.hosts[0].share, null);
+  const children = replay(t, [snapshot([], { issues: { subagents: 1 } })]);
+  assert.equal(children.tokens, null);
+  assert.equal(children.hosts[0].runs, null);
+});
+
+test('partial unidentified measurements stay labelled and never enter a ranking', t => {
+  const rows = [{ ...claude, tid: null, reason: 'partial' }, live(2, -2, { tid: null })];
+  const result = replay(t, [snapshot(rows)]);
+  for (const r of [result, result.hosts[0]]) {
+    assert.equal(r.unidentifiedTokens, 54);
+    assert.equal(r.unidentifiedMeasurement, 'partial');
+  }
+  assert.match(result.text, /unidentified 54 tokens \(partial\)/);
+  assert.deepEqual(result.activeThreads, []);
+  assert.equal(result.affectedCount, 2);
+});
+
+test('unknown header fields and reason combinations cannot imply coverage', t => {
+  for (const doc of [snapshot([], { issues: { partial: 1 } }), snapshot([live(1, -1, { reason: 'requests-unknown' })]),
+    snapshot([claude], { title: 'private-marker-title' })]) {
+    const result = replay(t, [doc], 2);
+    assert.equal(result.tokens, null);
+    assert.equal(result.ranking, 'incomplete');
+  }
+});
+
+test('the first included row labels a thread and large counters remain exact', t => {
+  const max = Number.MAX_SAFE_INTEGER;
+  const rows = [live(1, -190), ended(2, max, max, { tid: claude.tid }), ended(3, 1, 0, { tid: claude.tid })];
+  const result = replay(t, [snapshot(rows)]);
+  assert.equal(result.threads[0].position, 2);
+  for (const r of [result, result.hosts[0], result.threads[0]]) {
+    assert.equal(r.tokens, '18014398509481983');
+    assert.equal(r.weighted, '54043195528445947');
+  }
+});
+
+for (const [ahead, offset, expected] of [
+  [2000, -10, 'active'], [60000, -10, 'active'], [240000, -10, 'active'], [300000, -10, 'active'],
+  [300001, -10, 'stale'], [2000, 1, 'unknown'], [-600000, -360000, 'unknown'],
+]) test(`snapshot clock ${ahead} ms, sign offset ${offset} ms`, t => {
+  const exportedAt = new Date(now + ahead).toISOString();
+  const lastActivityAt = new Date(now + ahead + offset).toISOString();
+  const doc = snapshot([live(1, -1, { lastActivityAt })], { exportedAt });
+  const result = replay(t, [doc], expected === 'stale' ? 2 : 0);
+  const host = result.hosts[0];
+  if (expected === 'stale') return assert.deepEqual(host.missing, ['stale']);
+  assert.equal(result.threads[0].activity, expected);
+  assert.equal(result.threads[0].lastActivityAt, offset > 0 ? null : lastActivityAt);
+  assert.equal(host.confirmed, Number(expected === 'active'));
+  assert.equal(result.activeThreads.length, host.confirmed);
+});
+
+test('one partial total with nested work proves only one affected turn', t => {
+  const f = fixture(t);
+  f.turn({ id: 'hidden-id-nested', provider: 'claudeAgent', start: -30, end: -10,
+    total: { usageStatus: 'partial', hasSubagents: true, inputTokens: 50, outputTokens: 4,
+      cachedInputTokens: 0, cacheCreationTokens: 0 } });
+  assert.equal(f.collect().issues.subagents, 1);
+  const result = report(f);
+  assert.equal(result.affectedCount, 1);
+  assert.equal(result.affectedTurns.length, 1);
+  assert.equal(result.excludedChildren, 0);
+  assert.equal(result.affectedCountIsMinimum, true);
+  assert.equal(result.ranking, 'incomplete');
+  assert.match(result.text, /at least 1 turn/i);
+  assert.match(result.text, /overlap/i);
+  assert.doesNotMatch(result.text, /excluded child turn/i);
+});
+
+test('only partial rows on the same host can overlap a nested work count', t => {
+  const partial = { ...claude, reason: 'partial' };
+  const alpha = snapshot([partial, live(2, -1)], { issues: { subagents: 3 } });
+  const beta = snapshot([partial], { host: 'beta' });
+  const result = replay(t, [alpha, beta]);
+  assert.equal(result.affectedCount, 5);
+  assert.equal(result.excludedChildren, 2);
+  assert.equal(result.hosts[0].possibleOverlap, 1);
+  assert.match(result.text, /alpha.*overlap/i);
+});
