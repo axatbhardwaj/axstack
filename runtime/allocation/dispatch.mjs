@@ -7,8 +7,9 @@ import { instantOf } from './lib/instant.mjs';
 import { decodeUtf8 } from './lib/strict-input.mjs';
 import { classificationTarget, completeFacts } from './classification.mjs';
 import { checkEvidence, seatRules } from './council-evidence.mjs';
-import { RACE_FORMAT, RACE_MODES, raceCapHold, raceEvidence, racePlan } from './race-dispatch.mjs';
-import { reviewBudget, reviewOverrun } from './review-budget.mjs';
+import { invalidRaceFlag, RACE_FORMAT, RACE_MODES, raceEvidence, racePlan } from './race-dispatch.mjs';
+import { planReleaseReview, verifyReleaseReview } from './release-review.mjs';
+import { checkReviewRound, reviewGate } from './review-budget.mjs';
 import { checkEarlyHold, defaultCachePath } from './quota-cache.mjs';
 import { DRIVERS, LABS } from './quota-pace.mjs';
 import {
@@ -125,8 +126,17 @@ Output: every pick names a sanitized reason (preference, pacing, pin or incumben
   Owner and driver Opus targets use medium, including lab pins.
   --security keeps these targets at high.
   Reviewer --round counts all attempts. Cap 2, or 3 for --security (including sensitive paths).
-  --after-council requires --round and owner verification of three proposals and three judgments against T3 history.
-  Later rounds then have no limit. Recovery never grants approval.
+  CLI --after-council holds without independent owner reconciliation. For a later round use
+  dispatch(parseArgs(argv), { recovery: { work, record, reconcileOwner } }) in the owner's process.
+  Supply workId, requestId, location, target and requestedAt in work from actual request and work
+  facts. Supply the Council record separately. reconcileOwner receives the actual invocation and
+  independently checks full T3 review history, Council and custody. Use one fresh requestId per
+  assignment. Verified later rounds have no limit. Recovery never grants approval.
+  For a qualifying --purpose release use dispatch(parseArgs(argv), { releaseReview }) where
+  releaseReview({ flags, selection }) checks the actual selection inputs and returns the
+  independently frozen release candidate after owner preflight.
+  The result includes the exact review task and deadline. Verify the completed seat with the returned
+  verifyReleaseReview(seat, ownerActivity, asOf) using independent activity and the original selection.
 ${outlookHelp}
   Results with pools include quotaWarnings only for early exhaustion. These do not change picks.
 Read-only: reads settings, quota cache (90s hub / 390s Antigravity fresh / 6h stale fallback and holds),
@@ -142,9 +152,6 @@ const BOOL = ['--arena', '--council', '--judge', '--budget', '--security', '--af
 // Single-role flags that a Council panel rejects, so that no flag silently narrows or skips a seat.
 const NOT_PANEL = ['--round', '--security', '--after-council'];
 const EVIDENCE_ONLY = ['--arena', '--council', '--phase', '--budget', '--judge', '--evidence', '--json'];
-// Flags a race plan never takes, so that no single-role or panel flag narrows or skips a race slot.
-const NOT_RACE = ['--arena', '--role', '--council', '--phase', '--budget', '--judge', '--author-lab', '--exclude', '--lab', '--purpose',
-  '--tokens', '--mode', '--capabilities-reread'];
 const REREAD_AFTER_SECONDS = 30;
 const REREAD_NEXT = 'Re-read the same host\'s capabilities at least 30 s later and rerun with --capabilities-reread FILE.';
 const RACE_EVIDENCE = ['--race', '--evidence', '--json'];
@@ -215,7 +222,7 @@ export function parseArgs(argv) {
   // Evidence checks need no context size, so that only the phase table is validated here.
   if (f['--evidence']) councilPhase({ ...request, tokens: 0 });
   else checkRequest(request);
-  checkRound(f['--round']);
+  checkReviewRound(f['--round']);
   if (f['--after-council'] && (role !== 'axstack-reviewer' || !f['--round'])) {
     throw Error('--after-council requires --role axstack-reviewer and --round');
   }
@@ -237,22 +244,16 @@ function readCapabilities(f) {
 
 const given = (f, k) => (Array.isArray(f[k]) ? f[k].length > 0 : f[k] !== undefined);
 
-// Rounds have no upper cap, so a number that JavaScript would round must fail here.
-function checkRound(round) {
-  if (round === undefined || (/^[1-9]\d*$/.test(round) && Number.isSafeInteger(Number(round)))) return;
-  throw Error('--round must be a positive integer');
-}
-
 // Race flags are checked before any input is read, so that a bad combination never probes usage.
 function raceArgs(f) {
   if (!RACE_MODES.includes(f['--race'])) throw Error(`invalid --race; use ${RACE_MODES.join(' or ')}`);
-  const bad = NOT_RACE.find((k) => given(f, k));
+  const bad = invalidRaceFlag(f);
   if (bad) throw Error(`--race does not take ${bad}`);
   if (f['--evidence']) {
     const extra = Object.keys(f).filter((k) => given(f, k) && !RACE_EVIDENCE.includes(k));
     if (extra.length) throw Error(`--race --evidence takes only ${RACE_EVIDENCE.join(', ')}`);
   }
-  checkRound(f['--round']);
+  checkReviewRound(f['--round']);
   if (f['--after-council'] && !f['--round']) throw Error('--after-council requires --round');
   if (f['--now'] && !Object.hasOwn(f, '--usage-file')) throw Error('--now requires --usage-file');
   return { ...f, role: null, reads: readCapabilities(f) };
@@ -535,17 +536,16 @@ function councilResult(picked, roster, excluded, capabilities, checkCrossProvide
 }
 
 // A race checks catalogs and capabilities separately, so that each hold names its fixed code.
-async function race(f) {
+async function race(f, read, recovery) {
   if (f['--evidence']) return raceEvidence(f['--race'], JSON.parse(fs.readFileSync(f['--evidence'], 'utf8')));
-  const hold = raceCapHold(f);
-  if (hold) return hold;
-  const missing = (gap) => ({ code: 2, result: { action: 'held', mode: f['--race'], slots: [], gaps: [gap] } });
-  if (!f['--capabilities'] && !f['--catalog-dir']) return missing('race: provide --capabilities or --catalog-dir');
-  const inputs = await readInputs(f, true);
-  if (!inputs) return missing('race: enabled instances unknown');
-  const { loaded, g, capabilities, dirCatalogs } = inputs;
-  return racePlan(f, { pools: g.workPools ?? g.pools, settings: loaded?.settings, catalogs: dirCatalogs,
-    capabilityGap: (c) => capabilities && capabilityMismatch(capabilities, c.target, DRIVERS[c.lab]) });
+  return racePlan(f, async () => {
+    if (!f['--capabilities'] && !f['--catalog-dir']) return { gap: 'race: provide --capabilities or --catalog-dir' };
+    const inputs = await read(f, true);
+    if (!inputs) return null;
+    const { loaded, g, capabilities, dirCatalogs } = inputs;
+    return { pools: g.workPools ?? g.pools, settings: loaded?.settings, catalogs: dirCatalogs,
+      capabilityGap: (c) => capabilities && capabilityMismatch(capabilities, c.target, DRIVERS[c.lab]) };
+  }, recovery);
 }
 
 async function classify(f) {
@@ -577,16 +577,59 @@ function restrictInstances(settings, onlyLab) {
   ) };
 }
 
+function releaseHold(reason) {
+  return { code: 2, result: { action: 'held', role: 'axstack-reviewer', purpose: 'release',
+    reason, excluded: [], grantsAuthority: false } };
+}
+
+async function releaseSelection(reconcile, flags, inputs, budget, lab) {
+  const { loaded, g, now, catalogs, capabilities } = inputs;
+  if (typeof reconcile !== 'function' || !loaded?.settings || !Array.isArray(catalogs)) {
+    return releaseHold('release review needs owner preflight, verified settings and effective catalogs');
+  }
+  const selection = { g, now, settings: loaded.settings, catalogs, lab, exclude: flags['--exclude'].slice() };
+  const authorLabs = new Set(flags['--author-lab']);
+  let expected;
+  try {
+    expected = structuredClone(await reconcile({ flags: structuredClone(flags), selection }));
+    const writers = new Set(expected.writerHistory.map(({ model }) => labOf(model)));
+    if (writers.size !== authorLabs.size || !writers.isSubsetOf(authorLabs)) {
+      return releaseHold('release writer history differs from --author-lab');
+    }
+  } catch {
+    return releaseHold('independent release preflight could not be verified');
+  }
+  const plan = planReleaseReview(expected, selection);
+  if (plan.action !== 'pick') return releaseHold(plan.reason);
+  const { target } = plan;
+  const gap = capabilities && capabilityMismatch(capabilities, target, DRIVERS[plan.lab]);
+  if (gap) return releaseHold(`capability mismatch: ${gap}`);
+  const delegateArgs = { role: 'review', isolation: 'shared', target, task: plan.request };
+  return {
+    code: 0,
+    result: { ...budget, action: 'pick', role: 'axstack-reviewer', purpose: 'release',
+      reason: 'eligible independent release reviewer', lab: plan.lab, target, delegateArgs,
+      releaseReview: plan, launchMode: 'delegate_task', isolation: 'shared', grantsAuthority: false },
+    verifyReleaseReview: (seat, activity, asOf) => verifyReleaseReview(seat, expected, activity, selection, asOf),
+  };
+}
+
 export async function dispatch(f, options = {}) {
-  const answer = await decide(f, options);
-  if (answer.code === 2 && !f['--evidence']) checkEarlyHold(f);
+  const flags = { ...f, '--author-lab': [...(f['--author-lab'] ?? [])].map(labOf),
+    '--exclude': [...(f['--exclude'] ?? [])].map(labOf) };
+  const answer = await decide(flags, options);
+  if (answer.code === 2 && !flags['--evidence']) checkEarlyHold(flags);
   return answer;
 }
 
-async function decide(f, { read = readInputs, onlyLab } = {}) {
-  if (f['--classify']) return classify(f);
-  if (f['--race'] !== undefined) return race(f);
+async function decide(f, { read = readInputs, onlyLab, recovery, releaseReview } = {}) {
   const { role } = f;
+  if (releaseReview !== undefined && (role !== 'axstack-reviewer' || f['--purpose'] !== 'release')) {
+    throw Error('release review preflight requires --role axstack-reviewer and --purpose release');
+  }
+  if (f['--classify']) return classify(f);
+  if (f['--race'] !== undefined) return race(f, read, recovery);
+  if (f['--after-council'] && role !== 'axstack-reviewer') throw Error('--after-council requires --role axstack-reviewer and --round');
   if (f['--evidence']) {
     const source = decodeUtf8(fs.readFileSync(f['--evidence']));
     if (source === null) throw Error('Council evidence requires UTF-8');
@@ -594,21 +637,23 @@ async function decide(f, { read = readInputs, onlyLab } = {}) {
       { phase: f['--phase'] ?? 'spec', budget: f['--budget'] === true, arena: f['--arena'] === true });
     return { code: result.action === 'valid' ? 0 : 2, result };
   }
+  const reviewLab = role === 'axstack-reviewer' ? onlyLab : undefined;
+  if (reviewLab && f['--lab'] && f['--lab'] !== reviewLab) throw Error('conflicting lab restriction');
   let review;
   if (role === 'axstack-reviewer') {
     const gap = provenanceGap({ role, authorLabs: f['--author-lab'], purpose: f['--purpose'] });
     if (gap) return { code: 2, result: { action: 'held', role, reason: gap, excluded: [] } };
-    const round = Number(f['--round'] ?? 1);
-    review = { round, ...reviewBudget(f['--security'], f['--after-council']) };
-    const overrun = reviewOverrun(round, review);
-    if (overrun) return { code: 2, result: { action: 'held', role, ...review, ...overrun, excluded: [] } };
+    const selection = { ...(f['--lab'] && { lab: f['--lab'] }), ...(reviewLab && { onlyLab: reviewLab }) };
+    const { budget, hold } = await reviewGate(f, 'reviewer', recovery,
+      Object.keys(selection).length ? { selection } : undefined);
+    if (hold) return { code: 2, result: { action: 'held', role, ...budget, ...hold, excluded: [] } };
+    review = budget;
   }
   const checkCrossProvider = role !== 'axstack-owner';
   const inputs = await read(f, checkCrossProvider, true);
+  if (releaseReview !== undefined) return releaseSelection(releaseReview, f, inputs, review, reviewLab ?? f['--lab']);
   const { loaded, g, now, capabilities, reread, catalogs, reviewCatalogs } = inputs;
   // Comparing one reviewer lab still checks whether a healthy alternative can fill the required seat.
-  const reviewLab = role === 'axstack-reviewer' ? onlyLab : undefined;
-  if (reviewLab && f['--lab'] && f['--lab'] !== reviewLab) throw Error('conflicting lab restriction');
   const request = {
     role, newWork: true, pools: g.workPools ?? g.pools, reviewCatalogs,
     settings: restrictInstances(loaded?.settings, reviewLab ? undefined : onlyLab), lab: reviewLab ?? f['--lab'], authorLabs: f['--author-lab'],
