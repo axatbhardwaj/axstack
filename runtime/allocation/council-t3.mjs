@@ -244,6 +244,25 @@ function observeReviewReply({ runId, text }, revision, invalidatedByFollowUp) {
   return { ...observed, kind: 'malformed', ...(laneIndex >= 0 && { lane: REVIEW_LANES[laneIndex] }) };
 }
 
+function readHistoryThread(prior, timeoutMs, location) {
+  const { threadId, role, status, request, followUpRequests = [] } = prior;
+  if (role !== 'review' || !REVIEW_ENDS.includes(status) || !messageText(request)
+    || !Array.isArray(followUpRequests) || followUpRequests.length >= MAX_MESSAGES) {
+    return fail(threadId, 'invalid historical review request');
+  }
+  const read = readThread(prior, timeoutMs, false, location, status, followUpRequests);
+  if (read.status) return read;
+  if (read.request.text !== rolePrefix(role) + request) {
+    return fail(threadId, 'delegated review request or role differs from recorded history');
+  }
+  return read;
+}
+
+function historyObservation(read, prior, replies) {
+  return { ...read.observed, terminalStatus: prior.status, role: prior.role, request: prior.request,
+    followUpRequests: read.followUpRequests, invalidatedByFollowUp: read.followUpRequests.length > 0, replies };
+}
+
 /**
  * Compare the exact delegated review request and every marker-bearing reply
  * with the ordered history supplied by the owner. Return all observed assistant
@@ -254,20 +273,15 @@ function observeReviewReply({ runId, text }, revision, invalidatedByFollowUp) {
 export function readPriorReviewHistory(prior, { timeoutMs = DEFAULT_TIMEOUT_MS, location } = {}) {
   const id = prior?.threadId;
   const revision = reviewRevision(prior?.target);
-  const { followUpRequests = [] } = prior ?? {};
-  if (!revision || prior.role !== 'review' || !REVIEW_ENDS.includes(prior.status)
-    || !messageText(prior.request) || !Array.isArray(prior.markerReplies)
-    || prior.markerReplies.length >= MAX_MESSAGES
-    || !Array.isArray(followUpRequests) || followUpRequests.length >= MAX_MESSAGES) {
+  if (!revision || !Array.isArray(prior.markerReplies) || prior.markerReplies.length >= MAX_MESSAGES) {
     return fail(id, 'invalid prior review history expectation');
   }
 
-  const read = readThread(prior, timeoutMs, false, location, prior.status, followUpRequests);
+  const read = readHistoryThread(prior, timeoutMs, location);
   if (read.status) return read;
   const requests = reviewRequestLines(read.request.text);
-  if (read.request.text !== rolePrefix(prior.role) + prior.request
-    || requests.length !== 1 || requests[0] !== `${REVIEW_MARKER} ${revision}`) {
-    return fail(id, 'prior review request, role or target differs from recorded history');
+  if (requests.length !== 1 || requests[0] !== `${REVIEW_MARKER} ${revision}`) {
+    return fail(id, 'prior review target differs from recorded history');
   }
 
   const replies = [];
@@ -286,6 +300,21 @@ export function readPriorReviewHistory(prior, { timeoutMs = DEFAULT_TIMEOUT_MS, 
   if (markerIndex !== prior.markerReplies.length) return fail(id, 'recorded prior review markers were not observed');
 
   const { base, head, digest } = prior.target;
-  return { ...read.observed, terminalStatus: prior.status, role: prior.role, request: prior.request,
-    target: { base, head, digest }, followUpRequests: read.followUpRequests, invalidatedByFollowUp, replies };
+  return { ...historyObservation(read, prior, replies), target: { base, head, digest } };
+}
+
+/** Match every observed assistant message to release history without interpreting replies. */
+export function readPriorReleaseHistory(prior, { timeoutMs = DEFAULT_TIMEOUT_MS, location } = {}) {
+  const id = prior?.threadId;
+  if (!Array.isArray(prior?.replies) || prior.replies.length >= MAX_MESSAGES) {
+    return fail(id, 'invalid prior release reply history');
+  }
+  const read = readHistoryThread(prior, timeoutMs, location);
+  if (read.status) return read;
+  const replies = read.replies.map(({ runId, text }) => ({ runId, text }));
+  if (replies.length !== prior.replies.length || replies.some(({ runId, text }, index) =>
+    prior.replies[index]?.runId !== runId || prior.replies[index].text !== text)) {
+    return fail(id, 'prior release replies differ from recorded history');
+  }
+  return historyObservation(read, prior, replies);
 }
