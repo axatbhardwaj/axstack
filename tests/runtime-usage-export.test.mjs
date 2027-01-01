@@ -8,19 +8,23 @@ import { defaults, fixture, iso, prefix, run } from './usage-fixture.mjs';
 const read = (file) => fs.readFileSync(file, 'utf8');
 const format = 'T3 changed its data format. Update the exporter for this version.';
 const unavailable = 'Cannot read the T3 database. Make sure T3 is running.';
-function preserve(f, message = format, preload) {
-  function stop(suffix) {
-    const { stdout, stderr } = f.collect({ status: 1, preload });
+function preserve(source, message = format, preload) {
+  for (const previous of [false, true]) {
+    const f = typeof source === 'function' ? source() : source;
+    if (previous) {
+      fs.writeFileSync(f.out, 'previous');
+      fs.utimesSync(f.out, 1, 1);
+    }
+    const { stdout, stderr } = f.collect({ status: 1, preload: f.preload ?? preload });
+    const suffix = previous ? 'Kept the previous file.' : 'No file was written.';
     assert.equal(stdout, '');
     assert.equal(stderr, 'Usage export failed. ' + message + ' ' + suffix + '\n');
+    if (previous) {
+      assert.equal(read(f.out), 'previous');
+      assert.equal(fs.statSync(f.out).mtimeMs, 1000);
+    } else assert.ok(!fs.existsSync(f.out));
+    f.verify?.();
   }
-  stop('No file was written.');
-  assert.ok(!fs.existsSync(f.out));
-  fs.writeFileSync(f.out, 'previous');
-  fs.utimesSync(f.out, 1, 1);
-  stop('Kept the previous file.');
-  assert.equal(read(f.out), 'previous');
-  assert.equal(fs.statSync(f.out).mtimeMs, 1000);
 }
 
 const c = 'claudeAgent', x = 'codex', g = 'antigravity';
@@ -142,6 +146,8 @@ for (const p of [c, x, g]) {
   }
 }
 form('wrong run', live('other', g, -10, null, { steps: [{ run: 'other', time: iso(-1) }] }));
+form('later within the same millisecond', live('ahead', x, -5, null, { steps: [],
+  reading: { updatedAt: iso().replace('000Z', '000000001Z') } }));
 form('future only', live('future', c, -5, null, { steps: [1], reading: reading(1) }));
 form('future and past', live('mixed', x, -60, -21, { steps: [-21, 1], reading: reading(1) }));
 form('zero', done('zero', c, 0, { total: { ...total(0), cachedInputTokens: 0, cacheCreationTokens: 0, outputTokens: 0 },
@@ -314,20 +320,15 @@ test('a locked store keeps the previous result', t => {
 
 for (const suffix of ['', '-wal', '-shm']) for (const replace of [false, true]) {
   test((replace ? 'replace ' : 'lose ') + 'database file ' + suffix, t => {
-    for (const prior of [true, false]) {
+    preserve(() => {
       const f = fixture(t);
-      if (prior) fs.writeFileSync(f.out, 'previous');
-      const preload = duringRead(f, `
+      f.preload = duringRead(f, `
         const file = path + '${suffix}';
         fs.renameSync(file, file + '.old');
         if (${replace}) fs.copyFileSync(file + '.old', file);`);
-      const before = fs.statSync(f.out, { throwIfNoEntry: false })?.mtimeMs;
-      const result = f.collect({ status: 1, preload });
-      assert.equal(read(f.path + '.observed'), '2');
-      assert.ok(result.stderr.includes(unavailable));
-      assert.equal(fs.statSync(f.out, { throwIfNoEntry: false })?.mtimeMs, before);
-      if (prior) assert.equal(read(f.out), 'previous');
-    }
+      f.verify = () => assert.equal(read(f.path + '.observed'), '2');
+      return f;
+    }, unavailable);
   });
 }
 
@@ -342,8 +343,7 @@ test('shutdown during preflight cannot create a new WAL', t => {
       }
       return result;
     };`);
-  assert.ok(f.collect({ status: 1, preload }).stderr.includes(unavailable));
-  assert.ok(!fs.existsSync(f.out));
+  preserve(f, unavailable, preload);
   for (const suffix of ['-shm', '-wal']) {
     assert.ok(fs.existsSync(f.path + suffix + '.saved'));
     assert.ok(!fs.existsSync(f.path + suffix));
@@ -383,7 +383,7 @@ for (const change of [
 ]) test('layout guard ' + change, t => {
   const f = fixture(t);
   f.turn(done('cancel', c, 0, { status: 'cancelled', ...absent }));
-  f.turn(baseline[0]);
+  f.turn(done('after', c, 30, { thread: 'thread-cancel', start: -17, end: -15 }));
   f.sql(change);
   preserve(f);
 });
