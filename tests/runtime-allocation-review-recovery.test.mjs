@@ -10,7 +10,7 @@ import { planLaunch } from '../runtime/allocation/launch.mjs';
 import { raceEvidence, racePlan, RACE_FORMAT } from '../runtime/allocation/race-dispatch.mjs';
 import { DRIVERS, LABS, freshTtlFor } from '../runtime/allocation/quota-pace.mjs';
 import { modelSpec, pick } from '../runtime/allocation/quota-pick.mjs';
-import { finalizeQuota, mergeProbeIntoDisk } from '../runtime/allocation/quota-sources.mjs';
+import { finalizeQuota, gather, mergeProbeIntoDisk, probeQuota } from '../runtime/allocation/quota-sources.mjs';
 import { verifyReviewRecovery } from '../runtime/allocation/review-recovery.mjs';
 
 const origin = Date.parse('2027-01-01T10:00:00.000Z');
@@ -677,6 +677,139 @@ test('full Council keeps effective cache and manual hold vetoes', async t => {
   install(held.payloads);
   assert.equal((await check(held)).action, 'held');
 });
+
+function cachedCouncilUsage(now, reduced) {
+  const checkedAt = iso(now - 10);
+  const resetsAt = iso(now + 3_600_000);
+  return [
+    { accounts: [DRIVERS.claude, DRIVERS.openai].map(driver => ({
+      id: `subscription-${driver}`, driver, usageLimits: { checkedAt, windows: [
+        { id: 'seven_day', kind: 'weekly', usedPercent: 45, windowDurationMins: 10080, resetsAt },
+        { id: 'five_hour', kind: 'session', usedPercent: 30, windowDurationMins: 300, resetsAt },
+      ] },
+    })) },
+    { kind: 'antigravity', checkedAt, buckets: [['weekly', reduced ? .04 : .55], ['5h', .7]]
+      .map(([window, remaining_fraction]) => ({ id: 'neon', window, remaining_fraction, reset_time: resetsAt })) },
+  ];
+}
+
+async function observeCouncilCache(t, evidence, groups, offset, reduced = false) {
+  const dir = mkdtempSync(join(tmpdir(), 'axstack-recovery-cache-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const group of groups) {
+    const stage = evidence.owner.council[group];
+    const now = stage.checkedAt;
+    const cachePath = join(dir, `${group}.json`);
+    const usage = cachedCouncilUsage(now, reduced);
+    // Interleave with a separate publisher before this selection finishes gathering.
+    const raw = await probeQuota({ now, usage, cachePath });
+    await gather({ now: now + offset, usage: cachedCouncilUsage(now + offset, reduced), cachePath });
+    stage.g = await gather({ now, usage, cachePath });
+    stage.accounts = raw.accounts;
+    stage.inventory = raw.inventoryUpdate;
+    stage.holds = stage.g.holds;
+    assert.ok(Object.values(finalizeQuota(raw, null, stage.holds).familyEvidence).every(Boolean));
+    assert.ok(Object.values(stage.g.familyEvidence).every(value => offset > 0 ? value === null : value !== null));
+  }
+}
+
+for (const [label, groups, offset] of [
+  ['a later probe during both stages', ['proposals', 'judges'], 1_500],
+  ['a later probe during judging only', ['judges'], 1_500],
+  ['an earlier probe', ['proposals', 'judges'], -1_500],
+]) {
+  test(`replays a full Council with ${label}`, async t => {
+    const evidence = fixture({ reduced: false });
+    await observeCouncilCache(t, evidence, groups, offset);
+    for (const group of groups) {
+      const picked = councilPick(evidence.owner.council[group]);
+      assert.equal(picked.action, 'pick');
+      assert.deepEqual(picked.roster.labs, LABS);
+    }
+    const install = t3Fixture(t);
+    install(evidence.payloads);
+    assert.deepEqual(await check(evidence), { action: 'verified', authority: false, errors: [] });
+  });
+}
+
+test('concurrent cache does not relax expiry, source freshness or reduced roster checks', async t => {
+  const install = t3Fixture(t);
+  const evidence = fixture({ reduced: false });
+  await observeCouncilCache(t, evidence, ['proposals'], 1_500);
+  const stage = evidence.owner.council.proposals;
+  const claude = claudeRow(stage.accounts);
+  install(evidence.payloads);
+  const until = stage.validUntil;
+  stage.validUntil = stage.checkedAt + freshTtlFor(DRIVERS.claude);
+  assert.equal((await check(evidence)).action, 'held');
+  stage.validUntil = until;
+  const checkedAt = claude.usageLimits.checkedAt;
+  claude.usageLimits.checkedAt = iso(stage.checkedAt - freshTtlFor(DRIVERS.claude) - 1);
+  assert.equal((await check(evidence)).action, 'held');
+  claude.usageLimits.checkedAt = checkedAt;
+  claude.usageLimits.windows[1].resetsAt = '2027-01-01 10:30:00Z';
+  assert.equal((await check(evidence)).action, 'held', 'a parseable but invalid reset format');
+
+  const reduced = fixture();
+  await observeCouncilCache(t, reduced, ['proposals', 'judges'], 1_500, true);
+  const reducedStage = reduced.owner.council.proposals;
+  const raw = finalizeQuota(launchProbe(reducedStage), null, reducedStage.holds);
+  assert.equal(councilPick({ ...reducedStage, g: raw }).roster.omittedLab, 'google');
+  assert.equal(councilPick(reducedStage).action, 'held');
+  install(reduced.payloads);
+  assert.equal((await check(reduced)).action, 'held');
+});
+
+test('recorded null cannot override a different raw roster or a different effective binding', async t => {
+  const install = t3Fixture(t);
+  const evidence = fixture({ reduced: false });
+  await observeCouncilCache(t, evidence, ['proposals'], 1_500);
+  const proposals = evidence.owner.council.proposals;
+  proposals.accounts.find(account => account.driver === DRIVERS.google).usageLimits.windows[0].usedPercent = 96;
+  const raw = finalizeQuota(launchProbe(proposals), null, proposals.holds);
+  assert.equal(councilPick({ ...proposals, g: raw }).roster.omittedLab, 'google');
+  assert.equal(councilPick(proposals).action, 'pick');
+  install(evidence.payloads);
+  assert.equal((await check(evidence)).action, 'held');
+
+  const different = fixture({ reduced: false, claudeFallback: fableClosed });
+  for (const group of ['proposals', 'judges']) {
+    const stage = different.owner.council[group];
+    const original = structuredClone(stage.accounts);
+    claudeRow(original).usageLimits.windows.push(scopedWeekly('seven_day_fable', 96));
+    stage.g = finalizeQuota(launchProbe(stage, stage.checkedAt, original), null, stage.holds);
+    assert.equal(stage.g.familyEvidence.claude, null);
+    assert.equal(councilPick(stage)[group][0].fallback.reason, fableClosed);
+  }
+  install(different.payloads);
+  assert.equal((await check(different)).action, 'held');
+});
+
+for (const group of ['proposals', 'judges']) {
+  test(`full Council can replay an elapsed session reset during ${group} within its future deadline`, async t => {
+    const evidence = fixture({ reduced: false });
+    const stage = evidence.owner.council[group];
+    const [weekly, session] = claudeRow(stage.accounts).usageLimits.windows;
+    session.resetsAt = iso(stage.checkedAt - 5);
+    weekly.resetsAt = iso(stage.validUntil);
+    stage.g = finalizeQuota(launchProbe(stage), null, stage.holds);
+    assert.equal(stage.g.familyEvidence.claude, null);
+    assert.equal(councilPick(stage).action, 'pick');
+    const install = t3Fixture(t);
+    install(evidence.payloads);
+    assert.equal((await check(evidence)).action, 'verified');
+    stage.validUntil += 1;
+    assert.equal((await check(evidence)).action, 'held');
+
+    const reduced = fixture();
+    const reducedStage = reduced.owner.council[group];
+    claudeRow(reducedStage.accounts).usageLimits.windows[1].resetsAt = iso(reducedStage.checkedAt - 5);
+    reducedStage.g = finalizeQuota(launchProbe(reducedStage), null, reducedStage.holds);
+    assert.equal(councilPick(reducedStage).action, 'held');
+    install(reduced.payloads);
+    assert.equal((await check(reduced)).action, 'held');
+  });
+}
 
 function priorReply(evidence, attempt) {
   return evidence.payloads[attempt.threadId].messages.at(-1);
