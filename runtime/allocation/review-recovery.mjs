@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from 'node:util';
-import { LANES, strictest } from '../review/lane-vote.mjs';
 import { verifyCouncilRecord } from './council-record.mjs';
 import { readPriorReviewHistory } from './council-t3.mjs';
 import { instantOf } from './lib/instant.mjs';
@@ -10,6 +9,7 @@ import { reviewBudget } from './review-budget.mjs';
 const OPERATIONS = ['reviewer', 'launch', 'named-launch', 'standard-race', 'budget-race'];
 const LOCATION = ['parentThreadId', 'projectId', 'environmentId', 'worktreePath'];
 const TERMINAL = ['completed', 'failed', 'interrupted', 'cancelled', 'rolled_back'];
+const LANES = ['fast', 'normal', 'sensitive'];
 const REVIEW_MODELS_BY_LAB = { claude: 'opus', openai: 'astra', google: 'neon' };
 const ID = /^[A-Za-z0-9](?:[A-Za-z0-9._~:-]|%[0-9A-Fa-f]{2})*$/;
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -26,6 +26,7 @@ const hasLocation = value => LOCATION.slice(0, 3).every(field => id(value?.[fiel
   && text(value?.worktreePath) && value.worktreePath.startsWith('/');
 const labList = (value, minimum = 0) => arrayOf(value, lab => LABS.includes(lab))
   && value.length >= minimum && new Set(value).size === value.length;
+const strictest = lanes => LANES[Math.max(...lanes.map(lane => LANES.indexOf(lane)))];
 const runIdOf = (threadId, ordinal) => `run:thread:${encodeURIComponent(threadId)}:ordinal:${ordinal}`;
 const held = (...errors) => ({ action: 'held', authority: false, errors });
 
