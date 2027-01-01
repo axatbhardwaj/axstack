@@ -464,7 +464,8 @@ function matchesFamilyEvidence(lab, pool, evidence, now) {
 
 function reducedRoster(o) {
   if (o.newWork !== true || o.arena || o.rebalance || !Number.isSafeInteger(o.now) ||
-      !o.settings || !Array.isArray(o.catalogs) || !o.familyEvidence) return null;
+      !o.settings || !Array.isArray(o.catalogs) || !o.familyEvidence ||
+      o.familyEvidence.missingCurrentHubInventory) return null;
   if (!LABS.every((lab) => matchesFamilyEvidence(lab, o.pools?.[lab], o.familyEvidence[lab], o.now))) return null;
   const omitted = LABS.filter((lab) => o.familyEvidence[lab].remaining < 5);
   if (omitted.length !== 1) return null;
