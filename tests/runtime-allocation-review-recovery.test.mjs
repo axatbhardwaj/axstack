@@ -513,8 +513,9 @@ const ordinaryPanelCases = [
   { label: 'a failed secondary probe', change: accounts => accounts.push({
     ...structuredClone(claudeRow(accounts)), id: 'subscription-claude-secondary', attempt: { ok: false },
   }) },
-  { label: 'an unrelated scoped cap', change: accounts =>
-    claudeRow(accounts).usageLimits.windows.push(scopedWeekly('seven_day_other', 100)) },
+  { label: 'an unrelated scoped cap', change: accounts => claudeRow(accounts).usageLimits.windows.push({
+    ...scopedWeekly('seven_day_other', 100), resetsAt: iso(origin + 2_000),
+  }) },
   { label: 'a closed Fable allowance', claudeFallback: fableClosed, change: accounts =>
     claudeRow(accounts).usageLimits.windows.push(scopedWeekly('seven_day_fable', 96)) },
 ];
@@ -604,6 +605,19 @@ test('full Council honors resets from the healthy reading with no reduction evid
   updateCouncilStages(evidence, stage => {
     claudeRow(stage.accounts).usageLimits.windows[1].resetsAt = 'invalid-reset';
   });
+  assert.equal((await check(evidence)).action, 'held');
+});
+
+test('full Council expires at the reset of a scoped allowance used in its fallback', async t => {
+  const evidence = fixture({ reduced: false, claudeFallback: fableClosed });
+  updateCouncilStages(evidence, stage => {
+    claudeRow(stage.accounts).usageLimits.windows.push({
+      ...scopedWeekly('seven_day_fable', 96), resetsAt: iso(stage.validUntil),
+    });
+  });
+  t3Fixture(t)(evidence.payloads);
+  assert.equal((await check(evidence)).action, 'verified');
+  evidence.owner.council.judges.validUntil += 1;
   assert.equal((await check(evidence)).action, 'held');
 });
 
