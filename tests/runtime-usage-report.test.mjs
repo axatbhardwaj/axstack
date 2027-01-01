@@ -407,3 +407,14 @@ test('unknown header fields and reason combinations cannot imply coverage', t =>
     assert.equal(result.ranking, 'incomplete');
   }
 });
+
+test('the first included row labels a thread and large counters remain exact', t => {
+  const max = Number.MAX_SAFE_INTEGER;
+  const rows = [live(1, -190), ended(2, max, max, { tid: claude.tid }), ended(3, 1, 0, { tid: claude.tid })];
+  const result = replay(t, [snapshot(rows)]);
+  assert.equal(result.threads[0].position, 2);
+  for (const r of [result, result.hosts[0], result.threads[0]]) {
+    assert.equal(r.tokens, '18014398509481983');
+    assert.equal(r.weighted, '54043195528445947');
+  }
+});
