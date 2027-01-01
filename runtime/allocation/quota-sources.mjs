@@ -223,6 +223,7 @@ export function finalizeQuota(probe, authoritative, holds, extraWarnings = [], p
   const resolvedHolds = holds ?? {};
   const pools = {};
   const workPools = {};
+  const familyEvidence = {};
   // Restored rows already carry hashed keys. Live identities must be hashed exactly once.
   const outlook = o.outlook ? { series: cleanAuth?.series, keyOf: (a) => cached.includes(a) ? a.id : accountKey(a) } : undefined;
   for (const driver of ALL_DRIVERS) {
@@ -232,29 +233,34 @@ export function finalizeQuota(probe, authoritative, holds, extraWarnings = [], p
       now: o.now, holdUntil, inventory: effectiveInventory, cohort: cohorts ? (cohorts[driver] ?? null) : undefined,
       readingClock: o.readingClock, outlook,
     });
-    const { pool, workPool, superseded } = authoritative
+    const { pool, workPool, superseded, familyEvidence: evidence } = authoritative
       ? reconcileDriverPool(
         driver, local.pool, authoritative, accounts, o.now, holdUntil,
-        { live: o.usage == null, readingClock: o.readingClock, outlook: o.outlook, keyOf: accountKey, localWorkPool: local.workPool, priorCache },
+        { live: o.usage == null, readingClock: o.readingClock, outlook: o.outlook, keyOf: accountKey,
+          localWorkPool: local.workPool, localFamilyEvidence: local.familyEvidence, priorCache },
       ) : local;
-    if (!superseded && (driver === 'antigravity' ? agyError : hubError)) {
+    const sourceFailed = !superseded && (driver === 'antigravity' ? agyError : hubError);
+    if (sourceFailed) {
       pool.degraded = true;
       workPool.degraded = true;
     }
     pools[lab] = pool;
     workPools[lab] = workPool;
+    familyEvidence[lab] = sourceFailed ? null : evidence;
   }
   const warnings = [...new Set(extraWarnings.filter(Boolean))];
-  return {
+  // Keep the gathered decision evidence available to callers without changing CLI status/default/idle output.
+  return Object.defineProperty({
     source: summarySource(sources),
     sources,
     pools,
     ...(Object.keys(pools).some((lab) => pools[lab] !== workPools[lab]) ? { workPools } : {}),
+    familyEvidence,
     holds: resolvedHolds,
     ...(hubError ? { hubError } : {}),
     ...(agyError ? { agyError } : {}),
     ...(warnings.length ? { warnings } : {}),
-  };
+  }, 'familyEvidence', { enumerable: false });
 }
 
 /** readingClock adds pools[lab].oldestCheckedAt for quota status only, so that other callers keep their output bytes.
