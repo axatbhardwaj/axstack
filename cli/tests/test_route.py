@@ -79,10 +79,14 @@ class RouteTests(unittest.TestCase):
         return subprocess.run(args, cwd=self.folder, env=dict(HOME=str(self.folder), PATH=os.defpath),
                               capture_output=True, text=True, timeout=10)
 
-    def compare(self, role, preferred, remaining, *flags):
+    def compare(self, role, preferred, remaining, *flags, baseline=25):
         cards = json.loads((ROOT / "tests/fixtures/cards.json").read_text())
         for card in cards["models"].values():
             card["domain_strengths_0_100"]["coding_bugfix"] = 95 if card["lab"] == preferred else 25
+        if baseline is None:
+            del cards["models"]["gpt-6.3-astra"]
+        elif preferred != "openai":
+            cards["models"]["gpt-6.3-astra"]["domain_strengths_0_100"]["coding_bugfix"] = baseline
         (self.folder / "cards").write_text(json.dumps(cards))
         (self.folder / "usage").write_text(json.dumps(usage(remaining)))
         script = "dispatch" if role in ("owner", "scout") else "launch"
@@ -96,15 +100,33 @@ class RouteTests(unittest.TestCase):
                                "--strength", "coding_bugfix", *flags)
         self.assertEqual(cli.returncode, direct.returncode, cli.stderr)
         shown = json.loads(cli.stdout)
+        self.assertEqual(shown["decided_by"], "dispatcher" if script == "dispatch" else "launch helper")
+        for key in ("reason", "taskUsed", "purposeReason", "purposeChanged", "dispatchReason", "rule"):
+            self.assertEqual(shown.get(key), answer.get(key), key)
+        self.assertEqual(shown["quotaWarnings"], answer.get("quotaWarnings", []))
+        self.assertIn("T3 live models", shown["unchecked"])
+        self.assertEqual("review round" in shown["unchecked"], role == "reviewer")
         if direct.returncode == 2:
             self.assertIsNone(shown.get("selected_model"))
-            self.assertEqual(shown.get("reason"), answer["reason"])
+            self.assertEqual(shown["status"], "hold")
+        elif role == "scout":
+            for group in ("proposals", "judges"):
+                self.assertEqual(len(shown[group]), 3)
+                for seat, expected in zip(shown[group], answer[group], strict=True):
+                    self.assertEqual(seat["model"], expected["model"])
+                    self.assertEqual(seat["lab"], expected["lab"])
+                    self.assertEqual(seat.get("fallback"), expected.get("fallback"))
+                    self.assertEqual({seat["effort_option"]: seat["effort"]}, expected["target"]["options"])
         else:
             target = answer["target"] if script == "dispatch" else answer["delegateArgs"]["target"]
             self.assertEqual(shown["selected_model"], target["model"])
+            self.assertEqual(shown["selected_driver"], target["providerInstanceId"])
+            self.assertEqual(DRIVERS[shown["selected_lab"]], shown["selected_driver"])
             self.assertEqual({shown["selected_effort_option"]: shown["selected_effort"]}, target["options"])
         self.assertEqual(self.calls.read_text().splitlines(), [script])
         self.assertNotRegex(cli.stdout, r'"(delegateArgs|modelSelection|target|replay)"\s*:')
+
+        return shown
 
     def test_decisions(self):
         for role, preferred, labs, flags in [
@@ -116,3 +138,171 @@ class RouteTests(unittest.TestCase):
         ]:
             with self.subTest(role=role, flags=flags):
                 self.compare(role, preferred, dict.fromkeys(labs, 60), *flags)
+
+    def test_role_matrix(self):
+        for role, options in [
+            ("owner", "--security"), ("owner", "--lab google"),
+            ("driver", "--purpose performance"), ("driver", "--purpose investigation"),
+            ("driver", "--security"), ("driver", "--lab claude"),
+            ("author", "--purpose performance"), ("author", "--purpose investigation"),
+            ("author", "--purpose complex"), ("author", "--author-lab google"),
+            ("reviewer", "--author-lab openai --exclude claude --security"),
+            ("reviewer", "--purpose release --author-lab gpt-6.2-sol"),
+            ("reviewer", "--purpose peer"), ("sweeper", ""),
+            ("sweeper", "--purpose maintenance --tokens 80001"),
+            ("sweeper", "--purpose maintenance --tokens 80000"),
+            ("scout", "--tokens 1000"), ("scout", "--tokens 80001"),
+            *(("verifier", "--mode " + m) for m in ("browser", "device", "video")),
+        ]:
+            for preferred in DRIVERS:
+                with self.subTest(role=role, options=options, preferred=preferred):
+                    self.compare(role, preferred, dict.fromkeys(DRIVERS, 60), *options.split())
+
+    def test_quota_boundaries(self):
+        for remaining in (0, 4.99, 5, 7, 10, 10.01, 18, 60, None):
+            pools = {} if remaining is None else {"openai": remaining}
+            with self.subTest(remaining=remaining):
+                for role, flags, minimum in [
+                    ("driver", ["--lab", "openai"], 10.01),
+                    ("reviewer", ["--author-lab", "google"], 5),
+                    ("verifier", ["--mode", "video"], 10.01),
+                ]:
+                    result = self.compare(role, "openai", pools, *flags)
+                    self.assertEqual(result["status"], "ok" if (remaining or 0) >= minimum else "hold")
+        self.compare("scout", "google", {}, "--tokens", "1000")
+        for purpose in ("peer", "release"):
+            self.compare("reviewer", "google", {"google": 7}, "--purpose", purpose,
+                         "--author-lab", "openai", "--exclude", "claude")
+
+    def test_missing_and_zero(self):
+        for score in (None, 0, 25):
+            with self.subTest(score=score):
+                result = self.compare("driver", "claude", dict.fromkeys(DRIVERS, 60), baseline=score)
+                self.assertEqual(result["taskUsed"], bool(score))
+
+    def route(self, *args, code=0, calls=("launch",)):
+        self.calls.write_text("")
+        result = self.run_command(self.binary, "route", "--config", "paths.json", *args)
+        self.assertEqual(result.returncode, code, result.stderr)
+        self.assertEqual(self.calls.read_text().splitlines(), list(calls))
+        if code == 1:
+            self.assertEqual(result.stdout, "")
+            return result.stderr
+        return json.loads(result.stdout)
+
+    def test_examples(self):
+        self.compare("driver", "claude", dict.fromkeys(DRIVERS, 60))
+        (self.folder / "build").mkdir()
+        (self.folder / "build/axstack").symlink_to(self.binary)
+        self.calls.write_text("")
+        example = "build/axstack route --config paths.json --strength coding_bugfix --tier standard"
+        run = self.run_command(*example.split())
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(self.calls.read_text().splitlines(), ["launch"])
+        result = json.loads(run.stdout)
+        self.assertIn("launch path chooses the effort", result["notes"][0])
+        self.assertTrue(result["taskUsed"])
+        self.assertNotIn("ranked_candidates", result)
+        self.assertIn("grants no permission", result["notice"])
+        self.assertFalse(self.route("--strength", "other")["taskUsed"])
+        self.assertIn("Unknown task type", self.route("--strength", "unknown", code=2)["reason"])
+        self.assertEqual(self.route("--role", "owner", calls=["dispatch"])["status"], "ok")
+        legacy = self.route("--strength", "other", "--role", "reviewer", "--exclude-lab", "codex")
+        self.assertNotEqual(legacy["selected_lab"], "openai")
+        config = json.loads((self.folder / "paths.json").read_text())
+        del config["cards"]
+        (self.folder / "paths.json").write_text(json.dumps(config))
+        self.assertEqual(self.route("--strength", "coding_bugfix")["taskUsed"], False)
+
+    def test_ignored_prediction(self):
+        self.compare("driver", "claude", dict.fromkeys(DRIVERS, 60))
+        prediction = dict(owner=dict(label="demo", prob=1), workload_flags={},
+                          task_strength=dict(primary="coding_bugfix", active=["writing_comms"],
+                                             probs={"writing_comms": 1}, fallback=True),
+                          difficulty_tier=dict(label="light", effective="frontier", prob=1, fallback=True),
+                          host_placement=dict(status="withheld_uncertain"))
+        (self.folder / "prediction").write_text(json.dumps(prediction))
+        result = self.route("--router-json", "prediction")
+        self.assertTrue(result["taskUsed"])
+        self.assertCountEqual(result["ignored_hints"], [
+            "task_strength.active", "task_strength.probs", "task_strength.fallback",
+            "difficulty_tier.label", "difficulty_tier.effective", "difficulty_tier.prob",
+            "difficulty_tier.fallback"])
+
+    def test_refused_options(self):
+        self.assertIn("--strength other", self.route(code=1, calls=[]))
+        for args in [("--tier", "frontier"), ("--tier", "light"), ("--tier", "unknown"),
+                     ("--allow-expanded-models",), ("--allow-extended-effort",),
+                     ("--role", "owner", "--cards", "cards"), ("--role", "scout", "--cards", "cards")]:
+            with self.subTest(args=args):
+                message = self.route("--strength", "other", *args, code=1, calls=[])
+                self.assertIn("Omit", message)
+                self.assertEqual(len(message.splitlines()), 1)
+
+    def test_saved_and_missing(self):
+        (self.folder / "saved").write_text(json.dumps(dict(pools={})))
+        result = self.route("--quota-json", "saved", code=2, calls=[])
+        self.assertIn("status and candidates", result["reason"])
+        self.assertIsNone(result["selected_model"])
+        (self.folder / "usage").write_text(json.dumps(usage(dict.fromkeys(DRIVERS, 60))))
+        for script, role in (("launch.mjs", "driver"), ("dispatch.mjs", "owner")):
+            (self.folder / script).unlink()
+            result = self.route("--role", role, "--strength", "other", code=2, calls=[])
+            self.assertIn(script, result["reason"])
+            self.assertIn("matching release", result["reason"])
+            self.assertIsNone(result["selected_model"])
+        for args in [["status"], ["candidates", "--pressure-only"]]:
+            direct = self.run_command(self.binary, *args, "--config", "paths.json")
+            self.assertEqual(direct.returncode, 0, direct.stderr)
+
+    def test_bad_output(self):
+        held = json.dumps(dict(action="held", reason="blocked"))
+        pick = json.dumps(dict(action="pick", reason="allowed"))
+        for code, output in [(1, "private"), (9, held), (0, held), (2, pick), (0, pick), (0, "{")]:
+            with self.subTest(code=code, output=output):
+                (self.folder / "launch.mjs").write_text(f"""
+import {{appendFileSync}} from 'node:fs';
+appendFileSync('calls', 'launch\\n');
+console.error('/private/invented');
+console.log({json.dumps(output)});
+process.exitCode = {code};
+""")
+                message = self.route("--strength", "other", code=1)
+                self.assertNotIn("private", message)
+                if code == 1:
+                    self.assertIn("directly", message)
+
+    def test_hold_keeps_host_advice_and_warnings(self):
+        warning = dict(lab="openai", reason="runs-out-before-reset",
+                       projectedExhaustionAt=NOW, weeklyResetAt=RESET)
+        reply = dict(action="held", reason="Exact reason.", quotaWarnings=[warning],
+                     replay=dict(argv=["private"]))
+        (self.folder / "launch.mjs").write_text(f"""
+import {{appendFileSync}} from 'node:fs';
+appendFileSync('calls', 'launch\\n');
+console.log(JSON.stringify({json.dumps(reply)}));
+process.exitCode = 2;
+""")
+        prediction = dict(owner=dict(label="demo", prob=1), workload_flags={},
+                          task_strength=dict(primary="other", probs={}),
+                          difficulty_tier=dict(label="light", effective="light"),
+                          host_placement=dict(status="advisory_ready", eligible_hosts=["worker"]))
+        (self.folder / "prediction").write_text(json.dumps(prediction))
+        result = self.route("--router-json", "prediction", code=2)
+        self.assertEqual(result["device"]["status"], "hold_unknown_host_holds")
+        self.assertEqual(result["reason"], reply["reason"])
+        self.assertEqual(result["quotaWarnings"], [warning])
+        self.assertNotIn("private", json.dumps(result))
+
+    def test_role_card_identity(self):
+        self.compare("driver", "openai", {"openai": 60})
+        cards = json.loads((self.folder / "cards").read_text())
+        model = cards["models"]["gpt-6.3-astra"]
+        model.update(lab="google", driver="antigravity", effort_option="thought_level")
+        (self.folder / "cards").write_text(json.dumps(cards))
+        result = self.route("--strength", "coding_bugfix")
+        self.assertEqual(result["selected_lab"], "openai")
+        self.assertEqual(result["selected_driver"], "codex")
+        self.assertEqual(result["selected_effort_option"], "reasoningEffort")
+        self.route("--strength", "coding_bugfix", "--role", "reviewer",
+                   "--author-lab", "openai", code=2)
