@@ -130,6 +130,14 @@ for (const [id, remaining] of [['seven_day_opus', 0], ['seven_day_fable', 5], ['
   });
 }
 
+test('a scoped cap mislabeled as session cannot prove family exhaustion', async () => {
+  const account = seat('scoped', 70, 70, { lab: 'claude' });
+  account.usageLimits.windows[1] = window('session', 0, reset, 'seven_day_opus');
+  const quota = await read([account]);
+  assert.equal(quota.pools.claude.state, 'exhausted');
+  assert.equal(quota.familyEvidence?.claude, null);
+});
+
 async function reconcile(cached, published, { cachedAt = now - 1_000, decisionAt = now } = {}) {
   const prior = await probeQuota({ now: cachedAt, usage: [{ accounts: cached }] });
   const disk = mergeProbeIntoDisk(prior, { version: 1, accounts: {}, holds: {} });
