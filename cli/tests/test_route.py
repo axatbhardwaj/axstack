@@ -81,8 +81,11 @@ class RouteTests(unittest.TestCase):
 
     def compare(self, role, preferred, remaining, *flags, baseline=25):
         cards = json.loads((ROOT / "tests/fixtures/cards.json").read_text())
-        for card in cards["models"].values():
-            card["domain_strengths_0_100"]["coding_bugfix"] = 95 if card["lab"] == preferred else 25
+        winner = {"openai": "gpt-6.3-astra", "claude": "claude-opus-5.6", "google": "gemini-4-neon"}[preferred]
+        if role == "author" and preferred == "openai" and "--purpose" not in flags:
+            winner = "gpt-6.2-sol"
+        for name, card in cards["models"].items():
+            card["domain_strengths_0_100"]["coding_bugfix"] = 95 if name == winner else 25
         if baseline is None:
             del cards["models"]["gpt-6.3-astra"]
         elif preferred != "openai":
@@ -90,7 +93,7 @@ class RouteTests(unittest.TestCase):
         (self.folder / "cards").write_text(json.dumps(cards))
         (self.folder / "usage").write_text(json.dumps(usage(remaining)))
         script = "dispatch" if role in ("owner", "scout") else "launch"
-        args = [] if script == "dispatch" else ["--task", "coding_bugfix", "--cards", "cards"]
+        args = [] if script == "dispatch" else ["--task", "coding_bugfix", "--cards", str(self.folder / "cards")]
         direct = self.run_command(self.node, script + ".mjs", "--role", "axstack-" + role,
                                   *args, *flags, "--json")
         self.assertIn(direct.returncode, (0, 2), direct.stderr)
@@ -158,6 +161,29 @@ class RouteTests(unittest.TestCase):
                 with self.subTest(role=role, options=options, preferred=preferred):
                     self.compare(role, preferred, dict.fromkeys(DRIVERS, 60), *options.split())
 
+    def test_role_quota_states(self):
+        for role, options in [
+            ("owner", []), ("driver", []), ("author", []),
+            ("reviewer", ["--author-lab", "claude", "--exclude", "openai"]),
+            ("verifier", ["--mode", "browser"]), ("sweeper", []), ("scout", ["--tokens", "1000"]),
+        ]:
+            for remaining in (18, 7, None):
+                pools = {} if remaining is None else dict.fromkeys(DRIVERS, remaining)
+                with self.subTest(role=role, remaining=remaining):
+                    result = self.compare(role, "google", pools, *options)
+                    if remaining is None:
+                        self.assertEqual(result["status"], "hold")
+
+    def test_damaged_cache(self):
+        (self.folder / "usage").write_text(json.dumps(usage({"openai": 60})))
+        for damage in ("{", json.dumps(dict(version=1, accounts={}, holds={"openai": "bad"}))):
+            (self.folder / "cache").write_text(damage)
+            message = self.route("--role", "owner", calls=["dispatch"], code=1)
+            self.assertNotIn(str(self.folder), message)
+            self.assertIn("dispatch.mjs", message)
+            shutil.copyfile(ROOT / "tests/fixtures/cards.json", self.folder / "cards")
+            self.assertIn("launch.mjs", self.route("--strength", "other", code=1))
+
     def test_quota_boundaries(self):
         for remaining in (0, 4.99, 5, 7, 10, 10.01, 18, 60, None):
             pools = {} if remaining is None else {"openai": remaining}
@@ -169,7 +195,8 @@ class RouteTests(unittest.TestCase):
                 ]:
                     result = self.compare(role, "openai", pools, *flags)
                     self.assertEqual(result["status"], "ok" if (remaining or 0) >= minimum else "hold")
-        self.compare("scout", "google", {}, "--tokens", "1000")
+        self.compare("reviewer", "openai", dict.fromkeys(DRIVERS, 60),
+                     "--author-lab", "openai", "--author-lab", "google", "--exclude", "claude")
         for purpose in ("peer", "release"):
             self.compare("reviewer", "google", {"google": 7}, "--purpose", purpose,
                          "--author-lab", "openai", "--exclude", "claude")
@@ -212,7 +239,7 @@ class RouteTests(unittest.TestCase):
         config = json.loads((self.folder / "paths.json").read_text())
         del config["cards"]
         (self.folder / "paths.json").write_text(json.dumps(config))
-        self.assertEqual(self.route("--strength", "coding_bugfix")["taskUsed"], False)
+        self.assertFalse(self.route("--strength", "coding_bugfix")["taskUsed"])
 
     def test_ignored_prediction(self):
         self.compare("driver", "claude", dict.fromkeys(DRIVERS, 60))
@@ -258,7 +285,10 @@ class RouteTests(unittest.TestCase):
     def test_bad_output(self):
         held = json.dumps(dict(action="held", reason="blocked"))
         pick = json.dumps(dict(action="pick", reason="allowed"))
-        for code, output in [(1, "private"), (9, held), (0, held), (2, pick), (0, pick), (0, "{")]:
+        incomplete = json.dumps(dict(action="pick", reason="allowed", delegateArgs=dict(
+            target=dict(options=dict(reasoningEffort="high")))))
+        for code, output in [(1, "private"), (9, held), (0, held), (2, pick),
+                             (0, pick), (0, incomplete), (0, "{")]:
             with self.subTest(code=code, output=output):
                 (self.folder / "launch.mjs").write_text(f"""
 import {{appendFileSync}} from 'node:fs';
