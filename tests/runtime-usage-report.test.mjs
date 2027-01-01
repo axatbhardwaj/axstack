@@ -207,7 +207,7 @@ test('the three-provider export feeds a restricted report directly', t => {
   closed('hidden-id-codex', 'codex', -30, -10, 20, tid + 'x');
   closed('hidden-id-google', 'antigravity', -25, -5, 10, tid + 'g');
   for (const [provider, thread, sign] of [['claudeAgent', tid, -1], ['codex', tid + 'x', -2], ['antigravity', tid + 'g', -16]]) {
-    f.turn({ id: 'hidden-id-' + provider, provider, thread, start: -20, end: null, steps: [sign] });
+    f.turn({ id: 'hidden-id-open-' + provider, provider, thread, start: -20, end: null, steps: [sign] });
   }
   assert.equal(f.collect().rows.length, 7);
   const before = fs.readFileSync(f.out);
@@ -362,4 +362,17 @@ test('invalid fields, repeated turns and impossible measurements stay private', 
   }
   const doc = snapshot([claude], { issues: { 'private-marker-issue': 1 } });
   assert.equal(replay(t, [doc], 2).threads.length, 0);
+});
+
+test('request detail survives partial coverage across three providers', t => {
+  const rows = [claude, live(10, -1, { tid: claude.tid }), measured,
+    live(11, -1, { tid: measured.tid, model: measured.model, usage: prices(40, 2),
+      requests: 2, state: 'live', reason: 'in-progress' }),
+    ended(5, 10, 4, { model: google.model }), live(12, -16, { ...google, tid: tid + 5 })];
+  const result = replay(t, [snapshot(rows)]);
+  assert.deepEqual(result.activeThreads.map(r => [r.tokens, r.averageInput]), [[114, 20], [54, null]]);
+  assert.equal(result.hosts[0].averageInput, null);
+  assert.equal(result.tokens, 182);
+  assert.equal(result.affectedCount, 3);
+  assert.equal(result.ranking, 'incomplete');
 });
