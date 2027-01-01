@@ -400,7 +400,7 @@ async function run(f) {
       }
       const { loaded, g } = await inputs(f, false);
       const catalogs = f['--catalog-dir'] ? loadCatalogs(loaded?.settings, f['--catalog-dir']) : null;
-      const r = pick({ ...request, pools: g.pools, settings: loaded?.settings, catalogs });
+      const r = pick({ ...request, newWork: true, pools: g.workPools ?? g.pools, settings: loaded?.settings, catalogs });
       print(r);
       return r.action === 'held' ? 2 : 0;
     }
