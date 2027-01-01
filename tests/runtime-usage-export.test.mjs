@@ -523,7 +523,6 @@ test('query plans restrict history to newest rows and use indexes for live work'
     INSERT INTO @runs SELECT 'past-'||i, 'thread', 'completed', NULL, NULL, '{}' FROM seq;
     INSERT INTO @provider_turns SELECT run_id, thread_id, NULL, 'completed', '${iso(-2000)}',
       '${iso(-1999)}', '{"nativeTurnRef":null}' FROM @runs WHERE run_id LIKE 'past-%';`);
-  f.sql("UPDATE @runs SET status='legacy' WHERE run_id='run:ended'");
   const trace = join(f.home, 'plans');
   const doc = f.collect({ preload: `import { DatabaseSync } from 'node:sqlite';
     import { appendFileSync } from 'node:fs';
@@ -552,4 +551,6 @@ test('query plans restrict history to newest rows and use indexes for live work'
   assert.match(details, /SEARCH .*turn_items_run_ordinal_idx/);
   assert.match(details, /SEARCH .*\(run_attempt_id=\?\)/);
   assert.match(details, /SEARCH .*\(run_id=\?\)/);
+  f.sql("UPDATE @runs SET status='legacy' WHERE run_id='run:ended'");
+  assert.deepEqual(f.collect(), doc);
 });
