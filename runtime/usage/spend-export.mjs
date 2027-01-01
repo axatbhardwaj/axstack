@@ -47,7 +47,8 @@ Reserved for request measurements
   broken-log flag source problems. file-limit and export-limit flag
   reading limits for a single file or the entire export.`;
 
-const minute = 60000, hour = 60 * minute;
+// Keep all nine fractional digits when deciding which side of a cutoff a sign falls on.
+const millisecond = 1000000n, minute = 60000n * millisecond, hour = 60n * minute;
 const layout = Error('T3 changed its data format. Update the exporter for this version.');
 const limit = Error('Too many turns. Choose a shorter window.');
 const unavailable = Error('Cannot read the T3 database. Make sure T3 is running.');
@@ -58,7 +59,12 @@ const model = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/;
 const effort = /^(?:none|minimal|low|medium|high|xhigh|very_high|extra_high|max|ultra|ultracode|ultrathink|persistent|highest|extreme|adaptive)$/;
 const tier = /^[a-z][a-z0-9_-]{0,31}$/;
 const host = /^[a-zA-Z0-9](?:[a-zA-Z0-9.-]{0,61}[a-zA-Z0-9])?$/;
-const iso = ms => ms === null ? null : new Date(ms).toISOString();
+function iso(ns) {
+  if (ns === null) return null;
+  const remainder = (ns % millisecond + millisecond) % millisecond;
+  const stamp = new Date(Number((ns - remainder) / millisecond)).toISOString();
+  return remainder ? stamp.slice(0, -1) + String(remainder).padStart(6, '0') + 'Z' : stamp;
+}
 
 function requireShape(ok) {
   if (!ok) throw layout;
@@ -67,8 +73,9 @@ function time(value) {
   if (value === null) return null;
   requireShape(text(value) && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(value));
   const ms = Date.parse(value);
-  requireShape(Number.isFinite(ms) && iso(ms).slice(0, 19) === value.slice(0, 19));
-  return ms;
+  requireShape(Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 19) === value.slice(0, 19));
+  const tail = value.slice(23, -1).padEnd(6, '0');
+  return BigInt(ms) * millisecond + BigInt(tail);
 }
 function payload(bytes) {
   try {
@@ -142,7 +149,7 @@ function activity(doc, row, steps, reading) {
       observe(time(step.updated_at));
     }
   }
-  return { lastActivityAt: iso(latest), active: latest !== null && doc.now - latest <= 15 * minute };
+  return { lastActivityAt: iso(latest), active: latest !== null && doc.now - latest <= 15n * minute };
 }
 
 function project(doc, row, steps) {
@@ -238,7 +245,7 @@ function projections(db, doc) {
   let old = 0;
   for (const row of history.iterate()) {
     const start = time(row.start);
-    old = start !== null && start < doc.from - 24 * hour ? old + 1 : 0;
+    old = start !== null && start < doc.from - 24n * hour ? old + 1 : 0;
     include(row);
     if (old >= 32) break;
   }
@@ -265,8 +272,8 @@ function snapshot(path, hours) {
     db.exec('PRAGMA busy_timeout=200; PRAGMA query_only=ON; BEGIN');
     const { migration } = db.prepare('SELECT max(migration_id) migration FROM effect_sql_migrations').get();
     requireShape(Number.isSafeInteger(migration) && migration >= 0);
-    const now = Date.now();
-    const doc = { migration, now, from: now - hours * hour, issues: {}, rows: [] };
+    const now = BigInt(Date.now()) * millisecond;
+    const doc = { migration, now, from: now - BigInt(hours) * hour, issues: {}, rows: [] };
     projections(db, doc);
     verify();
     db.exec('COMMIT');
