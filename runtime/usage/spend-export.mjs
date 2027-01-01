@@ -128,6 +128,7 @@ function totals(value, required) {
 const prefix = 'orchestration_v2_projection_';
 const live = "status IN ('queued','preparing','starting','running','waiting')";
 const finished = ['completed', 'interrupted', 'failed', 'cancelled'];
+const terminal = "status IN ('completed','interrupted','failed','cancelled')";
 
 function activity(doc, row, steps, reading) {
   let latest = null;
@@ -202,11 +203,15 @@ function projections(db, doc) {
         'run_id', 'run_attempt_id', 'attempt_id', 'provider_turn_id'].includes(name)) requireShape(/^TEXT$/i.test(type));
     }
   }
+  // A renamed status can otherwise hide a queued run before its first turn.
+  const unexpected = db.prepare(`SELECT 1 FROM ${prefix}runs WHERE status IS NULL
+    OR NOT (${live} OR ${terminal} OR status='rolled_back') LIMIT 1`);
+  requireShape(!unexpected.get());
   const steps = db.prepare(`SELECT updated_at FROM ${prefix}turn_items INDEXED BY ${prefix}turn_items_run_ordinal_idx
     WHERE run_id=? AND provider_turn_id=?`);
   const columns = `t.provider_turn_id turnId, t.thread_id tid, t.run_attempt_id attempt, t.status,
     t.started_at start, t.completed_at end, CAST(t.payload_json AS BLOB) turnData,
-    r.run_id runId, r.thread_id runTid, r.status runStatus, CAST(r.payload_json AS BLOB) runData`;
+    r.run_id runId, r.thread_id runTid, CAST(r.payload_json AS BLOB) runData`;
   const current = db.prepare(`SELECT ${columns} FROM ${prefix}runs r INDEXED BY ${prefix}runs_recovery_idx
     LEFT JOIN ${prefix}run_attempts a ON a.run_id=r.run_id
     LEFT JOIN ${prefix}provider_turns t ON t.run_attempt_id=a.attempt_id WHERE r.${live}`);
@@ -216,8 +221,6 @@ function projections(db, doc) {
   const history = db.prepare(joined + ' ORDER BY t.rowid DESC');
   const seen = new Set(), pending = new Map(), started = new Set();
   function include(row) {
-    if (row.runId !== null) requireShape([...finished, 'rolled_back', 'preparing', 'queued', 'starting',
-      'running', 'waiting'].includes(row.runStatus));
     if (row.turnId === null) {
       pending.set(row.runId, row);
       return;
@@ -230,7 +233,8 @@ function projections(db, doc) {
   }
   for (const row of current.iterate()) include(row);
   // A turn can outlive the recovery status of its run.
-  for (const row of db.prepare(joined + " WHERE t.status IN ('running','pending')").iterate()) include(row);
+  const open = db.prepare(joined + ` WHERE t.status IS NULL OR NOT (t.${terminal})`);
+  for (const row of open.iterate()) include(row);
   let old = 0;
   for (const row of history.iterate()) {
     const start = time(row.start);
