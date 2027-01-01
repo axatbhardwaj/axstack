@@ -330,15 +330,10 @@ priv fn run_route(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Env, st
         .None
     }
 
-    // Load can outlive a change to the synced holds. Recheck before offering.
-    if holds.report.is_some() {
-        holds = try { host_holds(paths)? } catch { InputError { .. } => FleetHoldCheck {} }
-    }
-    let device = pick_device(pred.host_placement, load_opt, aliases, holds)
-    if holds.report is .Some(report) { device.held_hosts = report.hosts.clone() }
     let decision = Recommendation {
         role: role.clone(), owner: pred.owner.label.clone(), owner_fallback: pred.owner.fallback,
-        primary_strength: task, device, ignored_hints: ignored,
+        primary_strength: task, ignored_hints: ignored,
+        device: DeviceDecision { status: "pending" },
     }
     if role == "reviewer" { decision.unchecked.push("review round") }
     if standard { decision.notes.push("--tier standard is accepted for compatibility and the launch path chooses the effort.") }
@@ -349,6 +344,16 @@ priv fn run_route(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Env, st
     } else {
         allocate(mut decision, paths, dispatcher, forwarded)?
     }
+    // Load and allocation can both outlive a change to the synced holds.
+    if holds.report.is_some() {
+        holds = try { host_holds(paths)? } catch { InputError { .. } => FleetHoldCheck {} }
+    }
+    let device = pick_device(pred.host_placement, load_opt, aliases, holds)
+    if holds.report is .Some(report) { device.held_hosts = report.hosts.clone() }
+    if decision.status == "ok" && device.status.starts_with("hold_") {
+        decision.status = "hold_device"
+    }
+    decision.device = device
     let is_hold = decision.status != "ok"
     let encoded = std.json.encode<Recommendation>(decision)
     let pretty = std.json.format_pretty(encoded)?
