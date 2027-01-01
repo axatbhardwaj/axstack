@@ -46,7 +46,9 @@ async function management(config, path, body, onFailure) {
     return await response.json();
   } catch (error) {
     if (onFailure) {
-      const category = !response ? 'transport-error' : (response.ok ? 'invalid-answer' : 'management-refused');
+      let category = 'transport-error';
+      if (response && !response.ok) category = 'management-refused';
+      else if (response?.ok && error instanceof SyntaxError) category = 'invalid-answer';
       onFailure(diagnostic(category, httpStatus(response?.status), response?.headers?.has('retry-after') === true));
     }
     throw error;
