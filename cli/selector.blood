@@ -392,7 +392,8 @@ pub fn select_route(
     let candidates: Vec<CandidateScore> = []
     let fallback: Vec<CandidateScore> = []
     let rejected: Vec<RejectedCandidate> = []
-    let allow_reserve = norm_role == "reviewer" && (policy.purpose == "peer" || !policy.has_reviewer_exclusion)
+    let allow_reserve = norm_role == "reviewer"
+        && (policy.purpose == "peer" || policy.purpose == "release" || !policy.has_reviewer_exclusion)
 
     let card_ids = cards.models.keys_view()
     for i in 0..card_ids.len() {

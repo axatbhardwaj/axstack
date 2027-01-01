@@ -43,7 +43,7 @@ pub fn role_error(policy: SwitchPolicy) -> Option<str> {
     if !purpose.is_empty() {
         let valid = ((role == "driver" || role == "author") && (purpose == "performance" || purpose == "investigation"))
             || (role == "author" && purpose == "complex")
-            || (role == "reviewer" && purpose == "peer")
+            || (role == "reviewer" && (purpose == "peer" || purpose == "release"))
             || (role == "sweeper" && purpose == "maintenance")
         if !valid { return .Some("Invalid --purpose for --role") }
     }
