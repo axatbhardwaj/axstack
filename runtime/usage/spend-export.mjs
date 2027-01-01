@@ -28,7 +28,8 @@ Private JSON axstack-spend-export/2, replaced on success with permissions 0600
   usage holds inp (including cached and created), cached, created and outp.
   Null means unknown. A renamed optional field can make its value unknown.
   We assume T3 keeps the meaning of each counter. Separate child turns appear
-  only in issues. Totals omit any compaction T3 records separately.
+  only in issues. Each amount covers the main agent alone. T3 records
+  Claude's compaction and helper calls separately. This file excludes them.
 
 States and reasons
   unknown   No reliable amount. Running amounts are not measured yet
@@ -36,8 +37,10 @@ States and reasons
             times are unavailable. Inconsistent counts are contradictory.
             invalid flags rejected identifiers and settings.
             unsplit means the turn crossed the start of the window.
-            window-boundary means a Claude turn crossed that start or a
-            non-Google turn began less than 60 seconds into the window.
+            window-boundary applies to Claude turns that crossed the window
+            start or began less than 60 seconds after it. We also apply this
+            margin to unrecognized providers. Codex and Google totals count
+            from the start of the window.
   pending   Google reports usage only at completion (until-ended).
   incomplete   The amount is known but the request count is unknown
             (requests-unknown). No request counts are measured yet.
@@ -156,10 +159,12 @@ function activity(doc, row, steps, reading) {
   return { lastActivityAt: iso(latest), active: latest !== null && doc.now - latest <= 15n * minute };
 }
 
+const openTurn = status => status === 'pending' || status === 'running';
+
 function project(doc, row, steps) {
   const hasTurn = row.turnId !== null;
   const start = time(row.start), end = time(row.end);
-  const open = !hasTurn || row.status === 'pending' || row.status === 'running';
+  const open = !hasTurn || openTurn(row.status);
   const turn = hasTurn ? payload(row.turnData) : null;
   const ref = turn?.nativeTurnRef;
   const reading = turn?.tokenUsage;
@@ -171,8 +176,9 @@ function project(doc, row, steps) {
   const latest = reading == null ? null : time(reading.updatedAt);
   const driver = ref?.driver;
   const required = row.status === 'completed' && ['claudeAgent', 'codex', 'antigravity'].includes(driver);
-  const total = totals(turn?.turnTokenUsage, required);
-  if (!open && end !== null && end < doc.from) return;
+  const outside = !open && end !== null && end < doc.from;
+  const total = totals(turn?.turnTokenUsage, required && !outside);
+  if (outside) return;
   if (hasTurn && row.attempt === null) return issue(doc, 'subagents');
 
   const selection = row.runData === null ? null : payload(row.runData).modelSelection;
@@ -196,7 +202,7 @@ function project(doc, row, steps) {
     result.reason = 'unavailable';
   } else if (total.usage) {
     if (start < doc.from && driver !== 'claudeAgent') result.reason = 'unsplit';
-    else if (driver !== 'antigravity' && start < doc.from + minute) result.reason = 'window-boundary';
+    else if (driver !== 'antigravity' && driver !== 'codex' && start < doc.from + minute) result.reason = 'window-boundary';
     else {
       result.usage = total.usage;
       result.state = 'incomplete';
@@ -231,20 +237,21 @@ function projections(db, doc) {
     LEFT JOIN ${prefix}runs r ON r.run_id=a.run_id`;
   // One extra row detects overflow without silently truncating the result.
   const history = db.prepare(joined + ` ORDER BY t.rowid DESC LIMIT ${historyLimit + 1}`);
-  const seen = new Set(), pending = new Map(), started = new Set();
+  const seen = new Set(), pending = new Map();
   function include(row) {
     if (row.runId !== null) requireShape(runStates.has(row.runStatus));
-    if (row.turnId === null) {
-      pending.set(row.runId, row);
-      return;
-    }
     if (seen.has(row.turnId)) return;
     seen.add(row.turnId);
     if (seen.size > historyLimit) throw limit;
-    started.add(row.runId);
     project(doc, row, steps);
   }
-  for (const row of current.iterate()) include(row);
+  // A retry can leave only ended turns on a live run. An open turn on any
+  // attempt represents that run, regardless of the order of the joined rows.
+  for (const row of current.iterate()) {
+    if (openTurn(row.status)) pending.set(row.runId, null);
+    else if (!pending.has(row.runId)) pending.set(row.runId, row);
+    if (row.turnId !== null) include(row);
+  }
   let old = 0;
   for (const row of history.iterate()) {
     const start = time(row.start);
@@ -252,7 +259,11 @@ function projections(db, doc) {
     include(row);
     if (old >= 32) break;
   }
-  for (const [key, row] of pending) if (!started.has(key)) project(doc, row, steps);
+  for (const row of pending.values()) {
+    if (!row) continue;
+    const { runId, runTid, runData } = row;
+    project(doc, { runId, runTid, runData, turnId: null, start: null, end: null }, steps);
+  }
 }
 
 function identity(file) {
