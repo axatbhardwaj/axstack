@@ -103,12 +103,14 @@ function checkReviewReadback(attempt, round, latest, invokedAt) {
   const { threadId, parentThreadId, projectId, providerInstanceId, model, role, request, markerReplies } = attempt;
   const observed = readPriorReviewHistory({
     threadId, parentThreadId, projectId, providerInstanceId, model, role, request, markerReplies,
+    followUpRequests: attempt.followUpRequests,
     status: latest.status, runId: latest.runId, target: round.target,
   }, { location: attempt });
   if (!readbackMatches(observed, attempt, latest)) return 'direct T3 prior review differs from reconciled history';
 
   const last = observed.replies.at(-1);
-  const current = latest.status === 'completed' && last?.kind === 'verdict' ? last : null;
+  const current = !observed.invalidatedByFollowUp && latest.status === 'completed' && last?.kind === 'verdict'
+    ? last : null;
   if (current) {
     if (!object(attempt.formalReview)
       || attempt.formalReview.verdict !== current.verdict || attempt.formalReview.lane !== current.lane)
@@ -121,12 +123,12 @@ function checkReviewReadback(attempt, round, latest, invokedAt) {
   const runs = new Map(attempt.runs.map(run => [run.runId, run]));
   let markerIndex = 0;
   for (const reply of observed.replies) {
+    if (reply.lane !== undefined) lanes.push(reply.lane);
     if (reply.kind === 'absent') continue;
     const { resolution } = markerReplies[markerIndex++];
-    if (reply.kind === 'verdict') lanes.push(reply.lane);
-    if (reply === current && reply.verdict !== 'REQUEST_CHANGES') continue;
+    if (reply === current && reply.verdict === 'APPROVE') continue;
     if (!text(resolution?.sourceRef) || !(time(runs.get(reply.runId)?.completedAt) <= time(resolution.at)
-      && time(resolution.at) <= invokedAt)) return 'prior dissent, superseded verdict or malformed reply lacks a sourced resolution';
+      && time(resolution.at) <= invokedAt)) return 'prior review reply lacks a sourced resolution';
   }
   return { lane: strictest(lanes), verdict: current?.verdict ?? null };
 }
@@ -147,7 +149,9 @@ function checkAttempt(attempt, round, earliest, latest, history) {
     || !(earliest <= launchedAt && launchedAt <= endedAt && endedAt <= latest)
     || !inCustody(history.custody, attempt, launchedAt, endedAt)) return 'prior review binding or timing differs';
   if (attempt.threadId === null) {
+    const { followUpRequests = [] } = attempt;
     return attempt.runs.length === 0 && attempt.markerReplies.length === 0
+      && Array.isArray(followUpRequests) && followUpRequests.length === 0
       && attempt.formalReview === null && text(attempt.noReviewRef)
       ? { lane: attempt.dispatchedLane, verdict: null } : 'unreconciled prior launch without a T3 thread';
   }
