@@ -336,3 +336,28 @@ process.exitCode = 2;
         self.assertEqual(result["selected_effort_option"], "reasoningEffort")
         self.route("--strength", "coding_bugfix", "--role", "reviewer",
                    "--author-lab", "openai", code=2)
+
+    def test_forwarded_options(self):
+        self.compare("driver", "openai", dict.fromkeys(DRIVERS, 60))
+        for name in ("launch", "dispatch"):
+            script = self.folder / (name + ".mjs")
+            script.write_text("import {writeFileSync} from 'node:fs';\n"
+                              "writeFileSync('arguments', JSON.stringify(process.argv.slice(2)));\n"
+                              + script.read_text())
+        for role, flags in [
+            ("reviewer", ["--author-lab", "gpt-6.2-sol", "--exclude", "claude",
+                          "--security", "--purpose", "release"]),
+            ("author", ["--lab", "openai"]),
+            ("verifier", ["--mode", "video"]),
+            ("owner", ["--security"]),
+            ("scout", ["--tokens", "70000"]),
+        ]:
+            with self.subTest(role=role):
+                dispatcher = role in ("owner", "scout")
+                self.route("--role", role, "--strength", "other", *flags,
+                           calls=["dispatch" if dispatcher else "launch"])
+                args = json.loads((self.folder / "arguments").read_text())
+                expected = ["--json", "--role", "axstack-" + role, *flags]
+                if not dispatcher:
+                    expected.extend(["--task", "other", "--cards", str(self.folder / "cards")])
+                self.assertCountEqual(args, expected)
