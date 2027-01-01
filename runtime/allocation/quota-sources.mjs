@@ -182,7 +182,7 @@ export function mergeProbeIntoDisk(probe, disk, useRemember = false) {
   return merged;
 }
 
-export function finalizeQuota(probe, authoritative, holds, extraWarnings = []) {
+export function finalizeQuota(probe, authoritative, holds, extraWarnings = [], priorCache = authoritative) {
   const { o, agyError, inventoryUpdate } = probe;
   const sources = { ...probe.sources };
   let accounts = [...probe.accounts];
@@ -235,7 +235,7 @@ export function finalizeQuota(probe, authoritative, holds, extraWarnings = []) {
     const { pool, workPool, superseded } = authoritative
       ? reconcileDriverPool(
         driver, local.pool, authoritative, accounts, o.now, holdUntil,
-        { live: o.usage == null, readingClock: o.readingClock, outlook: o.outlook, keyOf: accountKey, localWorkPool: local.workPool },
+        { live: o.usage == null, readingClock: o.readingClock, outlook: o.outlook, keyOf: accountKey, localWorkPool: local.workPool, priorCache },
       ) : local;
     if (!superseded && (driver === 'antigravity' ? agyError : hubError)) {
       pool.degraded = true;
@@ -263,11 +263,17 @@ export function finalizeQuota(probe, authoritative, holds, extraWarnings = []) {
 export async function gather(o, rememberPresence = undefined) {
   const probe = await probeQuota(o);
   let authoritative = null;
+  let priorCache = null;
   const warnings = [];
+  const merge = (disk, write) => {
+    // The legacy merge can replace quota windows from a newer measurement with an older publication.
+    priorCache = disk;
+    return mergeProbeIntoDisk(probe, disk, write);
+  };
   if (probe.initialCache) {
     if (!o.readOnly && !o.noCache && probe.shouldMerge) {
       try {
-        authoritative = updateCache(o.cachePath, disk => mergeProbeIntoDisk(probe, disk, true),
+        authoritative = updateCache(o.cachePath, disk => merge(disk, true),
           { requireValid: probe.initialCachePresent });
       } catch (error) {
         if (error instanceof CacheDamage) throw error;
@@ -277,9 +283,9 @@ export async function gather(o, rememberPresence = undefined) {
     // A healthy cache can still be locked. Merge in memory only after verifying it again.
     if (!authoritative) {
       const state = readCacheState(o.cachePath, probe.initialCachePresent);
-      if (!state.missing) authoritative = mergeProbeIntoDisk(probe, state.cache, false);
+      if (!state.missing) authoritative = merge(state.cache, false);
     }
   }
   rememberPresence?.(probe.initialCachePresent || Boolean(authoritative));
-  return finalizeQuota(probe, authoritative, activeHolds(authoritative ?? {}, o.now), warnings);
+  return finalizeQuota(probe, authoritative, activeHolds(authoritative ?? {}, o.now), warnings, priorCache);
 }
