@@ -113,6 +113,20 @@ add('owner-floor', 'owner', labs, {
   accounts: [account('claude', 90, 150), account('openai', 30, 30), account('google', 90, 150)],
 });
 add('owner-floor-fallback', 'owner', [], { accounts: [account('openai', 85, 100)], expected: 'openai' });
+const ownerBelowFloor = account('openai', 78, 84); // 22% weekly remaining at 0.44x.
+const ownerAboveFloor = account('google', 68, 84); // 32% weekly remaining at 0.64x.
+add('owner-pin-below-floor-with-alternative', 'owner', [], {
+  accounts: [ownerBelowFloor, ownerAboveFloor, account('claude', 96, 84)],
+  flags: ['--lab', 'openai'], expected: null,
+});
+add('owner-pin-below-floor-without-alternative', 'owner', [], {
+  accounts: [ownerBelowFloor, account('google', 72, 84)],
+  flags: ['--lab', 'openai'], expected: 'openai',
+});
+add('owner-pin-above-floor', 'owner', [], {
+  accounts: [ownerBelowFloor, ownerAboveFloor, account('claude', 70)],
+  flags: ['--lab', 'google'], expanded: true, expected: 'google',
+});
 const reserve = account('google', 92.41); // A weekly reserve is identical in both views.
 const strongerReserve = account('google', 30, 50, 92.41);
 const healthyOpus = account('claude', 70, 100);
