@@ -10,7 +10,8 @@ const THREAD_IDENTITY = ['threadId', 'parentThreadId', 'projectId', 'providerIns
 const IDENTIFIER = /^[A-Za-z0-9](?:[A-Za-z0-9._~:-]|%[0-9A-Fa-f]{2})*$/;
 const UTC_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const REVIEW_MARKER = 'Axstack-Review:';
-const REVIEW_REPLY = /^Axstack-Review: (?<verdict>APPROVE|REQUEST_CHANGES|INCOMPLETE) lane=(?<lane>fast|normal|sensitive) (?<revision>base=(?<base>[0-9a-f]{40}|[0-9a-f]{64}) head=(?<head>[0-9a-f]{40}|[0-9a-f]{64}) digest=[0-9a-f]{64})$/;
+const REVIEW_REPLY = /^Axstack-Review: (?<verdict>APPROVE|REQUEST_CHANGES|INCOMPLETE) lane=(?<lane>fast|normal|sensitive) (?<revision>base=(?:[0-9a-f]{40}|[0-9a-f]{64}) head=(?:[0-9a-f]{40}|[0-9a-f]{64}) digest=[0-9a-f]{64})$/;
+const REVIEW_LANES = ['fast', 'normal', 'sensitive'];
 const GIT_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const PROOF_DIGEST = /^[0-9a-f]{64}$/;
 
@@ -71,37 +72,53 @@ function threadTimes(thread) {
   return { created, end: settled };
 }
 
-function checkMessages(messages, thread, terminalStatus) {
+function fromParent(message, parentThreadId) {
+  return message?.role === 'user' && message.createdBy === 'agent'
+    && message.creationSource === 'mcp' && message.senderThreadId === parentThreadId;
+}
+
+function checkMessages(messages, thread, terminalStatus, expectedFollowUps) {
   const { threadId, parentThreadId, runCount } = thread;
-  const [request, ...replies] = messages;
-  if (request?.role !== 'user' || request.runId !== runId(threadId, 1)
-    || request.createdBy !== 'agent' || request.creationSource !== 'mcp'
-    || request.senderThreadId !== parentThreadId) {
+  const [request, ...laterMessages] = messages;
+  if (!fromParent(request, parentThreadId) || request.runId !== runId(threadId, 1)) {
     return fail(threadId, 'missing the delegated request on the first run');
   }
 
+  const replies = [];
+  const followUpRequests = [];
   let previousOrdinal = 1;
-  for (const reply of replies) {
-    if (reply.role !== 'assistant' || reply.createdBy !== 'agent'
-      || reply.creationSource !== 'provider' || reply.senderThreadId !== null) {
-      return fail(threadId, 'expected only assistant messages after the delegated request');
-    }
-    const ordinal = Number(reply.runId.split(':').at(-1));
+  for (const message of laterMessages) {
+    const ordinal = Number(message.runId.split(':').at(-1));
     if (!Number.isSafeInteger(ordinal) || ordinal < previousOrdinal || ordinal > runCount
-      || reply.runId !== runId(threadId, ordinal)) {
-      return fail(threadId, 'assistant message refers to an unexpected run');
+      || message.runId !== runId(threadId, ordinal)) {
+      return fail(threadId, 'message refers to an unexpected run');
     }
     previousOrdinal = ordinal;
+    if (fromParent(message, parentThreadId)) {
+      const { runId, text } = message;
+      const expected = expectedFollowUps[followUpRequests.length];
+      if (!messageText(text) || expected?.runId !== runId || expected.text !== text) {
+        return fail(threadId, 'follow-up request differs from the recorded review history');
+      }
+      followUpRequests.push({ runId, text });
+    } else if (message.role === 'assistant' && message.createdBy === 'agent'
+      && message.creationSource === 'provider' && message.senderThreadId === null) {
+      replies.push(message);
+    } else {
+      return fail(threadId, 'unexpected message source after the delegated request');
+    }
   }
 
-  const final = replies.at(-1);
-  if (terminalStatus === 'completed' && (final?.runId !== thread.latestRunId || !messageText(final.text))) {
+  if (followUpRequests.length !== expectedFollowUps.length) return fail(threadId, 'recorded follow-up was not observed');
+  const final = laterMessages.at(-1);
+  if (terminalStatus === 'completed' && (final?.role !== 'assistant'
+    || final.runId !== thread.latestRunId || !messageText(final.text))) {
     return fail(threadId, 'missing final assistant reply on the latest run');
   }
-  return { request, final, replies };
+  return { request, final, replies, followUpRequests };
 }
 
-function readThread(expected, timeoutMs, firstRunOnly, location, terminalStatus = 'completed') {
+function readThread(expected, timeoutMs, firstRunOnly, location, terminalStatus = 'completed', followUpRequests = []) {
   const id = expected?.threadId;
   if (!object(expected) || !THREAD_IDENTITY.every((field) => identifier(expected[field]))
     || id === expected.parentThreadId
@@ -155,7 +172,7 @@ function readThread(expected, timeoutMs, firstRunOnly, location, terminalStatus 
     return fail(id, 'thread run does not match the expected ordinal');
   }
 
-  const checked = checkMessages(messages, thread, terminalStatus);
+  const checked = checkMessages(messages, thread, terminalStatus, followUpRequests);
   if (checked.status) return checked;
   const { parentThreadId, projectId, providerInstanceId, model, runCount, createdAt, updatedAt, settledAt } = thread;
   return {
@@ -199,37 +216,6 @@ function firstReviewLine(text) {
   return text.replace(/^[\r\n]+/, '').split(/\r?\n/, 1)[0];
 }
 
-/** Match a prior formal review request and final reply, including resumed runs. */
-export function readPriorReview(prior, { timeoutMs = DEFAULT_TIMEOUT_MS, location } = {}) {
-  const id = prior?.threadId;
-  const reply = typeof prior?.replyLine === 'string' && REVIEW_REPLY.exec(prior.replyLine)?.groups;
-  if (!reply || reply.base.length !== reply.head.length || prior.requestLine !== `${REVIEW_MARKER} ${reply.revision}`) {
-    return fail(id, 'invalid formal review request and reply lines');
-  }
-
-  const read = readThread(prior, timeoutMs, false, location);
-  if (read.status) return read;
-  const requests = reviewRequestLines(read.request.text);
-  const firstLine = firstReviewLine(read.final.text);
-  if (!read.request.text.startsWith(rolePrefix('review')) || requests.length !== 1 || requests[0] !== prior.requestLine
-    || firstLine !== prior.replyLine || read.final.text.split(REVIEW_MARKER).length !== 2) {
-    return fail(id, 'formal review request or final reply differs from the supplied lines');
-  }
-  return read.observed;
-}
-
-/** Reconcile a launched prior attempt with no formal verdict on any observed run. */
-export function readPriorAttempt(prior, { timeoutMs = DEFAULT_TIMEOUT_MS, location } = {}) {
-  if (!REVIEW_ENDS.includes(prior?.status)) return fail(prior?.threadId, 'invalid prior attempt status');
-  const read = readThread(prior, timeoutMs, false, location, prior.status);
-  if (read.status) return read;
-  if (!read.request.text.startsWith(rolePrefix('review')) || read.replies.some(reply =>
-    reply.text.split(/\r?\n/).some(line => line.trimStart().startsWith(REVIEW_MARKER)))) {
-    return fail(prior.threadId, 'prior attempt contains a formal review or differs from its delegated role');
-  }
-  return read.observed;
-}
-
 function reviewRevision(target) {
   if (!object(target)) return null;
   const { base, head, digest } = target;
@@ -240,36 +226,43 @@ function reviewRevision(target) {
   return `base=${base} head=${head} digest=${digest}`;
 }
 
-function observeReviewReply({ runId, text }, revision) {
+function observeReviewReply({ runId, text }, revision, invalidatedByFollowUp) {
   const observed = { runId, text };
   const marker = text.indexOf(REVIEW_MARKER);
   if (marker === -1) return { ...observed, kind: 'absent' };
 
   const replyLine = firstReviewLine(text);
   const header = REVIEW_REPLY.exec(replyLine)?.groups;
-  if (header && header.revision !== revision) return null;
-  if (header && text.indexOf(REVIEW_MARKER, marker + REVIEW_MARKER.length) === -1) {
+  if (!invalidatedByFollowUp && header?.revision === revision
+    && text.indexOf(REVIEW_MARKER, marker + REVIEW_MARKER.length) === -1) {
     return { ...observed, kind: 'verdict', verdict: header.verdict, lane: header.lane, replyLine };
   }
-  return { ...observed, kind: 'malformed' };
+  let laneIndex = -1;
+  for (const [, lane] of text.matchAll(/Axstack-Review: (?:APPROVE|REQUEST_CHANGES|INCOMPLETE) lane=(fast|normal|sensitive)(?=\s|$)/g)) {
+    laneIndex = Math.max(laneIndex, REVIEW_LANES.indexOf(lane));
+  }
+  return { ...observed, kind: 'malformed', ...(laneIndex >= 0 && { lane: REVIEW_LANES[laneIndex] }) };
 }
 
 /**
  * Compare the exact delegated review request and every marker-bearing reply
  * with the ordered history supplied by the owner. Return all observed assistant
- * messages as evidence. Verdicts and prose still need owner reconciliation
- * against full activity and confer no approval on this read.
+ * messages as evidence. Independently recorded parent follow-ups invalidate
+ * the whole attempt. Marker replies then carry evidence without verdict credit.
+ * The owner must reconcile full activity and any dispositions separately.
  */
 export function readPriorReviewHistory(prior, { timeoutMs = DEFAULT_TIMEOUT_MS, location } = {}) {
   const id = prior?.threadId;
   const revision = reviewRevision(prior?.target);
+  const { followUpRequests = [] } = prior ?? {};
   if (!revision || prior.role !== 'review' || !REVIEW_ENDS.includes(prior.status)
     || !messageText(prior.request) || !Array.isArray(prior.markerReplies)
-    || prior.markerReplies.length >= MAX_MESSAGES) {
+    || prior.markerReplies.length >= MAX_MESSAGES
+    || !Array.isArray(followUpRequests) || followUpRequests.length >= MAX_MESSAGES) {
     return fail(id, 'invalid prior review history expectation');
   }
 
-  const read = readThread(prior, timeoutMs, false, location, prior.status);
+  const read = readThread(prior, timeoutMs, false, location, prior.status, followUpRequests);
   if (read.status) return read;
   const requests = reviewRequestLines(read.request.text);
   if (read.request.text !== rolePrefix(prior.role) + prior.request
@@ -278,10 +271,10 @@ export function readPriorReviewHistory(prior, { timeoutMs = DEFAULT_TIMEOUT_MS, 
   }
 
   const replies = [];
+  const invalidatedByFollowUp = read.followUpRequests.length > 0;
   let markerIndex = 0;
   for (const reply of read.replies) {
-    const observed = observeReviewReply(reply, revision);
-    if (!observed) return fail(id, 'prior review verdict refers to a different target');
+    const observed = observeReviewReply(reply, revision, invalidatedByFollowUp);
     if (observed.kind !== 'absent') {
       const expected = prior.markerReplies[markerIndex++];
       if (expected?.runId !== observed.runId || expected.text !== observed.text) {
@@ -294,5 +287,5 @@ export function readPriorReviewHistory(prior, { timeoutMs = DEFAULT_TIMEOUT_MS, 
 
   const { base, head, digest } = prior.target;
   return { ...read.observed, terminalStatus: prior.status, role: prior.role, request: prior.request,
-    target: { base, head, digest }, replies };
+    target: { base, head, digest }, followUpRequests: read.followUpRequests, invalidatedByFollowUp, replies };
 }
