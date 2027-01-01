@@ -240,3 +240,92 @@ function projections(db, doc) {
   }
   for (const [key, row] of pending) if (!started.has(key)) project(doc, row, steps);
 }
+
+function identity(file) {
+  const stat = fs.lstatSync(file, { bigint: true });
+  if (!stat.isFile()) throw unavailable;
+  return stat.dev + ':' + stat.ino;
+}
+
+function snapshot(path, hours) {
+  const files = [path, path + '-wal', path + '-shm'];
+  const identities = files.map(identity);
+  const verify = () => files.forEach((file, i) => {
+    if (identity(file) !== identities[i]) throw unavailable;
+  });
+  // SQLite needs existing WAL side files even for read-only access.
+  verify();
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    verify();
+    db.exec('PRAGMA busy_timeout=200; PRAGMA query_only=ON; BEGIN');
+    const { migration } = db.prepare('SELECT max(migration_id) migration FROM effect_sql_migrations').get();
+    requireShape(Number.isSafeInteger(migration) && migration >= 0);
+    const now = Date.now();
+    const doc = { migration, now, from: now - hours * hour, issues: {}, rows: [] };
+    projections(db, doc);
+    verify();
+    db.exec('COMMIT');
+    return { doc, identities, verify };
+  } catch (error) {
+    if (error === limit) throw limit;
+    if (error === layout || error.errcode === 1) throw layout;
+    throw unavailable;
+  } finally { db.close(); verify(); }
+}
+
+function options(argv) {
+  const string = { type: 'string' };
+  const { values: v } = parseArgs({ args: argv, options: { host: string, out: string, hours: string, db: string } });
+  const hours = v.hours ?? '3';
+  if (!v.host || !host.test(v.host) || !v.out || !/^(?:[1-9]|1\d|2[0-3])$/.test(hours)) throw unavailable;
+  return { host: v.host, hours: Number(hours), out: resolve(v.out),
+    db: resolve(v.db ?? join(homedir(), '.t3/userdata/statev2.sqlite')) };
+}
+
+function publish(out, source, value) {
+  const dir = dirname(out);
+  function check() {
+    if (fs.realpathSync(dir) !== dir) throw unavailable;
+    const stat = fs.lstatSync(out, { throwIfNoEntry: false });
+    if (stat && (!stat.isFile() || source.identities.includes(identity(out)))) throw unavailable;
+    source.verify();
+  }
+  check();
+  const temp = join(dir, '.spend-' + randomUUID());
+  const fd = fs.openSync(temp, 'wx', 0o600);
+  try {
+    try {
+      fs.fchmodSync(fd, 0o600);
+      fs.writeFileSync(fd, JSON.stringify(value) + '\n');
+    } finally { fs.closeSync(fd); }
+    check();
+    fs.renameSync(temp, out);
+  } finally { fs.rmSync(temp, { force: true }); }
+}
+
+function main(argv) {
+  if (argv.length === 1 && argv[0] === '--help') {
+    console.log(help);
+    return 0;
+  }
+  let message = 'Check the arguments with --help.';
+  let previous = false;
+  try {
+    const { host, hours, out, db } = options(argv);
+    previous = fs.existsSync(out);
+    message = unavailable.message;
+    const source = snapshot(db, hours);
+    const { now, migration, issues, rows } = source.doc;
+    message = 'Choose a writable private destination.';
+    publish(out, source, { format: 'axstack-spend-export/2', host, hours, exportedAt: iso(now), migration, issues, rows });
+    return 0;
+  } catch (error) {
+    if (error === layout || error === limit) message = error.message;
+    const result = previous ? 'Kept the previous file.' : 'No file was written.';
+    console.error('Usage export failed. ' + message + ' ' + result);
+    return 1;
+  }
+}
+
+if (import.meta.main) process.exitCode = main(process.argv.slice(2));
