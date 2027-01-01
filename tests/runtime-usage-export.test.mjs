@@ -372,6 +372,7 @@ for (const change of [
   "UPDATE @runs SET payload_json=json_remove(payload_json,'$.modelSelection.options[0].value')",
   "UPDATE @runs SET payload_json=json_remove(payload_json,'$.modelSelection.options[0].id')",
   'DROP TABLE effect_sql_migrations', "UPDATE effect_sql_migrations SET migration_id='bad'",
+  'DROP INDEX @run_attempts_run_ordinal_idx', 'DROP INDEX @provider_turns_attempt_idx',
   'DROP TABLE @run_attempts', 'DROP INDEX @runs_recovery_idx', 'DROP INDEX @turn_items_run_ordinal_idx',
   'ALTER TABLE @provider_turns DROP COLUMN started_at',
   'ALTER TABLE @provider_turns ADD COLUMN new_time INTEGER; ALTER TABLE @provider_turns DROP COLUMN completed_at; ALTER TABLE @provider_turns RENAME COLUMN new_time TO completed_at',
@@ -421,8 +422,8 @@ test('only classified columns and payload properties are read', t => {
       return trace(obj, obj.modelSelection ? 'run' : 'turn');
     };` });
   const classified = {
-    pragma_table_info: 'name type', effect_sql_migrations: 'migration_id',
-    runs: 'run_id thread_id status payload_json',
+    pragma_table_info: 'name type', effect_sql_migrations: 'migration_id ROWID',
+    runs: 'run_id thread_id status payload_json ROWID',
     run_attempts: 'run_id attempt_id',
     provider_turns: 'provider_turn_id thread_id run_attempt_id status started_at completed_at payload_json ROWID',
     turn_items: 'provider_turn_id run_id updated_at',
@@ -522,6 +523,7 @@ test('query plans restrict history to newest rows and use indexes for live work'
     INSERT INTO @runs SELECT 'past-'||i, 'thread', 'completed', NULL, NULL, '{}' FROM seq;
     INSERT INTO @provider_turns SELECT run_id, thread_id, NULL, 'completed', '${iso(-2000)}',
       '${iso(-1999)}', '{"nativeTurnRef":null}' FROM @runs WHERE run_id LIKE 'past-%';`);
+  f.sql("UPDATE @runs SET status='legacy' WHERE run_id='run:ended'");
   const trace = join(f.home, 'plans');
   const doc = f.collect({ preload: `import { DatabaseSync } from 'node:sqlite';
     import { appendFileSync } from 'node:fs';
