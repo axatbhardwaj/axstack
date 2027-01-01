@@ -183,6 +183,7 @@ const starting = live('second', g, null, null, {
   ...restart, ...quiet, requested: -17, runStatus: 'starting', noTurn: true, attempt: true, reason: 'not-measured',
 });
 form('restart between turns', interrupted, starting);
+form('restart before a new attempt', interrupted, { ...starting, attempt: false });
 form('restart after old work', done('first', g, 12, {
   ...restart, status: 'interrupted', start: -200, end: -190, hidden: true,
 }), starting);
