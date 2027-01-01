@@ -360,18 +360,14 @@ export async function planLaunch(argv, options = {}) {
   const request = parse(argv);
   if (!request.hold && options.releaseReview !== undefined) return launchReleaseReview(request, options);
   const recovery = !request.hold && request.flags['--after-council'] ? await launchRecovery(request, options.recovery) : null;
-  if (recovery?.hold) {
-    checkEarlyInputs(request.flags);
-    return recovery.hold;
-  }
   const data = { cards: request.cards, read: options.read ?? readInputs };
-  const answer = request.hold ? held(request.hold) : await decide(request, data, recovery?.budget);
+  const answer = request.hold ? held(request.hold) : recovery?.hold ?? await decide(request, data, recovery?.budget);
   if (!data.snapshot) {
-    // Early holds skip input reads. A supplied usage snapshot keeps
-    // readInputs offline. Otherwise check only the named settings.
-    if (request.flags['--usage-file']) await readInputs(request.flags);
+    // Validate explicit snapshot files offline even on an early hold. A
+    // caller-supplied input reader replaces the file-backed snapshot.
+    if (request.flags['--usage-file'] && !options.read) await readInputs(request.flags);
     else checkEarlyInputs(request.flags);
-    if (request.hold) return answer;
+    if (request.hold || recovery?.hold) return answer;
   }
   const { code, result } = answer;
   if (recovery) return { code, result };
