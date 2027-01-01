@@ -248,6 +248,9 @@ export function finalizeQuota(probe, authoritative, holds, extraWarnings = [], p
     workPools[lab] = workPool;
     familyEvidence[lab] = sourceFailed ? null : evidence;
   }
+  // The legacy cache can collapse distinct hub logins. Its restored rows
+  // can pace work but cannot prove the inventory needed to omit a family.
+  if (!probe.hubSeen) Object.defineProperty(familyEvidence, 'missingCurrentHubInventory', { value: true });
   const warnings = [...new Set(extraWarnings.filter(Boolean))];
   // Keep the gathered decision evidence available to callers without changing CLI status/default/idle output.
   return Object.defineProperty({
