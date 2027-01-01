@@ -10,7 +10,9 @@ const THREAD_IDENTITY = ['threadId', 'parentThreadId', 'projectId', 'providerIns
 const IDENTIFIER = /^[A-Za-z0-9](?:[A-Za-z0-9._~:-]|%[0-9A-Fa-f]{2})*$/;
 const UTC_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const REVIEW_MARKER = 'Axstack-Review:';
-const REVIEW_REPLY = /^Axstack-Review: (?:APPROVE|REQUEST_CHANGES|INCOMPLETE) lane=(?:fast|normal|sensitive) (base=([0-9a-f]{40}|[0-9a-f]{64}) head=([0-9a-f]{40}|[0-9a-f]{64}) digest=[0-9a-f]{64})$/;
+const REVIEW_REPLY = /^Axstack-Review: (?<verdict>APPROVE|REQUEST_CHANGES|INCOMPLETE) lane=(?<lane>fast|normal|sensitive) (?<revision>base=(?<base>[0-9a-f]{40}|[0-9a-f]{64}) head=(?<head>[0-9a-f]{40}|[0-9a-f]{64}) digest=[0-9a-f]{64})$/;
+const GIT_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const PROOF_DIGEST = /^[0-9a-f]{64}$/;
 
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const identifier = (value) => typeof value === 'string' && value.length <= 2048 && IDENTIFIER.test(value);
@@ -189,18 +191,26 @@ export function readCouncilSeat(seat, { timeoutMs = DEFAULT_TIMEOUT_MS, location
   return read.observed;
 }
 
+function reviewRequestLines(text) {
+  return text.split(/\r?\n/).filter(line => /^Axstack-Review:\s+base=/.test(line.trim()));
+}
+
+function firstReviewLine(text) {
+  return text.replace(/^[\r\n]+/, '').split(/\r?\n/, 1)[0];
+}
+
 /** Match a prior formal review request and final reply, including resumed runs. */
 export function readPriorReview(prior, { timeoutMs = DEFAULT_TIMEOUT_MS, location } = {}) {
   const id = prior?.threadId;
-  const reply = typeof prior?.replyLine === 'string' && REVIEW_REPLY.exec(prior.replyLine);
-  if (!reply || reply[2].length !== reply[3].length || prior.requestLine !== `Axstack-Review: ${reply[1]}`) {
+  const reply = typeof prior?.replyLine === 'string' && REVIEW_REPLY.exec(prior.replyLine)?.groups;
+  if (!reply || reply.base.length !== reply.head.length || prior.requestLine !== `${REVIEW_MARKER} ${reply.revision}`) {
     return fail(id, 'invalid formal review request and reply lines');
   }
 
   const read = readThread(prior, timeoutMs, false, location);
   if (read.status) return read;
-  const requests = read.request.text.split(/\r?\n/).filter((line) => /^Axstack-Review:\s+base=/.test(line.trim()));
-  const firstLine = read.final.text.replace(/^[\r\n]+/, '').split(/\r?\n/, 1)[0];
+  const requests = reviewRequestLines(read.request.text);
+  const firstLine = firstReviewLine(read.final.text);
   if (!read.request.text.startsWith(rolePrefix('review')) || requests.length !== 1 || requests[0] !== prior.requestLine
     || firstLine !== prior.replyLine || read.final.text.split(REVIEW_MARKER).length !== 2) {
     return fail(id, 'formal review request or final reply differs from the supplied lines');
@@ -218,4 +228,71 @@ export function readPriorAttempt(prior, { timeoutMs = DEFAULT_TIMEOUT_MS, locati
     return fail(prior.threadId, 'prior attempt contains a formal review or differs from its delegated role');
   }
   return read.observed;
+}
+
+function reviewRevision(target) {
+  if (!object(target)) return null;
+  const { base, head, digest } = target;
+  if (typeof base !== 'string' || typeof head !== 'string' || base.length !== head.length
+    || !GIT_HASH.test(base) || !GIT_HASH.test(head) || typeof digest !== 'string' || !PROOF_DIGEST.test(digest)) {
+    return null;
+  }
+  return `base=${base} head=${head} digest=${digest}`;
+}
+
+function observeReviewReply({ runId, text }, revision) {
+  const observed = { runId, text };
+  const marker = text.indexOf(REVIEW_MARKER);
+  if (marker === -1) return { ...observed, kind: 'absent' };
+
+  const replyLine = firstReviewLine(text);
+  const header = REVIEW_REPLY.exec(replyLine)?.groups;
+  if (header && header.revision !== revision) return null;
+  if (header && text.indexOf(REVIEW_MARKER, marker + REVIEW_MARKER.length) === -1) {
+    return { ...observed, kind: 'verdict', verdict: header.verdict, lane: header.lane, replyLine };
+  }
+  return { ...observed, kind: 'malformed' };
+}
+
+/**
+ * Compare the exact delegated review request and every marker-bearing reply
+ * with the ordered history supplied by the owner. Return all observed assistant
+ * messages as evidence. Verdicts and prose still need owner reconciliation
+ * against full activity and confer no approval on this read.
+ */
+export function readPriorReviewHistory(prior, { timeoutMs = DEFAULT_TIMEOUT_MS, location } = {}) {
+  const id = prior?.threadId;
+  const revision = reviewRevision(prior?.target);
+  if (!revision || prior.role !== 'review' || !REVIEW_ENDS.includes(prior.status)
+    || !messageText(prior.request) || !Array.isArray(prior.markerReplies)
+    || prior.markerReplies.length >= MAX_MESSAGES) {
+    return fail(id, 'invalid prior review history expectation');
+  }
+
+  const read = readThread(prior, timeoutMs, false, location, prior.status);
+  if (read.status) return read;
+  const requests = reviewRequestLines(read.request.text);
+  if (read.request.text !== rolePrefix(prior.role) + prior.request
+    || requests.length !== 1 || requests[0] !== `${REVIEW_MARKER} ${revision}`) {
+    return fail(id, 'prior review request, role or target differs from recorded history');
+  }
+
+  const replies = [];
+  let markerIndex = 0;
+  for (const reply of read.replies) {
+    const observed = observeReviewReply(reply, revision);
+    if (!observed) return fail(id, 'prior review verdict refers to a different target');
+    if (observed.kind !== 'absent') {
+      const expected = prior.markerReplies[markerIndex++];
+      if (expected?.runId !== observed.runId || expected.text !== observed.text) {
+        return fail(id, 'prior review marker replies differ from recorded history');
+      }
+    }
+    replies.push(observed);
+  }
+  if (markerIndex !== prior.markerReplies.length) return fail(id, 'recorded prior review markers were not observed');
+
+  const { base, head, digest } = prior.target;
+  return { ...read.observed, terminalStatus: prior.status, role: prior.role, request: prior.request,
+    target: { base, head, digest }, replies };
 }
