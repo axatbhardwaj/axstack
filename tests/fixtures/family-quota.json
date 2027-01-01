@@ -2,7 +2,7 @@
   "labs": ["claude", "openai", "google"],
   "windows": ["weekly", "session"],
   "thresholds": [
-    { "remaining": 0, "tier": "emergency" },
+    { "remaining": 0, "tier": "exhausted" },
     { "remaining": 4.99, "tier": "emergency" },
     { "remaining": 5, "tier": "reserve" },
     { "remaining": 10, "tier": "reserve" },
