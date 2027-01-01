@@ -337,7 +337,8 @@ export function pacePool(lab, accounts, { now = Date.now(), ...opts } = {}) {
 
 // A family reduction needs proof from every seat, including those omitted from the work averages.
 function familyQuotaEvidence(basis, workPool, hasViableSeats, { now, decisionNow = now, workBlocked }) {
-  if (now !== decisionNow || !basis.healthy.length || workPool.hold || workPool.degraded || basis.duplicates) return null;
+  if (now !== decisionNow || workPool.hold) return null;
+  if (!basis.healthy.length || basis.degraded.length || basis.duplicates || basis.inventoryFailed) return null;
 
   const ids = new Set();
   const ttl = freshTtlFor(basis.driver);
