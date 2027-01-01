@@ -1230,6 +1230,11 @@ test('a clean reply on the same release packet supplies history without authorit
   assert.deepEqual(await check(evidence), { action: 'verified', authority: false, errors: [] });
   delete attempt.resolution;
   assert.equal((await check(evidence)).action, 'held', 'the prior window supplies no current verdict');
+  prior.target = evidence.invocation.target;
+  bindHistorical(evidence, attempt, modelSpec('opus').model, 'medium');
+  assert.equal((await check(evidence)).action, 'held', 'the mislaunched reviewer cannot supply release approval');
+  attempt.resolution = attempt.replies[0].resolution;
+  assert.deepEqual(await check(evidence), { action: 'verified', authority: false, errors: [] });
 });
 
 test('holds release recovery on missing attempts, altered bindings or unresolved history', async t => {
@@ -1258,3 +1263,129 @@ test('holds release recovery on missing attempts, altered bindings or unresolved
     assert.equal((await check(evidence)).action, 'held', String(edit));
   }
 });
+
+const historicalFixture = purpose => purpose === 'release' ? releaseHistory(6, false, 'reviewer') : fixture();
+const allReplies = attempt => attempt.replies ?? attempt.markerReplies;
+
+function bindHistorical(evidence, attempt, model, effort) {
+  attempt.model = evidence.payloads[attempt.threadId].thread.model = model;
+  const [key] = Object.keys(attempt.options);
+  attempt.options = { [key]: effort };
+  for (const run of attempt.runs) Object.assign(run, { model, options: attempt.options, executedModel: `${model}-${effort}` });
+  attempt.noReviewRef = 't3:recorded-ineligible-binding';
+  for (const reply of allReplies(attempt)) reply.resolution = { at: attempt.endedAt, sourceRef: 't3:resolved-ineligible-review' };
+}
+
+for (const purpose of ['own', 'release']) {
+  test(`${purpose} history records retired and mislaunched reviewers without credit`, async t => {
+    const install = t3Fixture(t);
+    for (const [model, effort] of [['claude-opus-5-5', 'high'], ['claude-opus-5-6', 'medium']]) {
+      const evidence = historicalFixture(purpose);
+      const attempt = evidence.owner.rounds[1].attempts.at(-1);
+      const payload = evidence.payloads[attempt.threadId];
+      bindHistorical(evidence, attempt, model, effort);
+      const reply = allReplies(attempt).at(-1);
+      install(evidence.payloads);
+      assert.deepEqual(await check(evidence), { action: 'verified', authority: false, errors: [] });
+      if (attempt.formalReview) {
+        const { noReviewRef, formalReview } = attempt;
+        delete attempt.noReviewRef;
+        assert.equal((await check(evidence)).action, 'held', 'formal approval does not grant credit');
+        attempt.noReviewRef = noReviewRef;
+        formalReview.verdict = 'REQUEST_CHANGES';
+        assert.equal((await check(evidence)).action, 'held', 'rewritten historical verdict');
+        formalReview.verdict = 'APPROVE';
+      }
+      delete reply.resolution;
+      assert.equal((await check(evidence)).action, 'held', 'missing disposition');
+      reply.resolution = { at: attempt.endedAt, sourceRef: 't3:resolved-ineligible-review' };
+      attempt.runs[0].executedModel = model + '-max';
+      assert.equal((await check(evidence)).action, 'held', 'executed effort differs');
+      attempt.runs[0].executedModel = model;
+      attempt.model = payload.thread.model = 'claude';
+      for (const run of attempt.runs) run.model = run.executedModel = 'claude';
+      install(evidence.payloads);
+      assert.equal((await check(evidence)).action, 'held', 'a family name is not a model');
+    }
+  });
+}
+
+test('a peer stand-in cannot use an ineligible binding or a late verdict', async t => {
+  const install = t3Fixture(t);
+  for (const key of ['refused', 'partner', 'substitute']) {
+    const replay = peerStandIn('missing');
+    bindHistorical(replay.evidence, replay[key], replay[key].model, 'medium');
+    install(replay.evidence.payloads);
+    assert.match((await check(replay.evidence)).errors[0], /peer stand-in lacks/);
+  }
+  const { evidence, partner, substitute } = peerStandIn('missing');
+  wakeHistorical(evidence, partner, substitute.launchedAt + 100);
+  install(evidence.payloads);
+  assert.equal((await check(evidence)).action, 'verified', 'the original verdict preceded the replacement');
+  evidence.payloads[partner.threadId].messages.at(-2).text = 'Waiting for evidence.';
+  partner.markerReplies.shift();
+  install(evidence.payloads);
+  assert.match((await check(evidence)).errors[0], /peer stand-in lacks/);
+});
+
+function wakeHistorical(evidence, attempt, end) {
+  const payload = evidence.payloads[attempt.threadId];
+  const last = payload.messages.at(-1);
+  const resumed = { ...attempt.runs.at(-1), runId: runId(attempt.threadId, attempt.runs.length + 1),
+    requestedAt: end - 10, startedAt: end - 9, completedAt: end, status: 'completed' };
+  const late = attempt.purpose === 'release' ? JSON.stringify({ decision: 'request-changes',
+    findings: ['Recheck rollback.'], summary: 'Rollback needs a fresh check.' })
+    : last.text.replace(/\bAPPROVE\b/, 'REQUEST_CHANGES');
+  attempt.runs.push(resumed);
+  attempt.endedAt = end;
+  const resolution = { at: end, sourceRef: 't3:late-dissent-resolved' };
+  if (attempt.formalReview) attempt.formalReview.verdict = 'REQUEST_CHANGES';
+  else attempt.resolution = resolution;
+  const replies = allReplies(attempt);
+  for (const reply of replies) reply.resolution = resolution;
+  replies.push({ runId: resumed.runId, text: late, resolution });
+  Object.assign(payload.thread, { runCount: attempt.runs.length, status: 'completed',
+    latestRunId: resumed.runId, updatedAt: iso(end + 1), itemCount: payload.thread.itemCount + 1 });
+  payload.messages.push({ ...last, runId: resumed.runId, text: late });
+}
+
+for (const purpose of ['own', 'release']) {
+  test(`${purpose} history retains later runs through both round and Council cutoffs`, async t => {
+    const install = t3Fixture(t);
+    for (const index of [1, 2]) {
+      const evidence = historicalFixture(purpose);
+      const [attempt] = evidence.owner.rounds[index].attempts;
+      const cutoff = index === 1 ? evidence.owner.rounds[2].attempts[0].launchedAt : evidence.owner.council.notBefore;
+      const first = attempt.runs[0];
+      const shift = cutoff - first.completedAt;
+      first.completedAt = cutoff;
+      for (const run of attempt.runs.slice(1)) {
+        run.requestedAt += shift;
+        run.startedAt += shift;
+        run.completedAt += shift;
+      }
+      const invokedAt = evidence.invocation.requestedAt;
+      wakeHistorical(evidence, attempt, invokedAt);
+      install(evidence.payloads);
+      assert.deepEqual(await check(evidence), { action: 'verified', authority: false, errors: [] });
+      first.completedAt += 1;
+      assert.equal((await check(evidence)).action, 'held', 'initial run exceeded its cutoff');
+      first.completedAt = cutoff;
+      attempt.endedAt += 1;
+      assert.equal((await check(evidence)).action, 'held', 'full lifetime exceeded invocation time');
+      attempt.endedAt = invokedAt;
+      const last = allReplies(attempt).pop();
+      assert.equal((await check(evidence)).action, 'held', 'late reply omitted');
+      allReplies(attempt).push(last);
+      const { resolution } = last;
+      delete last.resolution;
+      assert.equal((await check(evidence)).action, 'held', 'late dissent unresolved');
+      last.resolution = resolution;
+      const [custody] = evidence.owner.custody;
+      evidence.owner.custody = [{ ...custody, through: invokedAt - 5 },
+        { ...custody, from: invokedAt - 5, through: invokedAt - 4, worktreePath: '/private/transferred', transferRef: 't3:out' },
+        { ...custody, from: invokedAt - 4, transferRef: 't3:back' }];
+      assert.equal((await check(evidence)).action, 'held', 'late lifetime crossed a custody change');
+    }
+  });
+}
