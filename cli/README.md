@@ -176,8 +176,10 @@ Neither establishes live eligibility or approval.
 
 ### Later review rounds
 
-Always supply the actual `--round`. The cap is two rounds, three with
-`--security`. For **each** later own or peer round add `--after-council`
+Count PR and release rounds separately. Multiple seats count as one
+round. Keep counting across revisions, transfers and restarts. Supply
+the actual `--round`. The cap is two rounds, three with `--security`.
+Preserve the strictest lane. For **each** later round add `--after-council`
 in the owner's process. The CLI alone holds. Use
 `dispatch(parseArgs(argv), options)` in [dispatch](../runtime/allocation/dispatch.mjs)
 for reviewers and both race modes, or `planLaunch(argv, options)` in
@@ -185,37 +187,59 @@ for reviewers and both race modes, or `planLaunch(argv, options)` in
 models. Set `options.recovery` to `{ work, record, reconcileOwner }`.
 
 - Bind `work` to the real `workId`, fresh `requestId`, `requestedAt`,
-  `location` and `target` (base, head and digest). Supply the recovery
-  Council `record` separately.
+  `location` and `target` (base, head and digest for PRs, full candidate
+  for releases). Supply the recovery Council `record` separately.
 - In `reconcileOwner(actual)`, independently verify the exact invocation,
   including purpose, selection, writers and exclusions. Return
   `{ invocation, custody, rounds, council }` from original sources. Page T3
   across coordinators, children and handoffs. Reject prior request use
   across processes because the replay guard is process-local. For round
-  five include rounds one through four in order with each target, every
-  attempt, failure, resumed run, verdict and resolution. Exclude release reviews.
+  five include rounds one through four for that purpose in order. Keep
+  each target, every attempt (even failed launches without threads), all
+  runs, exact requests, follow-ups and replies. A follow-up invalidates
+  the review. Give malformed or wrong-target verdicts no credit. Record
+  dated, sourced resolutions for invalid, incomplete, superseded or
+  dissenting replies and dispositions for attempts without credit.
 - For `council.proposals` and `council.judges` retain each stage's original
   in-memory quota result `g` and its pools. Supply the actual raw accounts,
   inventory, holds, settings, effective catalogs and validity times alongside
   it. Verify both launches against activity and capability rereads. Hold
   if originals are missing. Clones, claims and digests cannot replace them.
-  See the [round four and five examples](../tests/runtime-allocation-review-recovery.test.mjs).
+  An explicit null in the original reduction evidence can support only
+  a full panel when both raw and effective selections agree on all
+  bindings and meet their deadlines.
+  See the [recovery examples](../tests/runtime-allocation-review-recovery.test.mjs).
 
 ### Independent release review
 
-For a qualifying release use `--role axstack-reviewer --purpose release`
-with every `--author-lab`. Pass `{ releaseReview }` to either Node entry
-point above. Without the callback this only selects a reviewer.
-`releaseReview({ flags, selection })` checks the real inputs and returns
-the independently frozen release candidate with its full writer history.
+Use `--role axstack-reviewer --purpose release` with `--author-lab` for
+every writer and `--exclude` for other exclusions. Within the cap, the
+flags alone select a reviewer. For a reduced review pass
+`options.releaseReview`. Beyond the cap **always** pass both
+`options.releaseReview` and `options.recovery` to either Node entry point.
+
+1. `releaseReview({ flags, selection })` checks the actual selection and
+   returns the independently frozen candidate. For recovery, `work.target`
+   must match its purpose, review ID, location, window, source, artifact,
+   destination, proof, rollback and full writer history, including discarded work.
+2. After preflight, `reconcileOwner(actual)` verifies the operation, lab,
+   binding, reduction, pins and any launch task or named model. Return
+   each release round's original candidate and all replies in order.
+   Supply `{ at, sourceRef }` for each attempt and reply except a clean,
+   fresh approval of the exact current candidate and its final reply.
+   Include `unresolvedObjections: []` only after resolving objections from
+   both PR and release work. A preflight hold consumes nothing. Successful
+   recovery consumes the request once.
+
 Assign the exact `result.delegateArgs.task` before
-`result.releaseReview.validUntil`.
-Call the returned `verifyReleaseReview(seat, ownerActivity, asOf)` with
-independent T3 history through the decision so it checks the original
-selection. Require one fresh high-effort approval outside all writers on
-the exact source, artifact, target, proof and rollback. Resolve objections.
-Keep all other gates. Neither PR recovery nor the own PR quota fallback
-applies here. Installation alone never qualifies.
+`result.releaseReview.validUntil` (exclusive). Keep both outside approvals
+unless the current release qualifies for one, regardless of Council size.
+Only a reduced plan returns `verifyReleaseReview(seat, ownerActivity, asOf)`.
+Use independent T3 history through the decision to verify a fresh high-effort
+approval outside all writers on that exact candidate. Earlier approvals
+never transfer. Neither the own PR fallback nor installation alone qualifies.
+Keep all other gates. Verification grants no live authority.
+See the [release examples](../tests/runtime-allocation-release-review.test.mjs).
 
 ## Route host selection
 
