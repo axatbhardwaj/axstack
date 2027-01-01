@@ -18,7 +18,7 @@ const now = '2026-03-01T10:00:00Z';
 const reset = '2026-03-04T22:00:00Z';
 const checked = state => state === 'stale' ? '2026-03-01T09:49:00Z' : now;
 const used = state => ({ behind: 82, reserve: 94, exhausted: 100 }[state] ?? 43);
-const session = state => state === 'throttled' ? 95 : 20;
+const session = state => state === 'emergency' ? 96 : 20;
 
 function usage(openai = 'ok', claude = 'ok', google = 'ok') {
   const account = (driver, state) => ({
@@ -285,7 +285,7 @@ describe('launch helper', { concurrency: 2 }, () => {
     const file = cards();
     file.models[neon].domain_strengths_0_100.coding_bugfix = 41;
     save(scores, file);
-    for (const state of ['behind', 'estimated', 'stale', 'unknown', 'reserve', 'exhausted', 'throttled']) {
+    for (const state of ['behind', 'estimated', 'stale', 'unknown', 'reserve', 'exhausted', 'emergency']) {
       save(events, usage('ok', state));
       const pick = await run(driver);
       const pool = pick.pools.claude;
@@ -615,7 +615,7 @@ describe('launch helper', { concurrency: 2 }, () => {
       assert.match(result.reason, reason);
       if (result.reason.includes('fixed')) assert.doesNotMatch(result.reason, /no eligible/);
     }
-    for (const state of ['reserve', 'throttled', 'exhausted']) {
+    for (const state of ['reserve', 'emergency', 'exhausted']) {
       save(events, usage(state));
       await refuse(driver, astra, new RegExp(state));
     }
@@ -664,6 +664,30 @@ describe('launch helper', { concurrency: 2 }, () => {
     const result = await run([...query, '--settings', settings, ...user(sonnet), '--launch', 'thread']);
     assert.deepEqual(result.modelSelection, { instanceId: 'custom', model: sonnet, options: { effort: 'medium' } });
     await refuse([...reviewer, '--exclude', 'openai', '--exclude', 'claude'], astra, /excluded/);
+  });
+
+  test('named and automatic launch enforce essential review quota against real alternatives', async t => {
+    const { run, live, save, events } = fixture(t);
+    save(events, usage('behind', 'reserve', 'ok'));
+    const flags = [...reviewer, '--capabilities', live];
+    assert.equal((await run(flags)).delegateArgs.target.model, astra);
+    for (const model of [opus, fable]) {
+      assert.match((await run([...flags, ...user(model)], 2)).reason, /reserve/);
+    }
+
+    const caps = capabilities();
+    caps.providers[0].canRunChildTask = false;
+    save(live, caps);
+    assert.equal((await run(flags)).delegateArgs.target.model, opus);
+    for (const model of [opus, fable]) {
+      assert.equal((await run([...flags, ...user(model)])).delegateArgs.target.model, model);
+    }
+
+    const second = [...flags, '--exclude', 'openai'];
+    assert.match((await run([...second, ...user(opus)], 2)).reason, /reserve/);
+    const peer = [...second, '--purpose', 'peer'];
+    assert.equal((await run(peer)).delegateArgs.target.model, opus);
+    assert.equal((await run([...peer, ...user(fable)])).delegateArgs.target.model, fable);
   });
 
   test('a purpose is separate from the required task type, even when valid for the role', async t => {
@@ -755,7 +779,7 @@ describe('launch helper', { concurrency: 2 }, () => {
       ['reviewer', writer, usage('behind', 'behind', 'ok')],
       ['author', writer, usage('ok', 'ok', 'behind')],
       ['driver', [], usage('unknown', 'unknown', 'unknown')],
-      ['driver', [], usage('exhausted', 'reserve', 'throttled')],
+      ['driver', [], usage('exhausted', 'reserve', 'emergency')],
     ]) {
       save(events, readings);
       const query = [...role(name), ...flags];
@@ -966,7 +990,7 @@ test('task and purpose influence match the actual change in final launch setting
         const target = result.delegateArgs?.target;
         if (!purpose) plain.set(type, target);
         if (type === 'other') other = target;
-        const blocked = ['exhausted', 'throttled'].includes(state) || (named && purpose === 'maintenance');
+        const blocked = ['exhausted', 'emergency'].includes(state) || (named && purpose === 'maintenance');
         assert.equal(code, blocked ? 2 : 0, result.reason);
         assert.equal(result.pools.google.state, state);
         if (!named) {
@@ -1005,7 +1029,7 @@ test('task and purpose influence match the actual change in final launch setting
       }
     }
   }
-  for (const state of ['ok', 'behind', 'unknown', 'exhausted', 'throttled']) {
+  for (const state of ['ok', 'behind', 'unknown', 'exhausted', 'emergency']) {
     save(events, usage(state, state, state));
     for (const available of [true, false]) {
       if (available) save(scores, cards());

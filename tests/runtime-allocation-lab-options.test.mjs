@@ -25,15 +25,16 @@ function fixture(t, command) {
     providerInstances: Object.fromEntries(drivers.map((driver) =>
       [driver, { driver, enabled: true }])),
   });
-  const snapshots = ([claude = 20, openai = 20, google = 20]) => [{
+  const snapshots = ([claude = 20, openai = 20, google = 20], sessionUsed = 0, secondOpenAI, secondSessionUsed = sessionUsed) => [{
     kind: 'cliproxy', checkedAt: now,
-    accounts: [[drivers[0], claude], [drivers[1], openai]]
-      .map(([driver, usedPercent]) => ({
-        id: driver, driver, usageLimits: { checkedAt: now, windows: [
+    accounts: [[drivers[0], claude], [drivers[1], openai],
+      ...(secondOpenAI === undefined ? [] : [[drivers[1], secondOpenAI]])]
+      .map(([driver, usedPercent], index) => ({
+        id: `${driver}-${index}`, driver, usageLimits: { checkedAt: now, windows: [
           { kind: 'weekly', id: 'weekly', resetsAt, usedPercent,
             windowDurationMins: 10080 },
           { kind: 'session', id: 'session', resetsAt: until,
-            usedPercent: 0, windowDurationMins: 300 },
+            usedPercent: index === 0 ? 0 : index === 1 ? sessionUsed : secondSessionUsed, windowDurationMins: 300 },
         ] },
       })),
   }, ...(google === null ? [] : [{
@@ -48,8 +49,8 @@ function fixture(t, command) {
   const script = fileURLToPath(new URL(
     `../runtime/allocation/${command}.mjs`, import.meta.url,
   ));
-  return (role, args, expected, { used = [], holds = {} } = {}) => {
-    const usage = write('usage', snapshots(used));
+  return (role, args, expected, { used = [], holds = {}, sessionUsed, secondOpenAI, secondSessionUsed } = {}) => {
+    const usage = write('usage', snapshots(used, sessionUsed, secondOpenAI, secondSessionUsed));
     const cache = write('cache', { version: 1, accounts: {}, holds });
     const flags = [...(command === 'quota' ? ['pick'] : []),
       '--role', `axstack-${role}`, ...args];
@@ -146,6 +147,56 @@ for (const security of [[], ['--security']]) {
 }
 
 for (const command of ['dispatch', 'quota']) {
+  test(`${command} applies each new-work boundary in either window`, (t) => {
+    const run = fixture(t, command);
+    for (const remaining of [0, 1, 4.99, 5, 7.59, 10, 10.01]) {
+      for (const session of [false, true]) {
+        const used = 100 - remaining;
+        const input = { used: [100, session ? 20 : used, 100], sessionUsed: session ? used : 0 };
+        const state = remaining === 0 ? 'exhausted' : remaining < 5 ? 'emergency' : remaining <= 10 ? 'reserve' : session ? 'ok' : 'behind';
+        const ordinary = run('driver', ['--lab', 'openai'], remaining > 10 ? 'openai' : held(/no eligible target/), input);
+        assert.equal(ordinary.pools.openai.state, state);
+        if (remaining > 0 && remaining < 5) assert.ok(ordinary.excluded.some(({ reason }) => /emergency.only/i.test(reason)));
+        run('reviewer', ['--author-lab', 'claude'], remaining >= 5 ? 'openai' : held(/no eligible target/), input);
+      }
+    }
+  });
+
+  test(`${command} pools a positive subscription and excludes an exhausted one`, (t) => {
+    const run = fixture(t, command);
+    for (const [first, remaining, expected] of [[99, 7.5, held(/no eligible target/)], [100, 14, 'openai']]) {
+      for (const [input, window] of [
+        [{ used: [100, first, 100], secondOpenAI: 86 }, 'remaining'],
+        [{ used: [100, 20, 100], secondOpenAI: 20, sessionUsed: first, secondSessionUsed: 86 }, 'sessionRemaining'],
+      ]) {
+        const picked = run('driver', [], expected, input);
+        assert.equal(picked.pools.openai[window], remaining);
+        run('reviewer', ['--author-lab', 'google'], 'openai', input);
+      }
+    }
+  });
+
+  test(`${command} preserves review independence and refuses a reserve pin when a healthy reviewer is eligible`, (t) => {
+    const run = fixture(t, command);
+    const input = { used: [92.41, 20, 89.99] };
+    const pin = ['--lab', 'claude'];
+    run('reviewer', writer, 'google', input);
+    run('reviewer', [...writer, ...pin], held(/reserve/), input);
+    const sole = { used: [92.41, 20, 100] };
+    run('reviewer', [...writer, ...pin], 'claude', sole);
+    const second = [...writer, '--exclude', 'google', ...pin];
+    run('reviewer', second, held(/reserve/), input);
+    run('reviewer', [...second, '--purpose', 'peer'], 'claude', input);
+    run('reviewer', [...second, '--purpose', 'peer'], held(/manual hold/), { ...input, holds: { claude: until } });
+  });
+
+  test(`${command} yields the new owner floor only when healthy quota is otherwise eligible`, (t) => {
+    const run = fixture(t, command);
+    run('owner', [], 'openai', { used: [96, 78, 93] });
+    run('owner', ['--lab', 'openai'], 'openai', { used: [96, 78, 93] });
+    run('owner', ['--lab', 'openai'], held(/below 0\.60x/), { used: [96, 78, 68] });
+  });
+
   test(`${command} reviewer enforces lab independence`, (t) => {
     const run = fixture(t, command);
     const pin = [...writer, '--lab', 'claude'];
