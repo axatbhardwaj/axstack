@@ -207,9 +207,10 @@ function expected(r, key) {
     const last = Math.max(...r.steps);
     return { ...r, last, active: last >= -15 };
   }
-  if (['cachedInputTokens', 'cacheCreationTokens'].includes(key) && r.usage) return { ...r, ...unknown('unavailable') };
+  if (['cachedInputTokens', 'cacheCreationTokens'].includes(key) && r.total?.usageStatus === 'complete') return { ...r, ...unknown('unavailable') };
   if (key === 'options' || key === 'value') return { ...r, settings: blank };
   if (key === 'effort') return { ...r, settings: { effort: null } };
+  if (key === c && r.id === 'c-cross') return { ...r, ...cross };
   if (key === g && r.end === null && r.provider === g) return { ...r, reason: 'not-measured' };
   return r;
 }
