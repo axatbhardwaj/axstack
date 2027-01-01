@@ -1,5 +1,6 @@
 """Compare the release CLI with the checkout's allocation entry points."""
 
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -79,7 +80,7 @@ class RouteTests(unittest.TestCase):
         return subprocess.run(args, cwd=self.folder, env=dict(HOME=str(self.folder), PATH=os.defpath),
                               capture_output=True, text=True, timeout=10)
 
-    def compare(self, role, preferred, remaining, *flags, baseline=25):
+    def compare(self, role, preferred, remaining, *flags, baseline=25, snapshot=None):
         cards = json.loads((ROOT / "tests/fixtures/cards.json").read_text())
         winner = {"openai": "gpt-6.3-astra", "claude": "claude-opus-5.6", "google": "gemini-4-neon"}[preferred]
         if role == "author" and preferred == "openai" and "--purpose" not in flags:
@@ -91,7 +92,7 @@ class RouteTests(unittest.TestCase):
         elif preferred != "openai":
             cards["models"]["gpt-6.3-astra"]["domain_strengths_0_100"]["coding_bugfix"] = baseline
         (self.folder / "cards").write_text(json.dumps(cards))
-        (self.folder / "usage").write_text(json.dumps(usage(remaining)))
+        (self.folder / "usage").write_text(json.dumps(snapshot or usage(remaining)))
         script = "dispatch" if role in ("owner", "scout") else "launch"
         args = [] if script == "dispatch" else ["--task", "coding_bugfix", "--cards", str(self.folder / "cards")]
         direct = self.run_command(self.node, script + ".mjs", "--role", "axstack-" + role,
@@ -141,6 +142,43 @@ class RouteTests(unittest.TestCase):
         ]:
             with self.subTest(role=role, flags=flags):
                 self.compare(role, preferred, dict.fromkeys(labs, 60), *flags)
+
+    def test_different_weekly_resets(self):
+        snapshot = usage(dict.fromkeys(DRIVERS, 60))
+        accounts = snapshot[0]["accounts"]
+        second = deepcopy(accounts[0])
+        second["id"] = "second"
+        second["usageLimits"]["windows"][0]["resetsAt"] = "2026-01-05T05:00:00Z"
+        accounts.append(second)
+        for hours in (2, 1):
+            earlier = deepcopy(snapshot)
+            at = NOW.replace("05:00", f"{5 - hours:02}:00")
+            for account in earlier[0]["accounts"]:
+                limits = account["usageLimits"]
+                limits["checkedAt"] = at
+                limits["windows"][0]["usedPercent"] -= hours * 10
+            (self.folder / "usage").write_text(json.dumps(earlier))
+            quota = ROOT.parent / "runtime/allocation/quota.mjs"
+            seed = self.run_command(self.node, quota, "status", "--json", "--now", at,
+                                    "--usage-file", "usage", "--settings", "settings", "--cache-file", "cache")
+            self.assertEqual(seed.returncode, 0, seed.stderr)
+        for role, flags, status in [
+            ("driver", ["--lab", "google"], "ok"), ("owner", [], "ok"),
+            ("scout", ["--tokens", "1000"], "ok"), ("scout", ["--tokens", "80001"], "hold"),
+        ]:
+            with self.subTest(role=role, flags=flags):
+                result = self.compare(role, "google", {}, *flags, snapshot=snapshot)
+                self.assertEqual(result["status"], status)
+                warning = next(w for w in result["quotaWarnings"] if w["lab"] == "openai")
+                self.assertIsNone(warning["weeklyResetAt"])
+                self.assertTrue(warning["projectedExhaustionAt"])
+
+    def test_unsupported_purpose(self):
+        for role, flags in [("driver", []), ("verifier", ["--mode", "video"])]:
+            with self.subTest(role=role):
+                result = self.compare(role, "google", dict.fromkeys(DRIVERS, 60),
+                                      "--purpose", "unknown", *flags)
+                self.assertEqual(result["status"], "hold")
 
     def test_role_matrix(self):
         for role, options in [
@@ -266,7 +304,18 @@ class RouteTests(unittest.TestCase):
                 self.assertIn("Omit", message)
                 self.assertEqual(len(message.splitlines()), 1)
 
+    def test_exclude_lab_requires_reviewer(self):
+        self.compare("author", "claude", dict.fromkeys(DRIVERS, 60), "--author-lab", "claude")
+        for role in ("author", "driver", "owner", "scout", "verifier", "sweeper"):
+            with self.subTest(role=role):
+                error = self.route("--exclude-lab", "claude", "--role", role, "--strength", "other",
+                                   code=1, calls=[])
+                self.assertIn("--author-lab", error)
+                self.assertEqual(len(error.splitlines()), 1)
+
     def test_saved_and_missing(self):
+        missing = self.route("--quota-json", "missing", code=2, calls=[])
+        self.assertIn("status and candidates still accept saved reports", missing["reason"])
         (self.folder / "saved").write_text(json.dumps(dict(pools={})))
         result = self.route("--quota-json", "saved", code=2, calls=[])
         self.assertIn("status and candidates", result["reason"])
@@ -305,7 +354,9 @@ process.exitCode = {code};
     def test_hold_keeps_host_advice_and_warnings(self):
         warning = dict(lab="openai", reason="runs-out-before-reset",
                        projectedExhaustionAt=NOW, weeklyResetAt=RESET)
-        reply = dict(action="held", reason="Exact reason.", quotaWarnings=[warning],
+        warnings = [warning, dict(warning, lab="google", weeklyResetAt=None),
+                    dict(warning, lab="claude", projectedExhaustionAt=None)]
+        reply = dict(action="held", reason="Exact reason.", quotaWarnings=warnings,
                      replay=dict(argv=["private"]))
         (self.folder / "launch.mjs").write_text(f"""
 import {{appendFileSync}} from 'node:fs';
@@ -321,7 +372,7 @@ process.exitCode = 2;
         result = self.route("--router-json", "prediction", code=2)
         self.assertEqual(result["device"]["status"], "hold_unknown_host_holds")
         self.assertEqual(result["reason"], reply["reason"])
-        self.assertEqual(result["quotaWarnings"], [warning])
+        self.assertEqual(result["quotaWarnings"], warnings)
         self.assertNotIn("private", json.dumps(result))
 
     def test_role_card_identity(self):
