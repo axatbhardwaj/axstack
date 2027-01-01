@@ -49,7 +49,7 @@ export function fixture(t) {
     db.prepare(`INSERT OR REPLACE INTO ${prefix}${table} VALUES(${params})`).run(...values);
   }
   function turn(record, change = () => {}) {
-    const { id, provider, start, end, steps = [], options = defaults, thread = 'thread-' + id } = record;
+    const { id, provider, start, end, steps = [], options = structuredClone(defaults), thread = 'thread-' + id } = record;
     const runId = 'run:' + id, attempt = 'attempt-' + id;
     const model = record.model ?? provider + '-sample';
     const run = { modelSelection: { model, options: options ?? undefined }, title: 'private-marker-title' };
