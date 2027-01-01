@@ -1,0 +1,169 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+import { readCouncilSeat, readPriorReview } from '../runtime/allocation/council-t3.mjs';
+
+const directory = mkdtempSync(join(tmpdir(), 'axstack-t3-reader-'));
+const response = join(directory, 'response.json');
+const originalPath = process.env.PATH;
+const fakeT3 = join(directory, 't3');
+writeFileSync(fakeT3, `#!/bin/sh
+test "$#" = 6 && test "$1" = thread && test "$2" = show &&
+test "$4" = --messages && test "$5" = 1000 && test "$6" = --json || exit 91
+test "$3" = 'thread:delegated-task:command%3Amcp%3Afixture' || exit 92
+/bin/cat '${response}'
+`, { mode: 0o700 });
+process.env.PATH = `${directory}:${originalPath}`;
+after(() => {
+  process.env.PATH = originalPath;
+  rmSync(directory, { recursive: true, force: true });
+});
+
+const threadId = 'thread:delegated-task:command%3Amcp%3Afixture';
+const run = (ordinal) => `run:thread:${encodeURIComponent(threadId)}:ordinal:${ordinal}`;
+const seat = {
+  threadId, runId: run(1), parentThreadId: 'mcp:launch:parent', projectId: 'project-fixture',
+  providerInstanceId: 'codex', model: 'gpt-6.3-astra', role: 'design',
+  request: 'Frozen brief\nwith an exact trailing newline.\n',
+  output: 'The exact final reply.\n',
+  startedAt: Date.parse('2027-01-01T10:00:01.000Z'),
+  completedAt: Date.parse('2027-01-01T10:02:00.000Z'),
+};
+
+function payload() {
+  const { threadId, parentThreadId, projectId, providerInstanceId, model } = seat;
+  return {
+    error: null,
+    thread: {
+      threadId, parentThreadId, projectId, providerInstanceId, model,
+      createdBy: 'agent', creationSource: 'mcp', relationshipToParent: 'subagent',
+      status: 'completed', activeRunId: null, pendingRequestCount: 0, latestRunId: run(1),
+      runCount: 1, itemCount: 12, createdAt: '2027-01-01T10:00:00.000Z',
+      updatedAt: '2027-01-01T10:02:10.000Z', settled: false, settledAt: null,
+    },
+    messages: [
+      { role: 'user', runId: run(1), createdBy: 'agent', creationSource: 'mcp',
+        senderThreadId: parentThreadId, text: `Act as the design sub-agent for this task.\n\n${seat.request}` },
+      assistant(1, 'A progress update.'),
+      assistant(1, seat.output),
+    ],
+  };
+}
+
+function assistant(ordinal, text) {
+  return { role: 'assistant', runId: run(ordinal), createdBy: 'agent', creationSource: 'provider',
+    senderThreadId: null, text };
+}
+
+function stub(value) {
+  writeFileSync(response, JSON.stringify(value));
+}
+
+test('reads exactly one real CLI request and the final reply of the first run', () => {
+  stub(payload());
+  const result = readCouncilSeat(seat);
+  assert.equal(result.status, 'pass', result.reason);
+  assert.equal(result.runId, run(1));
+  assert.equal(result.model, seat.model);
+  for (const field of ['executedModel', 'effort', 'startedAt', 'completedAt']) {
+    assert.equal(Object.hasOwn(result, field), false);
+  }
+});
+
+test('rejects a forged or replayed Council seat and incomplete CLI evidence', () => {
+  const changes = {
+    'wrong thread': (record) => { record.thread.threadId = 'other'; },
+    'wrong project': (record) => { record.thread.projectId = 'other'; },
+    'wrong parent': (record) => { record.thread.parentThreadId = 'other'; },
+    'wrong model': (record) => { record.thread.model = 'other'; },
+    'wrong provider': (record) => { record.thread.providerInstanceId = 'other'; },
+    'fork': (record) => { record.thread.relationshipToParent = 'fork'; },
+    'error': (record) => { record.error = { message: 'run error' }; },
+    'pending request': (record) => { record.thread.pendingRequestCount = 1; },
+    'active run': (record) => { record.thread.activeRunId = run(2); },
+    'pending background work': (record) => { record.thread.pendingBackgroundTasks = [{ id: 'task' }]; },
+    'unfinished run': (record) => { record.thread.status = 'waiting'; },
+    'reused thread': (record) => { record.thread.runCount = 2; },
+    'another run output': (record) => { record.messages.at(-1).runId = run(2); },
+    'missing identity': (record) => { delete record.messages[0].senderThreadId; },
+    'extra request': (record) => { record.messages.splice(1, 0, record.messages[0]); },
+    'untrusted sender': (record) => { record.messages[0].senderThreadId = 'other'; },
+    'changed request bytes': (record) => { record.messages[0].text = record.messages[0].text.trimEnd(); },
+    'changed role prefix': (record) => { record.messages[0].text = record.messages[0].text.replace('design', 'review'); },
+    'changed final bytes': (record) => { record.messages.at(-1).text += ' '; },
+    'matching interim response': (record) => { record.messages.push(assistant(1, 'Different final reply.')); },
+    'impossible timing': (record) => { record.thread.createdAt = '2027-01-01T10:01:00.000Z'; },
+    'missing timing': (record) => { delete record.thread.updatedAt; },
+    'clipped message': (record) => { record.messages.at(-1).textTruncated = true; },
+    'limit reached': (record) => {
+      record.messages.splice(1, 0, ...Array.from({ length: 997 }, () => assistant(1, 'Progress.')));
+      record.thread.itemCount = 1000;
+    },
+  };
+  for (const [label, change] of Object.entries(changes)) {
+    const record = payload();
+    change(record);
+    stub(record);
+    assert.notEqual(readCouncilSeat(seat).status, 'pass', label);
+  }
+  stub(payload());
+  assert.notEqual(readCouncilSeat({ ...seat, threadId: '--help' }).status, 'pass');
+  assert.notEqual(readCouncilSeat({ ...seat, runId: run(2) }).status, 'pass');
+});
+
+const base = '1'.repeat(40);
+const head = '2'.repeat(40);
+const digest = '3'.repeat(64);
+const revision = `base=${base} head=${head} digest=${digest}`;
+const prior = {
+  threadId, runId: run(3), parentThreadId: seat.parentThreadId, projectId: seat.projectId,
+  providerInstanceId: seat.providerInstanceId, model: seat.model,
+  requestLine: `Axstack-Review: ${revision}`,
+  replyLine: `Axstack-Review: REQUEST_CHANGES lane=sensitive ${revision}`,
+};
+
+function priorPayload() {
+  const record = payload();
+  Object.assign(record.thread, { runCount: 3, latestRunId: run(3) });
+  record.messages[0].text = `Act as the review sub-agent for this task.\n\nReview the frozen revision.\n${prior.requestLine}\n`;
+  record.messages.push(assistant(2, 'Waiting for the tests.'), assistant(3, `\n${prior.replyLine}\nFindings.`));
+  return record;
+}
+
+test('counts one formal review request even when its reply follows continuations', () => {
+  stub(priorPayload());
+  const result = readPriorReview(prior);
+  assert.equal(result.status, 'pass', result.reason);
+  assert.equal(result.runId, run(3));
+  assert.equal(result.runCount, 3);
+});
+
+test('requires a prior review’s actual request and exact final reply lines', () => {
+  for (const change of [
+    (record) => { record.messages[0].text += prior.requestLine; },
+    (record) => { record.messages[0].text = record.messages[0].text.replace(prior.requestLine, 'Another request.'); },
+    (record) => { record.messages[0].text = record.messages[0].text.replace('Act as the review', 'Act as the design'); },
+    (record) => { record.messages.splice(-1, 0, { ...record.messages[0], runId: run(3) }); },
+    (record) => { record.messages.at(-1).text = record.messages.at(-1).text.replace('REQUEST_CHANGES', 'APPROVE'); },
+    (record) => { record.messages.at(-1).text += `\n${prior.replyLine}`; },
+    (record) => { record.messages.at(-1).runId = run(2); },
+  ]) {
+    const record = priorPayload();
+    change(record);
+    stub(record);
+    assert.notEqual(readPriorReview(prior).status, 'pass');
+  }
+  stub(priorPayload());
+  assert.notEqual(readPriorReview({ ...prior, runId: run(2) }).status, 'pass');
+});
+
+test('fails closed on malformed, clipped, or unavailable CLI transport', () => {
+  for (const bytes of [Buffer.from([0xff]), '{', 'null', '[]', '{"thread": {}}', ' '.repeat(8 * 1024 * 1024 + 1)]) {
+    writeFileSync(response, bytes);
+    assert.equal(readCouncilSeat(seat).status, 'unknown');
+  }
+  rmSync(response);
+  assert.equal(readCouncilSeat(seat).status, 'unknown');
+});
