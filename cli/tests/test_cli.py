@@ -499,8 +499,7 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(move["modelSelection"], owner(dest))
 
     def check_unknown_verifier(self, report, chosen):
-        self.assertIsNone(chosen["ranked_candidates"][0]["quota_pressure"])
-        self.assertIsNone(chosen["ranked_candidates"][0]["quota_remaining_pct"])
+        self.assertEqual(chosen["ranked_candidates"], [])
         pool = report["pools"]["claude"]
         self.assertEqual(pool["state"], "unknown")
         for field in ("state", "knownAccounts", "viableAccounts", "degraded", "stale", "hold",
@@ -1079,6 +1078,118 @@ console.log(JSON.stringify(rankHosts({
         settings.parent.mkdir(parents=True)
         os.link(home / ".cache/axstack/quota.json", settings)
         self.cli("status", *flags, code=1, error="--quota-script")
+
+    def work_quota(self, seats, *, google=None, reset="2026-01-01T06:00:00Z"):
+        accounts = []
+        for index, (lab, weekly, session) in enumerate(seats):
+            driver = {"openai": "codex", "claude": "claudeAgent"}[lab]
+            windows = [dict(id=kind, kind=kind, usedPercent=100 - remaining,
+                            windowDurationMins=duration, resetsAt=reset)
+                       for kind, remaining, duration in
+                       [("weekly", weekly, 10080), ("session", session, 300)]]
+            accounts.append(dict(id=f"seat-{index}", driver=driver,
+                                 usageLimits=dict(checkedAt=NOW, windows=windows)))
+        observations = [{"accounts": accounts}]
+        if google is not None:
+            observations.append(dict(kind="antigravity", checkedAt=NOW, buckets=[
+                dict(id="neon", window="weekly", remaining_fraction=google / 100, reset_time=reset)]))
+        usage = self.write("work-usage", observations)
+        script = ROOT.parent / "runtime/allocation/quota.mjs"
+        return json.loads(subprocess.check_output(
+            [self.node, script, "status", "--json", "--no-cache", "--now", NOW,
+             "--usage-file", usage], env=self.env, cwd=self.tmp, timeout=10))
+
+    def work_route(self, report, *flags, selected=None):
+        result = json.loads(self.cli("route", "--cards", CARDS, "--quota-json",
+                                     self.write("work-quota", report), *flags,
+                                     code=0 if selected else 2))
+        self.assertEqual(result["selected_lab"], selected)
+        if selected is None:
+            self.assertIsNone(result["selected_model"])
+            self.assertEqual(result["ranked_candidates"], [])
+        return result
+
+    def test_new_work_quota_tiers(self):
+        review = ("--role", "reviewer", "--author-lab", "google")
+        for remaining in (0, 1, 4.99, 5, 7.59, 10, 10.01):
+            for weekly, session in ((remaining, 70), (70, remaining)):
+                with self.subTest(weekly=weekly, session=session):
+                    report = self.work_quota([("openai", weekly, session)])
+                    self.work_route(report, *review, selected="openai" if remaining >= 5 else None)
+                    held = self.work_route(report, "--lab", "openai",
+                                           selected="openai" if remaining > 10 else None)
+                    if 0 < remaining < 5:
+                        self.assertTrue(any("emergency" in row["reason"]
+                                            for row in held["rejected"] if row["lab"] == "openai"))
+                    if remaining == 0:
+                        self.assertFalse(any("emergency" in row["reason"] for row in held["rejected"]))
+
+    def test_review_reserve_and_pins(self):
+        review = ("--role", "reviewer", "--author-lab", "openai")
+        report = self.work_quota([], google=7.59)
+        self.assertNotIn("workPools", report)
+        self.work_route(report, *review, "--lab", "google", selected="google")
+        self.work_route(report, *review, "--exclude", "claude", "--lab", "google")
+        self.work_route(report, *review, "--exclude", "claude", "--lab", "google",
+                        "--purpose", "peer", selected="google")
+        report = self.work_quota([("claude", 70, 7.59)], google=20)
+        chosen = self.work_route(report, *review, selected="google")
+        self.assertEqual({row["lab"] for row in chosen["ranked_candidates"]}, {"google"})
+        self.work_route(report, *review, "--lab", "claude")
+
+    def test_owner_floor_falls_back_to_eligible_family(self):
+        report = self.work_quota([("openai", 15, 70)], reset="2026-01-03T07:00:00Z")
+        self.assertNotIn("workPools", report)
+        self.assertLess(report["pools"]["openai"]["quotaPressure"], 0.6)
+        self.work_route(report, "--role", "owner", selected="openai")
+        report["pools"]["openai"].update(stale=True)
+        self.work_route(report, "--role", "owner")
+
+    def test_route_preserves_real_work_holds(self):
+        review = ("--role", "reviewer", "--author-lab", "google")
+        report = self.work_quota([("openai", 70, 7.59), ("claude", 20, 70)])
+        chosen = self.work_route(report, *review, selected="claude")
+        self.assertNotIn("openai", {row["lab"] for row in chosen["ranked_candidates"]})
+        for hold in (dict(hold="2026-01-01T06:00:00Z"), dict(stale=True), dict(historicalBlock=True)):
+            with self.subTest(hold=hold):
+                held = deepcopy(report)
+                held["pools"]["openai"].update(hold)
+                self.cli("route", "--cards", CARDS, "--quota-json", self.write("conflict", held),
+                         *review, code=1, error="workPools")
+                held["workPools"]["openai"].update(hold)
+                self.work_route(held, *review, "--lab", "openai")
+
+    def test_work_pool_changes_do_not_change_idle_planning(self):
+        for first in (0, 1):
+            for seats in [(first, 14), (14, first)]:
+                with self.subTest(seats=seats):
+                    report = self.work_quota([("openai", weekly, 70) for weekly in seats])
+                    work = report.get("workPools", report["pools"])["openai"]
+                    self.assertAlmostEqual(work["remaining"], 7.5 if first else 14)
+                    self.work_route(report, "--lab", "openai", selected=None if first else "openai")
+                    self.work_route(report, "--role", "reviewer", "--author-lab", "google",
+                                    selected="openai")
+                    legacy = dict(report)
+                    legacy.pop("workPools", None)
+                    for args in [("status",), ("candidates", "--pressure-only"),
+                                 ("candidates", "--threads", self.threads)]:
+                        self.assertEqual(
+                            self.cli(*args, "--quota-json", self.write("legacy", legacy)),
+                            self.cli(*args, "--quota-json", self.write("dual", report)))
+
+    def test_route_rejects_malformed_work_pools(self):
+        report = self.work_quota([("openai", 70, 7.59)])
+        pools = report["workPools"]
+        partial = {lab: row for lab, row in pools.items() if lab != "openai"}
+        for damaged in (None, [], partial, dict(pools, openai=None),
+                        dict(pools, openai=dict(pools["openai"], lab="google")),
+                        dict(pools, openai=dict(pools["openai"], quotaPressure=-1)),
+                        dict(pools, openai={key: value for key, value in pools["openai"].items()
+                                            if key != "hold"})):
+            with self.subTest(damaged=damaged):
+                self.cli("route", "--cards", CARDS, "--quota-json",
+                         self.write("damaged", dict(report, workPools=damaged)),
+                         code=1, error="workPools")
 
     def quota_series(self, resets, flat, with_source=False):
         settings = self.write("settings", {"providerInstances": {
