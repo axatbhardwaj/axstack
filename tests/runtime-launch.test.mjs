@@ -690,6 +690,32 @@ describe('launch helper', { concurrency: 2 }, () => {
     assert.equal((await run([...peer, ...user(fable)])).delegateArgs.target.model, fable);
   });
 
+  test('release launch uses the reserve only for a valid mandatory reviewer', async t => {
+    const { run, live, save, events } = fixture(t);
+    save(events, usage('ok', 'reserve', 'ok'));
+    const flags = [...reviewer, '--capabilities', live, '--security'];
+    const release = ['--purpose', 'release'];
+    const second = [...flags, '--exclude', 'openai'];
+    assert.match((await run([...second, ...user(opus)], 2)).reason, /reserve/);
+    for (const named of [[], user(opus)]) {
+      const result = await run([...second, ...release, ...named]);
+      assert.equal(result.purpose, 'release');
+      assert.equal(result.delegateArgs.target.model, opus);
+      assert.deepEqual(result.delegateArgs.target.options, { effort: 'high' });
+    }
+    assert.equal((await run([...flags, ...release])).delegateArgs.target.model, astra);
+    assert.match((await run([...flags, ...release, ...user(opus)], 2)).reason, /reserve/);
+    assert.match((await run([...second, ...release, ...user(astra)], 2)).reason, /excluded/);
+    assert.match((await run([...second, ...release, ...user(neon)], 2)).reason, /writer/);
+    assert.match((await run([...role('reviewer'), ...task('other'), ...release], 2)).reason, /missing --author-lab/);
+    assert.match((await run([...driver, ...release], 2)).reason, /purpose/);
+    assert.match((await run([...second, ...release, '--round', '4'], 2)).reason, /cap/);
+    for (const state of ['unknown', 'stale', 'emergency']) {
+      save(events, usage('ok', state, 'ok'));
+      assert.match((await run([...second, ...release, ...user(opus)], 2)).reason, new RegExp(state));
+    }
+  });
+
   test('a purpose is separate from the required task type, even when valid for the role', async t => {
     const { run } = fixture(t);
     for (const [name, purpose] of [['author', 'complex'], ['reviewer', 'peer'], ['sweeper', 'maintenance'],
@@ -727,7 +753,7 @@ describe('launch helper', { concurrency: 2 }, () => {
     const { run } = fixture(t);
     for (const [name, invalid, accepted] of [
       ['driver', 'complex', ['investigation', 'performance']], ['author', 'peer', ['complex', 'investigation', 'performance']],
-      ['reviewer', 'performance', ['peer']], ['sweeper', 'peer', ['maintenance']], ['verifier', 'peer', []],
+      ['reviewer', 'performance', ['peer', 'release']], ['sweeper', 'peer', ['maintenance']], ['verifier', 'peer', []],
     ]) {
       const wrongTask = await run([...role(name), ...task(invalid)], 2);
       assert.match(wrongTask.reason, /--purpose/);
@@ -1041,7 +1067,7 @@ test('task and purpose influence match the actual change in final launch setting
       for (const [name, extra, purposes, model] of [
         ['driver', [], ['performance', 'investigation'], neon],
         ['author', [], ['performance', 'investigation', 'complex'], astra],
-        ['reviewer', writer, ['peer'], astra], ['sweeper', [], ['maintenance'], neon],
+        ['reviewer', writer, ['peer', 'release'], astra], ['sweeper', [], ['maintenance'], neon],
         ['verifier', ['--mode', 'device'], [], opus],
       ]) {
         const base = [...args, ...role(name), ...extra];
