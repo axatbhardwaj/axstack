@@ -97,7 +97,7 @@ function checkMessages(messages, thread) {
   return { request, final };
 }
 
-function readThread(expected, timeoutMs, firstRunOnly) {
+function readThread(expected, timeoutMs, firstRunOnly, location) {
   const id = expected?.threadId;
   if (!object(expected) || !THREAD_IDENTITY.every((field) => identifier(expected[field]))
     || id === expected.parentThreadId
@@ -134,6 +134,17 @@ function readThread(expected, timeoutMs, firstRunOnly) {
     || !THREAD_IDENTITY.every((field) => thread[field] === expected[field])) {
     return fail(id, 'delegated thread identity does not match');
   }
+  if (location !== undefined) {
+    if (!object(location) || !messageText(location.worktreePath) || !identifier(location.environmentId)
+      || thread.worktreePath !== location.worktreePath) {
+      return fail(id, 'delegated thread worktree is missing or does not match');
+    }
+    // The local CLI does not always report an environment ID.
+    const environments = [thread.environmentId, payload.environmentId].filter(value => value != null);
+    if (environments.some(value => value !== location.environmentId)) {
+      return fail(id, 'delegated thread environment does not match');
+    }
+  }
   if (!Number.isSafeInteger(thread.runCount) || thread.runCount < 1
     || (firstRunOnly && thread.runCount !== 1)
     || thread.latestRunId !== runId(id, thread.runCount) || thread.latestRunId !== expected.runId) {
@@ -152,10 +163,11 @@ function readThread(expected, timeoutMs, firstRunOnly) {
 
 /**
  * Match a fresh Council seat with direct T3 CLI evidence.
+ * A location expectation requires the observed worktree and checks any reported environment.
  * Thread metadata bounds the declared run times. The owner must reconcile exact
  * run times, executed model, effort, other seats and complete activity separately.
  */
-export function readCouncilSeat(seat, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+export function readCouncilSeat(seat, { timeoutMs = DEFAULT_TIMEOUT_MS, location } = {}) {
   const id = seat?.threadId;
   const started = evidenceMillis(seat?.startedAt);
   const completed = evidenceMillis(seat?.completedAt);
@@ -164,7 +176,7 @@ export function readCouncilSeat(seat, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
     return fail(id, 'invalid Council seat content or run timestamps');
   }
 
-  const read = readThread(seat, timeoutMs, true);
+  const read = readThread(seat, timeoutMs, true, location);
   if (read.status) return read;
   if (started < read.times.created || completed > read.times.end) {
     return fail(id, 'Council run timestamps are outside the observed thread lifetime');
