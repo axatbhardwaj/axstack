@@ -641,6 +641,24 @@ function mergeHubDriver({
   };
 }
 
+// For one observation, another publication can tighten a window but cannot report
+// a refill before the same reset or clear a binding session by omitting it.
+function keepEqualNativeRestrictions(previous, current, now) {
+  const restricted = previous.windows.filter((w) => (
+    ((w.kind === 'weekly' && w.id === 'gemini_weekly') || (w.kind === 'session' && w.id === 'gemini_5h'))
+    && canonical(w.resetsAt) && Date.parse(w.resetsAt) > now && atLeast(10, 100 - w.usedPercent)
+  ));
+  if (!restricted.length) return current;
+
+  const windows = current.windows.map((w) => {
+    const prior = restricted.find((p) => p.kind === w.kind && p.id === w.id && p.resetsAt === w.resetsAt);
+    return prior && prior.usedPercent > w.usedPercent ? { ...w, usedPercent: prior.usedPercent } : w;
+  });
+  const session = restricted.find((w) => w.kind === 'session');
+  if (session && !windows.some((w) => w.kind === 'session')) windows.push(normalizeWindow(session));
+  return windows.some((w, index) => w !== current.windows[index]) ? { ...current, windows } : current;
+}
+
 function mergeAntigravityDriver({
   cache, now, isRefreshed, incoming, invUpdate, prevAccounts, prevCohort, inventory,
 }) {
@@ -679,8 +697,8 @@ function mergeAntigravityDriver({
       // Observation order takes precedence over write order for the same verified subscription.
       if (pubMs < prevCheckedMs) continue;
       const fresh = now - pubMs >= 0 && now - pubMs <= AGY_FRESH_TTL;
-      const accept = (attempt) => {
-        nextAccounts[key] = { ...entry, verified: true, attempt };
+      const accept = (attempt, usageLimits = entry.usageLimits) => {
+        nextAccounts[key] = { ...entry, usageLimits, verified: true, attempt };
         wroteVerified = true;
         if (fresh) acceptedMembers.push({ key, checkedAt: entry.checkedAt });
         if (!isRefreshed && !invUpdate && !inventory[driver]) {
@@ -700,7 +718,10 @@ function mergeAntigravityDriver({
           accept(attempt);
         }
       } else {
-        accept({ at: iso(now), ok: true });
+        const usageLimits = isPersistedHealthy(cache, prev, now) && usable(prev, now)
+          ? keepEqualNativeRestrictions(prev.usageLimits, entry.usageLimits, now)
+          : entry.usageLimits;
+        accept({ at: iso(now), ok: true }, usageLimits);
       }
     } else if (!ok) {
       if (prevAttemptMs > now) continue;
@@ -1022,8 +1043,14 @@ function reconcileCurrentWork(driver, local, authoritative, priorCache, localAcc
     const cachedMs = Date.parse(entry.checkedAt);
     const absentMs = Date.parse(authoritative.history?.[driver]?.absentAt?.[key]);
     if (cachedMs < checkedMs || cachedMs <= absentMs) continue;
-    // At the same measurement time, keep a proven zero from the cache.
-    if (cachedMs === checkedMs && activeSeatBlockRank(entry, now, 100) !== BLOCK_RANK.exhausted) continue;
+    // At the same measurement time, keep proven zeroes and binding native windows.
+    if (cachedMs === checkedMs && activeSeatBlockRank(entry, now, 100) !== BLOCK_RANK.exhausted) {
+      if (driver === 'antigravity') {
+        const usageLimits = keepEqualNativeRestrictions(entry.usageLimits, account.usageLimits, now);
+        if (usageLimits !== account.usageLimits) replacements.set(account, { ...account, usageLimits });
+      }
+      continue;
+    }
 
     // Keep an applicable window from the local reading when the newer reading omits it.
     const windows = [...entry.usageLimits.windows];
