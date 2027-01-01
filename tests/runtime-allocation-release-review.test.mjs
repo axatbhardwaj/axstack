@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
+import { dispatch, parseArgs } from '../runtime/allocation/dispatch.mjs';
+import { planLaunch } from '../runtime/allocation/launch.mjs';
 import { modelSpec, pick } from '../runtime/allocation/quota-pick.mjs';
 import { DRIVERS } from '../runtime/allocation/quota-pace.mjs';
 import { gather } from '../runtime/allocation/quota-sources.mjs';
@@ -124,6 +126,67 @@ test('one direct fresh high review verifies only the independent exact release c
   ]) held(verify({ ...expected, ...change }), Object.keys(change)[0]);
   held(verifyReleaseReview(seat, expected, null, input, activity.through));
   held(verifyReleaseReview(null, expected, activity, input, activity.through));
+});
+
+test('release dispatch and launch bind the owner preflight and verify with the original snapshot', async () => {
+  const input = await selection({ google: [95, 4.99] });
+  const argv = ['--role', 'axstack-reviewer', '--purpose', 'release', '--author-lab', 'gpt-6.2-sol',
+    '--usage-file', 'fixture', '--security', '--round', '3'];
+  const flags = parseArgs(argv);
+  let preflights = 0;
+  let reads = 0;
+  const options = {
+    read: () => { reads++; return { ...input, loaded: { settings: input.settings } }; },
+    releaseReview: ({ flags, selection }) => {
+      preflights++;
+      assert.equal(flags['--purpose'], 'release');
+      assert.equal(flags['--round'], '3');
+      assert.equal(selection.g, input.g);
+      assert.equal(selection.catalogs, input.catalogs);
+      assert.equal(selection.settings, input.settings);
+      return candidate();
+    },
+  };
+  const launched = [...argv, '--task', 'other', '--user-model', modelSpec('opus').model];
+  for (const choose of [() => dispatch(flags, options), () => planLaunch(launched, options)]) {
+    const answer = await choose();
+    assert.equal(answer.code, 0, answer.result.reason);
+    assert.equal(answer.result.grantsAuthority, false);
+    assert.equal(answer.result.maxRounds, 3);
+    const { releaseReview: plan, delegateArgs } = answer.result;
+    assert.equal(plan.lab, 'claude');
+    assert.equal(delegateArgs.task, plan.request);
+    const { seat, activity, payload } = observations(plan, candidate());
+    writeFileSync(response, JSON.stringify(payload));
+    assert.equal(answer.verifyReleaseReview(seat, activity, activity.through).action, 'verified');
+    held(answer.verifyReleaseReview(seat, { ...activity, writerHistory: [] }, activity.through));
+  }
+  assert.equal(preflights, 2);
+  assert.equal(reads, 2);
+
+  const mismatch = await dispatch(flags, { ...options, releaseReview: () => {
+    const expected = candidate();
+    expected.writerHistory.push({ runId: 'earlier-repair', model: modelSpec('opus').model, action: 'repair' });
+    return expected;
+  } });
+  assert.equal(mismatch.code, 2);
+  assert.equal(mismatch.result.delegateArgs, undefined);
+  assert.match(mismatch.result.reason, /writer history/);
+
+  const capped = await dispatch(parseArgs([...argv.slice(0, -1), '4', '--after-council']), {
+    read: () => assert.fail('quota read after release round cap'), releaseReview: () => assert.fail('preflight after cap'),
+  });
+  assert.equal(capped.code, 2);
+  assert.equal(capped.verifyReleaseReview, undefined);
+  const ordinary = await dispatch(flags, { read: options.read });
+  assert.equal(ordinary.code, 0);
+  assert.equal(ordinary.result.releaseReview, undefined);
+  assert.equal(ordinary.verifyReleaseReview, undefined);
+
+  const otherModel = await planLaunch([...launched.slice(0, -1), modelSpec('neon').model], options);
+  assert.equal(otherModel.code, 2);
+  assert.equal(otherModel.result.delegateArgs, undefined);
+  assert.equal(otherModel.verifyReleaseReview, undefined);
 });
 
 test('release selection rechecks the original quota, outside families and every high binding', async () => {
