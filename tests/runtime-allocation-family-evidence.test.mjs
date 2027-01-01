@@ -138,6 +138,60 @@ test('a scoped cap mislabeled as session cannot prove family exhaustion', async 
   assert.equal(quota.familyEvidence?.claude, null);
 });
 
+for (const [first, second] of [[5, 15], [4.99, 4.99]]) {
+  for (const reversed of [false, true]) {
+    const ordered = (accounts) => reversed ? accounts.toReversed() : accounts;
+    const label = `${first}% and ${second}%, ${reversed ? 'second seat first' : 'first seat first'}`;
+    const claude = (id, remaining, options = {}) => seat(id, remaining, 70, { lab: 'claude', ...options });
+
+    test(`original duplicate, failed or Opus-blocked seat vetoes evidence (${label})`, async () => {
+      const peer = claude('peer', second);
+      const primary = claude('primary', first);
+      const duplicate = await read(ordered([primary, peer, claude('primary', first)]));
+      assert.equal(duplicate.pools.claude.duplicates, 1);
+      assert.equal(work(duplicate, 'claude').viableAccounts, 2);
+      assert.equal(duplicate.familyEvidence?.claude, null);
+
+      for (const restricted of [
+        claude('primary', first, { failed: true }),
+        claude('primary', first, { extra: [window('weekly', 0, reset, 'seven_day_opus')] }),
+      ]) {
+        const quota = await read(ordered([restricted, peer]));
+        assert.equal(work(quota, 'claude').viableAccounts, 1);
+        assert.ok(Math.abs(work(quota, 'claude').remaining - second) < 1e-9);
+        assert.equal(quota.familyEvidence?.claude, null);
+      }
+    });
+
+    test(`newer failed or partial readings veto until the full cohort recovers (${label})`, async () => {
+      let disk = { version: 1, accounts: {}, holds: {} };
+      const observe = async (at, kind) => {
+        const primary = claude('primary', first, { checked: at, failed: kind === 'failed' });
+        if (kind === 'partial') primary.usageLimits.windows.pop();
+        const peer = claude('peer', second, { checked: at });
+        const probe = await probeQuota({ now: at, usage: [{ accounts: ordered([primary, peer]) }] });
+        const prior = disk;
+        disk = mergeProbeIntoDisk(probe, prior);
+        return finalizeQuota(probe, disk, {}, [], prior);
+      };
+      const remaining = (first + second) / 2;
+      assertEvidence((await observe(now, 'complete')).familyEvidence?.claude,
+        { remaining, bindingWindow: 'weekly', expiry: now + 90_000 });
+      for (const [offset, kind] of [[1_000, 'failed'], [2_000, 'partial']]) {
+        const quota = await observe(now + offset, kind);
+        assert.equal(quota.pools.claude.partial, true);
+        assert.equal(work(quota, 'claude').viableAccounts, 1);
+        assert.equal(quota.familyEvidence?.claude, null);
+      }
+      const recoveredAt = now + 3_000;
+      const recovered = await observe(recoveredAt, 'complete');
+      assert.equal(work(recovered, 'claude').viableAccounts, 2);
+      assertEvidence(recovered.familyEvidence?.claude,
+        { remaining, bindingWindow: 'weekly', checked: recoveredAt, expiry: recoveredAt + 90_000 });
+    });
+  }
+}
+
 async function reconcile(cached, published, { cachedAt = now - 1_000, decisionAt = now } = {}) {
   const prior = await probeQuota({ now: cachedAt, usage: [{ accounts: cached }] });
   const disk = mergeProbeIntoDisk(prior, { version: 1, accounts: {}, holds: {} });
