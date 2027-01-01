@@ -9,6 +9,8 @@ import { DRIVERS, LAB_OF, normalizeWindow, pacePool, pacePoolViews, usable } fro
 import { normalizeAntigravity, readAgy } from './agy-usage.mjs';
 import { readHub } from './hub-usage.mjs';
 
+/** @typedef {{ category: string, status?: number, retryAfter: boolean }} HubFailure */
+
 const ALL_DRIVERS = Object.values(DRIVERS);
 const HUB_DRIVERS = ['claudeAgent', 'codex'];
 // A closed set of sanitized reasons, so that no raw upstream error string reaches stdout or the cache.
@@ -90,7 +92,7 @@ function summarySource({ hub, agy }) {
 
 /** Probe live/fixture quota inputs and read initial cache state outside any lock.
  * @param {{ settings?: any, settingsPath?: string, agySettingsPath?: string, usage?: any[] | null, cachePath?: string | null, noCache?: boolean, readOnly?: boolean,
- *   readingClock?: boolean, outlook?: boolean, now: number }} o */
+ *   readingClock?: boolean, outlook?: boolean, onHubFailure?: (failure: HubFailure) => void, now: number }} o */
 export async function probeQuota(o) {
   let initialCache = null;
   let initialCachePresent = false;
@@ -131,7 +133,7 @@ export async function probeQuota(o) {
     } else {
       sources.hub = 'live';
       try {
-        ({ accounts, hubError, hubSeen } = fromSnapshots(await readHub(o.settings, o.now, o.settingsPath), o.now));
+        ({ accounts, hubError, hubSeen } = fromSnapshots(await readHub(o.settings, o.now, o.settingsPath, o.onHubFailure), o.now));
       } catch { hubError = 'hub unavailable'; }
       if (hubError) {
         for (const d of HUB_DRIVERS) inventoryUpdate[d] = { at: iso(o.now), ok: false };
@@ -259,7 +261,7 @@ export function finalizeQuota(probe, authoritative, holds, extraWarnings = [], p
 
 /** readingClock adds pools[lab].oldestCheckedAt for quota status only, so that other callers keep their output bytes.
  * @param {{ settings?: any, settingsPath?: string, agySettingsPath?: string, usage?: any[] | null, cachePath?: string | null, noCache?: boolean, readOnly?: boolean,
- *   readingClock?: boolean, outlook?: boolean, now: number }} o */
+ *   readingClock?: boolean, outlook?: boolean, onHubFailure?: (failure: HubFailure) => void, now: number }} o */
 export async function gather(o, rememberPresence = undefined) {
   const probe = await probeQuota(o);
   let authoritative = null;
