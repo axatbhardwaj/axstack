@@ -246,7 +246,7 @@ async function resolveBaseInputs(f, required) {
   return { now, loaded, usage, cachePath, agySettingsPath };
 }
 
-async function inputs(f, required) {
+async function inputs(f, required, onHubFailure) {
   const { now, loaded, usage, cachePath, agySettingsPath } = await resolveBaseInputs(f, required);
   let cachePresent;
   const g = await gather({
@@ -259,10 +259,21 @@ async function inputs(f, required) {
     readOnly: f['--no-cache'] === true,
     readingClock: f.command === 'status',
     outlook: f.command === 'status',
+    onHubFailure,
     now,
   }, present => { cachePresent = present; });
   const verify = () => { if (cachePath) readCacheState(cachePath, cachePresent); };
   return { now, loaded, g, verify };
+}
+
+async function inputsWithHubDiagnostics(f, required) {
+  const lines = [];
+  try {
+    return await inputs(f, required, failure => { lines.push(JSON.stringify(failure)); });
+  } finally {
+    // Emit together in content order so neither request order nor completion order is exposed.
+    if (lines.length) console.error(lines.sort().join('\n'));
+  }
 }
 
 async function runRebalance(f) {
@@ -342,7 +353,7 @@ export function decideDefault(settings, pools, catalogs) {
 }
 
 export async function runDefault(f) {
-  const { loaded, g, verify } = await inputs(f, true);
+  const { loaded, g, verify } = await inputsWithHubDiagnostics(f, true);
   const dir = loaded.path.slice(0, loaded.path.lastIndexOf('/'));
   const catalogs = loadCatalogs(loaded.settings, f['--catalog-dir'] ?? `${dir}/../caches`);
   /** @type {any} */
@@ -378,7 +389,7 @@ async function run(f) {
       print(await runRebalance(f));
       return 0;
     case 'status': {
-      const { now, g } = await inputs(f, false);
+      const { now, g } = await inputsWithHubDiagnostics(f, false);
       if (f['--json']) print({ action: 'status', now: new Date(now).toISOString(), ...g });
       else console.log(table(g.pools));
       return 0;

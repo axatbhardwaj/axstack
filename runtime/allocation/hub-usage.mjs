@@ -1,5 +1,6 @@
 // Adapted from Axstack 12.0.0, skills/axstack/scripts/hub-usage.js. Copyright (c) 2026 Axat Bhardwaj (MIT, see LICENSE).
 import { managementKey } from './hub-secret.mjs';
+import { normalizeWindow, usable } from './quota-pace.mjs';
 
 // Null alone is ambiguous. Accept only corroborated weekly metadata, never plan names.
 function claudeWeeklyOnly(usage, now) {
@@ -22,37 +23,65 @@ function claudeWeeklyOnly(usage, now) {
   });
 }
 
+const httpStatus = (value) => Number.isInteger(value) && value >= 100 && value <= 599 ? value : undefined;
+const diagnostic = (category, status, retryAfter = false) => ({
+  category, ...(status === undefined ? {} : { status }), retryAfter,
+});
+
 // Read-only subset of T3 0.1.3 makeCliproxyApi. Never fetch token files or reset credits.
-async function management(config, path, body) {
+async function management(config, path, body, onFailure) {
   const base = new URL(config.url.endsWith('/') ? config.url : `${config.url}/`);
   if (base.protocol !== 'https:' && !(base.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(base.hostname))) {
     throw Error('hub requires HTTPS or loopback HTTP');
   }
   if (base.username || base.password || !config.managementKey) throw Error('invalid hub configuration');
-  const response = await fetch(new URL(`v0/management/${path}`, base), {
-    method: body === undefined ? 'GET' : 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
-    headers: { Authorization: `Bearer ${config.managementKey}`, 'Content-Type': 'application/json' },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  if (!response.ok) throw Error('hub management request refused');
-  return response.json();
+  let response;
+  try {
+    response = await fetch(new URL(`v0/management/${path}`, base), {
+      method: body === undefined ? 'GET' : 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
+      headers: { Authorization: `Bearer ${config.managementKey}`, 'Content-Type': 'application/json' },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    if (!response.ok) throw Error('hub management request refused');
+    return await response.json();
+  } catch (error) {
+    if (onFailure) {
+      let category = 'transport-error';
+      if (response && !response.ok) category = 'management-refused';
+      else if (response?.ok && error instanceof SyntaxError) category = 'invalid-answer';
+      onFailure(diagnostic(category, httpStatus(response?.status), response?.headers?.has('retry-after') === true));
+    }
+    throw error;
+  }
 }
 
-async function accountUsage(config, account, now) {
+async function accountUsage(config, account, now, onFailure) {
   const checkedAt = new Date(now).toISOString();
   const driver = account.provider === 'claude' ? 'claudeAgent' : 'codex';
   const base = { id: account.id, driver,
     ...(account.email ? { email: account.email } : {}),
     ...(account.id_token?.chatgpt_account_id ? { workspaceId: account.id_token.chatgpt_account_id } : {}) };
+  let failure = onFailure && diagnostic('invalid-answer');
+  const noteManagementFailure = onFailure && (entry => { failure = entry; });
   try {
     if (typeof account.auth_index !== 'string' || !account.auth_index) throw Error('invalid auth index');
     const header = driver === 'codex' ? { Authorization: 'Bearer $TOKEN$', 'Content-Type': 'application/json',
       'OpenAI-Beta': 'codex-1', Originator: 'Codex Desktop',
       ...(base.workspaceId ? { 'Chatgpt-Account-Id': base.workspaceId } : {}) }
       : { Authorization: 'Bearer $TOKEN$', 'anthropic-beta': 'oauth-2025-04-20', 'User-Agent': 'claude-code/2.1.273' };
-    const response = await management(config, 'api-call', { auth_index: account.auth_index, method: 'GET',
-      url: driver === 'codex' ? 'https://chatgpt.com/backend-api/wham/usage' : 'https://api.anthropic.com/api/oauth/usage', header });
-    if (!Number.isInteger(response.status_code) || response.status_code < 200 || response.status_code >= 300 || typeof response.body !== 'string') throw Error('provider refused');
+    const response = await management(config, 'api-call', {
+      auth_index: account.auth_index, method: 'GET',
+      url: driver === 'codex' ? 'https://chatgpt.com/backend-api/wham/usage' : 'https://api.anthropic.com/api/oauth/usage',
+      header,
+    }, noteManagementFailure);
+    const status = httpStatus(response?.status_code);
+    const accepted = status !== undefined && status >= 200 && status < 300;
+    if (onFailure) {
+      const category = status !== undefined && !accepted ? 'provider-refused' : 'invalid-answer';
+      const retryAfter = Object.keys(response?.header ?? {}).some((key) => key.toLowerCase() === 'retry-after');
+      failure = diagnostic(category, status, retryAfter);
+    }
+    if (!accepted || typeof response.body !== 'string') throw Error('provider refused');
     const usage = JSON.parse(response.body);
     if (!usage || typeof usage !== 'object' || usage.error || usage.errors) throw Error('provider payload error');
     const windows = [];
@@ -84,14 +113,20 @@ async function accountUsage(config, account, now) {
     } else if (driver === 'claudeAgent' && claudeWeeklyOnly(usage, now)) {
       weeklyOnly = 'verified Claude weekly-only response';
     }
-    return { ...base, usageLimits: { checkedAt, windows,
+    const result = { ...base, usageLimits: { checkedAt, windows,
       ...(weeklyOnly ? { notApplicable: { session: weeklyOnly } } : {}) } };
+    if (onFailure) {
+      const usageLimits = { ...result.usageLimits, windows: windows.map(normalizeWindow) };
+      if (!usable({ ...result, usageLimits }, now)) onFailure({ ...failure, category: 'unusable-window' });
+    }
+    return result;
   } catch {
+    onFailure?.(failure);
     return { ...base, usageLimits: { checkedAt, windows: [], unavailable: { reason: 'probeFailed' } } };
   }
 }
 
-export async function readHub(settings, now = Date.now(), settingsPath) {
+export async function readHub(settings, now = Date.now(), settingsPath, onFailure) {
   const sources = Object.entries(settings.usageLimitSources ?? {}).filter(([, s]) => s.enabled === true && s.kind === 'cliproxy');
   if (sources.length !== 1) throw Error('expected exactly one enabled cliproxy usage source');
   const snapshots = [];
@@ -110,7 +145,7 @@ export async function readHub(settings, now = Date.now(), settingsPath) {
       if (files.length > 32) throw Error('hub account limit exceeded');
       const accounts = [];
       for (let i = 0; i < files.length; i += 4) {
-        accounts.push(...await Promise.all(files.slice(i, i + 4).map((a) => accountUsage(config, a, now))));
+        accounts.push(...await Promise.all(files.slice(i, i + 4).map((a) => accountUsage(config, a, now, onFailure))));
       }
       snapshots.push({ id, kind: 'cliproxy', checkedAt: new Date(now).toISOString(), accounts });
     } catch {
