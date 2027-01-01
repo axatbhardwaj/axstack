@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { defaults, fixture, iso, prefix, run } from './usage-fixture.mjs';
+import { append, codex, context, defaults, fixture, iso, prefix, rollout, run } from './usage-fixture.mjs';
 
 const read = (file) => fs.readFileSync(file, 'utf8');
 const format = 'T3 changed its data format. Update the exporter for this version.';
@@ -27,6 +27,21 @@ function preserve(source, message = format, preload) {
   }
 }
 
+// Keep a readable session in the T3-only cases, with deliberately different
+// totals so a request count cannot be inferred from this fixture.
+function projection(t) {
+  const f = fixture(t), insert = f.turn;
+  f.turn = (r, change) => {
+    insert(r, change);
+    if (r.provider !== x) return;
+    const at = r.end ?? -2;
+    append(rollout(f, r.session ?? 'private-marker-session'),
+      context(r.end === null ? 'earlier' : r.id, at), codex(sequence += 700, at, 700, sequence / 700));
+  };
+  return f;
+}
+let sequence = 700;
+
 const c = 'claudeAgent', x = 'codex', g = 'antigravity';
 const amount = (inp) => ({ inp, cached: 2, created: 1, outp: 4 });
 const total = (inputTokens) => ({
@@ -42,7 +57,7 @@ function done(id, provider, n, fields = {}) {
 }
 function live(id, provider, start = -5, sign = -1, fields = {}) {
   return { id, provider, start, end: null, steps: [sign], reading: provider === g ? undefined : reading(sign),
-    usage: null, reason: provider === g ? 'until-ended' : 'not-measured', last: sign,
+    usage: null, reason: provider === g ? 'until-ended' : provider === x ? 'unavailable' : 'not-measured', last: sign,
     active: sign !== null && sign >= -15, ...fields };
 }
 const unknown = (reason) => ({ usage: null, reason });
@@ -193,7 +208,7 @@ form('restart now pending', interrupted, live('second', g, null, null, {
 }));
 form('restart finished', interrupted, done('second', g, 14, { ...restart, start: -17, end: -2 }));
 for (const { name, turns } of forms) test(name, t => {
-  const f = fixture(t), records = [...baseline, ...turns];
+  const f = projection(t), records = [...baseline, ...turns];
   for (const r of records) f.turn(r);
   compare(f, records, name.startsWith('reject '));
 });
@@ -249,20 +264,27 @@ function expected(r, key) {
   if (key === 'effort') return { ...r, settings: { effort: null } };
   if (key === x && r.id === 'x-edge') return { ...r, ...edge };
   if (key === c && r.id === 'c-cross') return { ...r, ...cross };
+  if (key === x && r.provider === x && r.end === null) return { ...r, reason: 'not-measured' };
   if (key === g && r.end === null && r.provider === g) return { ...r, reason: 'not-measured' };
   return r;
 }
 for (const [group, keys] of Object.entries({ ...mutations, name: renameOnly })) {
   for (const key of keys) for (const how of group === 'name' ? ['rename'] : ['rename', 'remove', 'type']) {
-    const allowed = ['nativeId', 'nativeThreadId', c, x, g, 'effort', ...how === 'type' ? ['value']
+    const allowed = ['nativeThreadId', c, x, g, 'effort', ...how === 'type' ? ['value']
       : ['tokenUsage', 'cachedInputTokens', 'cacheCreationTokens', 'options']];
     for (const recent of [false, true]) test([how, key, recent ? 'recent' : 'all'].join(' '), t => {
-      const f = fixture(t);
+      const f = projection(t);
       const records = structuredClone(replay).map(r => {
         const change = !recent || r.start >= -60;
         f.turn(structuredClone(r), change ? data => mutate(data, group, key, how) : undefined);
         return change ? expected(r, key) : r;
       });
+      if (key === 'nativeThreadId') {
+        const witness = done('witness', x, 12, { session: 'witness' });
+        f.turn(witness);
+        records.push(witness);
+        for (const r of records) if (r.provider === x && !r.usage && (!recent || r.start >= -60)) r.reason = 'missing-log';
+      }
       compare(f, records, !allowed.includes(key));
     });
   }
@@ -276,7 +298,7 @@ for (const time of ['7', "'private-marker-bad-time'", "''"]) {
   }
 }
 for (const change of changes) test(change, t => {
-  const f = fixture(t);
+  const f = projection(t);
   for (const r of replay) f.turn(r);
   f.sql(change);
   compare(f, replay, true);
@@ -304,7 +326,7 @@ function duringRead(f, action) {
 }
 
 test('a concurrent commit leaves the read view stable', t => {
-  const f = fixture(t);
+  const f = projection(t);
   f.turn(live('first', x));
   const content = () => ['runs', 'run_attempts', 'provider_turns', 'turn_items'].map(name =>
     f.db.prepare('SELECT * FROM ' + prefix + name).all()).concat(f.db.prepare('PRAGMA integrity_check').all());
@@ -417,8 +439,10 @@ for (const change of [
 });
 
 test('only classified columns and payload properties are read', t => {
-  const f = fixture(t);
+  const f = projection(t);
   for (const r of replay) f.turn(r);
+  append(rollout(f), meta({}));
+  f.turn(start());
   const trace = join(f.home, 'access');
   f.collect({ preload: `import { DatabaseSync, constants } from 'node:sqlite';
     import { appendFileSync } from 'node:fs';
@@ -446,31 +470,34 @@ test('only classified columns and payload properties are read', t => {
     }
     JSON.parse = (...args) => {
       const obj = parse(...args);
-      return trace(obj, obj.modelSelection ? 'run' : 'turn');
+      return trace(obj, obj.modelSelection ? 'run' : obj.timestamp ? 'log' : obj.nativeThreadId ? 'attempt' : 'turn');
     };` });
   const classified = {
     pragma_table_info: 'name type', effect_sql_migrations: 'migration_id ROWID',
     runs: 'run_id thread_id status payload_json ROWID',
-    run_attempts: 'run_id attempt_id',
+    run_attempts: 'run_id attempt_id payload_json', attempt: 'nativeThreadId',
     provider_turns: 'provider_turn_id thread_id run_attempt_id status started_at completed_at payload_json ROWID',
     turn_items: 'provider_turn_id run_id updated_at',
     run: 'modelSelection', 'run.modelSelection': 'model options', 'run.modelSelection.options': 'id value',
-    turn: 'nativeTurnRef tokenUsage turnTokenUsage model', 'turn.nativeTurnRef': 'driver',
-    'turn.tokenUsage': 'updatedAt', 'turn.turnTokenUsage': mutations.total.join(' '),
+    turn: 'nativeTurnRef tokenUsage turnTokenUsage model', 'turn.nativeTurnRef': 'driver nativeId',
+    log: 'type timestamp payload', 'log.payload': 'type turn_id info history_base forked_from_id parent_thread_id', 'log.payload.info': 'last_token_usage total_token_usage',
+    ...Object.fromEntries(['last', 'total'].map(k => ['log.payload.info.' + k + '_token_usage',
+      'input_tokens cached_input_tokens cache_write_input_tokens output_tokens'])),
+    'turn.tokenUsage': 'updatedAt usedTokens inputTokens outputTokens cachedInputTokens cacheCreationTokens', 'turn.turnTokenUsage': mutations.total.join(' '),
   };
   const allowed = Object.entries(classified).flatMap(([path, names]) => names.split(' ').map(key => path + '.' + key));
   const accesses = new Set(read(trace).trim().split('\n'));
   assert.deepEqual([...accesses].filter(key => !allowed.includes(key)), []);
-  for (const key of ['turn.nativeTurnRef.driver', 'turn_items.updated_at', 'run.modelSelection.options.value']) {
+  for (const key of ['log.payload.history_base', 'log.payload.info.last_token_usage.input_tokens', 'turn.nativeTurnRef.driver', 'turn_items.updated_at', 'run.modelSelection.options.value']) {
     assert.ok(accesses.has(key), key);
   }
 });
 
 const states = 'final live pending unknown incomplete';
 const reasons = 'invalid unavailable subagents partial requests-unknown no-total not-measured until-ended ' +
-  'window-boundary unsplit contradictory in-progress overlap ambiguous missing-log broken-log file-limit export-limit';
+  'window-boundary unsplit contradictory in-progress overlap ambiguous missing-log broken-log compressed-log unknown-log-name file-limit export-limit';
 test('the private schema is closed and the hand tally excludes uncertain rows', t => {
-  const f = fixture(t);
+  const f = projection(t);
   for (const r of replay) f.turn(r);
   const doc = compare(f, replay);
   assert.deepEqual(Object.keys(doc).sort(), ['exportedAt', 'format', 'host', 'hours', 'issues', 'migration', 'rows']);
@@ -486,7 +513,7 @@ test('the private schema is closed and the hand tally excludes uncertain rows', 
 });
 
 test('unexpected settings and identifiers stay private', t => {
-  const f = fixture(t);
+  const f = projection(t);
   f.turn(live('../private-marker-id', x, -5, -1, { model: 'private-marker-model!',
     options: [{ id: 'effort', value: 'private-marker-effort' }, { id: 'serviceTier', value: '../private-marker-tier' }] }));
   const [r] = f.collect().rows;
@@ -531,7 +558,7 @@ test('help identifies every state, limitation and reason', t => {
 });
 
 for (const provider of [c, x, g]) test(provider + ' completion replaces live measurements exactly once', t => {
-  const f = fixture(t);
+  const f = projection(t);
   const first = live('first', provider, -20);
   f.turn(first);
   assert.deepEqual(compare(f, [first]), f.collect());
