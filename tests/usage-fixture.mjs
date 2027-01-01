@@ -50,7 +50,7 @@ export function fixture(t) {
   }
   function turn(record, change = () => {}) {
     const { id, provider, start, end, steps = [], options = structuredClone(defaults), thread = 'thread-' + id } = record;
-    const runId = 'run:' + id, attempt = 'attempt-' + id;
+    const runId = record.runId ?? 'run:' + id, attempt = 'attempt-' + id;
     const model = record.model ?? provider + '-sample';
     const run = { modelSelection: { model, options: options ?? undefined }, title: 'private-marker-title' };
     const turn = {
@@ -64,9 +64,9 @@ export function fixture(t) {
     const data = { run, turn, session, status, runStatus: record.runStatus ?? status };
     change(data);
     if (!record.child) {
-      insert('runs', runId, thread, data.runStatus, iso(record.requested ?? start), iso(end), JSON.stringify(run));
+      insert('runs', runId, record.runThread ?? thread, data.runStatus, iso(record.requested ?? start), iso(end), JSON.stringify(run));
+      if (!record.noTurn || record.attempt) insert('run_attempts', attempt, runId, JSON.stringify(session));
       if (record.noTurn) return;
-      insert('run_attempts', attempt, runId, JSON.stringify(session));
     }
     insert('provider_turns', id, thread, record.child ? null : attempt, data.status, iso(start), iso(end), JSON.stringify(turn));
     for (const [i, step] of steps.entries()) {
