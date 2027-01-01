@@ -99,7 +99,7 @@ pub fn normalize_role(raw: str) -> Option<str> {
     .None
 }
 
-pub fn is_allowed_lab(lab: str) -> bool {
+priv fn is_allowed_lab(lab: str) -> bool {
     let c = canonical_lab(lab)
     c == "claude" || c == "openai" || c == "google"
 }
