@@ -162,7 +162,7 @@ pub fn review_reserve(pool: PoolState) -> bool {
     tightest_remaining(pool) <= RESERVE_MAX_REMAINING_PCT + QUOTA_TOLERANCE
 }
 
-pub fn route_block_reason(pool: PoolState, model: str) -> Option<str> {
+priv fn route_block_reason(pool: PoolState, model: str) -> Option<str> {
     if invalid_pool_facts(pool) { return .Some("pool_state_unknown") }
     if pool.historicalBlock { return .Some("historical_block") }
     if pool.hold is .Some(_) {
