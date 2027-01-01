@@ -31,11 +31,12 @@ Recent usage: one ${RECENT} file per host from spend-export.mjs.
   Repeat --expected-host NAME to detect missing hosts. Supply equal window
   lengths (1–23 hours, default 3). Snapshots may differ by at most 5 minutes
   and be at most 15 minutes old or 5 minutes ahead. Thread labels refer to
-  the first matching row in that host's private file, counting from 1.
+  the first included row in that host's private file, counting from 1.
   Only running threads with a confirmed sign in the last 15 minutes count
   as active. Older signs within the window and missing signs leave activity
   unknown. Signs before the window are omitted. Rank by input plus output
   tokens. Percentages show each share of measured price-weighted usage.
+  Large totals use decimal strings to preserve precision.
   Live usage is partial. A missing request count prevents a per-request
   average even when every token is accounted for. IDs stay in the private file.
   Exit 0 if all sources were read, even when some measurements are unknown.
@@ -406,7 +407,7 @@ function summary(rows, missing = [], unavailable = false) {
     for (const field of ['model', 'effort', 'tier']) if (!row[field]) gaps.add(field + ' unknown');
     if (!row.tid) gaps.add('unidentified');
   }
-  const sourceGap = unavailable || missing.some(gap => readFailures.includes(gap) || gap === 'child usage excluded');
+  const sourceGap = unavailable || missing.some(gap => readFailures.includes(gap) || gap === descriptions.subagents);
   if (!rows.length && !sourceGap) tokens = cost = 0n;
   const n = known && !sourceGap && cost !== null ? safeNumber(requests) : null;
   if (known && !sourceGap && cost !== null && n === null) gaps.add('request overflow');
@@ -458,10 +459,17 @@ function groupThreads(doc, now) {
   return { threads, running: counts, confirmed, unknownActivity, oldRows, included, unknown };
 }
 
+function weightedAmount(cost) {
+  if (cost === null) return null;
+  if (safeNumber(cost) !== null) return shown(cost);
+  const fraction = String(cost % 20n * 5n).padStart(2, '0').replace(/0+$/, '');
+  return String(cost / 20n) + (fraction ? '.' + fraction : '');
+}
+
 function measured(items, total) {
   const order = (a, b) => compare(b.tokens ?? -1n, a.tokens ?? -1n) || compare(a.host, b.host) || a.position - b.position;
   return items.sort(order).map(({ cost, tokens, ...fields }) => ({ ...fields, tokens: exact(tokens),
-    weighted: cost === null ? null : shown(cost), share: cost === null || total === null ? null : share(cost, total) }));
+    weighted: weightedAmount(cost), share: cost === null || total === null ? null : share(cost, total) }));
 }
 
 const exact = n => n === null ? null : safeNumber(n) ?? String(n);
@@ -517,7 +525,7 @@ function recentReport(inputs, expected, now) {
     tokens: exact(tokens), ranking: incomplete ? 'incomplete' : 'complete', countNote, scope, activityNote,
     affectedTurns, affectedCount, excludedChildren, oldRows,
     measurement: tokens === null ? 'unknown' : hosts.some(h => h.measurement === partial) ? partial : incomplete ? 'partial' : null,
-    shareBasis: 'Shares cover measured usage weighted by price.', weighted: total === null ? null : shown(total),
+    shareBasis: 'Shares cover measured usage weighted by price.', weighted: weightedAmount(total),
     ...unidentifiedUsage(unidentified, failed),
     hosts: measured(hosts, total), threads: ranked, activeThreads: ranked.filter(t => t.active) } };
 }
@@ -555,13 +563,18 @@ function recentText(out) {
     ...out.problems, 'Running threads by host',
   ];
   for (const host of out.hosts) {
-    const range = host.range ? host.range.join(' to ') : 'unknown';
-    lines.push(`  ${host.host}  confirmed ${value(host.confirmed)}  activity unknown ${value(host.unknownActivity)}  working ${range}`);
+    if (!host.range) {
+      lines.push(`  ${host.host}  working count unknown  ${host.running ? 'unidentified open work' : host.missing[0]}`);
+    } else {
+      const range = host.range.join(' to ');
+      lines.push(`  ${host.host}  ${host.confirmed} confirmed  ${host.unknownActivity} with activity unknown  working ${range}`);
+    }
     for (const { count, model, effort } of host.running ?? []) lines.push(`    ${count}  ${model}  ${effort}`);
   }
   lines.push(out.activityNote);
   for (const active of [true, false]) {
     lines.push(active ? 'Active threads' : 'Other threads in the window');
+    if (!out.threads.some(r => r.active === active)) lines.push('  No matching rows in the available files.');
     for (const r of out.threads) {
       if (r.active !== active) continue;
       const sign = r.activity === 'unknown' ? 'activity unknown, ' + (r.lastActivityAt ?? 'time unknown') : r.activity;
@@ -577,7 +590,7 @@ function recentText(out) {
     for (const r of out.affectedTurns) lines.push(`  ${r.host}  row ${r.position}  ${r.measurement}  ${r.reason}`);
     for (const h of out.hosts) if (h.excludedChildren) lines.push(`  ${h.host}  ${h.excludedChildren} excluded child turns`);
   }
-  if (out.oldRows) lines.push(`${out.oldRows} old running rows omitted`);
+  if (out.oldRows) lines.push(`${out.oldRows} old running ${out.oldRows === 1 ? 'row' : 'rows'} omitted`);
   return [...lines, 'grantsAuthority: false'].join('\n');
 }
 
