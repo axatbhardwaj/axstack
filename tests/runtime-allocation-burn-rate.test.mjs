@@ -218,12 +218,16 @@ test('sparse, stale, invalid, held or superseded readings never warn', async (t)
   unknown(await pool(120, 50));
   assert.equal((await pool(150, 40)).runsOutBeforeReset, true);
   const before = disk();
-  for (const [minute, usage] of [[152, hub(150, 40)], [150, hub(150, 41)], [151, hub(151, -1)],
-    [151, [{ error: 'hub unavailable' }]], [149, hub(149, 40)],
+  for (const [minute, usage, code = 0] of [[152, hub(150, 40), 2], [150, hub(150, 41)], [151, hub(151, -1), 2],
+    [151, [{ error: 'hub unavailable' }], 2], [149, hub(149, 40)],
     [150, hub(150, 40, [600], ['seat-b'])], [150, hub(150, 40, [700])]]) {
-    const result = await run(dispatch, minute, usage);
+    const result = await run(dispatch, minute, usage, code);
     unknown(result.pools.openai);
     assert.ok(!('quotaWarnings' in result));
+    if (code === 2) {
+      assert.equal(result.action, 'held');
+      assert.equal(result.delegateArgs, undefined);
+    }
   }
   seed({ ...before, holds: { openai: iso(600) } });
   unknown((await run(dispatch, 150, hub(150, 40), 2)).pools.openai);
