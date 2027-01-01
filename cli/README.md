@@ -89,27 +89,48 @@ A saved report works without Node for model selection.
 | Role | Selection |
 | --- | --- |
 | Driver (default) | Prefer Astra high. `--purpose performance` and `--purpose investigation` prefer Neon high. |
-| Owner | Prefer Opus medium. Measured pools need at least 0.60× pressure. This is a new selection with no incumbent. |
+| Owner | Prefer Opus medium. For a new owner, consider pools below 0.60× pressure only if no eligible pool meets that floor. |
 | Author | Prefer Sol high. Performance and investigation use Astra high for OpenAI and prefer Neon high. `--purpose complex` requires Astra medium. |
-| Reviewer | Repeat `--author-lab` for every writer. Only `--purpose peer` permits no writer. Repeat `--exclude` for additional exclusions. Prefer Astra high, or Neon high for peer review or an excluded OpenAI lab. |
+| Reviewer | Prefer Astra high, or Neon high for peer review or an excluded OpenAI lab. |
 | Verifier | Browser and device require Opus medium. `--mode video` requires Astra high. |
-| Sweeper | Take the first healthy medium seat in Neon, Opus, Astra order, then the first unknown in that order, then the best paced behind seat. `--purpose maintenance --tokens N` requires Haiku medium and holds above 80000. |
+| Sweeper | Take the first eligible `ok` pool in Neon, Opus, Astra order, then the best paced eligible `behind` pool. Both use medium effort. `--purpose maintenance --tokens N` requires Haiku medium and holds above 80000. |
 | Scout | Rank individual medium proposal seats. With `--tokens N`, hold above the panel limit of 80000. Without a count this is an advisory shortlist. Dispatch requires a count and a complete panel with judges. Council has no single-seat route. |
 
-`--lab claude|openai|google` pins an eligible lab. A routine sweep must
-already have picked it. Scout rejects pins. Only reviewer takes exclusions.
-Writer and exclusion flags accept lab names or complete writer model IDs.
+Only reviewers accept `--purpose release`. It selects an independent
+reviewer for a mandatory installation or release review. It grants no
+authority to install or release.
+
+Repeat `--author-lab` for every writer, including labs that edited the
+change during integration, repairs or discarded attempts. Only
+`--purpose peer` allows you to omit the writer. Repeat `--exclude` for
+prior reviewers and any other labs to skip. Both flags are reviewer-only
+and accept lab names or complete writer model IDs.
 The older `--exclude-lab` declares a writer and retains its aliases.
+
+`--lab claude|openai|google` pins an eligible lab. A routine sweep must
+already have picked it. Scout rejects pins.
 `--security` sets frontier scoring and raises coordinating Opus to high.
 Scout keeps medium even with that scoring override.
 
-For paced choices, measured pools lead. Within the picker's scaled 0.06
-band the role preference wins, then task fit (strength, index and cost),
-then weighted quota share and stable lab order. Pressure sets the band.
+For new assignments, `route` uses the weekly percentage remaining or
+the session percentage if lower. It skips missing, unknown, stale or
+throttled pools, pools with no viable accounts and pools with a manual
+hold or a reported historical block.
+
+- Above 10%, normal role rules apply.
+- At 5–10% inclusive, `route` reserves the pool for independent review
+  when no eligible pool above 10% can fill the seat. This covers a sole
+  reviewer for our own change and mandatory peer or release reviews.
+  An optional second review cannot use the reserve. With `--exclude`,
+  only `--purpose peer` and `--purpose release` can use it.
+- Below 5%, `route` skips the pool. Positive balances are for emergencies
+  only. Zero means exhausted.
+
+For paced choices, the role preference wins within the picker's scaled
+0.06 band, then task fit (strength, index and cost), then weighted quota
+share and stable lab order. Pressure sets the band.
 The reported `score` and `selected_score` still include the pressure bonus,
-so a lower reported score can rank first. Fixed sweeps ignore scores. An explicit unknown with zero known and viable accounts,
-null readings and no block can supply a fallback. Its quota fields stay
-null. Missing pools, stale data and manual holds never qualify.
+so a lower reported score can rank first. Fixed sweeps ignore scores.
 
 `--allow-expanded-models` widens only routine unpinned driver, owner and
 author recommendations beyond the dispatch table. Extended efforts require
