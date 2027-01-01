@@ -155,6 +155,9 @@ requires one below 5% by quota alone and two eligible above 10%. For example,
 each family, including the omitted one. Keep the same roster for proposals
 and fresh high-effort judges. Follow any capability reread request before
 launch. Never shrink a failed panel.
+If model eligibility changes between proposals and judging, replan the
+entire Council. This applies even to three families when the Fable gate
+closes and dispatch still offers judges.
 
 Even a clean, recent legacy hub cache can hide distinct subscriptions.
 A restored-only read can still serve a complete three-family Council.
@@ -217,6 +220,10 @@ every writer and `--exclude` for other exclusions. Within the cap, the
 flags alone select a reviewer. For a reduced review pass
 `options.releaseReview`. Beyond the cap **always** pass both
 `options.releaseReview` and `options.recovery` to either Node entry point.
+
+Beyond the cap, even an ordinary release review can stall on a cached
+hub reading for either reviewer. Wait for the next direct observation
+after the 90-second hub cache expires.
 
 1. `releaseReview({ flags, selection })` checks the actual selection and
    returns the independently frozen candidate. For recovery, `work.target`
