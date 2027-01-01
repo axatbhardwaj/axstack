@@ -157,6 +157,18 @@ class CliTests(unittest.TestCase):
         if not cls.node.is_file():
             raise FileNotFoundError("node must be on PATH")
 
+        # Keep host tests independent of model changes. Capture complete replies
+        # once from this checkout, using only invented offline inputs.
+        folder = Path(temp.name)
+        wrappers(folder, str(cls.node))
+        (folder / "usage").write_text(json.dumps(route_usage(dict.fromkeys(LABS, 60))))
+        cls.replies = {}
+        for name, flags in [("launch", ["--role", "axstack-driver", "--task", "other"]),
+                            ("dispatch", ["--role", "axstack-owner"])]:
+            cls.replies[name] = subprocess.check_output(
+                [cls.node, folder / f"{name}.mjs", *flags, "--json"],
+                cwd=folder, env={"HOME": temp.name, "PATH": os.defpath}, text=True, timeout=10)
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -575,6 +587,8 @@ if (process.argv.includes('--holds')) {{
         folder = self.tmp / "allocation"
         folder.mkdir(exist_ok=True)
         script = self.write(folder / "quota.mjs", f"console.log({json.dumps(self.quota.read_text())})")
+        for name, reply in self.replies.items():
+            self.write(folder / f"{name}.mjs", f"process.stdout.write({json.dumps(reply)})")
         return ["--quota-script", script]
 
     def route(self, hosts, script, *flags, code=0):
@@ -811,15 +825,25 @@ console.log(JSON.stringify(rankHosts({
         return self.write("helper.mjs",
                           "import {writeFileSync} from 'node:fs';\n" + body)
 
-    def test_saved_quota_with_host_advice(self):
+    def test_saved_quota_holds_without_allocation(self):
         prediction = self.prediction(["first", "second"])
         args = ["route", "--quota-json", self.quota, "--router-json", prediction]
         held = json.loads(self.cli(*args, "--cards", CARDS, code=2))
-        self.assertEqual(held["status"], "hold_device")
-        self.assertIsNotNone(held["selected_model"])
-        config = self.write("paths.json", {"cards": str(CARDS)})
-        self.assertEqual(json.loads(self.cli(*args, "--config", config, code=2)), held)
+        self.assertEqual(held["status"], "hold")
+        self.assertIsNone(held["selected_model"])
+        self.assertIn("status and candidates", held["reason"])
+        self.real_allocation()
+        self.cli(*args, "--config", "paths.json", code=2)
+        self.assertFalse((self.tmp / "calls").exists())
 
+    def test_allocation_and_host_advice(self):
+        _, quota_script = self.route_quota()
+        config = self.write("paths.json", {"cards": str(CARDS), "node": str(self.node),
+                                           "quota_script": str(quota_script)})
+        args = ["route", "--config", config, "--router-json", self.prediction(["first", "second"])]
+        launch = quota_script.with_name("launch.mjs")
+        launch.write_text("import {appendFileSync} from 'node:fs'; appendFileSync('calls', 'pick\\n');\n"
+                          + launch.read_text())
         report = self.healthy_load("worker-b", "worker-a")
         aliases = self.write("aliases.json", {"aliases": {"worker-a": "first", "worker-b": "second"}})
         script = self.stand_in(json.dumps(report), "process.exitCode = 0",
@@ -832,19 +856,17 @@ appendFileSync('calls', process.argv.slice(2).join(' ') + '\\n');
         for flags in [("--live-load",), ("--load-json", self.write("load.json", report))]:
             with self.subTest(mode=flags[0]):
                 trace.write_text("")
-                result = json.loads(self.cli(*args, "--cards", CARDS, "--node", self.node,
-                                             "--load-script", script, "--aliases", aliases, *flags))
+                result = json.loads(self.cli(*args, "--load-script", script, "--aliases", aliases, *flags))
                 self.assertEqual(result["device"]["selected_host"], "worker-b")
                 self.assertEqual(result["device"]["selected_host_alias"], "second")
-                self.assertEqual(result["selected_model"], held["selected_model"])
+                self.assertIsNotNone(result["selected_model"])
                 probes = ["--json"] if flags[0] == "--live-load" else []
                 self.assertEqual(trace.read_text().splitlines(),
-                                 ["--holds --json", *probes, "--holds --json"])
+                                 ["--holds --json", *probes, "pick", "--holds --json"])
 
-        self.cli(*args, "--cards", CARDS, "--load-json", self.write("bad", "{"),
+        self.cli(*args, "--load-json", self.write("bad", "{"),
                  code=1, error="--load-json")
-        self.cli(*args, "--cards", CARDS, "--node", self.node, "--live-load",
-                 code=1, error="--load-script")
+        self.cli(*args, "--live-load", code=1, error="--load-script")
 
     def test_ranked_load(self):
         report = self.ranked_load(["preferred", "spare", "offline", "disk"])
