@@ -8,7 +8,7 @@ import { COUNCIL_PHASES, councilPhase, JUDGES, MODEL_IDS } from './quota-pick.mj
 
 export const EVIDENCE_FORMAT = 'axstack-council-evidence/1';
 export const seatRules = 'Ignore effort already spent on drafts and prefer one fixed rule over opt-in modes unless both modes serve distinct proven needs, because speculative switches multiply failure paths.';
-const LABELS = ['A', 'B', 'C'];
+const LABELS = Object.freeze(['A', 'B', 'C']);
 const HEX = /^[0-9a-f]{64}$/;
 const T3_RUN = /^run:thread:(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+:ordinal:[1-9][0-9]*$/;
 const vendors = '(Claude|GPT|ChatGPT|Gemini|Codex|OpenAI|Anthropic|Google)';
@@ -41,9 +41,9 @@ const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const text = (value) => typeof value === 'string' && value.trim() !== '';
 // A run reference is one whitespace-free token, so that spacing never makes a reused run look fresh.
 const token = (value) => typeof value === 'string' && !/[\s\p{Cc}\p{Cf}]/u.test(value) && value.length > 0;
-// Exactly A, B and C once each as strings, so that arrays or joined text never pass as labels.
-const permutation = (values) => Array.isArray(values) && values.length === LABELS.length
-  && values.every((v) => LABELS.includes(v)) && new Set(values).size === LABELS.length;
+// Exactly the expected labels once each, so that arrays or joined text never pass as labels.
+const permutation = (values, labels = LABELS) => Array.isArray(values) && values.length === labels.length
+  && labels.every(label => values.includes(label));
 
 // Seat models for the phase, so that a wrong lab or model cannot pass as a proposal or judge.
 function expectedSeats(key) {
@@ -102,14 +102,14 @@ function checkAttribution(e, seats, errors, patterns = LEAKS) {
   }
 }
 
-function checkJudgment(judge, errors) {
+function checkJudgment(judge, errors, labels = LABELS) {
   const name = `judge ${judge?.lab}`;
   const rank = judge?.rank;
-  if (!permutation(rank)) {
-    errors.push(`${name} rank must order A, B and C once each`);
+  if (!permutation(rank, labels)) {
+    errors.push(`${name} rank must order ${labels.slice(0, -1).join(', ')} and ${labels.at(-1)} once each`);
   }
   if (!Array.isArray(judge?.objections) || judge.objections.length === 0
-    || judge.objections.some((o) => !LABELS.includes(o?.label) || !text(o?.evidence))) {
+    || judge.objections.some((o) => !labels.includes(o?.label) || !text(o?.evidence))) {
     errors.push(`${name} objection needs a label and evidence`);
   }
   if (!text(judge?.strongestIdea)) errors.push(`${name} strongest idea is missing`);
@@ -267,15 +267,20 @@ function readJson(path) {
   }
 }
 
-const HELP = `Usage: node council-evidence.mjs preflight INPUT.json
-       node council-evidence.mjs slice INPUT.json INDEX
-       node council-evidence.mjs verify INPUT.json OUTPUTS.json
+// The live verifier uses the same packet rules without adopting the offline evidence contract.
+export { LABELS, checkAttribution, checkDigest, checkJudgment, outsideLabPoints, permutation, sha256, slices };
+
+const HELP = `Usage: node council-evidence.mjs preflight INPUT.json [--seats 2]
+       node council-evidence.mjs slice INPUT.json INDEX [--seats 2]
+       node council-evidence.mjs verify INPUT.json OUTPUTS.json [--seats 2]
 For Arena use the private --arena evidence from node runtime/allocation/dispatch.mjs --help with stage set to
 proposal, challenge or judge. Supply the corresponding brief, challengePacket or packet,
 its digest and all prior stages. All commands validate the chain up to this input.
 Otherwise all commands preflight the same private local UTF-8 JSON object with {packet, packetDigest, proposals: [{run}, {run}, {run}]}.
 Supply the exact frozen packet text with verbatim seatRules and its lowercase SHA-256.
 Copy the three distinct, completed proposal run IDs from T3 history.
+Use --seats 2 for a two-proposal packet input with two distinct first runs. This option is only for
+offline packet delivery. Do not pass an Arena or completed Council record to the two-seat splitter.
 slice prints one anonymous JSON object {index,total,text} with at most 1024 UTF-8 payload bytes.
 Start at decimal INDEX 1 and export through total. Share only these objects with seats.
 verify compares a local UTF-8 JSON array of one seat's actual ordered T3 tool outputs
@@ -289,6 +294,8 @@ function main(args) {
     console.log(HELP);
     return 0;
   }
+  const reduced = args.at(-2) === '--seats' && args.at(-1) === '2';
+  if (reduced) args = args.slice(0, -2);
   const [command, input, arg] = args;
   if (!(command === 'preflight' && args.length === 2)
     && !(['slice', 'verify'].includes(command) && args.length === 3)) {
@@ -302,6 +309,10 @@ function main(args) {
   }
   const errors = [];
   let { packet, packetDigest } = evidence;
+  if (reduced && (arenaRecord(evidence) || Object.hasOwn(evidence, 'format') || Object.hasOwn(evidence, 'judges'))) {
+    console.error('--seats 2 requires an offline packet input');
+    return 1;
+  }
   if (arenaRecord(evidence)) {
     const { stage } = evidence;
     const delivery = arenaStages.find(s => s.stage === stage);
@@ -316,8 +327,13 @@ function main(args) {
   } else {
     const { proposals } = evidence;
     const runs = Array.isArray(proposals) ? proposals.map(seat => seat?.run) : [];
-    if (runs.length !== 3 || new Set(runs).size !== 3 || !runs.every(run => token(run) && T3_RUN.test(run))) {
-      errors.push('preflight requires three distinct T3 proposal run IDs');
+    const sessions = new Set();
+    const validRuns = reduced
+      ? runs.length === 2 && runs.every(run => freshSession(run, sessions))
+      : runs.length === 3 && new Set(runs).size === 3 && runs.every(run => token(run) && T3_RUN.test(run));
+    if (!validRuns) {
+      errors.push(reduced ? 'preflight requires two distinct first T3 proposal runs'
+        : 'preflight requires three distinct T3 proposal run IDs');
     } else {
       if (typeof packet === 'string' && !packet.isWellFormed()) errors.push('packet must be well-formed Unicode');
       checkDigest(evidence, 'packet', errors);
