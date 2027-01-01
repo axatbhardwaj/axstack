@@ -676,6 +676,8 @@ function mergeAntigravityDriver({
 
     if (entry) {
       const pubMs = Date.parse(entry.checkedAt);
+      // Observation order takes precedence over write order for the same verified subscription.
+      if (pubMs < prevCheckedMs) continue;
       const fresh = now - pubMs >= 0 && now - pubMs <= AGY_FRESH_TTL;
       const accept = (attempt) => {
         nextAccounts[key] = { ...entry, verified: true, attempt };
@@ -686,14 +688,12 @@ function mergeAntigravityDriver({
         }
       };
 
-      const prevRequireReset = !isPersistedHealthy(cache, prev, now);
       if (!prevVerified || pubMs > prevCheckedMs) {
         const attempt = prevAttemptMs > now ? prev.attempt : { at: iso(now), ok: true };
         accept(attempt);
-      } else if (prevCheckedMs > pubMs && hasUncoveredBlock(prev, entry, now, prevRequireReset)) {
-        // Older publication fails to cover a verified unexpired block: keep prev untouched.
       } else if (prevInvAt > now || prevAttemptMs > now) {
         const evalAt = Math.max(now, prevCheckedMs);
+        const prevRequireReset = !isPersistedHealthy(cache, prev, now);
         if (!hasUncoveredBlock(prev, entry, evalAt, prevRequireReset)
           && hasUncoveredBlock(entry, prev, evalAt, false)) {
           const attempt = prevAttemptMs > now && prev?.attempt?.ok === false ? prev.attempt : { at: iso(now), ok: true };
