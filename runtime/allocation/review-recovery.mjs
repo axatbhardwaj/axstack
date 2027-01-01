@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { verifyCouncilRecord } from './council-record.mjs';
 import { readPriorAttempt, readPriorReview } from './council-t3.mjs';
 import { instantOf } from './lib/instant.mjs';
-import { DRIVERS, LABS, freshTtlFor, pacePoolViews, poolBasis } from './quota-pace.mjs';
+import { DRIVERS, LABS, freshTtlFor, normalizeWindow, pacePoolViews, poolBasis } from './quota-pace.mjs';
 import { REVIEWER_MODELS, labOf, modelSpec, pick } from './quota-pick.mjs';
 import { reviewBudget } from './review-budget.mjs';
 
@@ -190,8 +190,11 @@ function fullFamilyDeadline(lab, accounts, { now, inventory, workBlocked }) {
   if (!healthy.some(({ account, paced }) => paced.workViable && !workBlocked.has(account.id))) return NaN;
   let deadline = time(oldestCheckedAt) + freshTtlFor(driver);
   for (const { account } of healthy) {
-    for (const { kind, resetsAt } of account.usageLimits.windows) {
+    for (const window of account.usageLimits.windows) {
+      const { kind, resetsAt } = window;
       if (resetsAt == null || (kind !== 'weekly' && kind !== 'session')) continue;
+      // Only Fable and Opus scoped weekly windows affect the recovery picker.
+      if (kind === 'weekly' && normalizeWindow(window).id === 'seven_day_other') continue;
       if (instantOf(resetsAt) === null) return NaN;
       deadline = Math.min(deadline, Date.parse(resetsAt));
     }
