@@ -155,6 +155,20 @@ test('binding decisions for intact and missing caches', t => {
   } }, 'unrelated error');
 });
 
+test('binding honors the classifier in the staged release', t => {
+  const { dir, binding } = fixture(t);
+  assert.equal(binding().status, 0);
+
+  const classifier = join(dir, 'current', 'allocation',
+    'classification.mjs');
+  fs.writeFileSync(classifier,
+    'export function classificationTarget() { return null; }\n');
+
+  assert.deepEqual(binding(), {
+    status: 2, observation: unknownQuota, stderr: '',
+  });
+});
+
 for (const held of [true, false]) {
   const prior = held ? 'a' : 'no';
   test(`binding agrees on damage with ${prior} prior hold`, async t => {
