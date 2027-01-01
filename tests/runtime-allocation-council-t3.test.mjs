@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { readCouncilSeat, readPriorReview, readPriorReviewHistory } from '../runtime/allocation/council-t3.mjs';
+import { readCouncilSeat, readPriorReviewHistory } from '../runtime/allocation/council-t3.mjs';
 
 const directory = mkdtempSync(join(tmpdir(), 'axstack-t3-reader-'));
 const response = join(directory, 'response.json');
@@ -133,11 +133,16 @@ function priorPayload() {
 }
 
 test('counts one formal review request even when its reply follows continuations', () => {
-  stub(priorPayload());
-  const result = readPriorReview(prior);
+  const record = priorPayload();
+  stub(record);
+  const history = reviewHistory(record);
+  const result = readPriorReviewHistory(history);
   assert.equal(result.status, 'pass', result.reason);
   assert.equal(result.runId, run(3));
   assert.equal(result.runCount, 3);
+  assert.equal(result.invalidatedByFollowUp, false);
+  assert.equal(result.replies.at(-1).replyLine, prior.replyLine);
+  assert.notEqual(readPriorReviewHistory({ ...history, runId: run(2) }).status, 'pass');
 });
 
 test('requires a prior review’s actual request and exact final reply lines', () => {
@@ -151,12 +156,11 @@ test('requires a prior review’s actual request and exact final reply lines', (
     (record) => { record.messages.at(-1).runId = run(2); },
   ]) {
     const record = priorPayload();
+    const history = reviewHistory(record);
     change(record);
     stub(record);
-    assert.notEqual(readPriorReview(prior).status, 'pass');
+    assert.notEqual(readPriorReviewHistory(history).status, 'pass');
   }
-  stub(priorPayload());
-  assert.notEqual(readPriorReview({ ...prior, runId: run(2) }).status, 'pass');
 });
 
 const reviewRequest = `Review the frozen revision.\n${prior.requestLine}\n`;
@@ -169,7 +173,7 @@ function reviewHistory(record) {
     threadId, runId, parentThreadId, projectId, providerInstanceId, model,
     status: record.thread.status, role: 'review', request: reviewRequest,
     target: { base, head, digest },
-    markerReplies: record.messages.slice(1).filter(({ text }) => text.includes('Axstack-Review:'))
+    markerReplies: record.messages.filter(({ role, text }) => role === 'assistant' && text.includes('Axstack-Review:'))
       .map(({ runId, text }) => ({ runId, text })),
   };
 }
@@ -204,7 +208,77 @@ test('keeps preamble, repeated and embedded review markers as exact malformed ev
   stub(record);
   const result = readPriorReviewHistory(reviewHistory(record));
   assert.equal(result.status, 'pass', result.reason);
-  assert.deepEqual(result.replies, malformed.map((text, index) => ({ ...marker(index + 1, text), kind: 'malformed' })));
+  assert.deepEqual(result.replies, [
+    { ...marker(1, malformed[0]), kind: 'malformed', lane: 'sensitive' },
+    { ...marker(2, malformed[1]), kind: 'malformed', lane: 'normal' },
+    { ...marker(3, malformed[2]), kind: 'malformed' },
+  ]);
+});
+
+test('records wrong-target verdicts as malformed and preserves their strictest declared lanes', () => {
+  const record = priorPayload();
+  const wrongDigest = prior.replyLine.replace(digest, '0'.repeat(64));
+  const wrongHead = normalApproval.replace(`head=${head}`, `head=${base}`);
+  const repeated = `${normalApproval}\n${wrongDigest}`;
+  record.messages = [record.messages[0], assistant(1, wrongDigest),
+    assistant(2, `Preamble.\n${wrongHead}`), assistant(3, repeated)];
+  stub(record);
+  const result = readPriorReviewHistory(reviewHistory(record));
+  assert.equal(result.status, 'pass', result.reason);
+  assert.deepEqual(result.replies, [
+    { ...marker(1, wrongDigest), kind: 'malformed', lane: 'sensitive' },
+    { ...marker(2, `Preamble.\n${wrongHead}`), kind: 'malformed', lane: 'normal' },
+    { ...marker(3, repeated), kind: 'malformed', lane: 'sensitive' },
+  ]);
+});
+
+test('reconciles exact parent follow-ups and invalidates earlier and later verdicts', () => {
+  const record = priorPayload();
+  const first = marker(2, 'Please continue with the same scope.\n');
+  const second = marker(2, 'Keep the earlier objection in the report.');
+  const original = record.messages[0];
+  record.messages = [original, assistant(1, prior.replyLine), { ...original, ...first },
+    assistant(2, 'Still checking.'), { ...original, ...second }, assistant(3, normalApproval)];
+  const followUpRequests = [first, second];
+  stub(record);
+  const history = { ...reviewHistory(record), followUpRequests };
+  const result = readPriorReviewHistory(history);
+  assert.equal(result.status, 'pass', result.reason);
+  assert.equal(result.invalidatedByFollowUp, true);
+  assert.deepEqual(result.followUpRequests, followUpRequests);
+  assert.deepEqual(result.replies, [
+    { ...marker(1, prior.replyLine), kind: 'malformed', lane: 'sensitive' },
+    { ...marker(2, 'Still checking.'), kind: 'absent' },
+    { ...marker(3, normalApproval), kind: 'malformed', lane: 'normal' },
+  ]);
+
+  for (const [label, expected] of [
+    ['unrecorded request', undefined],
+    ['extra recorded request', [first, second, second]],
+    ['reordered requests', [second, first]],
+    ['rewritten request', [{ ...first, text: first.text.trimEnd() }, second]],
+    ['changed run ID', [{ ...first, runId: run(1) }, second]],
+  ]) {
+    assert.notEqual(readPriorReviewHistory({ ...history, followUpRequests: expected }).status, 'pass', label);
+  }
+  for (const [label, fields] of [
+    ['different sender', { senderThreadId: 'other' }],
+    ['human sender', { createdBy: 'user' }],
+    ['wrong creation source', { creationSource: 'provider' }],
+    ['out-of-order run', { runId: run(1) }],
+  ]) {
+    record.messages[4] = { ...original, ...second, ...fields };
+    stub(record);
+    assert.notEqual(readPriorReviewHistory({ ...history, followUpRequests: [first, record.messages[4]] }).status, 'pass', label);
+  }
+});
+
+test('keeps fresh Council and release seat reads strict even with a recorded follow-up', () => {
+  const record = payload();
+  const followUp = marker(1, 'Continue.');
+  record.messages.splice(1, 0, { ...record.messages[0], ...followUp });
+  stub(record);
+  assert.notEqual(readCouncilSeat({ ...seat, followUpRequests: [followUp] }).status, 'pass');
 });
 
 test('returns exact non-verdict evidence for a terminal review with no marker', () => {
@@ -250,7 +324,7 @@ test('holds missing, reordered, rewritten, misbound and fabricated review histor
   record.messages[0].text = `Act as the review sub-agent for this task.\n\n${reviewRequest}`;
   record.messages.at(-1).text = normalApproval.replace(`head=${head}`, `head=${base}`);
   stub(record);
-  assert.notEqual(readPriorReviewHistory(reviewHistory(record)).status, 'pass', 'observed wrong revision');
+  assert.notEqual(readPriorReviewHistory(history).status, 'pass', 'wrong revision also differs from the recorded text');
 
   record.messages.at(-1).text = normalApproval;
   const duplicateRequest = reviewRequest + prior.requestLine;
