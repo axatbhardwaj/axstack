@@ -608,3 +608,85 @@ test('query plans restrict history to newest rows and use indexes for live work'
   f.sql("UPDATE @runs SET status='legacy' WHERE run_id='run:ended'");
   assert.deepEqual(f.collect(), doc);
 });
+
+const start = (id = 'one', session = 's') => live(id, x, -200, null, { session, ...quiet });
+const finish = (input = 30) => done('one', x, input, { start: -200, end: -5, session: 's',
+  total: { ...total(input), cachedInputTokens: 6, cacheCreationTokens: 3, outputTokens: 12 } });
+test('Codex split includes the opening instant and requires full agreement', t => {
+  const f = fixture(t);
+  append(rollout(f), context('one', -200), codex(10, -190), codex(20, -180), codex(30, -100));
+  for (const [turn, state] of [[start(), 'live'], [finish(), 'final'], [finish(40), 'unknown']]) {
+    f.turn(turn);
+    const [row] = f.collect().rows;
+    assert.equal(row.state, state);
+    if (state === 'unknown') assert.deepEqual([row.reason, row.usage, row.requests], ['unsplit', null, null]);
+    else assert.deepEqual([row.usage, row.requests], [{ inp: 20, cached: 4, created: 2, outp: 8 }, 2]);
+  }
+});
+
+test('Codex activity uses only available signs through the snapshot', t => {
+  const f = fixture(t);
+  f.turn({ ...start('missing', 'none'), steps: [-5] });
+  for (const age of [14, 15, 16]) {
+    const id = 'turn' + age;
+    f.turn(start(id, id));
+    append(rollout(f, id), context(id, -30), codex(10, -age), codex(20, 1));
+  }
+  for (const r of f.collect().rows) {
+    if (r.turnId === 'missing') assert.deepEqual([r.usage, r.reason, r.lastActivityAt], [null, 'missing-log', iso(-5)]);
+    else {
+      const age = Number(r.turnId.slice(4));
+      assert.deepEqual([r.requests, r.active, r.lastActivityAt], [1, age <= 15, iso(-age)]);
+    }
+  }
+});
+
+const wait = 'No valid Codex request was found. Check --codex-logs or try again after Codex answers.';
+const changed = 'Codex changed its data format. Update the exporter for this version.';
+for (const open of [false, true]) test('Codex waits for request evidence, open=' + open, t => {
+  const f = fixture(t);
+  f.turn(open ? { ...start(), reading: reading(-1) } : { ...finish(), start: -30 });
+  append(rollout(f));
+  preserve(f, wait);
+  append(rollout(f), context('one', -30), codex(10, -10), codex(20, -8), codex(30, -5));
+  assert.equal(f.collect().rows[0].requests, 3);
+});
+
+test('neither a quiet host nor a late reading for an expired turn waits', t => {
+  const f = fixture(t);
+  f.turn(done('c', c, 10));
+  f.turn(done('g', g, 20));
+  const before = f.collect();
+  f.turn({ ...finish(), end: -181 });
+  append(rollout(f), context('one', -200), codex(10, -180));
+  assert.deepEqual(f.collect(), before);
+});
+
+test('Codex conflicts and invalid counts never yield a smaller amount', t => {
+  const f = fixture(t);
+  for (const id of ['a', 'b']) {
+    f.turn({ ...start(id, id), nativeId: 'one' }, d => { d.turn.nativeTurnRef.nativeId = 'one'; });
+    append(rollout(f, id), context('one', -20), codex(10, -10));
+  }
+  f.turn(start('bad', 'bad'));
+  append(rollout(f, 'bad'), context('bad', -20), codex(10, -10), codex(11, -9, 1));
+  for (const row of f.collect().rows) {
+    assert.equal(row.usage, null);
+    assert.equal(row.reason, row.turnId === 'bad' ? 'contradictory' : 'ambiguous');
+  }
+});
+
+test('each byte of an unfinished Codex line preserves the prior readings', t => {
+  const f = fixture(t), line = JSON.stringify(codex(210, -1));
+  for (let i = 0; i <= line.length; i++) {
+    const id = 'cut' + i;
+    f.turn(start(id, id));
+    append(rollout(f, id), context(id, -30), ...Array.from({ length: 20 }, (_, j) => codex(10 * (j + 1), j - 25)));
+    fs.appendFileSync(rollout(f, id), line.slice(0, i));
+  }
+  const doc = f.collect();
+  assert.equal(doc.rows.length, line.length + 1);
+  for (const r of doc.rows) assert.equal(r.requests, r.turnId === 'cut' + line.length ? 21 : 20);
+});
+
+const task = { type: 'event_msg', timestamp: iso(-30), payload: { type: 'task_started', turn_id: 'one' } };
