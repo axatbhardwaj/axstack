@@ -209,8 +209,8 @@ test('the three-provider export feeds a restricted report directly', t => {
   for (const [provider, thread, sign] of [['claudeAgent', tid, -1], ['codex', tid + 'x', -2], ['antigravity', tid + 'g', -16]]) {
     f.turn({ id: 'hidden-id-open-' + provider, provider, thread, start: -20, end: null, steps: [sign] });
   }
-  append(rollout(f, 'private-marker-session'), context('hidden-id-codex', -30), request(20, -10, 20),
-    context('hidden-id-open-codex', -5), request(30, -2));
+  append(rollout(f, 'private-marker-session'), context('hidden-id-codex', -30), request(20, -10, 20, 1),
+    context('hidden-id-open-codex', -5), request(30, -2, 10, 2));
   assert.equal(f.collect().rows.length, 7);
   const before = fs.readFileSync(f.out);
   const flags = ['--permission', '--allow-fs-read=' + resolve('runtime'), '--allow-fs-read=' + f.out];
@@ -542,4 +542,22 @@ for (const reason of ['compressed-log', 'unknown-log-name']) test('Codex report 
     assert.equal(result.ranking, end ? 'complete' : 'incomplete');
     assert.match(result.text, new RegExp(reason));
   }
+});
+
+test('Codex missing readings stay visible through completion and late delivery', t => {
+  const f = fixture(t), file = rollout(f);
+  f.turn({ ...turn('claude', -4), provider: 'claudeAgent', thread: 'second' });
+  append(file, context('before', -240), request(10, -230), context('one', -200));
+  for (const [start, end] of [[-30, -5], [-30, null], [-200, -5]]) {
+    f.turn({ ...turn('one', end), start, reading: { updatedAt: iso(-5), inputTokens: 10 } });
+    const doc = f.collect(), row = doc.rows.find(r => r.turnId === 'one'), known = end && start === -30;
+    assert.equal(doc.issues['no-reading'], 1);
+    assert.deepEqual([row.reason, row.usage?.inp], known ? ['requests-unknown', 30] : ['no-reading', undefined]);
+    assert.match(report(f, [f.out], known ? 0 : 2).text, /Codex may have changed/);
+  }
+  f.turn(turn('one', -5));
+  f.turn(turn('latest', -0.5));
+  append(file, request(20, -3), context('latest', -2));
+  assert.deepEqual(f.collect().issues, { 'no-reading': 1 });
+  assert.doesNotMatch(report(f).text, /Codex may have changed/);
 });
