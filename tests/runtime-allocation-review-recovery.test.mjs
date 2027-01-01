@@ -5,6 +5,9 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { seatRules, sha256, slices } from '../runtime/allocation/council-evidence.mjs';
 import { COUNCIL_RECORD_FORMAT } from '../runtime/allocation/council-record.mjs';
+import { dispatch, parseArgs } from '../runtime/allocation/dispatch.mjs';
+import { planLaunch } from '../runtime/allocation/launch.mjs';
+import { raceEvidence, racePlan, RACE_FORMAT } from '../runtime/allocation/race-dispatch.mjs';
 import { DRIVERS, LABS } from '../runtime/allocation/quota-pace.mjs';
 import { modelSpec } from '../runtime/allocation/quota-pick.mjs';
 import { finalizeQuota, mergeProbeIntoDisk } from '../runtime/allocation/quota-sources.mjs';
@@ -81,8 +84,8 @@ function priorRound(round, start, payloads, counts) {
   return { round, target, lane: 'sensitive', writerLabs: ['openai'], excludeLabs: [], attempts };
 }
 
-function launchEvidence(checkedAt, reduced) {
-  const modelKeys = ['astra', 'fable', 'opus', 'neon'].map(modelSpec);
+function launchEvidence(checkedAt, reduced, keys = ['astra', 'fable', 'opus', 'neon'], efforts = ['high']) {
+  const modelKeys = keys.map(modelSpec);
   const stage = {
     checkedAt, validUntil: checkedAt + 500, holds: {},
     settings: { providerInstances: Object.fromEntries(Object.values(DRIVERS).map(driver =>
@@ -96,7 +99,7 @@ function launchEvidence(checkedAt, reduced) {
     catalogs: Object.values(DRIVERS).map(driver => ({ instanceId: driver, driver,
       enabled: true, installed: true, status: 'ready',
       models: modelKeys.filter(item => item.provider === driver).map(({ model, option }) => ({
-        slug: model, capabilities: { optionDescriptors: [{ id: option, options: [{ id: 'high' }] }] },
+        slug: model, capabilities: { optionDescriptors: [{ id: option, options: efforts.map(id => ({ id })) }] },
       })) })),
   };
   stage.g = finalizeQuota(launchProbe(stage), null, stage.holds);
@@ -120,7 +123,7 @@ function cachedVeto(stage) {
   return g;
 }
 
-function fixture({ reduced = true, operation = 'reviewer', round = 5 } = {}) {
+function fixture({ reduced = true, operation = 'reviewer', round = 5, security = true } = {}) {
   const payloads = {};
   const workId = 'example/axstack#42';
   const work = `Recovery Council for the review stream at ${baseRef}.`;
@@ -165,7 +168,7 @@ function fixture({ reduced = true, operation = 'reviewer', round = 5 } = {}) {
   record.packetDigest = sha256(record.packet);
   record.judges = models.map((key, index) => councilSeat(key, 'judge', index));
 
-  const invocation = { operation, workId, requestId: 'task:current', purpose: 'own', round, security: true, afterCouncil: true,
+  const invocation = { operation, workId, requestId: 'task:current', purpose: 'own', round, security, afterCouncil: true,
     excludeLabs: [], writerLabs: ['openai'], target: ticketTarget(round), requestedAt: origin + 8_000, location,
     ...(operation === 'named-launch' ? { selection: { model: modelSpec('opus').model } } : {}) };
   const owner = { invocation: structuredClone(invocation),
@@ -192,6 +195,157 @@ test('verifies both panel sizes, parallel prior reviews and resumed runs for rou
     const evidence = fixture(options);
     install(evidence.payloads);
     assert.deepEqual(await check(evidence), { action: 'verified', authority: false, errors: [] });
+  }
+});
+
+function consumerEvidence(t, install, operation, round, binding = {}) {
+  const evidence = fixture({ operation, round, reduced: round === 4 });
+  const { owner, invocation, record } = evidence;
+  const requestId = `task:${t.name.replaceAll(' ', '-')}:${operation}:${round}`;
+  const { workId, location, target, requestedAt } = invocation;
+  Object.assign(owner.invocation, { requestId, ...binding });
+  if ('security' in binding) owner.council.security = binding.security;
+  install(evidence.payloads);
+  const reconciled = [];
+  const recovery = { work: { workId, location, target, requestedAt, requestId }, record, reconcileOwner: actual => {
+    reconciled.push(actual);
+    return owner;
+  } };
+  return { recovery, reconciled, expected: owner.invocation };
+}
+
+const reviewArgs = ['--role', 'axstack-reviewer', '--author-lab', modelSpec('sol').model, '--usage-file', 'fixture'];
+const roundFlags = round => ['--security', '--round', String(round), '--after-council'];
+const launchArgs = ['--task', 'other'];
+const launchSelection = { launch: 'subagent', task: 'other' };
+
+function selectionInput(keys = ['astra', 'opus', 'neon']) {
+  const { g, settings, checkedAt, catalogs } = launchEvidence(origin + 8_000, false, keys, ['medium', 'high']);
+  const capabilities = { providers: catalogs.map(({ instanceId, driver, models }) => ({
+    providerInstanceId: instanceId, driverKind: driver, canRunChildTask: true, canRunCrossProviderChildTask: true,
+    models: models.map(({ slug, capabilities }) => ({ id: slug, options: capabilities.optionDescriptors.map(({ id, options }) =>
+      ({ id, values: options.map(option => option.id) })) })),
+  })) };
+  return { loaded: { settings }, g, now: checkedAt, catalogs, dirCatalogs: catalogs, capabilities };
+}
+
+test('dispatch and launch check actual later requests once with one current read', async t => {
+  const install = t3Fixture(t);
+  for (const [operation, round, selection] of [
+    ['reviewer', 4, { lab: 'claude' }], ['launch', 4, launchSelection],
+    ['named-launch', 5, { ...launchSelection, model: modelSpec('fable').model }],
+  ]) {
+    const named = operation === 'named-launch';
+    const excludeLabs = ['google'];
+    const { recovery, expected, reconciled } = consumerEvidence(t, install, operation, round,
+      { selection, excludeLabs, security: !named });
+    const input = selectionInput(named ? ['astra', 'fable', 'neon'] : undefined);
+    let reads = 0;
+    const options = { recovery, read: () => { reads++; return input; } };
+    const argv = [...reviewArgs, '--exclude', 'google', ...roundFlags(round)];
+    const run = operation === 'reviewer'
+      ? () => dispatch(parseArgs([...argv, '--lab', 'claude']), options)
+      : () => planLaunch([...argv.filter(flag => !named || flag !== '--security'), ...launchArgs,
+        ...(named ? ['--user-model', selection.model] : [])], options);
+    const answer = await run();
+    assert.equal(answer.code, 0, answer.result.reason);
+    assert.equal(answer.result.round, round);
+    assert.equal(answer.result.delegateArgs.target.model, modelSpec(named ? 'fable' : 'opus').model);
+    assert.equal(answer.result.delegateArgs.target.options.effort, 'high');
+    assert.equal(answer.result.replay, undefined);
+    assert.deepEqual(reconciled, [expected]);
+    assert.equal(reads, 1);
+    const replay = await run();
+    assert.equal(replay.code, 2);
+    assert.equal(replay.result.delegateArgs, undefined);
+    assert.deepEqual(reconciled, [expected]);
+    assert.equal(reads, 1);
+  }
+});
+
+test('later review binding preserves author exclusions and stops missing or mismatched proof before selection', async t => {
+  const install = t3Fixture(t);
+  const round = 5;
+  const model = modelSpec('astra').model;
+  const { recovery, reconciled } = consumerEvidence(t, install, 'named-launch', round,
+    { selection: { ...launchSelection, model } });
+  const argv = [...reviewArgs, ...roundFlags(round), ...launchArgs, '--user-model', model];
+  const stop = () => assert.fail('quota read before the recovery hold');
+  for (const flags of [
+    [...argv, '--purpose', 'peer'], [...argv, '--purpose', 'release'],
+    [...argv.slice(0, -1), modelSpec('opus').model], [...argv, '--exclude', 'google'],
+    [...argv, '--launch', 'thread'], argv.filter(flag => flag !== '--security'),
+  ]) {
+    const held = await planLaunch(flags, { recovery, read: stop });
+    assert.equal(held.code, 2);
+    assert.equal(held.result.delegateArgs ?? held.result.modelSelection, undefined);
+  }
+  const blocked = await planLaunch(argv, { recovery, read: () => selectionInput() });
+  assert.equal(blocked.code, 2);
+  assert.match(blocked.result.reason, /writer lab/);
+  assert.equal(blocked.result.delegateArgs, undefined);
+  assert.equal(reconciled.filter(item => item.purpose === 'release').length, 0);
+
+  const direct = parseArgs([...reviewArgs, ...roundFlags(round)]);
+  for (const missing of [undefined, { ...recovery, reconcileOwner: () => true }, { ...recovery, record: {} }]) {
+    const held = await dispatch(direct, { recovery: missing, read: stop });
+    assert.equal(held.code, 2);
+    assert.equal(held.result.delegateArgs, undefined);
+  }
+  const underCap = await dispatch(parseArgs([...reviewArgs, ...roundFlags(3)]), { recovery, read: stop });
+  assert.equal(underCap.code, 2);
+  assert.equal(underCap.result.delegateArgs, undefined);
+});
+
+function recordedRace(plan) {
+  const evidence = { base: 'a'.repeat(40), brief: 'b'.repeat(64), contributors: ['openai', 'google'] };
+  const runs = plan.slots.map(({ slot, lab, model, effort, subject }, index) => ({
+    slot, lab, model, effort, subject, runId: `run:race:${index}`, base: evidence.base, brief: evidence.brief,
+  }));
+  evidence.candidates = runs.slice(0, 2).map((run, index) => ({
+    ...run, head: String(index + 1).repeat(40), isolation: 'worktree', workspace: `/private/${run.slot}`,
+  }));
+  evidence.challenges = runs.slice(2, 4).map(run => ({
+    ...run, head: evidence.candidates.find(candidate => candidate.slot === run.subject).head, verdict: 'pass',
+  }));
+  const [verified] = evidence.candidates;
+  evidence.verification = { ...runs[4], subject: verified.slot, head: verified.head, artifactDigest: 'c'.repeat(64),
+    environment: 'fixture', commands: ['node --test'], observed: 'passed', links: ['fixture receipt'], limits: [] };
+  return { format: RACE_FORMAT, plan, evidence };
+}
+
+test('both race modes require exact recovery at the public and direct boundaries', async t => {
+  const install = t3Fixture(t);
+  for (const [mode, round, viaDispatch] of [['standard', 4, false], ['budget', 5, true]]) {
+    const { recovery, reconciled, expected } = consumerEvidence(t, install, `${mode}-race`, round, {
+      selection: { mode }, writerLabs: ['openai', 'google'], excludeLabs: ['openai', 'google'],
+    });
+    const argv = ['--race', mode, '--catalog-dir', 'fixture', '--usage-file', 'fixture', ...roundFlags(round)];
+    const flags = parseArgs(argv);
+    const noRead = () => assert.fail('race read before the recovery hold');
+    for (const held of [await racePlan(flags, noRead), await dispatch(flags, { read: noRead }),
+      await dispatch(parseArgs(argv.filter(flag => flag !== '--after-council')), { read: noRead })]) {
+      assert.equal(held.code, 2);
+      assert.deepEqual(held.result.slots, []);
+    }
+
+    const input = selectionInput(['astra', 'sol', 'helium', 'opus', 'neon']);
+    let reads = 0;
+    const read = () => { reads++; return input; };
+    const answer = viaDispatch ? await dispatch(flags, { recovery, read }) :
+      await racePlan(flags, () => {
+        const { g, loaded, dirCatalogs } = read();
+        return { pools: g.workPools ?? g.pools, settings: loaded.settings, catalogs: dirCatalogs, capabilityGap: () => null };
+      }, recovery);
+    assert.equal(answer.code, 0, JSON.stringify(answer.result.gaps));
+    assert.equal(answer.result.slots.length, 6);
+    assert.equal(answer.result.reviewLab, 'claude');
+    assert.deepEqual(reconciled, [expected]);
+    assert.equal(reads, 1);
+    const offline = raceEvidence(mode, recordedRace(answer.result));
+    assert.equal(offline.code, 0, JSON.stringify(offline.result.gaps));
+    assert.equal(offline.result.action, 'valid');
+    assert.equal(offline.result.slots, undefined);
   }
 });
 

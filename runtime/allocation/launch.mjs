@@ -5,7 +5,9 @@ import { capabilityMismatch, dispatch, instantOf, parseArgs, readInputs } from '
 import { DRIVERS, LABS } from './quota-pace.mjs';
 import { checkEarlyHold } from './quota-cache.mjs';
 import { loadSettings } from './quota-sources.mjs';
-import { catalogReason, labOf, MAINTENANCE_TOKENS, pick, preferredLab, PURPOSES, retirementReason, REVIEWER_MODELS } from './quota-pick.mjs';
+import { catalogReason, labOf, MAINTENANCE_TOKENS, pick, preferredLab, provenanceGap, PURPOSES,
+  retirementReason, REVIEWER_MODELS } from './quota-pick.mjs';
+import { reviewGate } from './review-budget.mjs';
 import { driverChoice, poolCondition, readScores, scorePolicy, strengths } from './task-strength.mjs';
 
 const roleHelp = {
@@ -28,7 +30,13 @@ For verification, --mode video selects Astra high. Browser and device
 (--mode browser or --mode device) use the default, Opus medium.
 For review, pass --round counting every attempt on this change. Omitting
 it assumes the first attempt, so the actual cap can go unchecked.
-After a verified Council, add --after-council to lift the cap.
+CLI --after-council holds without independent owner reconciliation. Owners can
+call planLaunch(argv, { recovery: { work, record, reconcileOwner } }) in process.
+Use original work facts and separate Council evidence. Reconcile this exact
+launch, including any named model, against T3 history. See dispatch.mjs --help.
+For a qualifying --purpose release, the owner can also call planLaunch(argv,
+{ releaseReview }) with the same independent preflight as dispatch. The
+returned verifyReleaseReview checks the completed seat using original inputs.
 
 Every role requires --task (${tasks.join(', ')}).
 Use --task other when no strength fits. Describe the work accurately once.
@@ -132,8 +140,11 @@ function parse(argv) {
 
 // Each question uses the original parse and one lazy read. Dispatch checks
 // reviewer provenance and the round cap before it requests any quota data.
-function questions({ flags, args }, data) {
-  const read = async (...params) => data.snapshot ??= await readInputs(...params);
+function questions({ flags, args }, data, recoveryBudget) {
+  const read = async (...params) => data.snapshot ??= await data.read(...params);
+  // The actual invocation consumed its proof once. Internal binding questions
+  // use the ordinary picker, with only the already verified round check removed.
+  const bindingFlags = recoveryBudget ? { ...flags, '--after-council': undefined, '--round': undefined } : flags;
   async function ask(onlyLab, bindingOnly = false) {
     // When T3 offers only the user's unusual model, ask for the lab's role
     // binding without a model catalog. Check the real model against both below.
@@ -141,7 +152,7 @@ function questions({ flags, args }, data) {
       !['--capabilities', '--catalog-dir'].some(key => arg === key || args[i - 1] === key)) : args;
     const source = bindingOnly ? () => ({ ...data.snapshot, catalogs: null, capabilities: null,
       reviewCatalogs: data.snapshot.catalogs }) : read;
-    const { result } = await dispatch(flags, { onlyLab, read: source });
+    const { result } = await dispatch(bindingFlags, { onlyLab, read: source });
     return { ...result, replay: { argv, onlyLab } };
   }
   return { ask, inputs: () => data.snapshot };
@@ -232,19 +243,19 @@ function held(details) {
   return { code: 2, result: { ...details, action: 'held', taskUsed: false, grantsAuthority: false } };
 }
 
-async function decide(request, data) {
+async function decide(request, data, recoveryBudget) {
   const { flags, author, task, launch, model, now } = request;
   const { role } = flags;
   const driver = role === 'axstack-driver';
   const writers = flags['--author-lab'];
   const writer = author ? writers[0] : undefined;
   const pin = writer || flags['--lab'];
-  const query = questions(request, data);
+  const query = questions(request, data, recoveryBudget);
   const ordinary = await query.ask(writer);
   const purpose = flags['--purpose'];
   const base = { role, task, purpose, requestedModel: model, capabilitiesChecked: Boolean(flags['--capabilities']),
     grantsAuthority: false, quotaWarnings: ordinary.quotaWarnings, ...summary(ordinary.pools) };
-  const hold = (reason, replay) => held({ ...base, reason, replay: model ? undefined : replay });
+  const hold = (reason, replay) => held({ ...base, reason, replay: model || recoveryBudget ? undefined : replay });
   if (!ordinary.pools) return hold(ordinary.reason, ordinary.replay);
   if (writer && (new Set(writers).size > 1 || (flags['--lab'] && flags['--lab'] !== writer))) {
     return hold('conflicting writing labs');
@@ -279,7 +290,8 @@ async function decide(request, data) {
   const taskUsed = rule === 'strength';
   if (!taskUsed && (driver || model)) reason += ' Task type had no influence.';
   const result = { ...base, action: 'pick', rule, reason, taskUsed,
-    dispatchReason: answer.reason, replay: answer.replay, usualModel: choice?.usualModel, warning: choice?.warning };
+    ...recoveryBudget, dispatchReason: answer.reason, replay: recoveryBudget ? undefined : answer.replay,
+    usualModel: choice?.usualModel, warning: choice?.warning };
   const target = choice?.target ?? answer.target;
   if (launch === 'subagent') {
     result.delegateArgs = choice?.target ? { ...answer.delegateArgs, target } : answer.delegateArgs;
@@ -315,21 +327,50 @@ function explainPurpose(answer, plain) {
   return { purposeChanged: changed, purposeReason: `Dispatcher purpose ${result.purpose} ${effect}.${note}` };
 }
 
-export async function planLaunch(argv) {
+async function launchRecovery(request, recovery) {
+  const { flags, model, launch, task } = request;
+  const role = flags.role;
+  const purpose = flags['--purpose'];
+  const gap = provenanceGap({ role, purpose, authorLabs: flags['--author-lab'] });
+  if (gap) return { hold: held({ role, task, purpose, reason: gap, requestedModel: model }) };
+  const { budget, hold } = await reviewGate(flags, model ? 'named-launch' : 'launch', recovery, {
+    selection: { launch, task, ...(model && { model }) },
+  });
+  return hold ? { hold: held({ role, task, purpose, requestedModel: model, ...budget, ...hold }) } : { budget };
+}
+
+async function launchReleaseReview(request, options) {
+  const { flags, task, model, launch } = request;
+  const base = { role: flags.role, purpose: flags['--purpose'], task, requestedModel: model };
+  if (launch !== 'subagent') return held({ ...base, reason: 'release review requires a delegated reviewer' });
+  const answer = await dispatch(flags, { read: options.read, releaseReview: options.releaseReview });
+  if (answer.code) return held({ ...answer.result, ...base });
+  if (model && model !== answer.result.target.model) {
+    return held({ ...base, reason: 'named model differs from the eligible independent release reviewer' });
+  }
+  return { ...answer, result: { ...answer.result, ...base, taskUsed: false } };
+}
+
+function checkEarlyInputs(flags) {
+  if (flags['--settings']) loadSettings(flags['--settings']);
+  checkEarlyHold(flags);
+}
+
+export async function planLaunch(argv, options = {}) {
   const request = parse(argv);
-  const data = { cards: request.cards };
-  const answer = request.hold ? held(request.hold) : await decide(request, data);
+  if (!request.hold && options.releaseReview !== undefined) return launchReleaseReview(request, options);
+  const recovery = !request.hold && request.flags['--after-council'] ? await launchRecovery(request, options.recovery) : null;
+  const data = { cards: request.cards, read: options.read ?? readInputs };
+  const answer = request.hold ? held(request.hold) : recovery?.hold ?? await decide(request, data, recovery?.budget);
   if (!data.snapshot) {
-    // Early holds skip input reads. A supplied usage snapshot keeps
-    // readInputs offline. Otherwise check only the named settings.
-    if (request.flags['--usage-file']) await readInputs(request.flags);
-    else {
-      if (request.flags['--settings']) loadSettings(request.flags['--settings']);
-      checkEarlyHold(request.flags);
-    }
-    if (request.hold) return answer;
+    // Validate explicit snapshot files offline even on an early hold. A
+    // caller-supplied input reader replaces the file-backed snapshot.
+    if (request.flags['--usage-file'] && !options.read) await readInputs(request.flags);
+    else checkEarlyInputs(request.flags);
+    if (request.hold || recovery?.hold) return answer;
   }
   const { code, result } = answer;
+  if (recovery) return { code, result };
   if (request.flags['--security'] && (request.reviewer || result.role === 'axstack-driver')) {
     const flags = { ...request.flags, '--security': false };
     const plain = await decide({ ...request, flags }, data);
