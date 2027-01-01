@@ -63,12 +63,11 @@ test('explicit two-seat offline preflight delivers exact UTF-8 reads', (t) => {
   assert.equal(runCli('preflight', input, '--seats', '2').status, 1);
 });
 
-function completedCouncil(count) {
-  const phase = 'recovery';
+function completedCouncil(count, { phase = 'recovery', budget = false, proposalRole = 'design' } = {}) {
   const pools = { claude: { state: 'ok', fable: { councilOk: false } } };
-  const picked = pick({ role: 'axstack-council', phase, pools });
+  const picked = pick({ role: 'axstack-council', phase, budget, pools, tokens: 0 });
   assert.equal(picked.action, 'pick');
-  const work = 'recovery Council for project changes, base 123 and round 4';
+  const work = `${budget ? 'budget ' : ''}${phase} Council for project changes, base 123 and round 4`;
   const brief = `${work}\n${seatRules}`;
   const judgeRequest = `Read the anonymous slices in order.\n${seatRules}`;
   const where = { parentThreadId: 'mcp:launch:fixture-parent', projectId: 'fixture-project',
@@ -80,9 +79,9 @@ function completedCouncil(count) {
     proposals: { checkedAt: when - 10, validUntil: when + 200 },
     judges: { checkedAt: when + 1_100, validUntil: when + 1_300 },
   } : undefined;
-  const plan = { ...where, phase, budget: false, work, brief, judgeRequest, proposalRole: 'design',
+  const plan = { ...where, phase, budget, work, brief, judgeRequest, proposalRole,
     notBefore, notAfter, cohort, proposals: picked.proposals.slice(0, count), judges: picked.judges.slice(0, count) };
-  const record = { format: COUNCIL_RECORD_FORMAT, ...where, phase, budget: false, work, brief, briefDigest: sha256(brief) };
+  const record = { format: COUNCIL_RECORD_FORMAT, ...where, phase, budget, work, brief, briefDigest: sha256(brief) };
   const activity = { ...where, from: notBefore, through: notAfter, attempts: [], dissent: [] };
   const labels = ['A', 'B', 'C'].slice(0, count);
   const notes = [{ evidence: 'The current rollback lacks a readback.', label: 'A' }];
@@ -94,7 +93,7 @@ function completedCouncil(count) {
     const proposal = kind === 'proposal';
     const label = labels[i];
     const threadId = `thread:fixture:${kind}:${i}`;
-    const role = proposal ? 'design' : 'review';
+    const role = proposal ? proposalRole : 'review';
     const requestedAt = when + (proposal ? 100 : 1_200) + i * 10;
     const startedAt = requestedAt + 1;
     const completedAt = requestedAt + 500;
@@ -279,4 +278,121 @@ test('read-only T3 checks independently reject wrong work, forged replies and wr
   judge.outputDigest = sha256(judge.output);
   activity.dissent.at(-1).output = judge.output;
   assert.match(verifyCouncilRecord(record, plan, activity).errors[0], /^direct T3/);
+});
+
+test('the affirmative quota deadline is exclusive for proposals and judges', async (t) => {
+  const publish = stubT3(t);
+  for (const [group, kind] of [['proposals', 'proposal'], ['judges', 'judge']]) {
+    const { record, plan, activity, payloads } = completedCouncil(2);
+    const attempts = activity.attempts.filter(attempt => attempt.kind === kind);
+    const lastAssignment = attempts.at(-1).requestedAt;
+    publish(payloads);
+
+    await t.test(`${group} can finish after their assignment window`, () => {
+      plan.cohort[group].validUntil = lastAssignment + 1;
+      assert.ok(attempts.every(a => a.completedAt > plan.cohort[group].validUntil));
+      assert.equal(verifyCouncilRecord(record, plan, activity).action, 'verified');
+    });
+    await t.test(`${group} hold when assigned at the deadline`, () => {
+      plan.cohort[group].validUntil = lastAssignment;
+      assert.equal(verifyCouncilRecord(record, plan, activity).action, 'held');
+    });
+    await t.test(`${group} hold when assigned after the deadline`, () => {
+      plan.cohort[group].validUntil = lastAssignment - 1;
+      assert.equal(verifyCouncilRecord(record, plan, activity).action, 'held');
+    });
+    await t.test(`${group} hold for a zero-length window`, () => {
+      const firstAssignment = attempts[0].requestedAt;
+      for (const attempt of attempts) {
+        attempt.requestedAt = firstAssignment;
+        payloads[attempt.threadId].thread.createdAt = new Date(firstAssignment).toISOString();
+      }
+      plan.cohort[group] = { checkedAt: firstAssignment, validUntil: firstAssignment };
+      publish(payloads);
+      assert.equal(verifyCouncilRecord(record, plan, activity).action, 'held');
+    });
+  }
+});
+
+test('direct T3 requests must use the dispatch proposal role for the phase', async (t) => {
+  const publish = stubT3(t);
+  const cases = [
+    { phase: 'recovery', proposalRole: 'design' },
+    { phase: 'scout', proposalRole: 'research' },
+    { phase: 'research', proposalRole: 'research' },
+    { phase: 'research', budget: true, proposalRole: 'research' },
+    { phase: 'recovery', proposalRole: 'research', wrong: true },
+    { phase: 'research', budget: true, proposalRole: 'design', wrong: true },
+  ];
+  for (const { phase, budget, proposalRole, wrong } of cases) {
+    await t.test(`${budget ? 'budget ' : ''}${phase} with ${proposalRole}`, () => {
+      const { record, plan, activity, payloads } = completedCouncil(2, { phase, budget, proposalRole });
+      publish(payloads);
+      assert.equal(verifyCouncilRecord(record, plan, activity).action, wrong ? 'held' : 'verified');
+    });
+  }
+});
+
+test('live Council thread locations must match the worktree and any visible environment', async (t) => {
+  const publish = stubT3(t);
+  const cases = {
+    'actual worktree and environment both match': ({ plan, thread }) => { thread.environmentId = plan.environmentId; },
+    'environment can be absent from projection': ({ thread }) => { delete thread.environmentId; },
+    'wrong observed worktree': ({ thread }) => { thread.worktreePath = '/private/another-tree'; },
+    'missing observed worktree': ({ thread }) => { delete thread.worktreePath; },
+    'wrong observed environment': ({ thread }) => { thread.environmentId = 'wrong-environment'; },
+    'worktree omitted from plan': ({ plan }) => { delete plan.worktreePath; },
+    'worktree omitted from owner activity': ({ activity }) => { delete activity.worktreePath; },
+    'all submitted inputs agree on wrong worktree': ({ record, plan, activity }) => {
+      const worktreePath = '/private/another-tree';
+      for (const input of [record, plan, activity, ...activity.attempts]) input.worktreePath = worktreePath;
+    },
+  };
+  for (const [i, [name, change]] of Object.entries(cases).entries()) {
+    await t.test(name, () => {
+      const { record, plan, activity, payloads } = completedCouncil(2);
+      const thread = payloads[record.judges.at(-1).threadId].thread;
+      change({ record, plan, activity, thread });
+      publish(payloads);
+      assert.equal(verifyCouncilRecord(record, plan, activity).action, i < 2 ? 'verified' : 'held');
+    });
+  }
+});
+
+function appendProposalText(fixture, extra) {
+  const { record, activity, payloads } = fixture;
+  const proposal = record.proposals[0];
+  proposal.output += extra;
+  proposal.outputDigest = sha256(proposal.output);
+  payloads[proposal.threadId].messages.at(-1).text = proposal.output;
+  record.packet = [record.brief, ...record.proposals.map(p => `Proposal ${p.label}\n${p.output}`)].join('\n\n');
+  record.packetDigest = sha256(record.packet);
+  for (const judge of record.judges) judge.reads = slices(record.packet);
+  for (const attempt of activity.attempts.filter(a => a.kind === 'judge')) attempt.reads = slices(record.packet);
+}
+
+test('judge inputs must omit actual Council thread, run and task references', async (t) => {
+  const publish = stubT3(t);
+  for (const input of ['packet', 'judge request']) {
+    for (const ref of ['technical prose', 'threadId', 'runId', 'taskId']) {
+      await t.test(`${input} with ${ref}`, () => {
+        const fixture = completedCouncil(2);
+        const { record, plan, activity, payloads } = fixture;
+        const technical = ref === 'technical prose';
+        const extra = technical ? '\nCompare Claude and OpenAI retry handling for thread:example:transport.'
+          : `\nSee ${activity.attempts[0][ref]} for the source.`;
+        if (input === 'packet') {
+          appendProposalText(fixture, extra);
+        } else {
+          plan.judgeRequest += extra;
+          for (const judge of record.judges) {
+            judge.request = plan.judgeRequest;
+            payloads[judge.threadId].messages[0].text += extra;
+          }
+        }
+        publish(payloads);
+        assert.equal(verifyCouncilRecord(record, plan, activity).action, technical ? 'verified' : 'held');
+      });
+    }
+  }
 });
