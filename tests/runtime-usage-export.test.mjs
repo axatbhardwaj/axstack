@@ -891,8 +891,7 @@ for (const [totals, last, expected, requests] of [
   const f = mixed(t);
   f.turn(start());
   append(rollout(f), { ...task, payload: { ...task.payload, type: 'turn_started' } }, ...totals.map((n, i) => {
-    const entry = codex(n, i - 10, last[i], i + 1);
-    if (!last[i]) for (const key of counterFields) entry.payload.info.last_token_usage[key] = 0;
+    const entry = codex(n, i - 10, last[i], totals.indexOf(n) + 1);
     return entry;
   }));
   const row = f.row();
@@ -1097,7 +1096,7 @@ test('generated Codex histories preserve bookings across starts, endings and log
         const calls = partial ? [10] : [5 + random(100), 5 + random(100), 5 + random(100)];
         const sum = calls.reduce((a, b) => a + b), n = calls.length, open = !partial && random(2);
         const begin = partial ? -30 : [-190, -180, -179.5, -50][random(4)];
-        const status = partial ? ending === 'lost' ? 'cancelled' : ending === 'refused' ? 'failed' : 'interrupted' : 'completed';
+        const status = ({ lost: 'cancelled', refused: 'failed', interrupted: 'interrupted' })[ending] ?? 'completed';
         f.turn(open ? { ...start(id, id), start: begin } : done(id, x, sum, { session: id, start: begin, end: -1, status,
           total: { ...total(sum), cachedInputTokens: 2*n, cacheCreationTokens: n, outputTokens: 4*n, usageStatus: partial ? 'partial' : 'complete' } }));
         const inherited = kind !== 'new', local = kind === 'resume' || kind === 'copy';
@@ -1106,7 +1105,7 @@ test('generated Codex histories preserve bookings across starts, endings and log
         if (local) append(file, context('prior', -240), codex(10, -230));
         append(file, context(id, begin));
         if (replay && inherited && edit !== 'empty') append(file, codex(10, begin));
-        if (ending === 'full') append(file, codex(cumulative = 0, begin, 0, count = 0));
+        if (ending === 'full') { cumulative = count = 0; append(file, codex(0, begin, 0, 0)); }
         const records = calls.map((v, i) => codex(cumulative += v, [begin, -4, -1][i],
           ending === 'compact' && !i ? 0 : ending === 'incomplete' && i === 1 ? calls[0] : v, ++count));
         if (!partial && edit !== 'empty') {
@@ -1117,7 +1116,7 @@ test('generated Codex histories preserve bookings across starts, endings and log
         checks.push(row => {
           const label = [kind, ending, replay, edit, id].join(' ');
           if (!open && begin >= -180) assert.deepEqual(row.usage, { inp: sum, outp: 4*n, cached: 2*n, created: n }, label);
-          if (partial && replay && inherited) assert.equal(row.reason, 'partial', label);
+          if (partial) assert.equal(row.reason, 'partial', label);
           if (!row.usage) return assert.equal(row.requests, null, label);
           assert.ok(row.usage.inp > 0, label);
           if (partial || !['intact', 'repeat'].includes(edit)) return;
@@ -1128,4 +1127,12 @@ test('generated Codex histories preserve bookings across starts, endings and log
       }
   const doc = f.collect(), rows = new Map(doc.rows.map(row => [row.turnId, row]));
   checks.forEach((check, i) => check(rows.get('id' + i)));
+});
+
+test('a resumed Codex turn with only a replay leaves a partial booking unchanged', t => {
+  const f = mixed(t);
+  f.turn(done('one', x, 10, { start: -30, session: 's', status: 'interrupted', total: { ...total(10), usageStatus: 'partial' } }));
+  append(rollout(f), context('prior', -60), codex(10, -55), task, codex(10, -29));
+  assert.deepEqual(f.collect().issues, {});
+  assert.deepEqual([f.row().usage, f.row().reason], [amount(10), 'partial']);
 });
