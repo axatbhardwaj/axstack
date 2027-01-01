@@ -9,7 +9,7 @@ import { outlookHelp } from './quota-series.mjs';
 import { LABS } from './quota-pace.mjs';
 import {
   checkRequest, LAB_OPTIONS_HELP, labOf, PHASES, pick,
-  provenanceGap, ROLES,
+  provenanceGap, PURPOSES, ROLES,
 } from './quota-pick.mjs';
 import { planRebalance } from './quota-rebalance.mjs';
 import { finalizeQuota, gather, loadCatalogs, loadSettings, mergeProbeIntoDisk, probeQuota } from './quota-sources.mjs';
@@ -51,10 +51,12 @@ Flags:
   --tokens N          Context size for maintenance sweeps and Haiku Council seats (scout and budget research);
                       above 80000 holds; axstack-scout is the scouting panel
   --mode M            Verifier: browser | device | video; holds on exhausted, throttled or reserve pools
-  --purpose P         Pick only, performance|investigation|peer|complex|maintenance: driver and author take the
-                      first two and prefer Neon inside the 0.06x band, reviewer takes peer and prefers Neon,
-                      author complex pins Astra medium and holds, sweeper maintenance pins Haiku medium with
-                      --tokens up to 80000; planning uses --council
+  --purpose P         Pick only, ${PURPOSES.join('|')}. Driver and author take performance and investigation
+                      and prefer Neon inside the 0.06x band. Reviewer takes peer (prefers Neon) or release.
+                      Release or installation review requires all writer labs and prefers healthy pools to
+                      reserves. This selects a reviewer and grants no release or installation authority.
+                      Author complex pins Astra medium. Sweeper maintenance pins Haiku medium with --tokens
+                      up to 80000. Planning uses --council.
   --current MODEL     Owner hysteresis: keep any eligible incumbent unless a challenger leads by 0.20x quotaPressure
   --security          Owner or driver pick only: use Opus high instead of routine Opus medium
   --threads FILE      T3 thread reads annotated with role axstack-owner or axstack-driver
@@ -400,7 +402,7 @@ async function run(f) {
       }
       const { loaded, g } = await inputs(f, false);
       const catalogs = f['--catalog-dir'] ? loadCatalogs(loaded?.settings, f['--catalog-dir']) : null;
-      const r = pick({ ...request, pools: g.pools, settings: loaded?.settings, catalogs });
+      const r = pick({ ...request, newWork: true, pools: g.workPools ?? g.pools, settings: loaded?.settings, catalogs });
       print(r);
       return r.action === 'held' ? 2 : 0;
     }

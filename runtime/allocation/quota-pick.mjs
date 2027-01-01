@@ -48,7 +48,8 @@ export const PHASES = ['scout', 'research', 'alignment', 'spec', 'tickets', 'rec
 export const JUDGES = { claude: 'fable', openai: 'astra', google: 'neon' };
 export const MODEL_IDS = Object.fromEntries(Object.entries(MODELS).map(([key, [, , slug]]) => [key, slug]));
 const KEY_BY_MODEL = Object.fromEntries(Object.entries(MODELS).map(([key, [, , slug]]) => [slug, key]));
-export const BLOCKED = new Set(['exhausted', 'throttled', 'reserve']);
+export const BLOCKED = new Set(['exhausted', 'throttled', 'reserve', 'emergency']);
+export const EMERGENCY_ONLY = 'pool emergency-only';
 const KEY_OF = { claude: 'opus', google: 'neon', openai: 'astra' };
 
 export function measuredPool(pool) {
@@ -92,10 +93,10 @@ const PREFER = {
   'axstack-owner': { '': ['claude'] },
   'axstack-driver': { '': ['openai'], performance: ['google'], investigation: ['google'] },
   'axstack-author': { '': ['openai'], complex: ['openai'], performance: ['google'], investigation: ['google'] },
-  'axstack-reviewer': { '': ['openai', 'google'], peer: ['google'] },
+  'axstack-reviewer': { '': ['openai', 'google'], peer: ['google'], release: ['openai', 'google'] },
   'axstack-sweeper': { maintenance: ['claude'] },
 };
-export const PURPOSES = ['performance', 'investigation', 'peer', 'complex', 'maintenance'];
+export const PURPOSES = ['performance', 'investigation', 'peer', 'release', 'complex', 'maintenance'];
 
 // Planning is a council question, so that no single seat silently plans alone.
 export function preferredLab(role, purpose, banned = new Set()) {
@@ -282,11 +283,23 @@ function candidate(ctx, key, value, scope = ctx.role) {
     modelSelection: { provider: driver, instanceId: instance.id, model, options: { ...target.options } } };
 }
 
-// Every role shares one blocked set, so that no pinned binding runs on a reserved or throttled pool.
-function usable(ctx, cands) {
+export function poolBlock(pool, { newWork = false, allowReserve = false } = {}) {
+  if (newWork && (pool.stale || pool.historicalBlock)) return 'pool stale';
+  if (pool.state === 'emergency') return EMERGENCY_ONLY;
+  const reserve = pool.state === 'reserve';
+  if (!reserve && BLOCKED.has(pool.state)) return `pool ${pool.state}`;
+  if (newWork && (!Number.isFinite(pool.remaining)
+    || (reserve ? !Number.isFinite(pool.quotaPressure) : !measuredPool(pool)))) return 'pool unknown';
+  if (reserve && (!allowReserve || pool.stale || pool.historicalBlock || pool.hold)) return 'pool reserve';
+  return null;
+}
+
+function usable(ctx, cands, allowReserve = false) {
   return cands.filter((c) => {
-    if (c && BLOCKED.has(c.pool.state)) ctx.excluded.push({ lab: c.lab, model: c.model, reason: `pool ${c.pool.state}` });
-    return c && !BLOCKED.has(c.pool.state);
+    if (!c) return false;
+    const reason = poolBlock(c.pool, { newWork: ctx.newWork, allowReserve });
+    if (reason) ctx.excluded.push({ lab: c.lab, model: c.model, reason });
+    return !reason;
   });
 }
 const trusted = (c) => measuredPool(c.pool) && !c.pool.stale;
@@ -304,7 +317,7 @@ function best(ctx, cands, prefer = null) {
     : 'pacing: best paced pool';
   return poolSet.find((c) => c.pool === leadingPool) ?? null;
 }
-// First healthy in priority order: ok first, then unknown, otherwise the best-paced behind candidate.
+// First healthy in priority order, otherwise the best-paced eligible candidate. Static lookups can lack quota.
 function firstHealthy(ctx, cands) {
   const open = usable(ctx, cands);
   const healthy = open.find((c) => c.pool.state === 'ok') ?? open.find((c) => c.pool.state === 'unknown');
@@ -323,19 +336,22 @@ function pinned(ctx, cands, why = 'pin: required binding') {
 const RETIRED_PINS = { 'claude-opus-5-5': MODELS.opus[2] };
 
 function ownerPick(ctx, { current, lab }, prefer, opusEffort) {
-  const keys = lab ? [KEY_OF[lab]] : ['neon', 'astra', 'opus'];
+  const keys = lab && !ctx.newWork ? [KEY_OF[lab]] : ['neon', 'astra', 'opus'];
   const cands = usable(ctx, keys.map((key) =>
     candidate(ctx, key, key === 'opus' ? opusEffort : 'high')));
-  // One 0.60x floor for every measured lab, so that Opus is a normal owner rather than an overflow.
-  const live = cands.filter((c) => {
-    if (!measuredPool(c.pool)) return true;
-    if (atLeast(c.pool.quotaPressure, 0.6)) return true;
-    ctx.excluded.push({ lab: c.lab, model: c.model, reason: 'quotaPressure below 0.60x' });
-    return false;
-  });
+  const meetsFloor = (c) => !measuredPool(c.pool) || atLeast(c.pool.quotaPressure, 0.6);
+  const above = cands.filter(meetsFloor);
+  // A new owner may use a healthy pool below the pacing floor when no healthy choice meets it.
+  const yieldFloor = ctx.newWork && !above.some(trusted) && cands.some(trusted);
+  const live = yieldFloor ? cands : above;
+  if (!yieldFloor) {
+    for (const c of cands.filter((c) => !meetsFloor(c))) {
+      ctx.excluded.push({ lab: c.lab, model: c.model, reason: 'quotaPressure below 0.60x' });
+    }
+  }
   if (lab) {
     ctx.why = `pin: --lab ${lab}`;
-    return live[0] ?? null;
+    return live.find((c) => c.lab === lab) ?? null;
   }
   // Measured incumbents stay until a scaled 0.20x lead; unknown incumbents stay until a measured challenger reaches 1.20x.
   // Only challengers that lead alone compete, so that a band preference never switches to a near lab.
@@ -376,11 +392,18 @@ function choose(role, ctx, o) {
       for (const k of REVIEWER_KEYS) {
         if (ctx.banned.has(MODELS[k][0])) ctx.excluded.push({ lab: MODELS[k][0], model: MODELS[k][2], reason: 'author or excluded lab' });
       }
-      const keys = REVIEWER_KEYS.filter((key) => {
-        const [lab] = MODELS[key];
-        return !ctx.banned.has(lab) && (!o.lab || lab === o.lab);
-      });
-      return paced(high(keys));
+      const keys = REVIEWER_KEYS.filter((key) => !ctx.banned.has(MODELS[key][0]));
+      if (!ctx.newWork) return paced(high(keys.filter((key) => !o.lab || MODELS[key][0] === o.lab)));
+      const cands = keys.map((key) => {
+        // A named model may need a role binding without its catalog. Alternatives still need their actual catalogs.
+        const source = o.reviewCatalogs && MODELS[key][0] !== o.lab ? { ...ctx, catalogs: o.reviewCatalogs } : ctx;
+        return candidate(source, key, 'high');
+      }).filter(Boolean);
+      const required = o.purpose === 'peer' || o.purpose === 'release' || !o.exclude?.length;
+      const eligible = usable(ctx, cands, required && !cands.some((c) => !poolBlock(c.pool, { newWork: true })));
+      if (!o.lab) return best(ctx, eligible, prefer);
+      ctx.why = `pin: --lab ${o.lab}`;
+      return eligible.find((c) => c.lab === o.lab) ?? null;
     }
     case 'axstack-verifier':
       // Pinned model and effort: never substitute, because verification evidence must come from this binding.
@@ -400,13 +423,14 @@ function choose(role, ctx, o) {
 
 // Fable falls back to Opus high on a closed gate or a catalog gap and discloses it, so that Claude keeps its seat.
 function councilSeat(ctx, lab, key, effort, scope) {
-  if (key !== 'fable') return usable(ctx, [candidate(ctx, key, effort, scope)])[0];
+  const allowReserve = ctx.newWork && ctx.role === 'axstack-council';
+  if (key !== 'fable') return usable(ctx, [candidate(ctx, key, effort, scope)], allowReserve)[0];
   const gate = ctx.pools?.claude?.fable?.councilOk !== false;
   const before = ctx.excluded.length;
   if (!gate) ctx.excluded.push({ lab, model: MODELS.fable[2], reason: 'Fable council gate closed' });
-  const fable = gate && usable(ctx, [candidate(ctx, 'fable', 'high', scope)])[0];
+  const fable = gate && usable(ctx, [candidate(ctx, 'fable', 'high', scope)], allowReserve)[0];
   if (fable) return fable;
-  const opus = usable(ctx, [candidate(ctx, 'opus', 'high', scope)])[0];
+  const opus = usable(ctx, [candidate(ctx, 'opus', 'high', scope)], allowReserve)[0];
   return opus && { ...opus, fallback: { from: MODELS.fable[2], reason: ctx.excluded[before]?.reason ?? 'Fable unavailable' } };
 }
 
@@ -430,7 +454,7 @@ function council(ctx, key, base, tokens) {
 
 /** @param {{ role: string, rebalance?: 'normal' | 'emergency', pools?: any, settings?: any, catalogs?: any[] | null, current?: string, lab?: string,
  *   authorLabs?: string[], exclude?: string[], tokens?: number, mode?: string, purpose?: string, phase?: string, budget?: boolean,
- *   security?: boolean, scheduled?: boolean }} o */
+ *   security?: boolean, scheduled?: boolean, newWork?: boolean, reviewCatalogs?: any[] | null }} o */
 export function pick(o) {
   checkRequest(o);
   const gap = provenanceGap(o);
@@ -438,7 +462,7 @@ export function pick(o) {
   // Reviewers exclude every writer and excluded lab before pacing.
   const banned = new Set(o.role === 'axstack-reviewer' ? [...(o.authorLabs ?? []), ...(o.exclude ?? [])].map(labOf) : []);
   /** @type {any} */
-  const ctx = { role: o.role, rebalance: o.rebalance, pools: o.pools ?? {}, settings: o.settings, catalogs: o.catalogs ?? null,
+  const ctx = { role: o.role, rebalance: o.rebalance, newWork: o.newWork, pools: o.pools ?? {}, settings: o.settings, catalogs: o.catalogs ?? null,
     excluded: [], banned, reason: null, why: null };
   const degraded = Object.values(ctx.pools).filter((p) => p?.degraded || p?.partial || p?.stale).map((p) => p.lab);
   const base = { role: o.role, ...(o.purpose === undefined ? {} : { purpose: o.purpose }), pools: ctx.pools,
@@ -463,6 +487,8 @@ export function pick(o) {
       const detail = ctx.pools[o.lab]?.hold ? 'manual hold'
         : ctx.excluded.find((entry) => entry.lab === o.lab)?.reason;
       if (detail) reason = `--lab ${o.lab}: ${detail}`;
+    } else if (!ctx.reason && ctx.excluded.some((entry) => entry.reason === EMERGENCY_ONLY)) {
+      reason += ` (${EMERGENCY_ONLY})`;
     }
     return { ...base, action: 'held', reason };
   }
@@ -481,7 +507,8 @@ function eligibility(ctx, key, value, scope) {
     const pool = { state: 'unknown', quotaPressure: null, remaining: null, ...ctx.pools?.[lab], lab };
     const unknownMove = ctx.rebalance && !BLOCKED.has(pool.state) && !measuredPool(ctx.pools?.[lab]);
     const hold = k === 'fable' && !gate ? 'Fable council gate closed' : instance.reason
-      ?? (BLOCKED.has(pool.state) ? `pool ${pool.state}` : unknownMove ? 'pool unknown' : null);
+      ?? poolBlock(pool, { newWork: ctx.newWork, allowReserve: ctx.newWork && ctx.role === 'axstack-council' })
+      ?? (unknownMove ? 'pool unknown' : null);
     return { key: k, lab, driver, model, option, instance, pool, hold };
   });
   const effort = key === 'fable' ? 'high' : value;
@@ -505,7 +532,7 @@ export function planCouncil(o) {
   if (!key) throw Error('planCouncil needs a Council or scout request');
   const { effort, seats } = COUNCIL_PHASES[key];
   if (Object.values(seats).includes('haiku') && o.tokens > MAINTENANCE_TOKENS) return { result, seats: [], effort };
-  const ctx = { role: o.role, rebalance: o.rebalance, pools: o.pools ?? {}, settings: o.settings, catalogs: o.catalogs ?? null,
+  const ctx = { role: o.role, rebalance: o.rebalance, newWork: o.newWork, pools: o.pools ?? {}, settings: o.settings, catalogs: o.catalogs ?? null,
     excluded: [] };
   const plan = (kind, table, value, scope) => LABS.map((lab) => {
     const c = councilSeat(ctx, lab, table[lab], value, scope);

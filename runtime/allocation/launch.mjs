@@ -44,6 +44,9 @@ Optional --purpose is separate from --task. Choose it to match the job.
   peer            Reviewer checking someone else's pull request, e.g. a
                   contributor's patch. Favours Google when pools are close
                   and permits human work without a writer lab.
+  release         Mandatory release or installation reviewer. Requires all
+                  writer labs and prefers eligible healthy pools to reserves.
+                  Selects the reviewer and grants no release or installation authority.
   maintenance     Sweeper doing routine upkeep, e.g. collect stale issues.
                   Requires Haiku medium and --tokens. Stops above ${MAINTENANCE_TOKENS.toLocaleString('en-US')} tokens.
 Verifiers accept no purpose. Drivers have no complexity purpose. Describe
@@ -136,7 +139,8 @@ function questions({ flags, args }, data) {
     // binding without a model catalog. Check the real model against both below.
     const argv = bindingOnly ? args.filter((arg, i) =>
       !['--capabilities', '--catalog-dir'].some(key => arg === key || args[i - 1] === key)) : args;
-    const source = bindingOnly ? () => ({ ...data.snapshot, catalogs: null, capabilities: null }) : read;
+    const source = bindingOnly ? () => ({ ...data.snapshot, catalogs: null, capabilities: null,
+      reviewCatalogs: data.snapshot.catalogs }) : read;
     const { result } = await dispatch(flags, { onlyLab, read: source });
     return { ...result, replay: { argv, onlyLab } };
   }
@@ -193,7 +197,8 @@ async function named(request, ordinary, query, fixed, pin) {
   if (fixed && model !== fixed.model) return { hold: `The requested model conflicts with the model fixed by ${fixed.by}.` };
   const outside = reviewer && !REVIEWER_MODELS.includes(model);
   if (outside && flags['--security']) return { hold: 'This model does not qualify as an outside reviewer.' };
-  const answer = await query.ask(lab, true);
+  const actual = await query.ask(lab);
+  const answer = actual.action === 'pick' ? actual : await query.ask(lab, true);
   if (answer.action !== 'pick') return { hold: refusal(answer, lab) };
   const unusual = answer.target.model !== model;
   // The automatic pacing limit does not apply to a model the user requested.
@@ -211,7 +216,7 @@ async function named(request, ordinary, query, fixed, pin) {
   const error = (capabilities && capabilityMismatch(capabilities, target, DRIVERS[lab]))
     || catalogReason(dirCatalogs, target.providerInstanceId, DRIVERS[lab], model, key, effort);
   if (error) return { hold: error };
-  if (!unusual) return { answer: await query.ask(lab), usualModel: ordinary.target?.model ?? null };
+  if (!unusual) return { answer: actual, usualModel: ordinary.target?.model ?? null };
   return { answer, target, usualModel: ordinary.action === 'pick' ? ordinary.target.model : null,
     unknownAllowance: fable && answer.pools.claude.fable?.used == null,
     warning: outside ? 'This model cannot count as a required outside reviewer.' : undefined };

@@ -5,7 +5,7 @@ import {
   accountKey, activeHolds, CacheDamage, cohortFor, cohortsFor, FRESH_TTL, fillFailed, freshTtlFor, fromCache, mergeCache, readCacheState,
   reconcileDriverPool, remember, restorableCache, STALE_TTL, updateCache, validPersistedAt,
 } from './quota-cache.mjs';
-import { DRIVERS, LAB_OF, normalizeWindow, pacePool, pacePools, usable } from './quota-pace.mjs';
+import { DRIVERS, LAB_OF, normalizeWindow, pacePool, pacePoolViews, usable } from './quota-pace.mjs';
 import { normalizeAntigravity, readAgy } from './agy-usage.mjs';
 import { readHub } from './hub-usage.mjs';
 
@@ -182,7 +182,7 @@ export function mergeProbeIntoDisk(probe, disk, useRemember = false) {
   return merged;
 }
 
-export function finalizeQuota(probe, authoritative, holds, extraWarnings = []) {
+export function finalizeQuota(probe, authoritative, holds, extraWarnings = [], priorCache = authoritative) {
   const { o, agyError, inventoryUpdate } = probe;
   const sources = { ...probe.sources };
   let accounts = [...probe.accounts];
@@ -221,34 +221,35 @@ export function finalizeQuota(probe, authoritative, holds, extraWarnings = []) {
   const effectiveInventory = { ...(fallbackCache?.inventory ?? {}), ...inventoryUpdate };
   const all = [...accounts, ...cached];
   const resolvedHolds = holds ?? {};
-  const pools = pacePools(all, {
-    now: o.now,
-    holds: resolvedHolds,
-    inventory: effectiveInventory,
-    cohorts,
-    readingClock: o.readingClock,
-    // Restored rows already carry hashed keys. Live identities must be hashed exactly once.
-    outlook: o.outlook ? { series: cleanAuth?.series, keyOf: (a) => cached.includes(a) ? a.id : accountKey(a) } : undefined,
-  });
-  const supersededLabs = new Set();
-  if (authoritative) {
-    for (const d of ALL_DRIVERS) {
-      const lab = LAB_OF[d];
-      const reconciled = reconcileDriverPool(
-        d, pools[lab], authoritative, accounts, o.now, resolvedHolds[lab] ?? null,
-        { live: o.usage == null, readingClock: o.readingClock, outlook: o.outlook, keyOf: accountKey },
-      );
-      pools[lab] = reconciled.pool;
-      if (reconciled.superseded) supersededLabs.add(lab);
+  const pools = {};
+  const workPools = {};
+  // Restored rows already carry hashed keys. Live identities must be hashed exactly once.
+  const outlook = o.outlook ? { series: cleanAuth?.series, keyOf: (a) => cached.includes(a) ? a.id : accountKey(a) } : undefined;
+  for (const driver of ALL_DRIVERS) {
+    const lab = LAB_OF[driver];
+    const holdUntil = resolvedHolds[lab] ?? null;
+    const local = pacePoolViews(lab, all.filter((a) => a.driver === driver), {
+      now: o.now, holdUntil, inventory: effectiveInventory, cohort: cohorts ? (cohorts[driver] ?? null) : undefined,
+      readingClock: o.readingClock, outlook,
+    });
+    const { pool, workPool, superseded } = authoritative
+      ? reconcileDriverPool(
+        driver, local.pool, authoritative, accounts, o.now, holdUntil,
+        { live: o.usage == null, readingClock: o.readingClock, outlook: o.outlook, keyOf: accountKey, localWorkPool: local.workPool, priorCache },
+      ) : local;
+    if (!superseded && (driver === 'antigravity' ? agyError : hubError)) {
+      pool.degraded = true;
+      workPool.degraded = true;
     }
+    pools[lab] = pool;
+    workPools[lab] = workPool;
   }
-  if (hubError) for (const lab of ['claude', 'openai']) if (!supersededLabs.has(lab)) pools[lab].degraded = true;
-  if (agyError && !supersededLabs.has('google')) pools.google.degraded = true;
   const warnings = [...new Set(extraWarnings.filter(Boolean))];
   return {
     source: summarySource(sources),
     sources,
     pools,
+    ...(Object.keys(pools).some((lab) => pools[lab] !== workPools[lab]) ? { workPools } : {}),
     holds: resolvedHolds,
     ...(hubError ? { hubError } : {}),
     ...(agyError ? { agyError } : {}),
@@ -262,11 +263,17 @@ export function finalizeQuota(probe, authoritative, holds, extraWarnings = []) {
 export async function gather(o, rememberPresence = undefined) {
   const probe = await probeQuota(o);
   let authoritative = null;
+  let priorCache = null;
   const warnings = [];
+  const merge = (disk, write) => {
+    // The legacy merge can replace quota windows from a newer measurement with an older publication.
+    priorCache = disk;
+    return mergeProbeIntoDisk(probe, disk, write);
+  };
   if (probe.initialCache) {
     if (!o.readOnly && !o.noCache && probe.shouldMerge) {
       try {
-        authoritative = updateCache(o.cachePath, disk => mergeProbeIntoDisk(probe, disk, true),
+        authoritative = updateCache(o.cachePath, disk => merge(disk, true),
           { requireValid: probe.initialCachePresent });
       } catch (error) {
         if (error instanceof CacheDamage) throw error;
@@ -276,9 +283,9 @@ export async function gather(o, rememberPresence = undefined) {
     // A healthy cache can still be locked. Merge in memory only after verifying it again.
     if (!authoritative) {
       const state = readCacheState(o.cachePath, probe.initialCachePresent);
-      if (!state.missing) authoritative = mergeProbeIntoDisk(probe, state.cache, false);
+      if (!state.missing) authoritative = merge(state.cache, false);
     }
   }
   rememberPresence?.(probe.initialCachePresent || Boolean(authoritative));
-  return finalizeQuota(probe, authoritative, activeHolds(authoritative ?? {}, o.now), warnings);
+  return finalizeQuota(probe, authoritative, activeHolds(authoritative ?? {}, o.now), warnings, priorCache);
 }

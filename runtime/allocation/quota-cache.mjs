@@ -6,9 +6,10 @@ import { decodeUtf8 } from './lib/strict-input.mjs';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import {
   activeSeatBlockRank, AGY_FRESH_TTL, atLeast, BLOCK_RANK, DRIVERS, fableGate, FRESH_TTL, freshTtlFor,
-  historicalSeatBlockRank, identity, LAB_OF, LABS, normalizeWindow, paceAccount, pacePool, poolBasis, STALE_TTL,
+  historicalSeatBlockRank, identity, LAB_OF, LABS, normalizeWindow, paceAccount, pacePool, pacePoolViews, poolBasis, STALE_TTL,
   usable, WEEKLY_ONLY,
 } from './quota-pace.mjs';
 import { advanceSeries, validSeries } from './quota-series.mjs';
@@ -18,6 +19,7 @@ export const MAX_FUTURE_SKEW_MS = 5 * 60_000;
 
 const ALL_DRIVERS = Object.values(DRIVERS);
 const HUB_DRIVERS = ['claudeAgent', 'codex'];
+const workBlockRank = (pool) => pool.state === 'emergency' ? 2 : (BLOCK_RANK[pool.state] ?? 0);
 const iso = (ms) => new Date(ms).toISOString();
 const empty = () => ({ version: 1, fetchedAt: null, accounts: {}, inventory: {}, holds: {} });
 const plainObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -639,6 +641,28 @@ function mergeHubDriver({
   };
 }
 
+// For one observation, keep the stricter native window that was binding when measured.
+function keepEqualNativeRestrictions(previous, current, { keepLaterReset = false } = {}) {
+  const observedAt = Date.parse(previous.checkedAt);
+  const restricted = previous.windows.filter((w) => (
+    ((w.kind === 'weekly' && w.id === 'gemini_weekly') || (w.kind === 'session' && w.id === 'gemini_5h'))
+    && (w.resetsAt === undefined || (canonical(w.resetsAt) && Date.parse(w.resetsAt) > observedAt))
+    && atLeast(10, 100 - w.usedPercent)
+  ));
+  if (!restricted.length) return current;
+
+  const windows = current.windows.map((w) => {
+    const prior = restricted.find((p) => p.kind === w.kind && p.id === w.id);
+    if (!prior || prior.usedPercent < w.usedPercent) return w;
+    const laterReset = keepLaterReset && prior.resetsAt !== undefined
+      && (!canonical(w.resetsAt) || Date.parse(prior.resetsAt) > Date.parse(w.resetsAt));
+    return prior.usedPercent > w.usedPercent || laterReset ? normalizeWindow(prior) : w;
+  });
+  const session = restricted.find((w) => w.kind === 'session');
+  if (session && !windows.some((w) => w.kind === 'session')) windows.push(normalizeWindow(session));
+  return windows.some((w, index) => w !== current.windows[index]) ? { ...current, windows } : current;
+}
+
 function mergeAntigravityDriver({
   cache, now, isRefreshed, incoming, invUpdate, prevAccounts, prevCohort, inventory,
 }) {
@@ -674,9 +698,11 @@ function mergeAntigravityDriver({
 
     if (entry) {
       const pubMs = Date.parse(entry.checkedAt);
+      // Observation order takes precedence over write order for the same verified subscription.
+      if (pubMs < prevCheckedMs) continue;
       const fresh = now - pubMs >= 0 && now - pubMs <= AGY_FRESH_TTL;
-      const accept = (attempt) => {
-        nextAccounts[key] = { ...entry, verified: true, attempt };
+      const accept = (attempt, usageLimits = entry.usageLimits) => {
+        nextAccounts[key] = { ...entry, usageLimits, verified: true, attempt };
         wroteVerified = true;
         if (fresh) acceptedMembers.push({ key, checkedAt: entry.checkedAt });
         if (!isRefreshed && !invUpdate && !inventory[driver]) {
@@ -684,21 +710,29 @@ function mergeAntigravityDriver({
         }
       };
 
-      const prevRequireReset = !isPersistedHealthy(cache, prev, now);
       if (!prevVerified || pubMs > prevCheckedMs) {
         const attempt = prevAttemptMs > now ? prev.attempt : { at: iso(now), ok: true };
         accept(attempt);
-      } else if (prevCheckedMs > pubMs && hasUncoveredBlock(prev, entry, now, prevRequireReset)) {
-        // Older publication fails to cover a verified unexpired block: keep prev untouched.
       } else if (prevInvAt > now || prevAttemptMs > now) {
+        if (fresh && Number.isFinite(prevInvAt) && prevInv.ok && Number.isFinite(prevAttemptMs)
+          && prev.attempt.ok && usable(prev, now)) {
+          // Tighten the shared observation without replacing the later probe's provenance.
+          const usageLimits = keepEqualNativeRestrictions(entry.usageLimits, prev.usageLimits, { keepLaterReset: true });
+          if (usageLimits !== prev.usageLimits) nextAccounts[key] = { ...prev, usageLimits };
+          continue;
+        }
         const evalAt = Math.max(now, prevCheckedMs);
+        const prevRequireReset = !isPersistedHealthy(cache, prev, now);
         if (!hasUncoveredBlock(prev, entry, evalAt, prevRequireReset)
           && hasUncoveredBlock(entry, prev, evalAt, false)) {
           const attempt = prevAttemptMs > now && prev?.attempt?.ok === false ? prev.attempt : { at: iso(now), ok: true };
           accept(attempt);
         }
       } else {
-        accept({ at: iso(now), ok: true });
+        const usageLimits = isPersistedHealthy(cache, prev, now) && usable(prev, now)
+          ? keepEqualNativeRestrictions(prev.usageLimits, entry.usageLimits)
+          : entry.usageLimits;
+        accept({ at: iso(now), ok: true }, usageLimits);
       }
     } else if (!ok) {
       if (prevAttemptMs > now) continue;
@@ -998,13 +1032,70 @@ export function supersededClock(merged, localAccounts, driver, now, { live = fal
   return (newerStamp || newerLiveReading) ? Math.max(now, maxMs) : null;
 }
 
+function verifiedCurrentRow(cache, key, driver, now) {
+  const entry = cache.accounts?.[key];
+  return entry?.driver === driver && restorableWithWindows(entry, now) && isPersistedHealthy(cache, entry, now)
+    && usable(entry, now) ? entry : null;
+}
+
+function reconcileCurrentWork(driver, local, authoritative, priorCache, localAccounts, now, { keyOf, ...display }) {
+  if (!local.workPool || !local.pool.knownAccounts || local.pool.hold || typeof keyOf !== 'function') return local;
+  const lab = LAB_OF[driver];
+  const rows = localAccounts.filter((a) => a.driver === driver);
+  const basis = poolBasis(lab, rows, { now });
+  if (basis.healthy.length !== local.pool.knownAccounts) return local;
+
+  const replacements = new Map();
+  for (const { account, checkedMs } of basis.healthy) {
+    const key = keyOf(account);
+    const entry = verifiedCurrentRow(priorCache, key, driver, now);
+    if (!entry || !verifiedCurrentRow(authoritative, key, driver, now)) continue;
+
+    const cachedMs = Date.parse(entry.checkedAt);
+    const absentMs = Date.parse(authoritative.history?.[driver]?.absentAt?.[key]);
+    if (cachedMs < checkedMs || cachedMs <= absentMs) continue;
+    if (driver === 'antigravity' && cachedMs > checkedMs) {
+      // The newer native observation can omit a session. Keep its window set intact.
+      replacements.set(account, { ...account, usageLimits: entry.usageLimits });
+      continue;
+    }
+    // At the same measurement time, keep proven zeroes and binding native windows.
+    if (cachedMs === checkedMs && activeSeatBlockRank(entry, now, 100) !== BLOCK_RANK.exhausted) {
+      if (driver === 'antigravity') {
+        const usageLimits = keepEqualNativeRestrictions(entry.usageLimits, account.usageLimits);
+        if (usageLimits !== account.usageLimits) replacements.set(account, { ...account, usageLimits });
+      }
+      continue;
+    }
+
+    // Keep an applicable window from the local reading when the newer reading omits it.
+    const windows = [...entry.usageLimits.windows];
+    for (const w of account.usageLimits.windows) {
+      if ((w.kind === 'session' || String(w.id ?? '').startsWith('seven_day_'))
+          && !windows.some((r) => w.kind === 'session' ? r.kind === 'session' : r.id === w.id)) windows.push(w);
+    }
+    replacements.set(account, { ...account, usageLimits: { ...entry.usageLimits, windows } });
+  }
+  if (!replacements.size) return local;
+
+  const { workPool } = pacePoolViews(lab, rows.map((row) => replacements.get(row) ?? row), { now, ...display });
+  if (workPool.fable) {
+    // A delayed family hold cannot close the model allowance on a reconciled work pool.
+    const localUsage = local.workPool.fable.used ?? fableGate(basis.healthy.map(({ paced }) => paced), workPool).used;
+    workPool.fable.autoOk &&= local.workPool.fable.autoOk;
+    workPool.fable.councilOk &&= Math.max(localUsage ?? 0, local.pool.fable.used ?? 0) < 95;
+  }
+  if (isDeepStrictEqual(workPool, local.workPool)) return local;
+  return { ...local, workPool: isDeepStrictEqual(workPool, local.pool) ? local.pool : workPool };
+}
+
 /**
  * Reconcile a driver's locally paced pool against a read-only authoritative cache snapshot when
  * the cache holds a strictly newer persisted stamp (within 5m skew) or, for live probes, a strictly
  * newer verified blocking seat reading than `localAccounts`.
  * @param {string} driver @param {any} localPool @param {any} authoritative @param {any[]} localAccounts
  * @param {number} now @param {string | null} [holdUntil]
- * @param {{ live?: boolean, readingClock?: boolean, outlook?: boolean, keyOf?: (a: any) => string }} [opts]
+ * @param {{ live?: boolean, readingClock?: boolean, outlook?: boolean, keyOf?: (a: any) => string, localWorkPool?: any, priorCache?: any }} [opts]
  */
 export function reconcileDriverPool(
   driver,
@@ -1013,16 +1104,21 @@ export function reconcileDriverPool(
   localAccounts,
   now,
   holdUntil = null,
-  { live = false, readingClock = false, outlook = false, keyOf } = {},
+  { live = false, readingClock = false, outlook = false, keyOf, localWorkPool, priorCache = authoritative } = {},
 ) {
+  const local = { pool: localPool, superseded: false, ...(localWorkPool ? { workPool: localWorkPool } : {}) };
   const clock = supersededClock(authoritative, localAccounts, driver, now, { live, keyOf });
-  if (clock === null) return { pool: localPool, superseded: false };
   const lab = LAB_OF[driver];
+  const pace = localWorkPool ? pacePoolViews : (...args) => ({ pool: pacePool(...args) });
   // Reconciled readings can describe the reset but cannot establish a current slope.
   const display = { readingClock, outlook: outlook ? {} : undefined };
+  const currentWork = () => reconcileCurrentWork(driver, local, authoritative, priorCache, localAccounts, now, {
+    keyOf, ...display,
+  });
+  if (clock === null) return currentWork();
   const cleanDisk = restorableCache(authoritative, clock);
   const diskRows = fromCache(cleanDisk, clock, [driver]);
-  const diskPool = pacePool(lab, diskRows, {
+  const disk = pace(lab, diskRows, {
     now: clock,
     decisionNow: now,
     holdUntil,
@@ -1030,11 +1126,12 @@ export function reconcileDriverPool(
     cohort: cohortFor(cleanDisk, driver, clock),
     ...display,
   });
+  const diskPool = disk.pool;
   const diskRank = BLOCK_RANK[diskPool.state] ?? 0;
   const localRank = BLOCK_RANK[localPool.state] ?? 0;
   if (clock <= now) {
-    if (localRank >= diskRank) return { pool: localPool, superseded: false };
-    return { pool: diskPool, superseded: true };
+    if (localRank >= diskRank) return currentWork();
+    return { ...disk, superseded: true };
   }
 
   // Project the authoritative roster onto now without promoting future clocks or inventing capacity.
@@ -1058,6 +1155,7 @@ export function reconcileDriverPool(
     }
   }
 
+  const workBlocked = new Set();
   const projectedAccounts = diskRows.map((r) => {
     const localRow = ownHealthyByKey.get(r.id);
     if (
@@ -1066,6 +1164,8 @@ export function reconcileDriverPool(
       && localRow != null
       && activeSeatBlockRank(r, now) <= activeSeatBlockRank(localRow, now)
     ) {
+      // The legacy rank treats 99% and 100% as equal. Carry forward verified zeroes for new work.
+      if (localWorkPool && activeSeatBlockRank(r, now, 100) === BLOCK_RANK.exhausted) workBlocked.add(r.id);
       return { id: r.id, driver, attempt: { at: iso(now), ok: true }, usageLimits: localRow.usageLimits };
     }
     const keepUsage = Boolean(r.usageLimits?.windows?.length) && Date.parse(r.usageLimits.checkedAt) <= now;
@@ -1077,23 +1177,25 @@ export function reconcileDriverPool(
     };
   });
 
-  const projected = pacePool(lab, projectedAccounts, {
+  const projection = pace(lab, projectedAccounts, {
     now,
     decisionNow: now,
     holdUntil,
     inventory: projInventory,
     cohort: cohortFor(cleanDisk, driver, now),
+    workBlocked,
     ...display,
   });
+  const projected = projection.pool;
 
   const duplicates = localPool.duplicates ?? 0;
-  const sanitizeFable = (pool) => {
+  const sanitizeFable = (pool, boundary = diskPool) => {
     if (lab !== 'claude' || !pool.fable) return pool;
     if (pool.knownAccounts === 0) {
       const gate = fableGate([], pool);
-      return { ...pool, fable: { ...gate, councilOk: gate.councilOk && diskPool.fable?.councilOk !== false } };
+      return { ...pool, fable: { ...gate, councilOk: gate.councilOk && boundary.fable?.councilOk !== false } };
     }
-    if (diskPool.fable?.councilOk === false) {
+    if (boundary.fable?.councilOk === false) {
       return { ...pool, fable: { ...pool.fable, autoOk: false, councilOk: false } };
     }
     return pool;
@@ -1106,10 +1208,8 @@ export function reconcileDriverPool(
       usageLimits: { windows: [], unavailable: { reason: 'probeFailed' } },
     }));
     const base = pacePool(lab, degradedRoster, { now, decisionNow: now, holdUntil, inventory: projInventory, ...display });
-    return {
-      pool: sanitizeFable({ ...base, state, stale: true, degraded: true, historicalBlock: true, duplicates }),
-      superseded: false,
-    };
+    const pool = sanitizeFable({ ...base, state, stale: true, degraded: true, historicalBlock: true, duplicates });
+    return { pool, superseded: false, ...(localWorkPool ? { workPool: pool } : {}) };
   };
 
   const projectedRank = BLOCK_RANK[projected.state] ?? 0;
@@ -1143,7 +1243,14 @@ export function reconcileDriverPool(
     out.stale = out.stale || diskPool.stale;
     out.degraded = true;
   }
-  return { pool: sanitizeFable(out), superseded: false };
+  const pool = sanitizeFable(out);
+  if (!localWorkPool) return { pool, superseded: false };
+
+  let workPool = projection.workPool === projected ? pool : sanitizeFable({ ...projection.workPool, duplicates }, disk.workPool);
+  // The newer disk clock may tighten the work tier even when the legacy ranks agree. Keep the
+  // block without counting a future-dated reading as capacity or upgrading the older projection.
+  if (workBlockRank(disk.workPool) > workBlockRank(workPool)) workPool = collapseBlock(disk.workPool.state).pool;
+  return { pool, workPool, superseded: false };
 }
 
 export function fillFailed(cache, accounts, now) {

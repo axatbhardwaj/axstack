@@ -63,6 +63,7 @@ pub struct SwitchPolicy {
     lab: str = ""
     tokens: Option<i64> = .None
     has_writer: bool = false
+    has_reviewer_exclusion: bool = false
     security: bool = false
     allow_extended_effort: bool = false
     allow_expanded_models: bool = false
@@ -389,7 +390,11 @@ pub fn select_route(
     }
 
     let candidates: Vec<CandidateScore> = []
+    let fallback: Vec<CandidateScore> = []
     let rejected: Vec<RejectedCandidate> = []
+    let allow_reserve = norm_role == "reviewer"
+        && (policy.purpose == "peer" || policy.purpose == "release" || !policy.has_reviewer_exclusion)
+    let pin_after_quota_tier = norm_role == "owner" || norm_role == "reviewer"
 
     let card_ids = cards.models.keys_view()
     for i in 0..card_ids.len() {
@@ -410,7 +415,7 @@ pub fn select_route(
             continue
         }
         if contains_str(policy.excluded_labs, lab)
-            || (norm_role != "sweeper" && !policy.lab.is_empty() && policy.lab != lab) {
+            || (norm_role != "sweeper" && !pin_after_quota_tier && !policy.lab.is_empty() && policy.lab != lab) {
             rejected.push(RejectedCandidate { model_id: dispatch_id, lab, reason: "excluded_lab" })
             continue
         }
@@ -423,11 +428,12 @@ pub fn select_route(
             rejected.push(RejectedCandidate { model_id: dispatch_id, lab, reason: block_why })
             continue
         }
-        let pressure = pool.quotaPressure ?? 0.0
-        if norm_role == "owner" && pool.quotaPressure.is_some() && pressure < OWNER_MIN_QUOTA_PRESSURE - 0.000000001 {
-            rejected.push(RejectedCandidate { model_id: dispatch_id, lab, reason: "owner_quota_pressure_below_0_60x" })
+        let reserve = review_reserve(pool)
+        if reserve && !allow_reserve {
+            rejected.push(RejectedCandidate { model_id: dispatch_id, lab, reason: "pool_state_reserve" })
             continue
         }
+        let below_floor = norm_role == "owner" && (pool.quotaPressure ?? 0.0) < OWNER_MIN_QUOTA_PRESSURE - 0.000000001
 
         let strength_fit = weighted_strength_fit(entry.domain_strengths_0_100, pred.task_strength)
         let driver = if entry.driver.is_empty() { provider_driver_for_lab(lab) } else { entry.driver.clone() }
@@ -442,7 +448,7 @@ pub fn select_route(
             matched_any_variant = true
             let .Some(aa) = v.aa_index_v5_1_1 else { continue }
             let .Some(aa_cost) = v.aa_cost_per_task_usd else { continue }
-            candidates.push(CandidateScore {
+            let row = CandidateScore {
                 model_id: dispatch_id.clone(),
                 card_id: cid.clone(),
                 effort: v.effort.clone(),
@@ -457,13 +463,23 @@ pub fn select_route(
                 aa_cost_per_task_usd: aa_cost,
                 quota_pressure: pool.quotaPressure,
                 quota_remaining_pct: pool.remaining,
-            })
+            }
+            if reserve || below_floor { fallback.push(row) } else { candidates.push(row) }
         }
         if !matched_any_variant {
             rejected.push(RejectedCandidate { model_id: dispatch_id, lab, reason: "role_or_effort_scope" })
         }
     }
 
+    if candidates.is_empty() { candidates = fallback }
+    if pin_after_quota_tier && !policy.lab.is_empty() {
+        // Check the owner floor or reviewer reserve against all eligible labs before applying the pin.
+        let matched: Vec<CandidateScore> = []
+        for i in 0..candidates.len() {
+            if candidates[i].lab == policy.lab { matched.push(candidates[i].clone()) }
+        }
+        candidates = matched
+    }
     rank_role(mut candidates, norm_role, policy, quota)
     // A routine sweep checks the ordinary winner before applying the pin.
     if norm_role == "sweeper" && !policy.lab.is_empty() && !candidates.is_empty() {

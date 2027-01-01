@@ -80,11 +80,13 @@ export function paceAccount(account, now) {
   if (opus.includes(null)) return { unavailable: true };
   const fableRaw = u.windows.find(isFable);
   const fable = fableRaw ? pace(fableRaw, now) : null;
+  const opusOpen = opus.every((w) => w.used < 100);
   return {
     quotaPressure: weekly[0].quotaPressure,
     remaining: weekly[0].remaining,
     sessionRemaining: session[0]?.remaining ?? null,
-    viable: applicable.every((w) => w.used < 99) && opus.every((w) => w.used < 100),
+    viable: applicable.every((w) => w.used < 99) && opusOpen,
+    workViable: applicable.every((w) => w.used < 100) && opusOpen,
     timed: weekly[0].timed,
     weeklyResetAt: weekly[0].timed ? new Date(weekly[0].reset).toISOString() : null,
     weeklyStartMs: weekly[0].timed ? weekly[0].reset - weekly[0].span : null,
@@ -116,15 +118,15 @@ const expiredReset = (w, now) => typeof w?.resetsAt === 'string' && Number.isFin
   && Date.parse(w.resetsAt) <= now;
 
 // Fresh seat block rank, excluding any window whose explicit reset timestamp has already passed.
-export function activeSeatBlockRank(account, now) {
+export function activeSeatBlockRank(account, now, exhaustedAt = 99) {
   const paced = paceAccount(account, now);
   if (paced.unavailable) return 0;
   const windows = account.usageLimits.windows;
   const weekly = windows.find((w) => w?.kind === 'weekly' && !isScoped(w));
   const session = windows.find((w) => w?.kind === 'session') ?? null;
   const opus = windows.filter(isOpus);
-  const exhausted = (weekly.usedPercent >= 99 && !expiredReset(weekly, now))
-    || (session && session.usedPercent >= 99 && !expiredReset(session, now))
+  const exhausted = (weekly.usedPercent >= exhaustedAt && !expiredReset(weekly, now))
+    || (session && session.usedPercent >= exhaustedAt && !expiredReset(session, now))
     || opus.some((w) => w.usedPercent >= 100 && !expiredReset(w, now));
   if (exhausted) return BLOCK_RANK.exhausted;
   if (session && !atLeast(100 - session.usedPercent, 10) && !expiredReset(session, now)) return BLOCK_RANK.throttled;
@@ -253,13 +255,19 @@ function historicalBlockState(degraded, now, cohort = undefined, decisionNow = n
   return { stale: true, state: null };
 }
 
-/** @param {string} lab @param {any[]} accounts @param {{ now?: number, decisionNow?: number, holdUntil?: string | null, inventory?: Record<string, any> | null, cohort?: any[] | null, readingClock?: boolean, outlook?: any }} [opts] */
-export function pacePool(
+function assignAverages(pool, viable, remaining) {
+  pool.quotaPressure = mean(viable.map((h) => h.paced.quotaPressure));
+  pool.remaining = remaining;
+  const sessions = viable.filter((h) => h.paced.sessionRemaining !== null).map((h) => h.paced.sessionRemaining);
+  pool.sessionRemaining = sessions.length ? mean(sessions) : null;
+  pool.forecast = pool.weight * pool.remaining;
+}
+
+function pacePoolFromBasis(
   lab,
-  accounts,
-  { now = Date.now(), decisionNow = now, holdUntil = null, inventory = null, cohort = undefined, readingClock = false, outlook } = {},
+  basis,
+  { now, decisionNow = now, holdUntil = null, cohort = undefined, readingClock = false, outlook },
 ) {
-  const basis = poolBasis(lab, accounts, { now, inventory });
   const knownCount = basis.healthy.length;
   const viableCount = basis.viable.length;
   const degradedCount = basis.degraded.length;
@@ -285,11 +293,7 @@ export function pacePool(
     ...(readingClock ? { oldestCheckedAt: basis.oldestCheckedAt } : {}),
   };
   if (viableCount) {
-    pool.quotaPressure = mean(basis.viable.map((h) => h.paced.quotaPressure));
-    pool.remaining = basis.remaining;
-    const sessions = basis.viable.filter((h) => h.paced.sessionRemaining !== null).map((h) => h.paced.sessionRemaining);
-    pool.sessionRemaining = sessions.length ? mean(sessions) : null;
-    pool.forecast = pool.weight * pool.remaining;
+    assignAverages(pool, basis.viable, basis.remaining);
   }
   let historicalState = null;
   if (!knownCount && degradedCount) {
@@ -326,15 +330,55 @@ export function pacePool(
   return pool;
 }
 
+/** @param {string} lab @param {any[]} accounts @param {{ now?: number, decisionNow?: number, holdUntil?: string | null, inventory?: Record<string, any> | null, cohort?: any[] | null, readingClock?: boolean, outlook?: any }} [opts] */
+export function pacePool(lab, accounts, { now = Date.now(), ...opts } = {}) {
+  return pacePoolFromBasis(lab, poolBasis(lab, accounts, { now, inventory: opts.inventory }), { now, ...opts });
+}
+
+/** Apply both policies to the same verified readings and preserve historical and manual holds. */
+export function pacePoolViews(lab, accounts, { now = Date.now(), ...opts } = {}) {
+  const basis = poolBasis(lab, accounts, { now, inventory: opts.inventory });
+  const pool = pacePoolFromBasis(lab, basis, { now, ...opts });
+  const same = { pool, workPool: pool };
+  if (!pool.knownAccounts || pool.hold) return same;
+
+  const viable = basis.healthy.filter(({ account, paced }) => paced.workViable && !opts.workBlocked?.has(account.id));
+  if (!viable.length) return same;
+  const workPool = { ...pool };
+  const membershipChanged = viable.length !== pool.viableAccounts;
+  if (membershipChanged) {
+    workPool.viableAccounts = viable.length;
+    assignAverages(workPool, viable, mean(viable.map(({ paced }) => paced.remaining)));
+    if (opts.outlook) Object.assign(workPool, seriesFields(workPool, { ...basis, viable }, opts.outlook));
+  }
+  // Compare the family averages, since subscriptions can be tight in different windows.
+  const tightest = Math.min(workPool.remaining, workPool.sessionRemaining ?? Infinity);
+  if (!atLeast(tightest, 5)) workPool.state = 'emergency';
+  else if (atLeast(10, tightest)) workPool.state = 'reserve';
+  else workPool.state = atLeast(workPool.quotaPressure, 0.8) ? 'ok' : 'behind';
+  if (lab === 'claude' && (membershipChanged || workPool.state !== pool.state)) {
+    const gate = fableGate(viable.map(({ paced }) => paced), workPool);
+    // Keep an allowance veto across membership changes. Use the work tier for the family quota gate.
+    workPool.fable = { ...gate, autoOk: gate.autoOk && pool.fable.autoOk,
+      councilOk: gate.councilOk && fableAllowanceOpen(pool.fable.used) };
+  }
+  return membershipChanged || workPool.state !== pool.state ? { pool, workPool } : same;
+}
+
+function fableAllowanceOpen(used) {
+  return used === null || used < 95;
+}
+
 // Fable usage is a percentage of Fable's own cap; 80% of it is 40% of the whole week.
 export function fableGate(viable, pool) {
   const windows = viable.map((r) => r.fable).filter(Boolean);
   const used = windows.length ? mean(windows.map((w) => w.used)) : null;
   const elapsed = windows.length ? mean(windows.map((w) => w.elapsed)) : 0;
-  const open = pool.state !== 'exhausted' && pool.state !== 'throttled';
+  const councilOpen = !['exhausted', 'throttled', 'emergency'].includes(pool.state);
+  const autoOpen = councilOpen && pool.state !== 'reserve';
   return { used, elapsed,
-    autoOk: used !== null && used < Math.min(80, 100 * elapsed + 20) && atLeast(pool.remaining ?? 0, 20) && open,
-    councilOk: (used === null || used < 95) && open };
+    autoOk: used !== null && used < Math.min(80, 100 * elapsed + 20) && atLeast(pool.remaining ?? 0, 20) && autoOpen,
+    councilOk: fableAllowanceOpen(used) && councilOpen };
 }
 
 /** @param {any[]} accounts @param {{ now?: number, decisionNow?: number, holds?: Record<string, string>, inventory?: Record<string, any> | null, cohorts?: Record<string, any[] | null>, readingClock?: boolean, outlook?: any }} [opts] */

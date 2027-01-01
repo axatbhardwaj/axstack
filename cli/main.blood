@@ -27,7 +27,8 @@ priv fn route_usage() -> str {
     s.push("  --aliases FILE             Optional local_aliases.json mapping real host names to neutral aliases\n")
     s.push("  --role ROLE                owner|driver|author|reviewer|scout|verifier|sweeper (default: driver)\n")
     s.push("  --mode MODE                Verifier only: browser|device|video (default: browser; video pins Astra high, browser/device pins Opus medium)\n")
-    s.push("  --purpose PURPOSE          driver/author: performance|investigation, author: complex, reviewer: peer, sweeper: maintenance\n")
+    s.push("  --purpose PURPOSE          driver/author: performance|investigation, author: complex, reviewer: peer|release, sweeper: maintenance\n")
+    s.push("                             release selects an independent reviewer for a required release or installation review.\n")
     s.push("  --tokens N                 Required for maintenance, optional Scout context (Haiku limit 80000)\n")
     s.push("  --lab LAB                  Pin claude|openai|google, or require the routine sweep winner\n")
     s.push("  --author-lab LAB|MODEL     Repeat for every writer (reviewer only, legacy --exclude-lab)\n")
@@ -172,6 +173,7 @@ priv fn run_route(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Env, st
     let lab = ""
     let tokens: Option<i64> = .None
     let has_writer = false
+    let has_reviewer_exclusion = false
     let seen: Vec<str> = []
     let security = false
     let allow_extended = false
@@ -276,7 +278,7 @@ priv fn run_route(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Env, st
             let raw = args[i].clone()
             let parsed = if a == "--exclude-lab" { resolve_lab_or_model(raw) } else { writer_lab(raw) }
             let .Some(resolved) = parsed else { fail InputError { message: "Invalid lab or model for $a" } }
-            if a != "--exclude" { has_writer = true }
+            if a == "--exclude" { has_reviewer_exclusion = true } else { has_writer = true }
             excluded_labs.push(resolved)
         } else if a == "--live-load" {
             live_load = true
@@ -299,7 +301,7 @@ priv fn run_route(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Env, st
         return 1
     }
     let policy = SwitchPolicy {
-        role, verifier_mode, purpose, tokens, lab, security, has_writer, excluded_labs,
+        role, verifier_mode, purpose, tokens, lab, security, has_writer, has_reviewer_exclusion, excluded_labs,
         allow_extended_effort: allow_extended,
         allow_expanded_models: allow_expanded,
     }

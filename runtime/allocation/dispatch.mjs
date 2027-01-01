@@ -12,8 +12,8 @@ import { reviewBudget, reviewOverrun } from './review-budget.mjs';
 import { checkEarlyHold, defaultCachePath } from './quota-cache.mjs';
 import { DRIVERS, LABS } from './quota-pace.mjs';
 import {
-  catalogReason, checkRequest, COUNCIL_PICK_REASON, councilPhase,
-  LAB_OPTIONS_HELP, labOf, modelSpec, PHASES, pick, planCouncil,
+  catalogReason, checkRequest, COUNCIL_PICK_REASON, councilPhase, EMERGENCY_ONLY,
+  LAB_OPTIONS_HELP, labOf, modelSpec, PHASES, pick, planCouncil, PURPOSES,
   provenanceGap, ROLES,
 } from './quota-pick.mjs';
 import { outlookHelp } from './quota-series.mjs';
@@ -105,8 +105,10 @@ Race: supply --capabilities FILE or --catalog-dir DIR and use enabled settings i
   environment, commands[], observed, links[], limits[] (may be empty) }, review? } } offline:
   exit 0 valid, 2 held, 1 malformed. Run IDs are visible ASCII. Workspaces are canonical absolute
   paths. Links and limits stay private. The owner verifies T3 history and real paths.
-Purpose: performance|investigation|peer|complex|maintenance. Driver and author take the first
-  two and prefer Neon inside the 0.06x band. Reviewer takes peer and prefers Neon. Author
+Purpose: ${PURPOSES.join('|')}. Driver and author take performance and investigation and prefer
+  Neon inside the 0.06x band. Reviewer takes peer (prefers Neon) or release. A release or
+  installation review requires all writer labs and prefers eligible healthy pools to reserves.
+  --purpose release selects a reviewer and grants no release or installation authority. Author
   takes complex for one Astra medium binding that holds instead of substituting. Sweeper takes
   maintenance for Haiku medium with --tokens up to 80000. Purpose planning uses --council.
 ${LAB_OPTIONS_HELP}
@@ -535,7 +537,7 @@ async function race(f) {
   const inputs = await readInputs(f, true);
   if (!inputs) return missing('race: enabled instances unknown');
   const { loaded, g, capabilities, dirCatalogs } = inputs;
-  return racePlan(f, { pools: g.pools, settings: loaded?.settings, catalogs: dirCatalogs,
+  return racePlan(f, { pools: g.workPools ?? g.pools, settings: loaded?.settings, catalogs: dirCatalogs,
     capabilityGap: (c) => capabilities && capabilityMismatch(capabilities, c.target, DRIVERS[c.lab]) });
 }
 
@@ -546,7 +548,12 @@ async function classify(f) {
   catch { return held; }
   if (!completeFacts(packet) || !f['--capabilities']) return held;
   const { loaded, g, catalogs } = await readInputs(f, true);
-  const target = classificationTarget({ pools: g.pools, settings: loaded?.settings, catalogs });
+  const pools = g.workPools ?? g.pools;
+  if (pools.google?.state === 'emergency') {
+    held.result.reason += ` (${EMERGENCY_ONLY})`;
+    return held;
+  }
+  const target = classificationTarget({ pools, settings: loaded?.settings, catalogs });
   if (!target || g.warnings) return held;
   return { code: 0, result: { action: 'pick', kind: packet.kind, target, grantsAuthority: false } };
 }
@@ -591,9 +598,13 @@ async function decide(f, { read = readInputs, onlyLab } = {}) {
   }
   const checkCrossProvider = role !== 'axstack-owner';
   const inputs = await read(f, checkCrossProvider, true);
-  const { loaded, g, capabilities, reread, catalogs } = inputs;
+  const { loaded, g, capabilities, reread, catalogs, reviewCatalogs } = inputs;
+  // Comparing one reviewer lab still checks whether a healthy alternative can fill the required seat.
+  const reviewLab = role === 'axstack-reviewer' ? onlyLab : undefined;
+  if (reviewLab && f['--lab'] && f['--lab'] !== reviewLab) throw Error('conflicting lab restriction');
   const request = {
-    role, pools: g.pools, settings: restrictInstances(loaded?.settings, onlyLab), lab: f['--lab'], authorLabs: f['--author-lab'],
+    role, newWork: true, pools: g.workPools ?? g.pools, reviewCatalogs,
+    settings: restrictInstances(loaded?.settings, reviewLab ? undefined : onlyLab), lab: reviewLab ?? f['--lab'], authorLabs: f['--author-lab'],
     exclude: f['--exclude'], mode: f['--mode'], purpose: f['--purpose'], tokens: f['--tokens'] === undefined ? undefined : Number(f['--tokens']),
     phase: f['--phase'], budget: f['--budget'], security: f['--security'],
   };

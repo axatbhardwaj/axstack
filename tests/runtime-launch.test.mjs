@@ -18,7 +18,7 @@ const now = '2026-03-01T10:00:00Z';
 const reset = '2026-03-04T22:00:00Z';
 const checked = state => state === 'stale' ? '2026-03-01T09:49:00Z' : now;
 const used = state => ({ behind: 82, reserve: 94, exhausted: 100 }[state] ?? 43);
-const session = state => state === 'throttled' ? 95 : 20;
+const session = state => state === 'emergency' ? 96 : 20;
 
 function usage(openai = 'ok', claude = 'ok', google = 'ok') {
   const account = (driver, state) => ({
@@ -285,7 +285,7 @@ describe('launch helper', { concurrency: 2 }, () => {
     const file = cards();
     file.models[neon].domain_strengths_0_100.coding_bugfix = 41;
     save(scores, file);
-    for (const state of ['behind', 'estimated', 'stale', 'unknown', 'reserve', 'exhausted', 'throttled']) {
+    for (const state of ['behind', 'estimated', 'stale', 'unknown', 'reserve', 'exhausted', 'emergency']) {
       save(events, usage('ok', state));
       const pick = await run(driver);
       const pool = pick.pools.claude;
@@ -304,7 +304,7 @@ describe('launch helper', { concurrency: 2 }, () => {
     assert.doesNotMatch(estimated.reason, /no healthy|judgment/i);
     assert.match(estimated.reason, /estimated/);
     save(events, [{ error: 'hub unavailable' }, { kind: 'antigravity', error: 'unavailable' }]);
-    assert.equal((await run(driver)).unknownPools.length, 3);
+    assert.equal((await run(driver, 2)).unknownPools.length, 3);
   });
 
   test('a sole healthy driver pool needs no score comparison', async t => {
@@ -455,23 +455,21 @@ describe('launch helper', { concurrency: 2 }, () => {
     }
   });
 
-  test('user choices behind pace and with unknown quota follow the same lab as dispatch', async t => {
+  test('a named driver behind pace retains its measured dispatcher binding', async t => {
     const { run, args, live, events, save } = fixture(t);
-    for (const state of ['behind', 'unknown']) {
-      save(events, usage('ok', state));
-      const query = [...driver, '--capabilities', live];
-      const usual = await run(query);
-      assert.notEqual(usual.delegateArgs.target.model, opus);
-      assert.equal(usual.pools.claude.state, state);
-      const picked = await run([...query, ...user(opus)]);
-      const expected = await dispatch(parseArgs([...args, ...role('driver'), '--lab', 'claude', '--capabilities', live]));
-      assert.deepEqual(picked.delegateArgs, expected.result.delegateArgs);
-      assert.equal(picked.usualModel, usual.delegateArgs.target.model);
-      assert.equal(picked.taskUsed, false);
-      assert.equal(picked.pools.claude.state, state);
-      assert.equal(picked.unknownPools.includes('claude'), state === 'unknown');
-      assert.equal(picked.rule, 'user');
-    }
+    save(events, usage('ok', 'behind'));
+    const query = [...driver, '--capabilities', live];
+    const usual = await run(query);
+    assert.notEqual(usual.delegateArgs.target.model, opus);
+    assert.equal(usual.pools.claude.state, 'behind');
+    const picked = await run([...query, ...user(opus)]);
+    const expected = await dispatch(parseArgs([...args, ...role('driver'), '--lab', 'claude', '--capabilities', live]));
+    assert.deepEqual(picked.delegateArgs, expected.result.delegateArgs);
+    assert.equal(picked.usualModel, usual.delegateArgs.target.model);
+    assert.equal(picked.taskUsed, false);
+    assert.equal(picked.pools.claude.state, 'behind');
+    assert.equal(picked.unknownPools.includes('claude'), false);
+    assert.equal(picked.rule, 'user');
   });
 
   test('unusual choices take effort from the role even when its usual model is absent', async t => {
@@ -596,6 +594,33 @@ describe('launch helper', { concurrency: 2 }, () => {
     }
   });
 
+  test('an essential named Fable reviewer respects both reserve windows and the allowance across pool membership', async t => {
+    const { run, events, live, save } = fixture(t);
+    const flags = [...reviewer, ...user(fable), '--capabilities', live];
+    const windowUsage = (kind, tightest, usedPercent, id) => ({
+      id, driver: 'claudeAgent', usageLimits: { checkedAt: now, windows: [
+        { kind: 'weekly', windowDurationMins: 10080, usedPercent: kind === 'weekly' ? 100 - tightest : 30, resetsAt: reset },
+        { kind: 'session', windowDurationMins: 300, usedPercent: kind === 'session' ? 100 - tightest : 30 },
+        { kind: 'weekly', id: 'seven_day_fable', windowDurationMins: 10080, usedPercent, resetsAt: reset },
+      ] },
+    });
+    for (const kind of ['weekly', 'session']) {
+      for (const [main, added, blocked] of [
+        [20, undefined, false], [94.99, undefined, false], [95, undefined, true],
+        [20, 20, false], [94, 96, true], [95, 20, true],
+      ]) {
+        const readings = usage('exhausted', 'unknown', 'ok');
+        readings[0].accounts.push(windowUsage(kind, added === undefined ? 7.59 : 14.18, main, 'primary'));
+        if (added !== undefined) readings[0].accounts.push(windowUsage(kind, 1, added, 'extra'));
+        save(events, readings);
+        const result = await run(flags, blocked ? 2 : 0);
+        assert.equal(result.pools.claude.state, 'reserve');
+        if (blocked) assert.match(result.reason, /Fable.*allowance/i);
+        else assert.deepEqual(result.delegateArgs.target, { providerInstanceId: 'claudeAgent', model: fable, options: { effort: 'high' } });
+      }
+    }
+  });
+
   test('a bare lab name is never a model, with or without a live list', async t => {
     const { run, live } = fixture(t);
     for (const lab of ['openai', 'claude', 'google']) {
@@ -615,13 +640,15 @@ describe('launch helper', { concurrency: 2 }, () => {
       assert.match(result.reason, reason);
       if (result.reason.includes('fixed')) assert.doesNotMatch(result.reason, /no eligible/);
     }
-    for (const state of ['reserve', 'throttled', 'exhausted']) {
+    for (const state of ['reserve', 'emergency', 'exhausted']) {
       save(events, usage(state));
       await refuse(driver, astra, new RegExp(state));
     }
     save(events, usage());
-    save(events, usage('ok', 'exhausted'));
-    await refuse([...driver, '--capabilities', live], sonnet, /exhausted/);
+    for (const state of ['exhausted', 'unknown', 'stale']) {
+      save(events, usage('ok', state));
+      await refuse([...driver, '--capabilities', live], sonnet, new RegExp(state));
+    }
     save(events, usage());
     const cache = save(join(dir, 'cache'), { version: 1, accounts: {}, holds: { openai: reset } });
     await refuse([...driver, '--cache-file', cache], astra, /manual/);
@@ -666,6 +693,56 @@ describe('launch helper', { concurrency: 2 }, () => {
     await refuse([...reviewer, '--exclude', 'openai', '--exclude', 'claude'], astra, /excluded/);
   });
 
+  test('named and automatic launch enforce essential review quota against real alternatives', async t => {
+    const { run, live, save, events } = fixture(t);
+    save(events, usage('behind', 'reserve', 'ok'));
+    const flags = [...reviewer, '--capabilities', live];
+    assert.equal((await run(flags)).delegateArgs.target.model, astra);
+    for (const model of [opus, fable]) {
+      assert.match((await run([...flags, ...user(model)], 2)).reason, /reserve/);
+    }
+
+    const caps = capabilities();
+    caps.providers[0].canRunChildTask = false;
+    save(live, caps);
+    assert.equal((await run(flags)).delegateArgs.target.model, opus);
+    for (const model of [opus, fable]) {
+      assert.equal((await run([...flags, ...user(model)])).delegateArgs.target.model, model);
+    }
+
+    const second = [...flags, '--exclude', 'openai'];
+    assert.match((await run([...second, ...user(opus)], 2)).reason, /reserve/);
+    const peer = [...second, '--purpose', 'peer'];
+    assert.equal((await run(peer)).delegateArgs.target.model, opus);
+    assert.equal((await run([...peer, ...user(fable)])).delegateArgs.target.model, fable);
+  });
+
+  test('release launch uses the reserve only for a valid mandatory reviewer', async t => {
+    const { run, live, save, events } = fixture(t);
+    save(events, usage('ok', 'reserve', 'ok'));
+    const flags = [...reviewer, '--capabilities', live, '--security'];
+    const release = ['--purpose', 'release'];
+    const second = [...flags, '--exclude', 'openai'];
+    assert.match((await run([...second, ...user(opus)], 2)).reason, /reserve/);
+    for (const named of [[], user(opus)]) {
+      const result = await run([...second, ...release, ...named]);
+      assert.equal(result.purpose, 'release');
+      assert.equal(result.delegateArgs.target.model, opus);
+      assert.deepEqual(result.delegateArgs.target.options, { effort: 'high' });
+    }
+    assert.equal((await run([...flags, ...release])).delegateArgs.target.model, astra);
+    assert.match((await run([...flags, ...release, ...user(opus)], 2)).reason, /reserve/);
+    assert.match((await run([...second, ...release, ...user(astra)], 2)).reason, /excluded/);
+    assert.match((await run([...second, ...release, ...user(neon)], 2)).reason, /writer/);
+    assert.match((await run([...role('reviewer'), ...task('other'), ...release], 2)).reason, /missing --author-lab/);
+    assert.match((await run([...driver, ...release], 2)).reason, /purpose/);
+    assert.match((await run([...second, ...release, '--round', '4'], 2)).reason, /cap/);
+    for (const state of ['unknown', 'stale', 'emergency']) {
+      save(events, usage('ok', state, 'ok'));
+      assert.match((await run([...second, ...release, ...user(opus)], 2)).reason, new RegExp(state));
+    }
+  });
+
   test('a purpose is separate from the required task type, even when valid for the role', async t => {
     const { run } = fixture(t);
     for (const [name, purpose] of [['author', 'complex'], ['reviewer', 'peer'], ['sweeper', 'maintenance'],
@@ -703,7 +780,7 @@ describe('launch helper', { concurrency: 2 }, () => {
     const { run } = fixture(t);
     for (const [name, invalid, accepted] of [
       ['driver', 'complex', ['investigation', 'performance']], ['author', 'peer', ['complex', 'investigation', 'performance']],
-      ['reviewer', 'performance', ['peer']], ['sweeper', 'peer', ['maintenance']], ['verifier', 'peer', []],
+      ['reviewer', 'performance', ['peer', 'release']], ['sweeper', 'peer', ['maintenance']], ['verifier', 'peer', []],
     ]) {
       const wrongTask = await run([...role(name), ...task(invalid)], 2);
       assert.match(wrongTask.reason, /--purpose/);
@@ -755,7 +832,7 @@ describe('launch helper', { concurrency: 2 }, () => {
       ['reviewer', writer, usage('behind', 'behind', 'ok')],
       ['author', writer, usage('ok', 'ok', 'behind')],
       ['driver', [], usage('unknown', 'unknown', 'unknown')],
-      ['driver', [], usage('exhausted', 'reserve', 'throttled')],
+      ['driver', [], usage('exhausted', 'reserve', 'emergency')],
     ]) {
       save(events, readings);
       const query = [...role(name), ...flags];
@@ -791,7 +868,7 @@ describe('launch helper', { concurrency: 2 }, () => {
     assert.match(maintenance.purposeReason, /without.*tokens/i);
   });
 
-  test('unreadable quota follows the dispatcher for the named model in every role', async t => {
+  test('unreadable quota holds named launch and dispatch in every role', async t => {
     const { run, args, live, save, events } = fixture(t);
     save(events, []);
     for (const [name, extra, model, lab] of [
@@ -800,9 +877,10 @@ describe('launch helper', { concurrency: 2 }, () => {
     ]) {
       const flags = [...role(name), ...extra, '--capabilities', live];
       const ordinary = await dispatch(parseArgs([...args, ...flags]), { onlyLab: lab });
-      const result = await run([...flags, ...task('coding_bugfix'), ...user(model)], ordinary.code);
-      assert.deepEqual(result.delegateArgs, ordinary.result.delegateArgs);
-      assert.equal(result.delegateArgs.target.model, model);
+      assert.equal(ordinary.code, 2);
+      assert.equal(ordinary.result.delegateArgs, undefined);
+      const result = await run([...flags, ...task('coding_bugfix'), ...user(model)], 2);
+      assert.match(result.reason, /pool unknown/);
       assert.ok(result.unknownPools.includes(lab));
     }
   });
@@ -934,7 +1012,7 @@ describe('launch helper', { concurrency: 2 }, () => {
       const result = await run(driver, 0, ['--import', 'data:text/javascript,' + encodeURIComponent(preload)]);
       assert.equal(result.delegateArgs.target.model, opus);
       if (later.length) assert.equal((await run(driver, 2)).pools.claude.state, 'exhausted');
-      else assert.equal((await run(driver)).unknownPools.length, 3);
+      else assert.equal((await run(driver, 2)).unknownPools.length, 3);
     }
   });
 });
@@ -966,7 +1044,7 @@ test('task and purpose influence match the actual change in final launch setting
         const target = result.delegateArgs?.target;
         if (!purpose) plain.set(type, target);
         if (type === 'other') other = target;
-        const blocked = ['exhausted', 'throttled'].includes(state) || (named && purpose === 'maintenance');
+        const blocked = ['unknown', 'exhausted', 'emergency'].includes(state) || (named && purpose === 'maintenance');
         assert.equal(code, blocked ? 2 : 0, result.reason);
         assert.equal(result.pools.google.state, state);
         if (!named) {
@@ -977,7 +1055,11 @@ test('task and purpose influence match the actual change in final launch setting
           if (code === 2) assert.equal(result.reason, replay.result.reason);
           else assert.deepEqual(result.delegateArgs, replay.result.delegateArgs);
         }
-        if (code === 2) { noSettings(result); continue; }
+        if (code === 2) {
+          noSettings(result);
+          if (state === 'unknown') assert.deepEqual(result.unknownPools.sort(), ['claude', 'google', 'openai']);
+          continue;
+        }
         assert.equal(result.role, 'axstack-' + name);
         if (name === 'driver' && !named && state !== 'ok') assert.match(result.reason, new RegExp(state));
         if (!named && (name === 'driver' || name === 'reviewer')) {
@@ -1001,11 +1083,10 @@ test('task and purpose influence match the actual change in final launch setting
           assert.equal(result.taskUsed, false);
           assert.match(result.reason, name === 'driver' ? /no healthy/i : unused);
         }
-        if (state === 'unknown') assert.deepEqual(result.unknownPools.sort(), ['claude', 'google', 'openai']);
       }
     }
   }
-  for (const state of ['ok', 'behind', 'unknown', 'exhausted', 'throttled']) {
+  for (const state of ['ok', 'behind', 'unknown', 'exhausted', 'emergency']) {
     save(events, usage(state, state, state));
     for (const available of [true, false]) {
       if (available) save(scores, cards());
@@ -1013,7 +1094,7 @@ test('task and purpose influence match the actual change in final launch setting
       for (const [name, extra, purposes, model] of [
         ['driver', [], ['performance', 'investigation'], neon],
         ['author', [], ['performance', 'investigation', 'complex'], astra],
-        ['reviewer', writer, ['peer'], astra], ['sweeper', [], ['maintenance'], neon],
+        ['reviewer', writer, ['peer', 'release'], astra], ['sweeper', [], ['maintenance'], neon],
         ['verifier', ['--mode', 'device'], [], opus],
       ]) {
         const base = [...args, ...role(name), ...extra];

@@ -1,22 +1,22 @@
 // Use the policy and pacing code from this checkout, including its model IDs.
-import { pacePools } from '../../runtime/allocation/quota-pace.mjs';
+import { pacePools, pacePoolViews, rank } from '../../runtime/allocation/quota-pace.mjs';
 import assert from 'node:assert/strict';
 import { dispatch, parseArgs } from '../../runtime/allocation/dispatch.mjs';
-import { rebalanceLab, planCouncil, ROLES } from '../../runtime/allocation/quota-pick.mjs';
+import { COUNCIL_PHASES, modelSpec, rebalanceLab, ROLES } from '../../runtime/allocation/quota-pick.mjs';
 
 const now = Date.parse('2026-01-01T05:00:00Z');
 const iso = t => new Date(t).toISOString();
 const drivers = { claude: 'claudeAgent', openai: 'codex', google: 'antigravity' };
 const labs = Object.keys(drivers);
-function account(lab, used, hours = 50) {
+function account(lab, used, hours = 50, sessionUsed = 10, id = lab) {
   const resetsAt = iso(now + hours * 3600e3);
   return {
-    id: lab, driver: drivers[lab], attempt: { ok: true },
+    id, driver: drivers[lab], attempt: { ok: true },
     usageLimits: {
       checkedAt: iso(now - 5000),
       windows: [
         { id: 'weekly', kind: 'weekly', usedPercent: used, windowDurationMins: 10080, resetsAt },
-        { id: 'session', kind: 'session', usedPercent: 10, windowDurationMins: 300, resetsAt },
+        { id: 'session', kind: 'session', usedPercent: sessionUsed, windowDurationMins: 300, resetsAt },
         ...(lab === 'claude' ? [{ id: 'seven_day_fable', kind: 'weekly',
           usedPercent: used > 90 ? 50 : 30, windowDurationMins: 10080, resetsAt }] : []),
       ],
@@ -26,8 +26,15 @@ function account(lab, used, hours = 50) {
 
 const cases = [];
 function add(name, role, healthy, { mode, security = false, tier = 'standard', authorLabs, accounts,
-  flags = [], invalid = false, expanded = false } = {}) {
-  const pools = pacePools(accounts ?? labs.map(lab => account(lab, healthy.includes(lab) ? 30 : 99.5)), { now });
+  flags = [], invalid = false, expanded = false, expected } = {}) {
+  const rows = accounts ?? labs.map(lab => account(lab, healthy.includes(lab) ? 30 : 99.5));
+  const pools = {};
+  const workPools = {};
+  for (const lab of labs) {
+    const { pool, workPool } = pacePoolViews(lab, rows.filter(row => row.driver === drivers[lab]), { now });
+    pools[lab] = pool;
+    workPools[lab] = workPool;
+  }
   const args = ['--role', role, ...flags];
   if (mode) args.push('--mode', mode);
   if (security) args.push('--security');
@@ -36,8 +43,9 @@ function add(name, role, healthy, { mode, security = false, tier = 'standard', a
   // Scout security is a CLI tier override only. Dispatch panels reject it.
   if (role === 'scout' && security) scope.splice(scope.indexOf('--security'), 1);
   if (expanded) args.push('--allow-expanded-models');
-  cases.push({ name, args, tier, quota: { action: 'status', now: iso(now), source: 'fixture', pools },
-    scope, invalid, allowed: [] });
+  cases.push({ name, args, tier, quota: { action: 'status', now: iso(now), source: 'fixture', pools,
+    ...(labs.some(lab => workPools[lab] !== pools[lab]) ? { workPools } : {}) },
+    scope, invalid, expected, allowed: [] });
 }
 
 // Dispatch returns one binding. Remove only that winner and replay until held.
@@ -49,29 +57,48 @@ async function compare(c) {
   }
   const f = parseArgs(c.scope);
   const pools = { ...c.quota.pools };
-  const read = async () => ({ g: { pools } });
+  const workPools = c.quota.workPools ? { ...c.quota.workPools } : pools;
+  const read = async () => ({ g: { pools, ...(c.quota.workPools ? { workPools } : {}) } });
   const { code, result } = await dispatch(f, { read });
   c.action = result.action;
   assert.equal(code, result.action === 'pick' ? 0 : 2);
+  if (c.expected !== undefined) assert.equal(result.lab ?? null, c.expected, c.name);
   if (f.role === 'axstack-council') {
     // No single binding exists for this role. Both panel outcomes are tested.
-    assert.equal(result.action, c.name === 'council' ? 'pick' : 'held');
+    assert.equal(result.action, ['council', 'council-reserve'].includes(c.name) ? 'pick' : 'held');
     if (!code) assert.equal(result.proposals.length + result.judges.length, 6);
     c.panelOnly = true;
   } else if (f.role === 'axstack-scout') {
     // Even an incomplete panel can have eligible individual proposal seats.
-    const plan = planCouncil({ role: f.role, pools, tokens: Number(f['--tokens']) });
-    c.allowed = plan.seats.filter(s => s.kind === 'proposal' && s.seat).map(s => s.seat.modelSelection);
+    const { effort, seats } = COUNCIL_PHASES.scout;
+    if (Number(f['--tokens']) <= 80000) {
+      const eligible = Object.values(seats).map(modelSpec)
+        .filter(spec => !result.excluded.some(row => row.lab === spec.lab && row.model === spec.model));
+      c.allowed = rank(eligible.map(spec => workPools[spec.lab])).map(({ lab }) => {
+        const { provider, model, option } = modelSpec(seats[lab]);
+        return { provider, model, options: { [option]: effort } };
+      });
+    }
     assert.equal(code === 0, c.allowed.length === 3);
+    if (c.name === 'scout-reserve') assert.equal(c.allowed.length, 2);
   } else {
+    // Removing a winner can unlock a reserve reviewer or the owner's floor
+    // fallback in a *new* decision. Compare only the original eligibility tier.
+    const tier = lab => {
+      const pool = workPools[lab];
+      if (f.role === 'axstack-reviewer') return Math.min(pool.remaining, pool.sessionRemaining ?? 100) <= 10 + 1e-9;
+      return f.role === 'axstack-owner' && pool.quotaPressure < 0.6 - 1e-9;
+    };
+    const firstTier = result.action === 'pick' && tier(result.lab);
     let choice = result;
     while (choice.action === 'pick') {
+      if (tier(choice.lab) !== firstTier) break;
       assert.ok(c.allowed.length < labs.length, c.name);
       c.allowed.push(choice.modelSelection);
       pools[choice.lab] = { ...pools[choice.lab], state: 'exhausted' };
+      workPools[choice.lab] = { ...workPools[choice.lab], state: 'exhausted' };
       choice = (await dispatch(f, { read })).result;
     }
-    assert.equal(choice.action, 'held');
   }
 }
 
@@ -84,6 +111,51 @@ add('openai-sweeper', 'sweeper', ['openai']);
 add('reviewer-no-exclusion', 'reviewer', labs);
 add('owner-floor', 'owner', labs, {
   accounts: [account('claude', 90, 150), account('openai', 30, 30), account('google', 90, 150)],
+});
+add('owner-floor-fallback', 'owner', [], { accounts: [account('openai', 85, 100)], expected: 'openai' });
+const ownerBelowFloor = account('openai', 78, 84); // 22% weekly remaining at 0.44x.
+const ownerAboveFloor = account('google', 68, 84); // 32% weekly remaining at 0.64x.
+add('owner-pin-below-floor-with-alternative', 'owner', [], {
+  accounts: [ownerBelowFloor, ownerAboveFloor, account('claude', 96, 84)],
+  flags: ['--lab', 'openai'], expected: null,
+});
+add('owner-pin-below-floor-without-alternative', 'owner', [], {
+  accounts: [ownerBelowFloor, account('google', 72, 84)],
+  flags: ['--lab', 'openai'], expected: 'openai',
+});
+add('owner-pin-above-floor', 'owner', [], {
+  accounts: [ownerBelowFloor, ownerAboveFloor, account('claude', 70)],
+  flags: ['--lab', 'google'], expanded: true, expected: 'google',
+});
+const reserve = account('google', 92.41); // A weekly reserve is identical in both views.
+const strongerReserve = account('google', 30, 50, 92.41);
+const healthyOpus = account('claude', 70, 100);
+const healthyAstra = account('openai', 30);
+const outsideOpenAI = { authorLabs: ['openai'] };
+add('review-essential-weekly', 'reviewer', [], { ...outsideOpenAI, accounts: [reserve], expected: 'google' });
+add('review-essential-session', 'reviewer', [], { ...outsideOpenAI, accounts: [strongerReserve], expected: 'google' });
+add('review-healthy-before-reserve', 'reviewer', [], {
+  ...outsideOpenAI, accounts: [strongerReserve, healthyOpus], expected: 'claude',
+});
+add('review-pin-cannot-promote-reserve', 'reviewer', [], {
+  ...outsideOpenAI, accounts: [strongerReserve, healthyOpus], flags: ['--lab', 'google'], expected: null,
+});
+add('review-optional-second-held', 'reviewer', [], {
+  ...outsideOpenAI, accounts: [reserve], flags: ['--exclude', 'claude', '--lab', 'google'], expected: null,
+});
+add('review-peer-required-second', 'reviewer', [], {
+  ...outsideOpenAI, accounts: [reserve], flags: ['--exclude', 'claude', '--lab', 'google', '--purpose', 'peer'], expected: 'google',
+});
+add('council-reserve', 'council', [], { accounts: [reserve, healthyOpus, healthyAstra] });
+add('scout-reserve', 'scout', [], {
+  accounts: [reserve, healthyOpus, healthyAstra], flags: ['--tokens', '80000'],
+});
+for (const low of [0, 1]) {
+  const accounts = [account('openai', 100 - low), account('openai', 86, 50, 10, 'another')];
+  add(`driver-mixed-${low}-and-14`, 'driver', [], { accounts, expected: low ? null : 'openai' });
+}
+add('review-release-required-second', 'reviewer', [], {
+  ...outsideOpenAI, accounts: [reserve], flags: ['--exclude', 'claude', '--lab', 'google', '--purpose', 'release'], expected: 'google',
 });
 
 for (const lab of labs) {
