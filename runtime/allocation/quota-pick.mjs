@@ -1,6 +1,6 @@
 // Adapted from Axstack 12.0.0, skills/axstack/scripts/quota-pick.js. Copyright (c) 2026 Axat Bhardwaj (MIT, see LICENSE).
 // Pure role policy: paced pools + optional catalogs -> one T3 target, a council, or a hold.
-import { atLeast, LABS, leads, rank } from './quota-pace.mjs';
+import { atLeast, DRIVERS, freshTtlFor, LABS, leads, rank } from './quota-pace.mjs';
 
 const MODELS = {
   neon: ['google', 'antigravity', 'gemini-4-neon', 'thought_level'],
@@ -434,13 +434,94 @@ function councilSeat(ctx, lab, key, effort, scope) {
   return opus && { ...opus, fallback: { from: MODELS.fable[2], reason: ctx.excluded[before]?.reason ?? 'Fable unavailable' } };
 }
 
-// Three proposals and three fresh judges or a hold, so that no phase runs with a missing lab or judgment.
-function council(ctx, key, base, tokens) {
+const percent = (value) => Number.isFinite(value) && value >= 0 && value <= 100;
+
+function matchesFamilyEvidence(lab, pool, evidence, now) {
+  if (!pool || !evidence || pool.lab !== lab || pool.driver !== DRIVERS[lab] ||
+      pool.hold || pool.stale || pool.historicalBlock || pool.partial || pool.degraded ||
+      pool.degradedAccounts !== 0 || pool.duplicates !== 0 ||
+      !Number.isSafeInteger(pool.knownAccounts) || pool.knownAccounts < 1 ||
+      !Number.isSafeInteger(pool.viableAccounts) || pool.viableAccounts < 0 ||
+      pool.viableAccounts > pool.knownAccounts || !percent(evidence.remaining)) return false;
+  const checkedAt = Date.parse(evidence.oldestCheckedAt);
+  const validUntil = Date.parse(evidence.validUntil);
+  if (!(checkedAt <= now && now < validUntil && validUntil <= checkedAt + freshTtlFor(pool.driver)) ||
+      (pool.oldestCheckedAt !== undefined && pool.oldestCheckedAt !== evidence.oldestCheckedAt)) return false;
+  if (evidence.remaining === 0) {
+    return pool.state === 'exhausted' && pool.viableAccounts === 0 && pool.remaining === null &&
+      pool.sessionRemaining === null && pool.quotaPressure === null &&
+      ['weekly', 'session', 'mixed'].includes(evidence.bindingWindow);
+  }
+  if (!pool.viableAccounts || !percent(pool.remaining) ||
+      (pool.sessionRemaining !== null && !percent(pool.sessionRemaining))) return false;
+  const sessionBinds = (pool.sessionRemaining ?? Infinity) < pool.remaining;
+  if (evidence.bindingWindow !== (sessionBinds ? 'session' : 'weekly') ||
+      evidence.remaining !== (sessionBinds ? pool.sessionRemaining : pool.remaining)) return false;
+  return evidence.remaining < 5
+    ? pool.state === 'emergency' && Number.isFinite(pool.quotaPressure)
+    : evidence.remaining > 10 && !poolBlock(pool, { newWork: true });
+}
+
+function reducedRoster(o) {
+  if (o.newWork !== true || o.arena || o.rebalance || !Number.isSafeInteger(o.now) ||
+      !o.settings || !Array.isArray(o.catalogs) || !o.familyEvidence) return null;
+  if (!LABS.every((lab) => matchesFamilyEvidence(lab, o.pools?.[lab], o.familyEvidence[lab], o.now))) return null;
+  const omitted = LABS.filter((lab) => o.familyEvidence[lab].remaining < 5);
+  if (omitted.length !== 1) return null;
+  const [omittedLab] = omitted;
+  return Object.defineProperty({
+    labs: LABS.filter((lab) => lab !== omittedLab), omittedLab, reason: 'family quota below 5%',
+  }, 'evidence', { value: o.familyEvidence });
+}
+
+// Inspect the exact binding without a pool override, fallback or runnable omitted seat.
+function omissionBindingOpen(ctx, key, effort, scope) {
+  const [lab, driver, model, option] = MODELS[key];
+  // Fable's Council gate also closes for family quota. Its own allowance is a separate veto.
+  const pool = ctx.pools[lab];
+  if (key === 'fable' && !(pool.fable?.used === null || (percent(pool.fable?.used) && pool.fable.used < 95))) {
+    return false;
+  }
+  const instance = instanceFor(ctx.settings, driver);
+  if (instance.reason || catalogReason(ctx.catalogs, instance.id, driver, model, option, effort)) return false;
+  return Boolean(assertAllowed({ model, options: { [option]: effort } }, scope));
+}
+
+function councilRoster(o, ctx, key) {
+  const ordinary = { labs: [...LABS], omittedLab: null };
+  if (o.role !== 'axstack-council') return ordinary;
+  const { effort, seats } = COUNCIL_PHASES[key];
+  if (Object.values(seats).includes('haiku') && o.tokens > MAINTENANCE_TOKENS) return ordinary;
+  const reduced = reducedRoster(o);
+  if (!reduced) return ordinary;
+  const { omittedLab, labs } = reduced;
+  if (!omissionBindingOpen(ctx, seats[omittedLab], effort, `proposal:${key}`) ||
+      !omissionBindingOpen(ctx, JUDGES[omittedLab], 'high', 'judge')) return ordinary;
+  // A retained seat can have a catalog reread gap, but every seat must pass the underlying policy.
+  return labs.every((lab) => eligibility(ctx, seats[lab], effort, `proposal:${key}`).candidates.length &&
+    eligibility(ctx, JUDGES[lab], 'high', 'judge').candidates.length) ? reduced : ordinary;
+}
+
+// The caller verifies the artifact, release purpose, writer history and approval separately.
+// The advisory reviewer selector continues to cover both installation and releases.
+/** @param {Parameters<typeof pick>[0]} o */
+export function releaseReviewEligibility(o) {
+  if (o.role !== 'axstack-reviewer' || o.purpose !== 'release' || o.scheduled || provenanceGap(o)) return null;
+  checkRequest(o);
+  const roster = reducedRoster(o);
+  if (!roster || !LABS.every((lab) => omissionBindingOpen(o, KEY_OF[lab], 'high', o.role))) return null;
+  const banned = new Set([...(o.authorLabs ?? []), ...(o.exclude ?? [])].map(labOf));
+  const eligibleLabs = roster.labs.filter((lab) => !banned.has(lab) && (!o.lab || o.lab === lab));
+  return eligibleLabs.length ? { roster, eligibleLabs } : null;
+}
+
+// A complete roster of proposals and fresh judges, or a hold.
+function council(ctx, key, base, tokens, roster) {
   const { effort, seats } = COUNCIL_PHASES[key];
   if (Object.values(seats).includes('haiku') && tokens > MAINTENANCE_TOKENS) {
     return { ...base, action: 'held', reason: 'Haiku proposal above 80k tokens' };
   }
-  const bound = (kind, table, value, scope) => LABS.map((lab) => {
+  const bound = (kind, table, value, scope) => roster.labs.map((lab) => {
     const c = councilSeat(ctx, lab, table[lab], value, scope);
     if (!c) return { missing: `${kind} ${lab}` };
     return { lab, model: c.model, target: c.target, modelSelection: c.modelSelection, ...(c.fallback ? { fallback: c.fallback } : {}) };
@@ -454,7 +535,8 @@ function council(ctx, key, base, tokens) {
 
 /** @param {{ role: string, rebalance?: 'normal' | 'emergency', pools?: any, settings?: any, catalogs?: any[] | null, current?: string, lab?: string,
  *   authorLabs?: string[], exclude?: string[], tokens?: number, mode?: string, purpose?: string, phase?: string, budget?: boolean,
- *   security?: boolean, scheduled?: boolean, newWork?: boolean, reviewCatalogs?: any[] | null }} o */
+ *   security?: boolean, scheduled?: boolean, newWork?: boolean, reviewCatalogs?: any[] | null,
+ *   familyEvidence?: any, now?: number, arena?: boolean }} o */
 export function pick(o) {
   checkRequest(o);
   const gap = provenanceGap(o);
@@ -469,8 +551,10 @@ export function pick(o) {
     excluded: ctx.excluded, degraded };
   const key = councilPhase(o);
   if (key) {
-    return council(ctx, key, { ...base, phase: key === 'budget-research' ? 'research' : key, budget: key === 'budget-research' },
-      o.tokens);
+    const roster = councilRoster(o, ctx, key);
+    const result = council(ctx, key, { ...base, phase: key === 'budget-research' ? 'research' : key, budget: key === 'budget-research' },
+      o.tokens, roster);
+    return Object.defineProperty({ ...result, roster }, 'roster', { enumerable: roster.omittedLab !== null, writable: false });
   }
   const chosen = choose(o.role, ctx, o);
   if (chosen && o.lab && chosen.lab !== o.lab) {
@@ -528,18 +612,20 @@ function eligibility(ctx, key, value, scope) {
  */
 export function planCouncil(o) {
   const result = pick(o);
+  const roster = result.roster;
   const key = councilPhase(o);
   if (!key) throw Error('planCouncil needs a Council or scout request');
   const { effort, seats } = COUNCIL_PHASES[key];
-  if (Object.values(seats).includes('haiku') && o.tokens > MAINTENANCE_TOKENS) return { result, seats: [], effort };
+  if (Object.values(seats).includes('haiku') && o.tokens > MAINTENANCE_TOKENS) return { result, roster, seats: [], effort };
   const ctx = { role: o.role, rebalance: o.rebalance, newWork: o.newWork, pools: o.pools ?? {}, settings: o.settings, catalogs: o.catalogs ?? null,
     excluded: [] };
-  const plan = (kind, table, value, scope) => LABS.map((lab) => {
+  const plan = (kind, table, value, scope) => roster.labs.map((lab) => {
     const c = councilSeat(ctx, lab, table[lab], value, scope);
     /** @type {any} */
     const seat = c && { lab, model: c.model, target: c.target, modelSelection: c.modelSelection,
       ...(c.fallback ? { fallback: c.fallback } : {}) };
     return { kind, lab, seat, ...eligibility(ctx, table[lab], value, scope) };
   });
-  return { result, effort, seats: [...plan('proposal', seats, effort, `proposal:${key}`), ...plan('judge', JUDGES, 'high', 'judge')] };
+  return { result, roster, effort, seats: [...plan('proposal', seats, effort, `proposal:${key}`),
+    ...plan('judge', JUDGES, 'high', 'judge')] };
 }
