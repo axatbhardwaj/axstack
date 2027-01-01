@@ -112,8 +112,8 @@ change during integration, repairs or discarded attempts. Only
 `--purpose peer` allows you to omit the writer. Repeat `--exclude` for
 prior reviewers and any other labs to skip. Both flags accept lab names
 or complete model IDs. Only reviewers take `--exclude`. Authors can use
-`--author-lab` to continue existing work. The older `--exclude-lab`
-declares a writer and retains its aliases.
+`--author-lab` to continue existing work. Only reviewers can use the older
+`--exclude-lab` alias for `--author-lab`.
 
 Use `--lab claude|openai|google` to pin an owner, driver or author.
 `--security` applies the launch path's security rules.
