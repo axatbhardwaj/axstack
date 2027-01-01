@@ -1,10 +1,11 @@
 import { isDeepStrictEqual } from 'node:util';
 import { verifyCouncilRecord } from './council-record.mjs';
-import { readPriorReviewHistory } from './council-t3.mjs';
+import { readPriorReleaseHistory, readPriorReviewHistory } from './council-t3.mjs';
 import { instantOf } from './lib/instant.mjs';
 import { DRIVERS, LABS, freshTtlFor, normalizeWindow, pacePoolViews, poolBasis } from './quota-pace.mjs';
 import { REVIEWER_MODELS, labOf, modelSpec, pick } from './quota-pick.mjs';
 import { reviewBudget } from './review-budget.mjs';
+import { approved, releasePacket } from './release-review.mjs';
 
 const OPERATIONS = ['reviewer', 'launch', 'named-launch', 'standard-race', 'budget-race'];
 const LOCATION = ['parentThreadId', 'projectId', 'environmentId', 'worktreePath'];
@@ -21,6 +22,7 @@ const text = value => typeof value === 'string' && value.isWellFormed() && value
 const id = value => typeof value === 'string' && value.length <= 2048 && ID.test(value);
 const hash = (pattern, value) => typeof value === 'string' && pattern.test(value);
 const arrayOf = (value, check) => Array.isArray(value) && [...value].every(check);
+const empty = value => Array.isArray(value) && value.length === 0;
 const sameLocation = (left, right) => LOCATION.every(field => left?.[field] === right?.[field]);
 const hasLocation = value => LOCATION.slice(0, 3).every(field => id(value?.[field]))
   && text(value?.worktreePath) && value.worktreePath.startsWith('/');
@@ -41,15 +43,35 @@ function validTarget(target) {
     && hash(DIGEST, target.digest);
 }
 
+function validReleaseInvocation(invocation) {
+  const { operation, requestedAt, selection, target, writerLabs, excludeLabs } = invocation;
+  const packet = releasePacket(target);
+  const { lab, target: binding, reduced, onlyLab, launch, task, model } = selection ?? {};
+  const spec = LABS.includes(lab) ? modelSpec(REVIEW_MODELS_BY_LAB[lab]) : null;
+  return packet && spec && sameLocation(target, invocation.location) && time(requestedAt) >= target.notBefore
+    && time(requestedAt) < target.notAfter
+    && sameAuthors(packet, writerLabs) && !writerLabs.includes(lab) && !excludeLabs.includes(lab)
+    && typeof reduced === 'boolean' && (onlyLab === undefined || onlyLab === lab)
+    && id(binding?.providerInstanceId) && binding.model === spec.model
+    && isDeepStrictEqual(binding.options, { [spec.option]: 'high' })
+    && (operation === 'reviewer' ? launch === undefined && task === undefined
+      : ['launch', 'named-launch'].includes(operation) && launch === 'subagent' && text(task))
+    && (operation === 'named-launch' ? model === binding.model : model === undefined);
+}
+
+const sameAuthors = (packet, labs) => packet.authors.length === labs.length && packet.authors.every(lab => labs.includes(lab));
+const retainsWriters = (earlier, later) => earlier.every(writer => later.some(row => isDeepStrictEqual(writer, row)));
+
 function validInvocation(invocation) {
   return object(invocation) && OPERATIONS.includes(invocation.operation)
-    && ['own', 'peer'].includes(invocation.purpose)
+    && ['own', 'peer', 'release'].includes(invocation.purpose)
     && id(invocation.requestId) && text(invocation.workId) && hasLocation(invocation.location)
-    && validTarget(invocation.target) && labList(invocation.writerLabs, invocation.purpose === 'own' ? 1 : 0)
+    && labList(invocation.writerLabs, invocation.purpose === 'peer' ? 0 : 1)
     && labList(invocation.excludeLabs) && typeof invocation.security === 'boolean'
     && invocation.afterCouncil === true && Number.isSafeInteger(invocation.round)
     && invocation.round > reviewBudget(invocation.security).maxRounds && Number.isFinite(time(invocation.requestedAt))
-    && (invocation.operation !== 'named-launch' || text(invocation.selection?.model));
+    && (invocation.operation !== 'named-launch' || text(invocation.selection?.model))
+    && (invocation.purpose === 'release' ? validReleaseInvocation(invocation) : validTarget(invocation.target));
 }
 
 // Intervals come from the owner's complete review stream across coordinator assignments.
@@ -99,6 +121,24 @@ function readbackMatches(observed, attempt, latest) {
     && time(latest.completedAt) <= time(observed.settledAt ?? observed.updatedAt);
 }
 
+const resolved = (resolution, since, through) => text(resolution?.sourceRef)
+  && time(since) <= time(resolution.at) && time(resolution.at) <= through;
+
+function checkReleaseReadback(attempt, round, latest, history) {
+  const observed = readPriorReleaseHistory({ ...attempt, status: latest.status, runId: latest.runId }, { location: attempt });
+  if (!readbackMatches(observed, attempt, latest)) return 'direct T3 prior release differs from reconciled history';
+  const last = observed.replies.at(-1);
+  const currentApproval = latest.status === 'completed' && attempt.runs.length === 1 && !observed.invalidatedByFollowUp
+    && time(latest.completedAt) < round.target.notAfter && isDeepStrictEqual(round.target, history.release) && approved(last?.text);
+  if (!currentApproval && !resolved(attempt.resolution, attempt.endedAt, history.invokedAt))
+    return 'prior release attempt lacks a sourced disposition';
+  const runs = new Map(attempt.runs.map(run => [run.runId, run]));
+  if (observed.replies.some((reply, index) => !(currentApproval && reply === last)
+    && !resolved(attempt.replies[index].resolution, runs.get(reply.runId)?.completedAt, history.invokedAt)))
+    return 'prior release reply lacks a sourced disposition';
+  return { lane: attempt.dispatchedLane, verdict: null };
+}
+
 function checkReviewReadback(attempt, round, latest, invokedAt) {
   const { threadId, parentThreadId, projectId, providerInstanceId, model, role, request, markerReplies } = attempt;
   const observed = readPriorReviewHistory({
@@ -127,16 +167,17 @@ function checkReviewReadback(attempt, round, latest, invokedAt) {
     if (reply.kind === 'absent') continue;
     const { resolution } = markerReplies[markerIndex++];
     if (reply === current && reply.verdict === 'APPROVE') continue;
-    if (!text(resolution?.sourceRef) || !(time(runs.get(reply.runId)?.completedAt) <= time(resolution.at)
-      && time(resolution.at) <= invokedAt)) return 'prior review reply lacks a sourced resolution';
+    if (!resolved(resolution, runs.get(reply.runId)?.completedAt, invokedAt))
+      return 'prior review reply lacks a sourced resolution';
   }
   return { lane: strictest(lanes), verdict: current?.verdict ?? null };
 }
 
-function checkAttempt(attempt, round, earliest, latest, history) {
+function checkAttempt(attempt, round, earliest, latest, history, packet) {
+  const replies = packet ? attempt?.replies : attempt?.markerReplies;
   if (!hasLocation(attempt) || !addIdentities(history, attempt.taskId)
     || !REVIEWER_MODELS.includes(attempt.model) || !id(attempt.providerInstanceId)
-    || !Array.isArray(attempt.runs) || !Array.isArray(attempt.markerReplies)
+    || !Array.isArray(attempt.runs) || !Array.isArray(replies)
     || !LANES.includes(attempt.dispatchedLane) || !text(attempt.request)) return 'invalid or repeated prior review attempt';
   const lab = labOf(attempt.model);
   const effortKey = modelSpec(REVIEW_MODELS_BY_LAB[lab]).option;
@@ -148,11 +189,14 @@ function checkAttempt(attempt, round, earliest, latest, history) {
     || !isDeepStrictEqual(attempt.options, { [effortKey]: 'high' })
     || !(earliest <= launchedAt && launchedAt <= endedAt && endedAt <= latest)
     || !inCustody(history.custody, attempt, launchedAt, endedAt)) return 'prior review binding or timing differs';
+  if (packet && (!sameLocation(round.target, attempt) || attempt.request !== packet.request || attempt.formalReview != null
+    || !(round.target.notBefore <= launchedAt && launchedAt < round.target.notAfter)))
+    return 'prior release request or launch window differs from the frozen candidate';
   if (attempt.threadId === null) {
     const { followUpRequests = [] } = attempt;
-    return attempt.runs.length === 0 && attempt.markerReplies.length === 0
-      && Array.isArray(followUpRequests) && followUpRequests.length === 0
-      && attempt.formalReview === null && text(attempt.noReviewRef)
+    const disposed = packet ? resolved(attempt.resolution, endedAt, history.invokedAt)
+      : attempt.formalReview === null && text(attempt.noReviewRef);
+    return empty(attempt.runs) && empty(replies) && empty(followUpRequests) && disposed
       ? { lane: attempt.dispatchedLane, verdict: null } : 'unreconciled prior launch without a T3 thread';
   }
   if (!addIdentities(history, attempt.threadId) || !attempt.runs.length)
@@ -164,7 +208,9 @@ function checkAttempt(attempt, round, earliest, latest, history) {
       return 'incomplete or misordered prior review runs';
     previous = time(run.completedAt);
   }
-  return checkReviewReadback(attempt, round, attempt.runs.at(-1), history.invokedAt);
+  const final = attempt.runs.at(-1);
+  return packet ? checkReleaseReadback(attempt, round, final, history)
+    : checkReviewReadback(attempt, round, final, history.invokedAt);
 }
 
 function validStandInTrigger(trigger, refused, substitute) {
@@ -214,18 +260,32 @@ function validPeerStandIn(round, checked, purpose) {
 }
 
 function checkHistory(owner, invocation, councilOpen, councilClosed) {
+  const release = invocation.purpose === 'release' ? invocation.target : null;
   const history = { custody: owner.custody, invokedAt: time(invocation.requestedAt), purpose: invocation.purpose,
-    identities: new Set([invocation.requestId]) };
+    identities: new Set([invocation.requestId]), release };
   const { recoveryRound } = owner.council;
   if (!validCustody(owner.custody, invocation) || !Array.isArray(owner.rounds)
     || owner.rounds.length !== invocation.round - 1) return 'complete cumulative T3 review history is required';
+  if (release && !empty(owner.unresolvedObjections)) return 'cumulative release or PR objections remain unverified';
+  const releaseRequests = new Map(release ? [[release.reviewId, releasePacket(release).request]] : []);
+  let writers = [];
   let previous = time(owner.custody[0].from);
   for (const [index, round] of owner.rounds.entries()) {
-    if (round?.round !== index + 1 || !validTarget(round.target)
-      || !labList(round.writerLabs, invocation.purpose === 'own' ? 1 : 0) || !labList(round.excludeLabs)
+    const packet = release ? releasePacket(round?.target) : null;
+    if (round?.round !== index + 1 || (release ? !packet : !validTarget(round.target))
+      || !labList(round.writerLabs, invocation.purpose === 'peer' ? 0 : 1) || !labList(round.excludeLabs)
       || !round.writerLabs.every(lab => invocation.writerLabs.includes(lab))
       || !LANES.includes(round.lane) || !Array.isArray(round.attempts) || !round.attempts.length)
       return 'missing, unrelated or malformed prior review round';
+    if (packet) {
+      const { target } = round;
+      if (!sameAuthors(packet, round.writerLabs) || target.source.repo !== release.source.repo
+        || !retainsWriters(writers, target.writerHistory)
+        || (releaseRequests.has(target.reviewId) && releaseRequests.get(target.reviewId) !== packet.request))
+        return 'prior release candidate identity or cumulative writers differ';
+      writers = target.writerHistory;
+      releaseRequests.set(target.reviewId, packet.request);
+    }
     const beforeCouncil = round.round < recoveryRound;
     const earliest = beforeCouncil ? previous : Math.max(previous, councilClosed);
     const latest = beforeCouncil ? councilOpen : history.invokedAt;
@@ -233,18 +293,19 @@ function checkHistory(owner, invocation, councilOpen, councilClosed) {
     let lane = round.lane;
     let lastLaunch = earliest;
     for (const attempt of round.attempts) {
-      const observed = checkAttempt(attempt, round, lastLaunch, latest, history);
+      const observed = checkAttempt(attempt, round, lastLaunch, latest, history, packet);
       if (typeof observed === 'string') return observed;
       lastLaunch = time(attempt.launchedAt);
       checked.set(attempt.taskId, { ...observed, attempt });
       lane = strictest([lane, observed.lane]);
     }
-    if (!round.attempts.some(attempt => attempt.threadId !== null)) return 'prior review round lacks a launched review';
+    if (!release && !round.attempts.some(attempt => attempt.threadId !== null)) return 'prior review round lacks a launched review';
     if (lane === 'sensitive' && !invocation.security) return 'current invocation cannot downgrade a sensitive review history';
     if (round.standIn != null && !validPeerStandIn(round, checked, invocation.purpose))
       return 'historical peer stand-in lacks a verified refusal, eligible pair or independent security work';
     previous = round.attempts.reduce((end, attempt) => Math.max(end, time(attempt.endedAt)), earliest);
   }
+  if (release && !retainsWriters(writers, release.writerHistory)) return 'current release is missing cumulative writers';
   return history;
 }
 

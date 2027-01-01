@@ -11,6 +11,7 @@ import { raceEvidence, racePlan, RACE_FORMAT } from '../runtime/allocation/race-
 import { DRIVERS, LABS, freshTtlFor } from '../runtime/allocation/quota-pace.mjs';
 import { modelSpec, pick } from '../runtime/allocation/quota-pick.mjs';
 import { finalizeQuota, gather, mergeProbeIntoDisk, probeQuota } from '../runtime/allocation/quota-sources.mjs';
+import { planReleaseRecovery, releasePacket } from '../runtime/allocation/release-review.mjs';
 import { verifyReviewRecovery } from '../runtime/allocation/review-recovery.mjs';
 
 const origin = Date.parse('2027-01-01T10:00:00.000Z');
@@ -1059,4 +1060,112 @@ test('current INCOMPLETE verdict needs a dated and sourced resolution', async t 
   assert.equal((await check(evidence)).action, 'held');
   attempt.markerReplies[0].resolution = { at: attempt.endedAt, sourceRef: 't3:resolved-incomplete-review' };
   assert.equal((await check(evidence)).action, 'verified');
+});
+
+function releaseHistory(round, reduced, operation) {
+  const evidence = fixture({ round: 4, reduced, operation });
+  const { invocation, owner, payloads } = evidence;
+  const writers = ['sol', 'neon'].map(key => ({ runId: `writer:${key}`, model: modelSpec(key).model, action: 'write' }));
+  const materials = (ref, digit) => ({ ref, sha256: String(digit).repeat(64) });
+  const candidate = n => ({ ...location, purpose: 'release', reviewId: `release:${n}`,
+    source: { repo: 'example/axstack', commit: 'a'.repeat(40) }, artifact: materials('artifact.tgz', n),
+    target: 'stable', proof: materials('proof', 7), rollback: materials('rollback', 8),
+    notBefore: origin, notAfter: origin + 9_000, writerHistory: writers.slice(0, n >= 3 ? 2 : 1) });
+  const target = candidate(round);
+  const input = launchEvidence(invocation.requestedAt, reduced);
+  const plan = planReleaseRecovery(target, { ...input, now: invocation.requestedAt });
+  assert.equal(plan.action, 'pick');
+  assert.equal(plan.reduced, reduced);
+  const selection = { lab: plan.lab, target: plan.target, reduced: plan.reduced,
+    ...(operation !== 'reviewer' && { launch: 'subagent', task: 'other' }),
+    ...(operation === 'named-launch' && { model: plan.target.model }) };
+  Object.assign(invocation, { purpose: 'release', round, target, selection, writerLabs: releasePacket(target).authors });
+  owner.invocation = structuredClone(invocation);
+  owner.unresolvedObjections = [];
+  owner.council.purpose = 'release';
+  owner.rounds = Array.from({ length: round - 1 }, (_, index) => {
+    const n = index + 1;
+    const start = origin + (n < 4 ? n * 500 : 6_000 + (n - 3) * 300);
+    const attempt = priorRound(n, start, payloads, [['opus', n === 2 ? 2 : 1]]).attempts[0];
+    const expected = candidate(n);
+    const packet = releasePacket(expected);
+    attempt.purpose = 'release';
+    attempt.request = packet.request;
+    delete attempt.formalReview;
+    delete attempt.markerReplies;
+    attempt.resolution = { at: attempt.endedAt, sourceRef: `t3:release-disposition:${n}` };
+    const payload = payloads[attempt.threadId];
+    payload.messages[0].text = `Act as the review sub-agent for this task.\n\n${attempt.request}`;
+    const final = payload.messages.at(-1);
+    final.text = JSON.stringify({ decision: 'approve', findings: [], summary: 'Reviewed the earlier candidate.' });
+    if (n === 2) {
+      const earlier = { ...final, runId: attempt.runs[0].runId, text: 'Rollback proof needs clarification.' };
+      const followUp = { runId: final.runId, text: 'Please continue with the revised evidence.' };
+      payload.messages.splice(1, 0, earlier, { ...payload.messages[0], ...followUp });
+      payload.thread.itemCount += 2;
+      attempt.followUpRequests = [followUp];
+      attempt.runs.at(-1).status = payload.thread.status = 'interrupted';
+    }
+    attempt.replies = payload.messages.filter(message => message.role === 'assistant')
+      .map(({ runId, text }) => ({ runId, text, resolution: attempt.resolution }));
+    if (n === 1) {
+      delete payloads[attempt.threadId];
+      Object.assign(attempt, { threadId: null, runs: [], replies: [] });
+    }
+    return { round: n, target: expected, lane: 'sensitive', writerLabs: packet.authors, excludeLabs: [], attempts: [attempt] };
+  });
+  return evidence;
+}
+
+for (const [round, reduced, operation] of [[4, false, 'reviewer'], [5, true, 'launch'], [6, false, 'named-launch']]) {
+  test(`reconciles independent release history at round ${round} through ${operation}`, async t => {
+    const evidence = releaseHistory(round, reduced, operation);
+    t3Fixture(t)(evidence.payloads);
+    assert.deepEqual(await check(evidence), { action: 'verified', authority: false, errors: [] });
+  });
+}
+
+test('a clean reply on the same release packet supplies history without authority', async t => {
+  const evidence = releaseHistory(4, false, 'reviewer');
+  const prior = evidence.owner.rounds.at(-1);
+  const [attempt] = prior.attempts;
+  prior.target = evidence.invocation.target;
+  attempt.request = releasePacket(prior.target).request;
+  evidence.payloads[attempt.threadId].messages[0].text = `Act as the review sub-agent for this task.\n\n${attempt.request}`;
+  delete attempt.resolution;
+  delete attempt.replies[0].resolution;
+  t3Fixture(t)(evidence.payloads);
+  assert.deepEqual(await check(evidence), { action: 'verified', authority: false, errors: [] });
+  prior.target = { ...prior.target, notAfter: origin + 2_500 };
+  attempt.replies[0].resolution = attempt.resolution = { at: attempt.endedAt, sourceRef: 't3:review-window-renewed' };
+  assert.deepEqual(await check(evidence), { action: 'verified', authority: false, errors: [] });
+  delete attempt.resolution;
+  assert.equal((await check(evidence)).action, 'held', 'the prior window supplies no current verdict');
+});
+
+test('holds release recovery on missing attempts, altered bindings or unresolved history', async t => {
+  const install = t3Fixture(t);
+  for (const edit of [
+    e => e.owner.rounds.shift(),
+    e => delete e.owner.rounds[0].attempts[0].resolution,
+    e => delete e.owner.rounds[1].attempts[0].replies[0].resolution,
+    e => delete e.owner.rounds[2].attempts[0].replies[0].resolution,
+    e => e.owner.rounds[1].attempts[0].replies.reverse(),
+    e => e.owner.rounds[1].attempts[0].followUpRequests = [],
+    e => e.owner.rounds[2].target.rollback.ref = 'Other rollback',
+    e => e.owner.rounds[2].writerLabs.pop(),
+    e => e.owner.unresolvedObjections.push('Outstanding objection from earlier PR work'),
+    e => e.invocation.selection.model = modelSpec('neon').model,
+    e => { for (const scope of [e.invocation, e.owner.invocation]) scope.operation = 'standard-race'; },
+    e => { for (const scope of [e.invocation, e.owner.invocation]) scope.selection.onlyLab = 'neon'; },
+    e => {
+      for (const scope of [e.invocation, e.owner.invocation]) scope.target.writerHistory[0].runId = 'writer:unrelated';
+    },
+    e => { for (const { target, requestedAt } of [e.invocation, e.owner.invocation]) target.notAfter = requestedAt; },
+  ]) {
+    const evidence = releaseHistory(6, false, 'named-launch');
+    edit(evidence);
+    install(evidence.payloads);
+    assert.equal((await check(evidence)).action, 'held', String(edit));
+  }
 });
