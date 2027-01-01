@@ -210,6 +210,33 @@ for (const command of ['dispatch', 'quota']) {
     run('reviewer', [...second, '--purpose', 'peer'], held(/manual hold/), { ...input, holds: { claude: until } });
   });
 
+  test(`${command} selects mandatory release reviewers with the same independence checks`, (t) => {
+    const run = fixture(t, command);
+    const reserve = { used: [20, 20, 92.41] };
+    const exclude = ['--exclude', 'claude'];
+    const second = [...writer, ...exclude];
+    const release = ['--purpose', 'release'];
+    run('reviewer', second, held(/no eligible target/), reserve);
+    for (const flags of [[...second, ...release], [...second, '--purpose', 'peer'],
+      ['--exclude', 'openai', ...exclude, '--purpose', 'peer']]) {
+      assert.equal(effort(run('reviewer', flags, 'google', reserve)), 'high');
+    }
+    run('reviewer', [...writer, ...release], 'claude', reserve);
+    run('reviewer', [...writer, ...release, '--lab', 'google'], held(/pool reserve/), reserve);
+    run('reviewer', [...exclude, ...release], held(/missing --author-lab/), reserve);
+    run('reviewer', [...second, ...release, '--lab', 'openai'], invalid(/writer/), reserve);
+    run('reviewer', [...second, ...release, '--lab', 'claude'], invalid(/--exclude/), reserve);
+    for (const [used, googleCheckedAt, reason] of [[null, undefined, 'unknown'], [92.41, '2026-03-01T09:49:00Z', 'stale'],
+      [95.01, undefined, 'emergency-only']]) {
+      const result = run('reviewer', [...second, ...release], held(/no eligible target/),
+        { used: [20, 20, used], googleCheckedAt });
+      assert.equal(result.excluded.find(({ lab }) => lab === 'google').reason, `pool ${reason}`);
+    }
+    for (const [role, flags] of roleCases.filter(([name]) => name !== 'reviewer')) {
+      run(role, [...flags, ...release], invalid(/purpose release does not apply/), reserve);
+    }
+  });
+
   test(`${command} yields the new owner floor only when healthy quota is otherwise eligible`, (t) => {
     const run = fixture(t, command);
     run('owner', [], 'openai', { used: [96, 78, 93] });
