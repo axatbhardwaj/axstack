@@ -1,6 +1,6 @@
 // Observe planning only. Dispatch owns the read-only settings, quota cache, probes and capability catalogs.
 import { instantOf, readInputs } from '../allocation/dispatch.mjs';
-import { bindPinned, BLOCKED, MAINTENANCE_TOKENS, measuredPool } from '../allocation/quota-pick.mjs';
+import { bindPinned, MAINTENANCE_TOKENS, poolBlock } from '../allocation/quota-pick.mjs';
 import { rank } from '../allocation/quota-pace.mjs';
 
 const WAVE_SIZE = 15;
@@ -61,11 +61,13 @@ function schedule(entries, slices) {
 
 export async function plan(argv) {
   const { f, slices, tokens } = parse(argv);
-  const { g: { pools }, loaded, catalogs } = await readInputs(f);
+  const { g, loaded, catalogs } = await readInputs(f);
+  const pools = g.workPools ?? g.pools;
   function bind(key, effort, scope) {
     const c = bindPinned({ key, effort, scope, pools, settings: loaded?.settings, catalogs });
     if (c.action !== 'pick') return { reason: key + ': ' + c.reason };
-    if (BLOCKED.has(c.pool.state) || !measuredPool(c.pool)) return { reason: key + ': pool ' + c.pool.state };
+    const reason = poolBlock(c.pool, { newWork: true });
+    if (reason) return { reason: key + ': ' + reason };
     const { lab, model, target } = c;
     return { lab, model, effort, delegateArgs: { role: 'research', isolation: 'shared', target } };
   }
