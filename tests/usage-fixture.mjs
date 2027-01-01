@@ -87,7 +87,7 @@ export function fixture(t) {
 
 export const context = (turn, at) => ({ type: 'turn_context', timestamp: iso(at), payload: { turn_id: turn } });
 export function codex(total, at, input = 10, n = Math.max(1, Math.floor(total / 10))) {
-  const usage = { input_tokens: input, cached_input_tokens: 2, cache_write_input_tokens: 1, output_tokens: 4 };
+  const usage = { input_tokens: input, cached_input_tokens: input ? 2 : 0, cache_write_input_tokens: input ? 1 : 0, output_tokens: input ? 4 : 0 };
   return { type: 'event_msg', timestamp: iso(at), payload: { type: 'token_count',
     info: { last_token_usage: usage, total_token_usage: { input_tokens: total, cached_input_tokens: 2 * n,
       cache_write_input_tokens: n, output_tokens: 4 * n } } } };
