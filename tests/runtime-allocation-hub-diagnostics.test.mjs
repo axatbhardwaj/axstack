@@ -46,6 +46,13 @@ function fixture(t) {
           status: 425, code: 'marker-error-code', headers: { 'Retry-After': 'marker-error-header' },
           cause: 'marker-error-cause',
         });
+        if (answer.interruptedBody) {
+          const stream = new ReadableStream({
+            start(controller) { controller.enqueue(new TextEncoder().encode('marker-partial-body')); },
+            pull(controller) { controller.error(new TypeError('marker-body-transport-error')); },
+          });
+          return new Response(stream, { status: 200, headers: answer.headers });
+        }
         return new Response(answer.raw ?? JSON.stringify(answer.wrapper), {
           status: answer.status ?? 200, headers: answer.headers,
         });
@@ -75,6 +82,9 @@ const diagnostic = (category, status, retryAfter = false) =>
 test('ordinary status reports only the allowed facts about a failed subscription', async (t) => {
   const cases = [
     ['transport', { transport: true }, 'transport-error'],
+    ['transport after management headers', { interruptedBody: true, headers: {
+      'Retry-After': 'marker-interrupted-body-retry',
+    } }, 'transport-error', 200, true],
     ['management refusal', { status: 503, raw: 'marker-management-refusal', headers: {
       'rEtRy-AfTeR': 'marker-management-retry', 'X-Fixture': 'marker-management-header',
     } }, 'management-refused', 503, true],
