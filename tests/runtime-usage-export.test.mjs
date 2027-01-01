@@ -513,3 +513,41 @@ for (const provider of [c, x, g]) test(provider + ' completion replaces live mea
   f.turn(next);
   compare(f, [finished, next]);
 });
+
+test('query plans restrict history to newest rows and use indexes for live work', t => {
+  const f = fixture(t);
+  f.turn(live('ancient', g, -30000));
+  f.turn(done('ended', c, 10, { start: -29000, end: -28990 }));
+  f.sql(`WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<20000)
+    INSERT INTO @runs SELECT 'past-'||i, 'thread', 'completed', NULL, NULL, '{}' FROM seq;
+    INSERT INTO @provider_turns SELECT run_id, thread_id, NULL, 'completed', '${iso(-2000)}',
+      '${iso(-1999)}', '{"nativeTurnRef":null}' FROM @runs WHERE run_id LIKE 'past-%';`);
+  const trace = join(f.home, 'plans');
+  const doc = f.collect({ preload: `import { DatabaseSync } from 'node:sqlite';
+    import { appendFileSync } from 'node:fs';
+    const prepare = DatabaseSync.prototype.prepare;
+    DatabaseSync.prototype.prepare = function(sql) {
+      if (sql.includes('${prefix}') || sql.includes('effect_sql_migrations')) {
+        const plan = prepare.call(this, 'EXPLAIN QUERY PLAN ' + sql).all().map(row => row.detail);
+        appendFileSync(${JSON.stringify(trace)}, JSON.stringify({ sql, plan }) + '\\n');
+      }
+      return prepare.call(this, sql);
+    };` });
+  assert.deepEqual(doc.rows.map(row => [row.turnId, row.active]), [['ancient', true]]);
+  const plans = read(trace).trim().split('\n').map(line => JSON.parse(line));
+  const scans = [];
+  for (const { sql, plan } of plans) {
+    for (const detail of plan) {
+      assert.doesNotMatch(detail, /AUTOMATIC|TEMP B-TREE/);
+      if (!detail.startsWith('SCAN ')) continue;
+      const newest = /ORDER BY (?:\w+\.)?rowid DESC LIMIT (\d+)/i.exec(sql);
+      if (!newest || Number(newest[1]) > 20001 || /\bWHERE\b/i.test(sql)) scans.push(detail);
+    }
+  }
+  assert.deepEqual(scans, []);
+  const details = plans.flatMap(query => query.plan).join('\n');
+  assert.match(details, /SEARCH .*runs_recovery_idx/);
+  assert.match(details, /SEARCH .*turn_items_run_ordinal_idx/);
+  assert.match(details, /SEARCH .*\(run_attempt_id=\?\)/);
+  assert.match(details, /SEARCH .*\(run_id=\?\)/);
+});
