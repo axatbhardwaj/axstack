@@ -8,7 +8,7 @@ import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
-  activeSeatBlockRank, AGY_FRESH_TTL, atLeast, BLOCK_RANK, DRIVERS, fableGate, FRESH_TTL, freshTtlFor,
+  activeSeatBlockRank, AGY_FRESH_TTL, atLeast, BLOCK_RANK, carryReviewDeadline, DRIVERS, fableGate, FRESH_TTL, freshTtlFor,
   historicalSeatBlockRank, identity, LAB_OF, LABS, normalizeWindow, paceAccount, pacePool, pacePoolViews, poolBasis, STALE_TTL,
   usable, WEEKLY_ONLY,
 } from './quota-pace.mjs';
@@ -1102,8 +1102,10 @@ function reconcileCurrentWork(driver, local, authoritative, priorCache, localAcc
     workPool.fable.autoOk &&= local.workPool.fable.autoOk;
     workPool.fable.councilOk &&= Math.max(localUsage ?? 0, local.pool.fable.used ?? 0) < 95;
   }
-  if (isDeepStrictEqual(workPool, local.workPool)) return { ...local, familyEvidence };
-  return { ...local, workPool: isDeepStrictEqual(workPool, local.pool) ? local.pool : workPool, familyEvidence };
+  const effective = isDeepStrictEqual(workPool, local.workPool) ? local.workPool
+    : isDeepStrictEqual(workPool, local.pool) ? local.pool : workPool;
+  carryReviewDeadline(effective, workPool);
+  return { ...local, workPool: effective, familyEvidence };
 }
 
 /**
@@ -1267,6 +1269,7 @@ export function reconcileDriverPool(
   if (!localWorkPool) return { pool, superseded: false };
 
   let workPool = projection.workPool === projected ? pool : sanitizeFable({ ...projection.workPool, duplicates }, disk.workPool);
+  carryReviewDeadline(workPool, projection.workPool);
   // The newer disk clock may tighten the work tier even when the legacy ranks agree. Keep the
   // block without counting a future-dated reading as capacity or upgrading the older projection.
   if (workBlockRank(disk.workPool) > workBlockRank(workPool)) workPool = collapseBlock(disk.workPool.state).pool;

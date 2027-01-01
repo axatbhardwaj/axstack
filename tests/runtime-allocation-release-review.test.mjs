@@ -6,7 +6,7 @@ import { after, test } from 'node:test';
 import { dispatch, parseArgs } from '../runtime/allocation/dispatch.mjs';
 import { planLaunch } from '../runtime/allocation/launch.mjs';
 import { modelSpec, pick } from '../runtime/allocation/quota-pick.mjs';
-import { DRIVERS } from '../runtime/allocation/quota-pace.mjs';
+import { DRIVERS, FRESH_TTL } from '../runtime/allocation/quota-pace.mjs';
 import { gather } from '../runtime/allocation/quota-sources.mjs';
 import { approved, planReleaseRecovery, planReleaseReview, releasePacket,
   verifyReleaseReview } from '../runtime/allocation/release-review.mjs';
@@ -48,10 +48,15 @@ function account(lab, remaining, session, failed = false) {
   };
 }
 
-async function selection({ google = [4.99, 95], claude = [46.5, 95], disputed = false } = {}) {
+async function selection({ google = [4.99, 95], claude = [46.5, 95], disputed = false,
+  at = now, checkedAt = at, sessionReset = reset, scoped, scopedUsed = 100, cachePath } = {}) {
   const accounts = [account('claude', ...claude), account('openai', 85, 95)];
+  accounts[0].usageLimits.checkedAt = iso(checkedAt);
+  accounts[0].usageLimits.windows[1].resetsAt = sessionReset;
+  if (scoped) accounts[0].usageLimits.windows.push({ id: scoped, kind: 'weekly', usedPercent: scopedUsed,
+    resetsAt: iso(now + 12_000), windowDurationMins: 10080 });
   if (disputed) accounts.push(account('claude', ...claude, true));
-  const g = await gather({ now, usage: [
+  const g = await gather({ now: at, cachePath, usage: [
     { accounts },
     { kind: 'antigravity', checkedAt: iso(now), buckets: ['weekly', '5h'].map((window, index) => ({
       id: 'neon', window, remaining_fraction: google[index] / 100, reset_time: reset,
@@ -243,6 +248,44 @@ test('release recovery keeps ordinary and reduced review eligibility separate', 
   }
   const replacement = { ...expected, artifact: material('axstack.tgz', 'e') };
   assert.notEqual(planReleaseRecovery(replacement, ordinary).request, full.request);
+});
+
+test('ordinary release uses fresh direct readings with genuine null reduction evidence', async () => {
+  const expected = candidate();
+  const cachePath = join(directory, 'release-concurrency.json');
+  await selection({ at: now + 1500, cachePath });
+  for (const [options, deadline] of [
+    [{ cachePath, sessionReset: iso(now + 20_000) }, now + 20_000],
+    [{ sessionReset: iso(now - 1) }, now + FRESH_TTL],
+    [{ scoped: 'seven_day_fable', checkedAt: now - 1_000 }, now + FRESH_TTL - 1_000],
+    [{ scoped: 'seven_day_opus', scopedUsed: 20, sessionReset: iso(now - 1) }, now + 12_000],
+  ]) {
+    const input = { ...await selection(options), lab: 'claude' };
+    assert.equal(input.g.familyEvidence.claude, null);
+    held(planReleaseReview(expected, input));
+    const full = planReleaseRecovery(expected, input);
+    assert.equal(full.action, 'pick', full.reason);
+    assert.equal(full.reduced, false);
+    assert.equal(full.validUntil, deadline);
+    held(planReleaseRecovery(expected, { ...input, now: deadline }));
+    held(planReleaseRecovery(expected, { ...input, g: { ...input.g, familyEvidence: input.g.familyEvidence } }));
+    input.g.familyEvidence = structuredClone(input.g.familyEvidence);
+    held(planReleaseRecovery(expected, input));
+  }
+});
+
+test('ordinary release holds stale, malformed, tampered and effectively blocked readings', async () => {
+  const expected = candidate();
+  for (const options of [{ checkedAt: now - FRESH_TTL - 1 }, { scoped: 'seven_day_opus' },
+    { sessionReset: 'not an instant' }]) {
+    held(planReleaseRecovery(expected, { ...await selection({ google: [55, 95], ...options }), lab: 'claude' }),
+      JSON.stringify(options));
+  }
+  const input = { ...await selection({ google: [55, 95] }), lab: 'claude' };
+  input.g.familyEvidence.claude = null;
+  held(planReleaseRecovery(expected, input));
+  delete input.g.familyEvidence.claude;
+  held(planReleaseRecovery(expected, input));
 });
 
 test('disputed or replayed attempts and mismatched direct observations hold', async () => {
