@@ -284,3 +284,82 @@ test('each expensive setting stays visible across runs', t => {
     for (const flag of r.flags) assert.ok(result.text.includes(flag));
   }
 });
+
+test('missing data never turns into measured zero', t => {
+  const unknown = replay(t, [snapshot([live(1, -3, { tid: null })])]);
+  assert.equal(unknown.unidentifiedTokens, null);
+  assert.equal(unknown.hosts[0].confirmed, null);
+  assert.equal(unknown.weighted, null);
+  const known = replay(t, [snapshot([ended(1, 0, 0)])]);
+  assert.equal(known.tokens, 0);
+  assert.equal(known.ranking, 'complete');
+  assert.equal(known.hosts[0].requests, null);
+});
+
+test('one broken input leaves other hosts visible', t => {
+  const f = fixture(t);
+  const good = write(f, 'good', snapshot([claude]));
+  const bad = join(f.home, 'private-marker-missing');
+  const other = { host: 'beta' };
+  const expected = ['--expected-host', 'beta'];
+  for (const file of [bad, write(f, 'corrupt', snapshot([{}], other)),
+    write(f, 'ahead', snapshot([], { ...other, exportedAt: iso(5 + millisecond) })),
+    write(f, 'skew', snapshot([], { ...other, exportedAt: iso(-5 - millisecond) }))]) {
+    const result = report(f, [good, file], 2, expected);
+    assert.equal(result.tokens, 54);
+    assert.equal(result.threads.length, 1);
+    assert.equal(result.hosts.find(r => r.host === 'beta').tokens, null);
+    assert.equal(result.ranking, 'incomplete');
+  }
+  assert.equal(report(f, [bad], 2, expected).tokens, null);
+  assert.equal(report(f, [good, good], 2).tokens, null);
+  assert.match(report(f, [good, write(f, 'other', snapshot([], { ...other, hours: 2 }))], 1), /windows/);
+  assert.match(report(f, [good], 1, ['--expected-host', '../private-marker']), /expected-host/);
+});
+
+test('all fixed reasons and source counts are recognized', t => {
+  const reasons = ['invalid', 'ambiguous', 'unavailable', 'partial', 'subagents', 'unsplit', 'overlap',
+    'no-total', 'window-boundary', 'contradictory', 'missing-log', 'broken-log', 'file-limit', 'export-limit'];
+  const rows = reasons.map((reason, i) => live(i, -1, { reason }));
+  const result = replay(t, [snapshot(rows)]);
+  assert.equal(result.affectedCount, reasons.length);
+  assert.equal(result.affectedTurns.length, reasons.length);
+  const children = replay(t, [snapshot([claude], { issues: { subagents: 2 } })]);
+  assert.equal(children.ranking, 'incomplete');
+  assert.equal(children.affectedCount, 2);
+  assert.equal(children.hosts[0].measurement, 'partial');
+  assert.match(children.text, /2 .*child/i);
+  const limited = replay(t, [snapshot([claude], { issues: { 'file-limit': 1 } })], 2);
+  assert.equal(limited.ranking, 'incomplete');
+  assert.equal(limited.hosts[0].measurement, 'partial');
+  assert.equal(replay(t, [snapshot([claude], { issues: { invalid: 1 } })]).ranking, 'complete');
+});
+
+test('times retain nanosecond precision on both sides of the reporting window', t => {
+  const stamp = '2026-03-08T12:00:00.000000002Z';
+  const at = n => '2026-03-08T09:00:00.00000000' + n + 'Z';
+  const rows = [live(1, -180, { lastActivityAt: at(1) }), live(2, -180, { lastActivityAt: at(2) }),
+    { ...claude, turnId: 'distinct', tid: 'other', startedAt: at(3), completedAt: '2026-03-08T10:00:00.1Z' }];
+  const result = replay(t, [snapshot(rows, { exportedAt: stamp })]);
+  assert.equal(result.oldRows, 1);
+  assert.equal(result.threads.find(r => !r.tokens).lastActivityAt, at(2));
+  assert.equal(result.tokens, 54);
+});
+
+test('invalid fields, repeated turns and impossible measurements stay private', t => {
+  const corrupt = [
+    { ...claude, title: 'private-marker-title' }, { ...claude, state: 'private-marker-state' },
+    { ...claude, reason: 'private-marker-reason' }, { ...claude, usage: prices(-1, 5) },
+    { ...claude, usage: { ...claude.usage, cached: 51 } }, { ...claude, completedAt: iso(1) },
+    { ...claude, startedAt: iso(-200), completedAt: iso(-181) }, { ...measured, completedAt: null },
+    { ...live(1, -1), state: 'live', reason: null }, { ...claude, tid: '../private-marker-id' },
+    ...['model', 'effort', 'tier'].map(key => ({ ...claude, [key]: 'bad private-marker-setting' })),
+  ];
+  for (const rows of [[claude, claude], ...corrupt.map(row => [row])]) {
+    const result = replay(t, [snapshot(rows)], 2);
+    assert.deepEqual(result.hosts[0].missing, ['malformed']);
+    assert.equal(result.tokens, null);
+  }
+  const doc = snapshot([claude], { issues: { 'private-marker-issue': 1 } });
+  assert.equal(replay(t, [doc], 2).threads.length, 0);
+});
