@@ -1,6 +1,7 @@
 // Adapted from Axstack 12.0.0, skills/axstack/scripts/quota-pace.js. Copyright (c) 2026 Axat Bhardwaj (MIT, see LICENSE).
 // Pure pacing: subscription windows -> per-lab pool state. No I/O, clock passed in.
 import { seriesFields } from './quota-series.mjs';
+import { instantOf } from './lib/instant.mjs';
 
 export const LABS = ['claude', 'openai', 'google'];
 export const DRIVERS = { claude: 'claudeAgent', openai: 'codex', google: 'antigravity' };
@@ -27,6 +28,8 @@ const plain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isScoped = (w) => String(w.id ?? '').startsWith('seven_day_');
 const isFable = (w) => w.id === 'seven_day_fable' || /fable/i.test(w.label ?? '');
 const isOpus = (w) => isScoped(w) && /opus/i.test(`${w.id} ${w.label ?? ''}`);
+const invalidReviewResets = new WeakSet();
+const reviewDeadlines = new WeakMap();
 
 function windowId(w, kind) {
   const id = String(w.id ?? '');
@@ -42,9 +45,11 @@ export function normalizeWindow(w) {
   const kind = KINDS.includes(w.kind) ? w.kind : 'other';
   const id = windowId(w, kind);
   const reset = typeof w.resetsAt === 'string' ? Date.parse(w.resetsAt) : Number.NaN;
-  return { id, kind, label: id, ...(typeof w.usedPercent === 'number' ? { usedPercent: w.usedPercent } : {}),
+  const normalized = { id, kind, label: id, ...(typeof w.usedPercent === 'number' ? { usedPercent: w.usedPercent } : {}),
     ...(Number.isFinite(reset) ? { resetsAt: new Date(reset).toISOString() } : {}),
     ...(typeof w.windowDurationMins === 'number' ? { windowDurationMins: w.windowDurationMins } : {}) };
+  if (invalidReviewResets.has(w) || (w.resetsAt != null && !instantOf(w.resetsAt))) invalidReviewResets.add(normalized);
+  return normalized;
 }
 
 // Remnant-guarded weekly pace: steady weekly burn is 100 / spanHours (= 1.00x) with a 0.10 * spanHours floor.
@@ -385,6 +390,23 @@ function familyQuotaEvidence(basis, workPool, hasViableSeats, { now, decisionNow
   return { remaining, bindingWindow, oldestCheckedAt: basis.oldestCheckedAt, validUntil: new Date(validUntil).toISOString() };
 }
 
+// Ordinary reviewers use general and Opus windows. Only a genuine future reset limits assignment.
+export function reviewDeadlineForBasis({ driver, healthy, oldestCheckedAt }, now) {
+  let deadline = Date.parse(oldestCheckedAt) + freshTtlFor(driver);
+  for (const { account } of healthy) {
+    for (const window of account.usageLimits.windows) {
+      if (window.kind !== 'session' && (window.kind !== 'weekly' || (isScoped(window) && !isOpus(window)))) continue;
+      if (invalidReviewResets.has(window) || (window.resetsAt != null && !instantOf(window.resetsAt))) return NaN;
+      const reset = Date.parse(window.resetsAt);
+      if (reset > now) deadline = Math.min(deadline, reset);
+    }
+  }
+  return deadline;
+}
+
+export const pooledReviewDeadline = pool => reviewDeadlines.get(pool) ?? NaN;
+export const carryReviewDeadline = (pool, from) => reviewDeadlines.set(pool, pooledReviewDeadline(from));
+
 /** Apply both policies to the same verified readings and preserve historical and manual holds. */
 export function pacePoolViews(lab, accounts, { now = Date.now(), ...opts } = {}) {
   const basis = poolBasis(lab, accounts, { now, inventory: opts.inventory });
@@ -413,6 +435,7 @@ export function pacePoolViews(lab, accounts, { now = Date.now(), ...opts } = {})
       councilOk: gate.councilOk && fableAllowanceOpen(pool.fable.used) };
   }
   const views = membershipChanged || workPool.state !== pool.state ? { pool, workPool } : same;
+  reviewDeadlines.set(views.workPool, reviewDeadlineForBasis(basis, now));
   return { ...views, familyEvidence: familyQuotaEvidence(basis, views.workPool, true, { now, ...opts }) };
 }
 
