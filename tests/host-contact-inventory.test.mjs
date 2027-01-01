@@ -132,7 +132,11 @@ const readers = new Map([
     /let holds\s*=\s*if probe_load\s*\{\s*host_holds\(paths\)/,
     /else if probe_load\s*&&\s*holds\.report\.is_some\(\)/,
     /holds\s*=\s*try\s*\{\s*host_holds\(paths\)/,
-    /select_route\(\s*pred,\s*cards,\s*quota,\s*load_opt,\s*aliases,\s*holds,/]],
+    new RegExp(
+      /\ballocate\(mut decision,\s*paths,\s*dispatcher,\s*forwarded\)\?\s*\}\s*/.source +
+      /if holds\.report\.is_some\(\)\s*\{\s*holds\s*=\s*try\s*\{\s*host_holds\(paths\)\?\s*\}/.source +
+      /\s*catch\s*\{\s*InputError\s*\{\s*\.\.\s*\}\s*=>\s*FleetHoldCheck\s*\{\s*\}\s*\}\s*\}\s*/.source +
+      /let device\s*=\s*pick_device\(\s*pred\.host_placement,\s*load_opt,\s*aliases,\s*holds\s*\)/.source)]],
   ['cli/selector.blood', [
     /contains_str\(open\.offerable,\s*name\)/, /pick_device\([^)]*,\s*holds\)/]],
 ]);
