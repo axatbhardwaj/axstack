@@ -8,7 +8,8 @@ import { planLaunch } from '../runtime/allocation/launch.mjs';
 import { modelSpec, pick } from '../runtime/allocation/quota-pick.mjs';
 import { DRIVERS } from '../runtime/allocation/quota-pace.mjs';
 import { gather } from '../runtime/allocation/quota-sources.mjs';
-import { planReleaseReview, verifyReleaseReview } from '../runtime/allocation/release-review.mjs';
+import { approved, planReleaseRecovery, planReleaseReview, releasePacket,
+  verifyReleaseReview } from '../runtime/allocation/release-review.mjs';
 
 const directory = mkdtempSync(join(tmpdir(), 'axstack-release-evidence-'));
 const path = process.env.PATH;
@@ -215,6 +216,33 @@ test('release selection rechecks the original quota, outside families and every 
   const ordinary = { ...input, pools: g.workPools ?? g.pools, newWork: true, role: 'axstack-reviewer',
     purpose: 'release', authorLabs: ['openai'] };
   assert.equal(pick(ordinary).action, 'pick');
+});
+
+test('release recovery keeps ordinary and reduced review eligibility separate', async () => {
+  const expected = candidate();
+  const ordinary = { ...await selection({ google: [55, 95] }), lab: 'claude' };
+  const full = planReleaseRecovery(expected, ordinary);
+  assert.deepEqual([full.action, full.authority, full.reduced, full.lab], ['pick', false, false, 'claude']);
+  held(verifyReleaseReview(observations(full, expected).seat, expected, null, ordinary, now));
+  assert.equal(full.request, releasePacket(expected).request);
+  assert.equal(approved(approval), true);
+  assert.equal(approved(approval.replace('approve', 'incomplete')), false);
+
+  const qualifying = await selection();
+  assert.deepEqual(planReleaseRecovery(expected, qualifying), { ...planReleaseReview(expected, qualifying), reduced: true });
+  const noOmittedBinding = qualifying.catalogs.filter(catalog => catalog.driver !== 'antigravity');
+  assert.equal(planReleaseRecovery(expected, { ...qualifying, catalogs: noOmittedBinding }).reduced, false);
+
+  for (const override of [
+    { scheduled: true }, { lab: 'openai' }, { exclude: ['claude-opus-5-6'] }, { settings: undefined },
+    { catalogs: ordinary.catalogs.filter(catalog => catalog.driver !== 'claudeAgent') },
+    { now: Date.parse(ordinary.g.familyEvidence.claude.validUntil) },
+  ]) held(planReleaseRecovery(expected, { ...ordinary, ...override }));
+  for (const override of [{ purpose: 'installation' }, { artifact: null }, { notAfter: now }]) {
+    held(planReleaseRecovery({ ...expected, ...override }, ordinary));
+  }
+  const replacement = { ...expected, artifact: material('axstack.tgz', 'e') };
+  assert.notEqual(planReleaseRecovery(replacement, ordinary).request, full.request);
 });
 
 test('disputed or replayed attempts and mismatched direct observations hold', async () => {

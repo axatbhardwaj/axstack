@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { readCouncilSeat } from './council-t3.mjs';
 import { duplicateKeys } from './lib/duplicate-keys.mjs';
+import { freshTtlFor } from './quota-pace.mjs';
 import { labOf, pick, releaseReviewEligibility } from './quota-pick.mjs';
 
 const ID = /^[A-Za-z0-9](?:[A-Za-z0-9._~:-]|%[0-9A-Fa-f]{2})*$/;
@@ -36,7 +37,7 @@ function writerLabs(history) {
   return [...labs];
 }
 
-function releasePacket(expected) {
+export function releasePacket(expected) {
   if (expected?.purpose !== 'release' || !id(expected.reviewId) ||
       !LOCATION.slice(0, 3).every(key => id(expected[key])) ||
       !text(expected.worktreePath) || !expected.worktreePath.startsWith('/') ||
@@ -56,13 +57,7 @@ function releasePacket(expected) {
   return { authors, request };
 }
 
-/**
- * Plan one advisory high-effort release review. The caller derives expected
- * from the independently frozen release and writer history. Input is the
- * original gather result g, selection time, and effective role catalogs and
- * settings. Use a fresh cohort at selection. No launches or effects occur here.
- */
-export function planReleaseReview(expected, { g, now, settings, catalogs, lab, exclude, scheduled } = {}) {
+function releaseSelection(expected, { g, now, settings, catalogs, lab, exclude, scheduled } = {}) {
   const packet = releasePacket(expected);
   if (!packet) return held('missing or invalid independent release candidate');
   if (!clock(now) || now < expected.notBefore || now >= expected.notAfter || scheduled) {
@@ -70,6 +65,16 @@ export function planReleaseReview(expected, { g, now, settings, catalogs, lab, e
   }
   const options = { role: 'axstack-reviewer', purpose: 'release', newWork: true, now, settings, catalogs,
     lab, exclude, authorLabs: packet.authors, pools: g?.workPools ?? g?.pools, familyEvidence: g?.familyEvidence };
+  return { options, request: packet.request };
+}
+
+/**
+ * Plan one advisory high-effort release review from the independent expected
+ * candidate, original gather result g, selection time and effective catalogs.
+ */
+export function planReleaseReview(expected, selection) {
+  const { options, request, reason } = releaseSelection(expected, selection);
+  if (!options) return held(reason);
   try {
     const eligibility = releaseReviewEligibility(options);
     if (!eligibility) return held('family quota or reviewer eligibility does not qualify');
@@ -79,14 +84,42 @@ export function planReleaseReview(expected, { g, now, settings, catalogs, lab, e
     }
     const { labs, omittedLab, evidence } = eligibility.roster;
     const quotaEnd = Math.min(...[...labs, omittedLab].map(family => Date.parse(evidence[family].validUntil)));
-    return { action: 'pick', authority: false, lab: choice.lab, target: choice.target, request: packet.request,
+    return { action: 'pick', authority: false, lab: choice.lab, target: choice.target, request,
       validUntil: Math.min(quotaEnd, expected.notAfter) };
   } catch {
     return held('invalid release reviewer bindings or quota inputs');
   }
 }
 
-function approved(output) {
+/** Advisory later-round preflight. An ordinary pick retains the ordinary review count. */
+export function planReleaseRecovery(expected, selection) {
+  const reduced = planReleaseReview(expected, selection);
+  if (reduced.action === 'pick') return { ...reduced, reduced: true };
+  const { options, request, reason } = releaseSelection(expected, selection);
+  if (!options) return held(reason);
+  if (!options.settings || !Array.isArray(options.catalogs)) return held('release review needs verified bindings');
+  try {
+    const choice = pick(options);
+    if (choice.action !== 'pick') return held(choice.reason);
+    const pool = options.pools[choice.lab];
+    const evidence = options.familyEvidence?.[choice.lab];
+    const checkedAt = Date.parse(evidence?.oldestCheckedAt);
+    const deadline = Date.parse(evidence?.validUntil);
+    if (pool.hold || !(checkedAt <= options.now && options.now < deadline &&
+        deadline <= checkedAt + freshTtlFor(pool.driver)) ||
+        new Date(checkedAt).toISOString() !== evidence.oldestCheckedAt ||
+        new Date(deadline).toISOString() !== evidence.validUntil ||
+        (pool.oldestCheckedAt !== undefined && pool.oldestCheckedAt !== evidence.oldestCheckedAt)) {
+      return held('ordinary release reviewer needs a current verified quota reading');
+    }
+    return { action: 'pick', authority: false, lab: choice.lab, target: choice.target, request, reduced: false,
+      validUntil: Math.min(deadline, expected.notAfter) };
+  } catch {
+    return held('invalid release reviewer bindings or quota inputs');
+  }
+}
+
+export function approved(output) {
   if (!text(output)) return false;
   const trimmed = output.trim();
   const json = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/.exec(trimmed)?.[1] ?? trimmed;
