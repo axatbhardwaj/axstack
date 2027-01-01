@@ -39,11 +39,14 @@ Flags: --role (${ROLES.join('|')}), --council, --arena, --phase (${PHASES.join('
   --round, --security, --capabilities, --capabilities-reread, --settings, --usage-file,
   --catalog-dir, --cache-file, --now, --json, --help.
 Council: --phase defaults to spec. --budget selects budget research. Every phase is always judged:
-  three proposals from distinct labs on identical inputs, then three fresh blind high judges
-  (Fable or a disclosed Opus fallback, Astra, Neon). --judge is a compatible no-op alias.
+  one proposal per lab on identical inputs, then one fresh blind high judge per lab
+  (Fable or a disclosed Opus fallback, Astra, Neon). Normally this is six calls. For new Council
+  work, verified quota below 5% can omit one lab when both other labs are above 10% and the omitted
+  bindings pass every other check. This plans four calls and ranks A and B. Arena and Scout keep
+  all three labs. --judge is a compatible no-op alias.
   Scout and budget research need --tokens up to 80000 for the Haiku seat. --role axstack-scout
   is the scouting panel. Any missing seat holds. Proposals and judges return separate delegateArgs.
-  A plan is never completed calls. --evidence FILE checks supplied records offline
+  A plan is never completed calls. --evidence FILE checks supplied three-lab records offline
   (seats, labs, runs, digests, attribution, ranks): exit 0 valid, 2 held, 1 unreadable.
 Evidence JSON: { format: "axstack-council-evidence/1", phase, budget?, briefDigest, brief,
   packetDigest, packet, proposals[]: { label A|B|C, lab, model, effort, run, briefDigest,
@@ -421,7 +424,7 @@ export async function readInputs(f, checkCrossProvider = true, outlook = false) 
   });
   const dirCatalogs = f['--catalog-dir'] ? loadCatalogs(loaded?.settings, f['--catalog-dir']) : null;
   const capCatalogs = hasCapabilities ? capabilitiesToCatalogs(capabilities, { checkCrossProvider }) : null;
-  return { loaded, g, capabilities, reread, dirCatalogs,
+  return { loaded, g, now, capabilities, reread, dirCatalogs,
     catalogs: dirCatalogs && capCatalogs ? intersectCatalogs(dirCatalogs, capCatalogs) : (capCatalogs ?? dirCatalogs) };
 }
 
@@ -509,22 +512,26 @@ function rereadResult(base, excluded, gaps, extras) {
     grantsAuthority: false } };
 }
 
-function councilResult(picked, excluded, capabilities, checkCrossProvider, extras, arena) {
+function councilResult(picked, roster, excluded, capabilities, checkCrossProvider, extras, arena) {
   const { proposals, judges, ...base } = picked;
   for (const seat of [...proposals, ...judges]) {
     const err = capabilities && capabilityMismatch(capabilities, seat.target, DRIVERS[seat.lab], { checkCrossProvider });
     if (err) return { code: 2, result: { ...base, action: 'held', excluded, reason: `capability mismatch: ${err}`, ...extras } };
   }
   const proposalRole = ['scout', 'research'].includes(picked.phase) ? 'research' : 'design';
-  const evidenceCheck = `node runtime/allocation/dispatch.mjs --council --phase ${picked.phase}${picked.budget ? ' --budget' : ''}${arena ? ' --arena' : ''} --evidence FILE`;
-  return { code: 0, result: { ...base, excluded, mode: 'judged', requiredCalls: arena ? 9 : 6, seatRules,
+  const evidence = roster.omittedLab ? { grantsAuthority: false } : {
+    evidenceCheck: `node runtime/allocation/dispatch.mjs --council --phase ${picked.phase}${picked.budget ? ' --budget' : ''}${arena ? ' --arena' : ''} --evidence FILE`,
+  };
+  const blindLabels = ['A', 'B', 'C'].slice(0, roster.labs.length);
+  const requiredCalls = proposals.length + judges.length + (arena ? proposals.length : 0);
+  return { code: 0, result: { ...base, excluded, mode: 'judged', requiredCalls, seatRules,
     ...(arena ? { arena: true, challenges: proposals.map(seat => panelSeat(seat, 'review')) } : {}),
     proposals: proposals.map((seat) => panelSeat(seat, proposalRole)),
     judges: judges.map((seat) => panelSeat(seat, 'review')),
-    blindLabels: ['A', 'B', 'C'],
-    judgeRubric: { forcedRank: ['#1', '#2', '#3'],
+    blindLabels,
+    judgeRubric: { forcedRank: blindLabels.map((_, i) => `#${i + 1}`),
       requiredSections: ['forced-rank', 'objections-with-evidence', 'strongest-idea'], bannedScoring: '1-10' },
-    evidenceCheck, ...extras } };
+    ...evidence, ...extras } };
 }
 
 // A race checks catalogs and capabilities separately, so that each hold names its fixed code.
@@ -598,7 +605,7 @@ async function decide(f, { read = readInputs, onlyLab } = {}) {
   }
   const checkCrossProvider = role !== 'axstack-owner';
   const inputs = await read(f, checkCrossProvider, true);
-  const { loaded, g, capabilities, reread, catalogs, reviewCatalogs } = inputs;
+  const { loaded, g, now, capabilities, reread, catalogs, reviewCatalogs } = inputs;
   // Comparing one reviewer lab still checks whether a healthy alternative can fill the required seat.
   const reviewLab = role === 'axstack-reviewer' ? onlyLab : undefined;
   if (reviewLab && f['--lab'] && f['--lab'] !== reviewLab) throw Error('conflicting lab restriction');
@@ -609,7 +616,8 @@ async function decide(f, { read = readInputs, onlyLab } = {}) {
     phase: f['--phase'], budget: f['--budget'], security: f['--security'],
   };
   // The first read picks once and alone decides which seats are missing and why; no catalog is ever merged.
-  const plan = role === 'axstack-council' || role === 'axstack-scout' ? planCouncil({ ...request, catalogs }) : null;
+  const plan = role === 'axstack-council' || role === 'axstack-scout'
+    ? planCouncil({ ...request, catalogs, familyEvidence: g.familyEvidence, now, arena: f['--arena'] }) : null;
   /** @type {any} */
   const picked = plan ? plan.result : pick({ ...request, catalogs });
   const quotaWarnings = Object.values(picked.pools ?? {}).filter((p) => p.runsOutBeforeReset)
@@ -623,18 +631,19 @@ async function decide(f, { read = readInputs, onlyLab } = {}) {
     const gaps = role === 'axstack-council' && capabilities ? gapSeats(plan, capabilities, inputs.dirCatalogs) : [];
     if (gaps.length && !reread) return rereadResult(picked, excluded, gaps, extras);
     // Seats the first read serves stay frozen and each gap binds to the re-read alone, so that no other seat changes.
-    const panel = gaps.length ? plan.seats.map((s) => s.seat ?? bindGap(gaps.find((g) => g.kind === s.kind && g.lab === s.lab),
-      { capabilities, reread }, inputs.dirCatalogs)) : [];
-    if (panel.length && panel.every(Boolean)) {
+    const panel = gaps.length ? plan.seats.map(({ kind, lab, seat }) => ({ kind, seat: seat ??
+      bindGap(gaps.find((gap) => gap.kind === kind && gap.lab === lab), { capabilities, reread }, inputs.dirCatalogs) })) : [];
+    if (panel.length && panel.every(({ seat }) => seat)) {
+      const byKind = (kind) => panel.filter((entry) => entry.kind === kind).map(({ seat }) => seat);
       return councilResult({ ...picked, action: 'pick', reason: COUNCIL_PICK_REASON, effort: plan.effort,
-        proposals: panel.slice(0, 3), judges: panel.slice(3) }, excluded, null, checkCrossProvider, extras, f['--arena']);
+        proposals: byKind('proposal'), judges: byKind('judge') }, plan.roster, excluded, null, checkCrossProvider, extras, f['--arena']);
     }
     const capReasons = excluded.filter((e) => e.reason?.startsWith('capability mismatch:')).map((e) => e.reason);
     return { code: 2, result: { ...picked, excluded, reason: capReasons.length ? `${picked.reason} (${capReasons.join('; ')})` : picked.reason,
       ...extras } };
   }
-  if (role === 'axstack-council' || role === 'axstack-scout') {
-    return councilResult(picked, excluded, capabilities, checkCrossProvider, extras, f['--arena']);
+  if (plan) {
+    return councilResult(picked, plan.roster, excluded, capabilities, checkCrossProvider, extras, f['--arena']);
   }
   if (capabilities) {
     const err = capabilityMismatch(capabilities, picked.target, DRIVERS[picked.lab], { checkCrossProvider });
