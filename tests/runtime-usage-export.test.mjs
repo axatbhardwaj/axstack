@@ -918,3 +918,184 @@ for (const mode of ['home link', 'root link', 'alias', 'hard link', 'dangling'])
   assert.deepEqual([row.requests, row.usage], [1, amount(10)]);
   if (mode === 'root link') for (const dir of [link, root]) f.collect({ args, file: join(dir, 'out'), status: 1 });
 });
+
+const meta = payload => ({ type: 'session_meta', timestamp: iso(-250), payload });
+function mixed(t) {
+  const f = fixture(t);
+  f.turn(done('claude', c, 10));
+  f.row = (options, id = 'one') => f.collect(options).rows.find(r => r.turnId === id);
+  return f;
+}
+
+for (const [totals, last, expected, requests] of [
+  [[100, 600, 700], [100, 100, 100], 700, 3],
+  [[100, 100, 400], [100, 0, 0], 400, 2],
+  [[100, 110, 10, 20], [100, 10, 10, 10], 130, 4],
+]) test('Codex spending across ' + totals, t => {
+  const f = mixed(t);
+  f.turn(start());
+  append(rollout(f), { ...task, payload: { ...task.payload, type: 'turn_started' } }, ...totals.map((n, i) => {
+    const entry = codex(n, i - 10, last[i]);
+    if (!last[i]) for (const key of counterFields) entry.payload.info.last_token_usage[key] = 0;
+    return entry;
+  }));
+  const row = f.row();
+  assert.deepEqual([row.usage.inp, row.requests], [expected, requests]);
+});
+
+for (const origin of ['rollback', 'history_base', 'parent_thread_id', 'forked_from_id', 'copy']) {
+  test('Codex inherited history via ' + origin, t => {
+    const f = mixed(t), rollback = origin === 'rollback', copy = origin === 'copy';
+    const file = rollout(f, rollback ? 's_branch' : 's');
+    if (rollback) append(rollout(f), context('kept', -90), codex(10, -85), context('removed', -70), codex(20, -65));
+    append(file, meta(rollback ? {} : { [copy ? 'forked_from_id' : origin]: origin === 'history_base' ? {} : 'parent' }));
+    if (copy) append(file, meta({}), context('parent', -31), codex(10, -31));
+    append(file, task, codex(copy ? 20 : 10, -29));
+    f.turn({ ...start(), start: -30, reading: reading(-1) });
+    assert.deepEqual([f.row().usage?.inp, f.row().requests], copy ? [10, 1] : [undefined, null]);
+    if (!rollback) return;
+    append(file, codex(20, -28), codex(30, -27));
+    assert.equal(f.row().usage, null);
+    f.turn({ ...finish(20), start: -30, end: -26, total: { ...total(20), outputTokens: 8, cachedInputTokens: 4, cacheCreationTokens: 2 } });
+    f.turn({ ...start('next'), start: -25 });
+    append(file, context('next', -25), codex(40, -20), codex(50, -10));
+    assert.deepEqual([f.row().usage.inp, f.row().usage.outp, f.row().requests], [20, 8, null]);
+    const next = f.row({}, 'next');
+    assert.deepEqual([next.requests, next.usage.inp], [2, 20]);
+  });
+}
+
+for (const mode of ['crash', 'old', 'deleted', 'copy time']) test('Codex history after ' + mode, t => {
+  const f = mixed(t), file = rollout(f);
+  f.turn({ ...start(), start: mode === 'copy time' ? -200 : -30 });
+  if (mode === 'copy time') {
+    append(file, task, codex(10, -10));
+    append(rollout(f, 's', join(f.home, '.codex/archived_sessions')), context('one', -200), codex(10, -181));
+    return assert.equal(f.row().usage, null);
+  }
+  const old = codex(10, -60);
+  if (mode === 'old') delete old.payload.info.total_token_usage.cache_write_input_tokens;
+  append(file, context('old', -80), old);
+  f.turn(done('old', x, 10, { start: -80, end: -55, session: 's' }));
+  if (mode === 'deleted') {
+    f.turn({ ...finish(), start: -30 });
+    return assert.deepEqual([f.row().usage.inp, f.row().requests], [30, null]);
+  }
+  if (mode === 'crash') fs.appendFileSync(file, '{"type":\n');
+  else f.turn({ ...start('old', 'other'), start: -80 });
+  append(file, task, codex(20, -10));
+  assert.equal(f.row().usage?.inp, mode === 'old' ? undefined : 10);
+  if (mode === 'crash') assert.deepEqual([f.row({}, 'old').usage.inp, f.row({}, 'old').requests], [10, null]);
+});
+
+for (const mode of ['link', 'replace', 'archive']) test('Codex file at open ' + mode, t => {
+  const f = mixed(t), file = rollout(f), other = join(f.home, 'other');
+  f.turn({ ...start(), reading: reading(-1) });
+  append(file, task, codex(10, -10));
+  const preload = hook(`const open = fs.openSync;
+    fs.openSync = (path, ...args) => {
+      if (path !== ${JSON.stringify(file)}) return open(path, ...args);
+      const target = ${JSON.stringify(other)};
+      fs.renameSync(path, target);
+      if ('${mode}' === 'replace') fs.copyFileSync(target, path);
+      if ('${mode}' === 'link') fs.symlinkSync(target, path);
+      const fd = open(path, ...args);
+      if ('${mode}' === 'link') process.exit(77);
+      return fd;
+    };`);
+  assert.equal(f.row({ preload }).reason, 'broken-log');
+});
+
+for (const mode of ['missing', 'empty', 'file', 'loop', 'denied']) test('Codex source folder ' + mode, t => {
+  const f = mixed(t), dir = join(f.home, 'root');
+  if (mode === 'file') fs.writeFileSync(dir, '');
+  if (mode === 'loop') fs.symlinkSync(dir, dir);
+  if (['denied', 'empty'].includes(mode)) fs.mkdirSync(dir);
+  const preload = mode === 'denied' ? hook('fs.readdirSync = () => { throw Error() };') : '';
+  const options = { args: ['--codex-logs', dir], preload };
+  assert.equal(f.collect(options).rows.length, 1);
+  f.turn({ ...start(), reading: reading(-1) });
+  f.turn(done('end', x, 10, { session: 's' }));
+  assert.equal(f.row(options).reason, ['missing', 'empty'].includes(mode) ? 'missing-log' : 'broken-log');
+  assert.equal(f.row(options, 'end').usage.inp, 10);
+});
+
+for (const missing of ['cache writes', 'turn ID']) test('old Codex record just before start lacks ' + missing, t => {
+  const f = mixed(t), prior = context('prior', -31), entry = codex(10, -30.1);
+  if (missing === 'cache writes') delete entry.payload.info.last_token_usage.cache_write_input_tokens;
+  else delete prior.payload.turn_id;
+  f.turn({ ...start(), start: -30 });
+  append(rollout(f), prior, entry, task, codex(20, -28));
+  assert.equal(f.row().usage, null);
+});
+
+test('a Codex reset can revisit the same vector and a drop in output alone resets spending', t => {
+  const f = mixed(t), drop = codex(30, -2);
+  f.turn(start());
+  drop.payload.info.total_token_usage.output_tokens = 1;
+  append(rollout(f), task, codex(10, -10), codex(20, -9),
+    { type: 'event_msg', timestamp: iso(-8), payload: { type: 'thread_rolled_back' } },
+    codex(10, -7), codex(20, -6), drop);
+  assert.deepEqual([f.row().usage.inp, f.row().requests], [50, 5]);
+});
+
+test('a compressed Codex sibling cannot hide layout changes in a readable turn', t => {
+  const f = mixed(t), file = rollout(f);
+  f.turn({ ...finish(), start: -30 });
+  append(file + '.zst', 42);
+  append(file, task);
+  preserve(f, changed);
+});
+
+test('an unrelated readable session cannot cause a wait for a missing Codex log', t => {
+  const f = mixed(t);
+  f.turn({ ...start(), reading: reading(-1) });
+  f.turn(start('other', 'other'));
+  append(rollout(f, 'other'), context('other', -50));
+  assert.equal(f.row().reason, 'missing-log');
+});
+
+test('readable Codex turns coexist with renamed logs and migration drafts', t => {
+  const f = mixed(t), file = rollout(f, 'session-uuid');
+  f.turn(start('one', 'session-uuid'));
+  f.turn(start('two', 'session-uuid'));
+  append(file, task, codex(10, -5));
+  append(file.replace('/rollout-', '/.rollout-') + '.rewrite.tmp', 42);
+  assert.deepEqual(f.collect().issues, {});
+  append(file.replace('.jsonl', '-extra.jsonl'), 42);
+  assert.equal(f.row().usage.inp, 10);
+  assert.equal(f.row({}, 'two').reason, 'unknown-log-name');
+});
+
+test('a malformed Codex header cannot make inherited usage look fresh', t => {
+  const f = mixed(t);
+  f.turn(start());
+  append(rollout(f), meta(null), task, codex(10, -5));
+  preserve(f, changed);
+});
+
+test('a rise spanning a torn Codex request is not all charged to the next turn', t => {
+  const f = mixed(t), file = rollout(f);
+  f.turn({ ...start(), start: -30 });
+  append(file, context('old', -60), codex(10, -45));
+  fs.appendFileSync(file, JSON.stringify(codex(20, -40)).slice(0, -5) + '\n');
+  append(file, task, codex(30, -10));
+  assert.deepEqual([f.row().usage, f.row().reason], [null, 'broken-log']);
+});
+
+for (const origin of ['fork', 'rollback']) for (const [first, earlier, finished, known] of [
+  [-200, false, false, true], [-200, true, false, true],
+  [-180, false, false, false], [-170, false, false, false], [-200, false, true, false],
+]) test(`long Codex ${origin} first=${first} earlier=${earlier} finished=${finished}`, t => {
+  const f = mixed(t), file = rollout(f, origin === 'rollback' ? 's_branch' : 's');
+  append(file, meta(origin === 'fork' ? { forked_from_id: 'parent' } : {}));
+  if (earlier) {
+    f.turn(done('prior', x, 40, { session: 's', start: -240, end: -220 }));
+    append(file, context('prior', -240), codex(40, -220));
+  }
+  f.turn({ ...start(), start: -210, end: finished ? -5 : null,
+    total: finished ? { ...total(20), outputTokens: 8, cachedInputTokens: 4, cacheCreationTokens: 2 } : undefined });
+  append(file, context('one', -210), codex(50, first), codex(60, -100));
+  const row = f.row();
+  assert.deepEqual([row.usage, row.requests], known ? [amount(10), 1] : [null, null]);
+});
