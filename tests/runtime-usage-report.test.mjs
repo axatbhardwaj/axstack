@@ -418,3 +418,47 @@ test('the first included row labels a thread and large counters remain exact', t
     assert.equal(r.weighted, '54043195528445947');
   }
 });
+
+for (const [ahead, offset, expected] of [
+  [2000, -10, 'active'], [60000, -10, 'active'], [240000, -10, 'active'], [300000, -10, 'active'],
+  [300001, -10, 'stale'], [2000, 1, 'unknown'], [-600000, -360000, 'unknown'],
+]) test(`snapshot clock ${ahead} ms, sign offset ${offset} ms`, t => {
+  const exportedAt = new Date(now + ahead).toISOString();
+  const lastActivityAt = new Date(now + ahead + offset).toISOString();
+  const doc = snapshot([live(1, -1, { lastActivityAt })], { exportedAt });
+  const result = replay(t, [doc], expected === 'stale' ? 2 : 0);
+  const host = result.hosts[0];
+  if (expected === 'stale') return assert.deepEqual(host.missing, ['stale']);
+  assert.equal(result.threads[0].activity, expected);
+  assert.equal(result.threads[0].lastActivityAt, offset > 0 ? null : lastActivityAt);
+  assert.equal(host.confirmed, Number(expected === 'active'));
+  assert.equal(result.activeThreads.length, host.confirmed);
+});
+
+test('one partial total with nested work proves only one affected turn', t => {
+  const f = fixture(t);
+  f.turn({ id: 'hidden-id-nested', provider: 'claudeAgent', start: -30, end: -10,
+    total: { usageStatus: 'partial', hasSubagents: true, inputTokens: 50, outputTokens: 4,
+      cachedInputTokens: 0, cacheCreationTokens: 0 } });
+  assert.equal(f.collect().issues.subagents, 1);
+  const result = report(f);
+  assert.equal(result.affectedCount, 1);
+  assert.equal(result.affectedTurns.length, 1);
+  assert.equal(result.excludedChildren, 0);
+  assert.equal(result.affectedCountIsMinimum, true);
+  assert.equal(result.ranking, 'incomplete');
+  assert.match(result.text, /at least 1 turn/i);
+  assert.match(result.text, /overlap/i);
+  assert.doesNotMatch(result.text, /excluded child turn/i);
+});
+
+test('only partial rows on the same host can overlap a nested work count', t => {
+  const partial = { ...claude, reason: 'partial' };
+  const alpha = snapshot([partial, live(2, -1)], { issues: { subagents: 3 } });
+  const beta = snapshot([partial], { host: 'beta' });
+  const result = replay(t, [alpha, beta]);
+  assert.equal(result.affectedCount, 5);
+  assert.equal(result.excludedChildren, 2);
+  assert.equal(result.hosts[0].possibleOverlap, 1);
+  assert.match(result.text, /alpha.*overlap/i);
+});
