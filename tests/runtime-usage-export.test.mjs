@@ -60,11 +60,12 @@ function compare(f, records, stop = false) {
   const doc = f.collect();
   const expected = records.filter(r => !r.hidden && !r.child);
   assert.equal(doc.rows.length, expected.length);
-  assert.equal(doc.issues.subagents ?? 0, records.filter(r => r.child).length);
+  assert.equal(doc.issues.subagents ?? 0, records.filter(r => r.child || r.partialWithChildren).length);
   for (const r of expected) {
-    const row = doc.rows.find(v => v.runId === 'run:' + r.id);
+    const runId = r.runId ?? 'run:' + r.id, turnId = r.noTurn ? null : r.id;
+    const row = doc.rows.find(v => v.runId === runId && v.turnId === turnId);
     assert.deepEqual(row, {
-      tid: r.thread ?? 'thread-' + r.id, turnId: r.noTurn ? null : r.id, runId: 'run:' + r.id,
+      tid: r.runThread ? null : r.thread ?? 'thread-' + r.id, turnId, runId,
       startedAt: iso(r.start), completedAt: iso(r.end), lastActivityAt: iso(r.last ?? null),
       active: r.active ?? false, model: r.provider + '-sample', effort: 'high', tier: 'default',
       ...r.settings, usage: r.usage, requests: null, reason: r.reason,
@@ -106,7 +107,7 @@ form('minute boundary', done('x', c, 40, { start: -179.5, end: -170, ...edge }),
   done('y', c, 41, { start: -179, end: -169 }));
 form('spanning turns', ...[c, x, g].map((p, i) => done('xyz'[i], p, 42 + i,
   { start: -185, end: -170, ...i === 0 ? edge : cross })));
-form('early Codex', done('x', x, 45, { start: -179.5, end: -170, ...edge }));
+form('early Codex', done('x', x, 45, { start: -179.5, end: -170 }));
 form('outside', done('x', c, 46, { start: -300, end: -290, hidden: true }));
 form('unrelated steps', live('rg', g, -60, -30, { steps: [-30, { turn: 'somebody', time: iso(-1) },
   { turn: null, time: iso(-1) }] }));
@@ -166,6 +167,30 @@ form('wait for input', live('waiting', c, -10, -1, { runStatus: 'waiting' }));
 form('fast setting', live('fast', x, -10, -1, { options: [...defaults, { id: 'fastMode', value: true }], settings: { tier: 'fast' } }));
 form('no final timestamp', done('missing', c, 10, { status: 'completed', end: null, ...quiet, ...unknown('unavailable') }));
 form('safe integer overflow', done('huge', c, 2 ** 53, unknown('contradictory')));
+
+form('old Codex without a total', done('old', x, 0, { start: -57601, end: -57600, hidden: true, ...absent }));
+form('future end', done('future', c, 10, { end: 1, ...unknown('unavailable') }));
+form('reversed times', done('backwards', x, 10, { start: -10, end: -11, ...unknown('unavailable') }));
+form('different threads', done('split', g, 10, { runThread: 'other-thread' }));
+form('partial with children', done('nested', c, 10, {
+  total: { ...partial(10), hasSubagents: true }, reason: 'partial', partialWithChildren: true,
+}));
+form('Codex at window start', done('at-start', x, 10, { start: -180 }));
+
+const restart = { runId: 'run:shared', thread: 'thread-shared' };
+const interrupted = done('first', g, 12, { ...restart, status: 'interrupted' });
+const starting = live('second', g, null, null, {
+  ...restart, ...quiet, requested: -17, runStatus: 'starting', noTurn: true, attempt: true, reason: 'not-measured',
+});
+form('restart between turns', interrupted, starting);
+form('restart after old work', done('first', g, 12, {
+  ...restart, status: 'interrupted', start: -200, end: -190, hidden: true,
+}), starting);
+form('restart now running', interrupted, live('second', g, -17, -1, restart));
+form('restart now pending', interrupted, live('second', g, null, null, {
+  ...restart, ...quiet, status: 'pending', requested: -17, runStatus: 'starting',
+}));
+form('restart finished', interrupted, done('second', g, 14, { ...restart, start: -17, end: -2 }));
 for (const { name, turns } of forms) test(name, t => {
   const f = fixture(t), records = [...baseline, ...turns];
   for (const r of records) f.turn(r);
@@ -176,7 +201,7 @@ const replay = [...baseline,
   done('c-new', c, 60), done('c-edge', c, 61, { start: -179.5, end: -170, ...edge }),
   done('c-cross', c, 62, { start: -185, end: -170, ...edge }),
   live('c-live', c, -40), live('c-read', c, -41, -2, { steps: [-30] }), live('c-wait', c, -42, -20, { steps: [-21] }),
-  done('x-new', x, 63, { start: -19, end: -17 }), done('x-edge', x, 64, { start: -179.5, end: -170, ...edge }),
+  done('x-new', x, 63, { start: -19, end: -17 }), done('x-edge', x, 64, { start: -179.5, end: -170 }),
   done('x-cross', x, 65, { start: -185, end: -170, ...cross }),
   live('x-live', x, -39), live('x-read', x, -38, -2, { steps: [-30] }),
   done('goal', null, 0, { start: -6, end: -5, ...quiet, ...absent }),
@@ -221,6 +246,7 @@ function expected(r, key) {
   if (['cachedInputTokens', 'cacheCreationTokens'].includes(key) && r.total?.usageStatus === 'complete') return { ...r, ...unknown('unavailable') };
   if (key === 'options' || key === 'value') return { ...r, settings: blank };
   if (key === 'effort') return { ...r, settings: { effort: null } };
+  if (key === x && r.id === 'x-edge') return { ...r, ...edge };
   if (key === c && r.id === 'c-cross') return { ...r, ...cross };
   if (key === g && r.end === null && r.provider === g) return { ...r, reason: 'not-measured' };
   return r;
@@ -449,7 +475,7 @@ test('the private schema is closed and the hand tally excludes uncertain rows', 
   assert.deepEqual(Object.keys(doc).sort(), ['exportedAt', 'format', 'host', 'hours', 'issues', 'migration', 'rows']);
   for (const key of Object.keys(doc)) assert.equal(read(f.out).split('"' + key + '":').length, 2);
   assert.deepEqual([doc.format, doc.hours, doc.host, doc.exportedAt], ['axstack-spend-export/2', 3, 'alpha', iso()]);
-  assert.equal(doc.rows.reduce((sum, row) => sum + (row.usage?.inp ?? 0), 0), 282);
+  assert.equal(doc.rows.reduce((sum, row) => sum + (row.usage?.inp ?? 0), 0), 346);
   for (const key of Object.keys(doc.issues)) assert.ok(reasons.split(' ').includes(key));
   for (const row of doc.rows) {
     assert.ok(states.split(' ').includes(row.state));
