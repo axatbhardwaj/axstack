@@ -481,7 +481,7 @@ test('only classified columns and payload properties are read', t => {
     log: 'type timestamp payload', 'log.payload': 'type turn_id info history_base forked_from_id parent_thread_id', 'log.payload.info': 'last_token_usage total_token_usage',
     ...Object.fromEntries(['last', 'total'].map(k => ['log.payload.info.' + k + '_token_usage',
       'input_tokens cached_input_tokens cache_write_input_tokens output_tokens'])),
-    'turn.tokenUsage': 'updatedAt usedTokens inputTokens outputTokens cachedInputTokens cacheCreationTokens', 'turn.turnTokenUsage': mutations.total.join(' '),
+    'turn.tokenUsage': 'updatedAt inputTokens outputTokens cachedInputTokens cacheCreationTokens', 'turn.turnTokenUsage': mutations.total.join(' '),
   };
   const allowed = Object.entries(classified).flatMap(([path, names]) => names.split(' ').map(key => path + '.' + key));
   const accesses = new Set(read(trace).trim().split('\n'));
@@ -1085,7 +1085,7 @@ test('Codex counts only attributable first readings', t => {
 });
 
 test('generated Codex histories preserve bookings across starts, endings and log edits', t => {
-  const f = mixed(t), checks = [];
+  const f = mixed(t), checks = [], successors = [];
   let seed = 49217;
   const random = n => (seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) % n;
   for (const kind of ['new', 'resume', 'fork', 'copy', 'rollback'])
@@ -1098,7 +1098,7 @@ test('generated Codex histories preserve bookings across starts, endings and log
         const begin = partial ? -30 : [-190, -180, -179.5, -50][random(4)];
         const status = ({ lost: 'cancelled', refused: 'failed', interrupted: 'interrupted' })[ending] ?? 'completed';
         f.turn(open ? { ...start(id, id), start: begin } : done(id, x, sum, { session: id, start: begin, end: -1, status,
-          total: { ...total(sum), cachedInputTokens: 2*n, cacheCreationTokens: n, outputTokens: 4*n, usageStatus: partial ? 'partial' : 'complete' } }));
+          total: { ...total(sum), cachedInputTokens: 2 * n, cacheCreationTokens: n, outputTokens: 4 * n, usageStatus: partial ? 'partial' : 'complete' } }));
         const inherited = kind !== 'new', local = kind === 'resume' || kind === 'copy';
         let cumulative = inherited ? 10 : 0, count = inherited ? 1 : 0;
         append(file, meta(['fork', 'copy'].includes(kind) ? { forked_from_id: 'p' } : {}));
@@ -1113,9 +1113,15 @@ test('generated Codex histories preserve bookings across starts, endings and log
           if (edit === 'move') records.reverse();
           for (const r of records) append(file, ...edit === 'repeat' ? [r, r] : [r]);
         }
+        if (ending === 'lost') {
+          const next = id + '-next';
+          f.turn({ ...start(next, id), start: -1 });
+          append(file, context(next, -1), codex(cumulative + 20, 0, 20, count + 1));
+          successors.push(next);
+        }
         checks.push(row => {
           const label = [kind, ending, replay, edit, id].join(' ');
-          if (!open && begin >= -180) assert.deepEqual(row.usage, { inp: sum, outp: 4*n, cached: 2*n, created: n }, label);
+          if (!open && begin >= -180) assert.deepEqual(row.usage, { inp: sum, outp: 4 * n, cached: 2 * n, created: n }, label);
           if (partial) assert.equal(row.reason, 'partial', label);
           if (!row.usage) return assert.equal(row.requests, null, label);
           assert.ok(row.usage.inp > 0, label);
@@ -1127,6 +1133,7 @@ test('generated Codex histories preserve bookings across starts, endings and log
       }
   const doc = f.collect(), rows = new Map(doc.rows.map(row => [row.turnId, row]));
   checks.forEach((check, i) => check(rows.get('id' + i)));
+  for (const id of successors) assert.deepEqual([rows.get(id).usage, rows.get(id).reason], [null, 'ambiguous'], id);
 });
 
 test('a resumed Codex turn with only a replay leaves a partial booking unchanged', t => {
