@@ -132,7 +132,7 @@ form('one millisecond early', done('x', c, 72, { start: -179 - 1 / 60000, end: -
 form('cache exceeds input', done('x', c, 71, { total: { ...total(71), cachedInputTokens: 90 }, ...unknown('contradictory') }));
 for (const p of [c, x, g]) form('reject missing total ' + p, done('k', p, 0, absent));
 form('reject selective loss', done('k', x, 0, absent), done('m', 'cursor', 0, absent));
-form('reject missing status', done('k', 'nextAgent', 73, { total: { ...total(73), usageStatus: undefined } }));
+form('reject missing status', done('k', 'nextAgent', 73, { total: { ...total(73), usageStatus: undefined }, ...unknown('unavailable') }));
 
 for (const p of [c, x, g]) {
   for (const ms of [-1, 0, 1]) {
@@ -155,6 +155,11 @@ form('long completed turn', done('long', x, 7, { start: -670, end: -10, ...cross
 form('out of order', done('a', c, 7), done('old', x, 8, { start: -3000, end: -2999, hidden: true }), done('b', g, 9));
 form('separate child', done('child', c, 10, { child: true, thread: 'thread-base-c' }));
 form('opening instant', done('open', c, 7, { start: -180, ...edge }), done('google', g, 7, { start: -180 }));
+form('empty readings', live('empty', c, -20, null, { reading: null, steps: [], total: null }));
+form('wait for input', live('waiting', c, -10, -1, { runStatus: 'waiting' }));
+form('fast setting', live('fast', x, -10, -1, { options: [...defaults, { id: 'fastMode', value: true }], settings: { tier: 'fast' } }));
+form('no final timestamp', done('missing', c, 10, { status: 'completed', end: null, ...quiet, ...unknown('unavailable') }));
+form('safe integer overflow', done('huge', c, 2 ** 53, unknown('contradictory')));
 for (const { name, turns } of forms) test(name, t => {
   const f = fixture(t), records = [...baseline, ...turns];
   for (const r of records) f.turn(r);
@@ -354,6 +359,18 @@ test('history has a hard limit', t => {
 });
 
 for (const change of [
+  "DELETE FROM @provider_turns; UPDATE @runs SET status='changed'",
+  "UPDATE @provider_turns SET status='changed'",
+  "UPDATE @provider_turns SET payload_json=json_remove(payload_json,'$.nativeTurnRef.driver')",
+  "UPDATE @provider_turns SET payload_json=json_remove(payload_json,'$.turnTokenUsage.hasSubagents')",
+  "UPDATE @provider_turns SET payload_json=json_remove(payload_json,'$.turnTokenUsage.inputTokens')",
+  "UPDATE @provider_turns SET payload_json=json_remove(payload_json,'$.turnTokenUsage.outputTokens')",
+  "UPDATE @provider_turns SET payload_json=json_remove(payload_json,'$.turnTokenUsage.usageStatus')",
+  "UPDATE @provider_turns SET payload_json=json_remove(payload_json,'$.nativeTurnRef')",
+  "UPDATE @provider_turns SET payload_json=json_remove(payload_json,'$.tokenUsage.updatedAt')",
+  "UPDATE @runs SET payload_json=json_remove(payload_json,'$.modelSelection.model')",
+  "UPDATE @runs SET payload_json=json_remove(payload_json,'$.modelSelection.options[0].value')",
+  "UPDATE @runs SET payload_json=json_remove(payload_json,'$.modelSelection.options[0].id')",
   'DROP TABLE effect_sql_migrations', "UPDATE effect_sql_migrations SET migration_id='bad'",
   'DROP TABLE @run_attempts', 'DROP INDEX @runs_recovery_idx', 'DROP INDEX @turn_items_run_ordinal_idx',
   'ALTER TABLE @provider_turns DROP COLUMN started_at',
@@ -365,6 +382,7 @@ for (const change of [
   "UPDATE @runs SET payload_json='private-marker-malformed'",
 ]) test('layout guard ' + change, t => {
   const f = fixture(t);
+  f.turn(done('cancel', c, 0, { status: 'cancelled', ...absent }));
   f.turn(baseline[0]);
   f.sql(change);
   preserve(f);
@@ -403,7 +421,7 @@ test('only classified columns and payload properties are read', t => {
       return trace(obj, obj.modelSelection ? 'run' : 'turn');
     };` });
   const classified = {
-    effect_sql_migrations: 'migration_id',
+    pragma_table_info: 'name type', effect_sql_migrations: 'migration_id',
     runs: 'run_id thread_id status payload_json',
     run_attempts: 'run_id attempt_id',
     provider_turns: 'provider_turn_id thread_id run_attempt_id status started_at completed_at payload_json ROWID',
@@ -414,7 +432,7 @@ test('only classified columns and payload properties are read', t => {
   };
   const allowed = Object.entries(classified).flatMap(([path, names]) => names.split(' ').map(key => path + '.' + key));
   const accesses = new Set(read(trace).trim().split('\n'));
-  for (const key of accesses) assert.ok(allowed.includes(key), key);
+  assert.deepEqual([...accesses].filter(key => !allowed.includes(key)), []);
   for (const key of ['turn.nativeTurnRef.driver', 'turn_items.updated_at', 'run.modelSelection.options.value']) {
     assert.ok(accesses.has(key), key);
   }
