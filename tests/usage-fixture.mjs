@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 export const now = Date.parse('2026-03-08T12:00:00Z');
@@ -59,7 +59,7 @@ export function fixture(t) {
       message: 'private-marker-message', command: 'private-marker-command', content: 'private-marker-file',
       ...record.extra,
     };
-    const session = { nativeThreadId: record.noSession ? undefined : 'private-marker-session' };
+    const session = { nativeThreadId: record.noSession ? undefined : record.session ?? 'private-marker-session' };
     const status = record.status ?? (end === null ? 'running' : 'completed');
     const data = { run, turn, session, status, runStatus: record.runStatus ?? status };
     change(data);
@@ -83,4 +83,18 @@ export function fixture(t) {
     return JSON.parse(body);
   }
   return { home, path, db, sql, out, turn, collect };
+}
+
+export const context = (turn, at) => ({ type: 'turn_context', timestamp: iso(at), payload: { turn_id: turn } });
+export function codex(total, at, input = 10, n = Math.max(1, Math.floor(total / 10))) {
+  const usage = { input_tokens: input, cached_input_tokens: 2, cache_write_input_tokens: 1, output_tokens: 4 };
+  return { type: 'event_msg', timestamp: iso(at), payload: { type: 'token_count',
+    info: { last_token_usage: usage, total_token_usage: { input_tokens: total, cached_input_tokens: 2 * n,
+      cache_write_input_tokens: n, output_tokens: 4 * n } } } };
+}
+export const rollout = (f, session = 's', root = join(f.home, '.codex/sessions/2026/03/08')) =>
+  join(root, 'rollout-2026-03-08T11-00-00-' + session + '.jsonl');
+export function append(file, ...records) {
+  fs.mkdirSync(dirname(file), { recursive: true });
+  fs.appendFileSync(file, records.map(r => JSON.stringify(r) + '\n').join(''));
 }
