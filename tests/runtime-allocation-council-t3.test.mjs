@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { readCouncilSeat, readPriorReview } from '../runtime/allocation/council-t3.mjs';
+import { readCouncilSeat, readPriorReview, readPriorReviewHistory } from '../runtime/allocation/council-t3.mjs';
 
 const directory = mkdtempSync(join(tmpdir(), 'axstack-t3-reader-'));
 const response = join(directory, 'response.json');
@@ -157,6 +157,121 @@ test('requires a prior review’s actual request and exact final reply lines', (
   }
   stub(priorPayload());
   assert.notEqual(readPriorReview({ ...prior, runId: run(2) }).status, 'pass');
+});
+
+const reviewRequest = `Review the frozen revision.\n${prior.requestLine}\n`;
+const normalApproval = `Axstack-Review: APPROVE lane=normal ${revision}`;
+const marker = (ordinal, text) => ({ runId: run(ordinal), text });
+
+function reviewHistory(record) {
+  const { threadId, runId, parentThreadId, projectId, providerInstanceId, model } = prior;
+  return {
+    threadId, runId, parentThreadId, projectId, providerInstanceId, model,
+    status: record.thread.status, role: 'review', request: reviewRequest,
+    target: { base, head, digest },
+    markerReplies: record.messages.slice(1).filter(({ text }) => text.includes('Axstack-Review:'))
+      .map(({ runId, text }) => ({ runId, text })),
+  };
+}
+
+test('reports earlier dissent and later verdicts with each observed lane and exact body', () => {
+  const record = priorPayload();
+  const earlier = `\n${prior.replyLine}\nBlock on the reproduced issue.\n`;
+  const approval = `${normalApproval}\r\nIndependently ran the security check.\r\n`;
+  record.messages = [record.messages[0], assistant(1, earlier), assistant(2, 'Waiting for tests.'),
+    assistant(3, approval)];
+  stub(record);
+  const result = readPriorReviewHistory(reviewHistory(record));
+  assert.equal(result.status, 'pass', result.reason);
+  assert.equal(result.role, 'review');
+  assert.equal(result.request, reviewRequest);
+  assert.deepEqual(result.target, { base, head, digest });
+  assert.deepEqual(result.replies, [
+    { ...marker(1, earlier), kind: 'verdict', verdict: 'REQUEST_CHANGES', lane: 'sensitive', replyLine: prior.replyLine },
+    { ...marker(2, 'Waiting for tests.'), kind: 'absent' },
+    { ...marker(3, approval), kind: 'verdict', verdict: 'APPROVE', lane: 'normal', replyLine: normalApproval },
+  ]);
+});
+
+test('keeps preamble, repeated and embedded review markers as exact malformed evidence', () => {
+  const record = priorPayload();
+  const malformed = [
+    `Done.\n${prior.replyLine}\nFindings.`,
+    `${normalApproval}\nThe Axstack-Review: marker was quoted again.`,
+    'Flagged a defect while composing an Axstack-Review: marker.',
+  ];
+  record.messages = [record.messages[0], ...malformed.map((text, index) => assistant(index + 1, text))];
+  stub(record);
+  const result = readPriorReviewHistory(reviewHistory(record));
+  assert.equal(result.status, 'pass', result.reason);
+  assert.deepEqual(result.replies, malformed.map((text, index) => ({ ...marker(index + 1, text), kind: 'malformed' })));
+});
+
+test('returns exact non-verdict evidence for a terminal review with no marker', () => {
+  const record = priorPayload();
+  record.thread.status = 'interrupted';
+  record.messages = [record.messages[0], assistant(1, 'I could not run the required security check.\n')];
+  stub(record);
+  const result = readPriorReviewHistory(reviewHistory(record));
+  assert.equal(result.status, 'pass', result.reason);
+  assert.equal(result.terminalStatus, 'interrupted');
+  assert.deepEqual(result.replies, [
+    { ...marker(1, 'I could not run the required security check.\n'), kind: 'absent' },
+  ]);
+  record.messages.pop();
+  stub(record);
+  assert.deepEqual(readPriorReviewHistory(reviewHistory(record)).replies, []);
+});
+
+test('holds missing, reordered, rewritten, misbound and fabricated review history', () => {
+  const record = priorPayload();
+  record.messages[1].text = prior.replyLine;
+  record.messages.at(-1).text = normalApproval;
+  const history = reviewHistory(record);
+  stub(record);
+  for (const [label, change] of Object.entries({
+    'removed earlier dissent': { markerReplies: history.markerReplies.slice(1) },
+    'reordered replies': { markerReplies: [...history.markerReplies].reverse() },
+    'altered text': { markerReplies: [marker(1, `${prior.replyLine} `), history.markerReplies[1]] },
+    'duplicate reply': { markerReplies: [...history.markerReplies, history.markerReplies[1]] },
+    'wrong ordinal': { markerReplies: [marker(2, prior.replyLine), history.markerReplies[1]] },
+    'changed request body': { request: `Extra context.\n${reviewRequest}` },
+    'wrong role': { role: 'design' },
+    'wrong target': { target: { ...history.target, head: base } },
+    'wrong parent': { parentThreadId: 'other' },
+    'wrong terminal status': { status: 'failed' },
+  })) {
+    assert.notEqual(readPriorReviewHistory({ ...history, ...change }).status, 'pass', label);
+  }
+  record.messages[0].text = record.messages[0].text.replace('the review sub-agent', 'the design sub-agent');
+  stub(record);
+  assert.notEqual(readPriorReviewHistory(history).status, 'pass', 'actual wrong role');
+
+  record.messages[0].text = `Act as the review sub-agent for this task.\n\n${reviewRequest}`;
+  record.messages.at(-1).text = normalApproval.replace(`head=${head}`, `head=${base}`);
+  stub(record);
+  assert.notEqual(readPriorReviewHistory(reviewHistory(record)).status, 'pass', 'observed wrong revision');
+
+  record.messages.at(-1).text = normalApproval;
+  const duplicateRequest = reviewRequest + prior.requestLine;
+  record.messages[0].text += prior.requestLine;
+  stub(record);
+  assert.notEqual(readPriorReviewHistory({ ...history, request: duplicateRequest }).status, 'pass', 'duplicate actual marker in request');
+});
+
+test('applies the existing custody and incomplete transport checks to review history', () => {
+  const record = priorPayload();
+  const history = reviewHistory(record);
+  const location = { environmentId: 'review-node', worktreePath: '/private/review-fixture' };
+  record.thread.worktreePath = location.worktreePath;
+  record.thread.environmentId = location.environmentId;
+  stub(record);
+  assert.equal(readPriorReviewHistory(history, { location }).status, 'pass');
+  assert.notEqual(readPriorReviewHistory(history, { location: { ...location, environmentId: 'other' } }).status, 'pass');
+  assert.notEqual(readPriorReviewHistory(history, { location: { ...location, worktreePath: '/other' } }).status, 'pass');
+  record.messages[1].textTruncated = true;
+  stub(record);
+  assert.equal(readPriorReviewHistory(history, { location }).status, 'unknown');
 });
 
 test('fails closed on malformed, clipped, or unavailable CLI transport', () => {
