@@ -261,7 +261,10 @@ function fullFamilyDeadline(lab, accounts, { now, inventory, workBlocked }) {
       // Only Fable and Opus scoped weekly windows affect the recovery picker.
       if (kind === 'weekly' && normalizeWindow(window).id === 'seven_day_other') continue;
       if (instantOf(resetsAt) === null) return NaN;
-      deadline = Math.min(deadline, Date.parse(resetsAt));
+      const reset = Date.parse(resetsAt);
+      if (!Number.isFinite(reset)) return NaN;
+      // An already elapsed reset is untimed in the full-panel replay.
+      if (reset > now) deadline = Math.min(deadline, reset);
     }
   }
   return deadline;
@@ -300,11 +303,13 @@ function replayStage(stage) {
     };
     const view = pacePoolViews(lab, accounts, replayOptions);
     const window = view.familyEvidence;
-    if (!Object.hasOwn(evidence.value, lab) || !isDeepStrictEqual(window, evidence.value[lab])) return null;
-    // A verified full panel can lack reduction evidence. The usable readings
-    // must still cover the original launch window.
-    const deadline = window === null
-      ? fullFamilyDeadline(lab, accounts, replayOptions) : time(window.validUntil);
+    if (!Object.hasOwn(evidence.value, lab)) return null;
+    const recorded = evidence.value[lab];
+    if (recorded !== null && !isDeepStrictEqual(window, recorded)) return null;
+    let deadline = window === null ? Infinity : time(window.validUntil);
+    // Missing reduction evidence can only be an explicit null on a full panel.
+    // Keep the raw deadline and independently bound the original launch window.
+    if (recorded === null) deadline = Math.min(deadline, fullFamilyDeadline(lab, accounts, replayOptions));
     if (!(validUntil <= deadline)) return null;
     pools[lab] = view.workPool;
     familyEvidence[lab] = window;
@@ -316,7 +321,8 @@ function replayStage(stage) {
   // Keep the original pools so cache and model-specific vetoes remain attached to their identities.
   const result = pick({ ...options, pools: effective, familyEvidence: evidence.value });
   if (numerical.action !== 'pick' || result.action !== 'pick' || !samePanel(numerical, result)) return null;
-  if (result.roster.omittedLab !== null && Object.values(familyEvidence).includes(null)) return null;
+  if (result.roster.omittedLab !== null && LABS.some(lab => familyEvidence[lab] === null || evidence.value[lab] === null))
+    return null;
   return { now, validUntil, result };
 }
 
