@@ -25,7 +25,8 @@ function fixture(t, command) {
     providerInstances: Object.fromEntries(drivers.map((driver) =>
       [driver, { driver, enabled: true }])),
   });
-  const snapshots = ([claude = 20, openai = 20, google = 20], sessionUsed = 0, secondOpenAI, secondSessionUsed = sessionUsed) => [{
+  const snapshots = ([claude = 20, openai = 20, google = 20], sessionUsed = 0, secondOpenAI,
+    secondSessionUsed = sessionUsed, googleCheckedAt = now) => [{
     kind: 'cliproxy', checkedAt: now,
     accounts: [[drivers[0], claude], [drivers[1], openai],
       ...(secondOpenAI === undefined ? [] : [[drivers[1], secondOpenAI]])]
@@ -38,7 +39,7 @@ function fixture(t, command) {
         ] },
       })),
   }, ...(google === null ? [] : [{
-    kind: 'antigravity', checkedAt: now,
+    kind: 'antigravity', checkedAt: googleCheckedAt,
     groups: [{ name: 'Gemini Models', buckets: [
       { id: 'gemini-weekly', window: 'weekly', reset_time: resetsAt,
         remaining_fraction: (100 - google) / 100 },
@@ -49,8 +50,8 @@ function fixture(t, command) {
   const script = fileURLToPath(new URL(
     `../runtime/allocation/${command}.mjs`, import.meta.url,
   ));
-  return (role, args, expected, { used = [], holds = {}, sessionUsed, secondOpenAI, secondSessionUsed } = {}) => {
-    const usage = write('usage', snapshots(used, sessionUsed, secondOpenAI, secondSessionUsed));
+  return (role, args, expected, { used = [], holds = {}, sessionUsed, secondOpenAI, secondSessionUsed, googleCheckedAt } = {}) => {
+    const usage = write('usage', snapshots(used, sessionUsed, secondOpenAI, secondSessionUsed, googleCheckedAt));
     const cache = write('cache', { version: 1, accounts: {}, holds });
     const flags = [...(command === 'quota' ? ['pick'] : []),
       '--role', `axstack-${role}`, ...args];
@@ -147,6 +148,25 @@ for (const security of [[], ['--security']]) {
 }
 
 for (const command of ['dispatch', 'quota']) {
+  test(`${command} holds unknown and stale pools for new work`, (t) => {
+    const run = fixture(t, command);
+    for (const [stale, input] of [
+      [false, { used: [100, 100, null] }],
+      [true, { used: [100, 100, 20], googleCheckedAt: '2026-03-01T09:49:00Z' }],
+    ]) {
+      for (const [role, flags] of [
+        ['driver', []], ['driver', ['--lab', 'google']], ['owner', ['--lab', 'google']],
+        ['reviewer', [...writer, '--lab', 'google']],
+      ]) {
+        const result = run(role, flags, held(/no eligible target|pool (unknown|stale)/), input);
+        assert.equal(result.pools.google.stale, stale);
+        assert.match(result.excluded.find(({ lab }) => lab === 'google').reason, /^pool (unknown|stale)$/);
+      }
+      const available = { ...input, used: [100, 20, input.used[2]] };
+      run('driver', [], 'openai', available);
+    }
+  });
+
   test(`${command} applies each new-work boundary in either window`, (t) => {
     const run = fixture(t, command);
     for (const remaining of [0, 1, 4.99, 5, 7.59, 10, 10.01]) {
@@ -188,6 +208,33 @@ for (const command of ['dispatch', 'quota']) {
     run('reviewer', second, held(/reserve/), input);
     run('reviewer', [...second, '--purpose', 'peer'], 'claude', input);
     run('reviewer', [...second, '--purpose', 'peer'], held(/manual hold/), { ...input, holds: { claude: until } });
+  });
+
+  test(`${command} selects mandatory release reviewers with the same independence checks`, (t) => {
+    const run = fixture(t, command);
+    const reserve = { used: [20, 20, 92.41] };
+    const exclude = ['--exclude', 'claude'];
+    const second = [...writer, ...exclude];
+    const release = ['--purpose', 'release'];
+    run('reviewer', second, held(/no eligible target/), reserve);
+    for (const flags of [[...second, ...release], [...second, '--purpose', 'peer'],
+      ['--exclude', 'openai', ...exclude, '--purpose', 'peer']]) {
+      assert.equal(effort(run('reviewer', flags, 'google', reserve)), 'high');
+    }
+    run('reviewer', [...writer, ...release], 'claude', reserve);
+    run('reviewer', [...writer, ...release, '--lab', 'google'], held(/pool reserve/), reserve);
+    run('reviewer', [...exclude, ...release], held(/missing --author-lab/), reserve);
+    run('reviewer', [...second, ...release, '--lab', 'openai'], invalid(/writer/), reserve);
+    run('reviewer', [...second, ...release, '--lab', 'claude'], invalid(/--exclude/), reserve);
+    for (const [used, googleCheckedAt, reason] of [[null, undefined, 'unknown'], [92.41, '2026-03-01T09:49:00Z', 'stale'],
+      [95.01, undefined, 'emergency-only']]) {
+      const result = run('reviewer', [...second, ...release], held(/no eligible target/),
+        { used: [20, 20, used], googleCheckedAt });
+      assert.equal(result.excluded.find(({ lab }) => lab === 'google').reason, `pool ${reason}`);
+    }
+    for (const [role, flags] of roleCases.filter(([name]) => name !== 'reviewer')) {
+      run(role, [...flags, ...release], invalid(/purpose release does not apply/), reserve);
+    }
   });
 
   test(`${command} yields the new owner floor only when healthy quota is otherwise eligible`, (t) => {
@@ -237,7 +284,7 @@ for (const command of ['dispatch', 'quota']) {
       [[20, 20, 20], 'google'],
       [[20, 20, 100], 'claude'],
       [[100, 20, 100], 'openai'],
-      [[65, 66, null], 'google'],
+      [[65, 66, null], 'claude'],
       [[65, 66, 67], 'claude'],
     ]) {
       const input = { used };

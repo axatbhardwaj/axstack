@@ -3,7 +3,7 @@
 // A caller-supplied resolver applies shared quota policy, so that this module never duplicates pacing or catalogs.
 import { isDeepStrictEqual } from 'node:util';
 import { DRIVERS } from './quota-pace.mjs';
-import { assertAllowed, BLOCKED, EMERGENCY_ONLY, modelSpec } from './quota-pick.mjs';
+import { assertAllowed, BLOCKED, modelSpec, poolBlock } from './quota-pick.mjs';
 
 // Author bindings per mode as [model key, effort]. Every other slot is fixed across modes.
 const AUTHORS = Object.freeze({
@@ -84,9 +84,8 @@ function trusted(spec, c) {
 function poolGap(spec, pool) {
   if (pool === null || typeof pool !== 'object' || Array.isArray(pool)) return 'pool missing';
   if (pool.lab !== spec.lab) return `pool lab is not ${spec.lab}`;
-  if (pool.state === 'emergency') return EMERGENCY_ONLY;
-  if (pool.state === 'unknown' || BLOCKED.has(pool.state)) return `pool ${pool.state}`;
-  return OPEN_POOLS.has(pool.state) ? null : 'pool invalid';
+  if (!OPEN_POOLS.has(pool.state) && pool.state !== 'unknown' && !BLOCKED.has(pool.state)) return 'pool invalid';
+  return poolBlock(pool, { newWork: true });
 }
 
 function resolutionGap(spec, c) {

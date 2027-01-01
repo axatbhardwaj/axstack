@@ -13,7 +13,7 @@ import { checkEarlyHold, defaultCachePath } from './quota-cache.mjs';
 import { DRIVERS, LABS } from './quota-pace.mjs';
 import {
   catalogReason, checkRequest, COUNCIL_PICK_REASON, councilPhase, EMERGENCY_ONLY,
-  LAB_OPTIONS_HELP, labOf, modelSpec, PHASES, pick, planCouncil,
+  LAB_OPTIONS_HELP, labOf, modelSpec, PHASES, pick, planCouncil, PURPOSES,
   provenanceGap, ROLES,
 } from './quota-pick.mjs';
 import { outlookHelp } from './quota-series.mjs';
@@ -105,8 +105,10 @@ Race: supply --capabilities FILE or --catalog-dir DIR and use enabled settings i
   environment, commands[], observed, links[], limits[] (may be empty) }, review? } } offline:
   exit 0 valid, 2 held, 1 malformed. Run IDs are visible ASCII. Workspaces are canonical absolute
   paths. Links and limits stay private. The owner verifies T3 history and real paths.
-Purpose: performance|investigation|peer|complex|maintenance. Driver and author take the first
-  two and prefer Neon inside the 0.06x band. Reviewer takes peer and prefers Neon. Author
+Purpose: ${PURPOSES.join('|')}. Driver and author take performance and investigation and prefer
+  Neon inside the 0.06x band. Reviewer takes peer (prefers Neon) or release. A release or
+  installation review requires all writer labs and prefers eligible healthy pools to reserves.
+  --purpose release selects a reviewer and grants no release or installation authority. Author
   takes complex for one Astra medium binding that holds instead of substituting. Sweeper takes
   maintenance for Haiku medium with --tokens up to 80000. Purpose planning uses --council.
 ${LAB_OPTIONS_HELP}

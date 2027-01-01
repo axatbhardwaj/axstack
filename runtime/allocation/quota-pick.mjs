@@ -93,10 +93,10 @@ const PREFER = {
   'axstack-owner': { '': ['claude'] },
   'axstack-driver': { '': ['openai'], performance: ['google'], investigation: ['google'] },
   'axstack-author': { '': ['openai'], complex: ['openai'], performance: ['google'], investigation: ['google'] },
-  'axstack-reviewer': { '': ['openai', 'google'], peer: ['google'] },
+  'axstack-reviewer': { '': ['openai', 'google'], peer: ['google'], release: ['openai', 'google'] },
   'axstack-sweeper': { maintenance: ['claude'] },
 };
-export const PURPOSES = ['performance', 'investigation', 'peer', 'complex', 'maintenance'];
+export const PURPOSES = ['performance', 'investigation', 'peer', 'release', 'complex', 'maintenance'];
 
 // Planning is a council question, so that no single seat silently plans alone.
 export function preferredLab(role, purpose, banned = new Set()) {
@@ -283,17 +283,21 @@ function candidate(ctx, key, value, scope = ctx.role) {
     modelSelection: { provider: driver, instanceId: instance.id, model, options: { ...target.options } } };
 }
 
-function poolBlock(pool, allowReserve = false) {
+export function poolBlock(pool, { newWork = false, allowReserve = false } = {}) {
+  if (newWork && (pool.stale || pool.historicalBlock)) return 'pool stale';
   if (pool.state === 'emergency') return EMERGENCY_ONLY;
-  if (!BLOCKED.has(pool.state)) return null;
-  if (allowReserve && pool.state === 'reserve' && !pool.stale && !pool.historicalBlock && !pool.hold) return null;
-  return `pool ${pool.state}`;
+  const reserve = pool.state === 'reserve';
+  if (!reserve && BLOCKED.has(pool.state)) return `pool ${pool.state}`;
+  if (newWork && (!Number.isFinite(pool.remaining)
+    || (reserve ? !Number.isFinite(pool.quotaPressure) : !measuredPool(pool)))) return 'pool unknown';
+  if (reserve && (!allowReserve || pool.stale || pool.historicalBlock || pool.hold)) return 'pool reserve';
+  return null;
 }
 
 function usable(ctx, cands, allowReserve = false) {
   return cands.filter((c) => {
     if (!c) return false;
-    const reason = poolBlock(c.pool, allowReserve);
+    const reason = poolBlock(c.pool, { newWork: ctx.newWork, allowReserve });
     if (reason) ctx.excluded.push({ lab: c.lab, model: c.model, reason });
     return !reason;
   });
@@ -313,7 +317,7 @@ function best(ctx, cands, prefer = null) {
     : 'pacing: best paced pool';
   return poolSet.find((c) => c.pool === leadingPool) ?? null;
 }
-// First healthy in priority order: ok first, then unknown, otherwise the best-paced behind candidate.
+// First healthy in priority order, otherwise the best-paced eligible candidate. Static lookups can lack quota.
 function firstHealthy(ctx, cands) {
   const open = usable(ctx, cands);
   const healthy = open.find((c) => c.pool.state === 'ok') ?? open.find((c) => c.pool.state === 'unknown');
@@ -395,8 +399,8 @@ function choose(role, ctx, o) {
         const source = o.reviewCatalogs && MODELS[key][0] !== o.lab ? { ...ctx, catalogs: o.reviewCatalogs } : ctx;
         return candidate(source, key, 'high');
       }).filter(Boolean);
-      const required = o.purpose === 'peer' || !o.exclude?.length;
-      const eligible = usable(ctx, cands, required && !cands.some(trusted));
+      const required = o.purpose === 'peer' || o.purpose === 'release' || !o.exclude?.length;
+      const eligible = usable(ctx, cands, required && !cands.some((c) => !poolBlock(c.pool, { newWork: true })));
       if (!o.lab) return best(ctx, eligible, prefer);
       ctx.why = `pin: --lab ${o.lab}`;
       return eligible.find((c) => c.lab === o.lab) ?? null;
@@ -503,7 +507,8 @@ function eligibility(ctx, key, value, scope) {
     const pool = { state: 'unknown', quotaPressure: null, remaining: null, ...ctx.pools?.[lab], lab };
     const unknownMove = ctx.rebalance && !BLOCKED.has(pool.state) && !measuredPool(ctx.pools?.[lab]);
     const hold = k === 'fable' && !gate ? 'Fable council gate closed' : instance.reason
-      ?? poolBlock(pool, ctx.newWork && ctx.role === 'axstack-council') ?? (unknownMove ? 'pool unknown' : null);
+      ?? poolBlock(pool, { newWork: ctx.newWork, allowReserve: ctx.newWork && ctx.role === 'axstack-council' })
+      ?? (unknownMove ? 'pool unknown' : null);
     return { key: k, lab, driver, model, option, instance, pool, hold };
   });
   const effort = key === 'fable' ? 'high' : value;

@@ -207,6 +207,21 @@ test('capability-checked dispatch uses review reserves only when healthy alterna
   assert.equal(dispatch(pin, { ...input, capabilities: claude }).lab, 'claude');
 });
 
+test('security release review preserves capability and round gates', (t) => {
+  const dispatch = dispatchFixture(t);
+  const flags = [...reviewer, '--purpose', 'release', '--security'];
+  const input = { remaining: { claudeAgent: 7.59 } };
+  const result = dispatch([...flags, '--round', '3'], input);
+  assert.equal(result.maxRounds, 3);
+  assert.deepEqual(result.delegateArgs.target.options, { effort: 'high' });
+  const cap = dispatch([...flags, '--round', '4'], { ...input, status: 2 });
+  assert.equal(cap.circuitBreaker, 'escalate-to-council');
+  assert.equal(cap.target, undefined);
+  const unavailable = dispatch(flags, { ...input, capabilities: [], status: 2 });
+  assert.match(unavailable.reason, /capability mismatch/);
+  assert.equal(unavailable.target, undefined);
+});
+
 test('capability-checked Council needs all families and reserves cannot scout', (t) => {
   const dispatch = dispatchFixture(t);
   const council = ['--council', '--phase', 'alignment'];
@@ -228,7 +243,7 @@ test('capability-checked Council needs all families and reserves cannot scout', 
   assert.equal(scout.proposals, undefined);
 });
 
-test('Council capability re-read can recover a reserve seat and cannot clear an emergency hold', (t) => {
+test('Council capability re-read recovers a reserve seat and preserves quota holds', (t) => {
   const dispatch = dispatchFixture(t);
   const council = ['--council', '--phase', 'alignment'];
   const planned = dispatch(council);
@@ -239,9 +254,15 @@ test('Council capability re-read can recover a reserve seat and cannot clear an 
   const reserve = { capabilities, remaining: { antigravity: 7.59 } };
   assert.equal(dispatch(council, { ...reserve, status: 2 }).action, 'reread');
   assert.equal(dispatch(council, { ...reserve, reread }).judges.length, 3);
-  const emergency = dispatch(council, { capabilities, reread, remaining: { antigravity: 4.99 }, status: 2 });
-  assert.equal(emergency.action, 'held');
-  assert.equal(emergency.judges, undefined);
+  for (const input of [{ remaining: { antigravity: 4.99 } }, { missingUsage: true }, { age: 600_000 }]) {
+    for (const next of [undefined, reread]) {
+      const result = dispatch(council, { ...input, capabilities, reread: next, status: 2 });
+      assert.equal(result.action, 'held');
+      assert.match(result.reason, /incomplete council.*proposal google.*judge google/);
+      assert.equal(result.proposals, undefined);
+      assert.equal(result.judges, undefined);
+    }
+  }
 });
 
 test('an unexpired historical reserve stays held for review', (t) => {
@@ -269,7 +290,7 @@ test('race dispatch holds every slot with missing quota, stale quota, or missing
   assert.equal(dispatch(race).slots.length, 6);
   for (const [input, gap] of [
     [{ missingUsage: true }, 'formal-review: pool unknown'],
-    [{ age: 600_000 }, 'formal-review: pool unknown'],
+    [{ age: 600_000 }, 'formal-review: pool stale'],
     [{ capabilities: null }, 'race: provide --capabilities or --catalog-dir'],
   ]) {
     const held = dispatch(race, { ...input, status: 2 });
