@@ -242,3 +242,129 @@ for (const change of changes) test(change, t => {
   f.sql(change);
   compare(f, replay, true);
 });
+
+const hook = code => `import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';
+  ${code}
+  syncBuiltinESMExports();`;
+
+// Interleave a writer once the reader owns a snapshot.
+function duringRead(f, action) {
+  return `import { DatabaseSync } from 'node:sqlite';
+    import * as fs from 'node:fs';
+    const path = ${JSON.stringify(f.path)}, prepare = DatabaseSync.prototype.prepare;
+    let fired = false;
+    DatabaseSync.prototype.prepare = function(sql, ...args) {
+      if (!fired && this.isTransaction && prepare.call(this, 'PRAGMA query_only').get().query_only) {
+        const before = prepare.call(this, 'SELECT count(*) n FROM effect_sql_migrations').get().n;
+        fired = true;
+        ${action}
+        fs.writeFileSync(path + '.observed', String(before));
+      }
+      return prepare.call(this, sql, ...args);
+    };`;
+}
+
+test('a concurrent commit leaves the read view stable', t => {
+  const f = fixture(t);
+  f.turn(live('first', x));
+  const content = () => ['runs', 'run_attempts', 'provider_turns', 'turn_items'].map(name =>
+    f.db.prepare('SELECT * FROM ' + prefix + name).all()).concat(f.db.prepare('PRAGMA integrity_check').all());
+  const before = content();
+  const doc = f.collect({ preload: duringRead(f, `
+    const writer = new DatabaseSync(path);
+    writer.exec("INSERT INTO effect_sql_migrations VALUES(29,NULL,'concurrent')");
+    writer.close();`) });
+  assert.equal(doc.migration, 28);
+  assert.equal(read(f.path + '.observed'), '2');
+  assert.equal(f.db.prepare('SELECT max(migration_id) m FROM effect_sql_migrations').get().m, 29);
+  assert.deepEqual(content(), before);
+  const bytes = () => [f.path, f.path + '-wal'].map(file => fs.readFileSync(file));
+  const original = bytes();
+  f.collect();
+  for (const suffix of ['', '-wal', '-shm']) f.collect({ file: f.path + suffix, status: 1 });
+  assert.deepEqual(bytes(), original);
+  assert.deepEqual(content(), before);
+});
+
+test('missing files stay absent', t => {
+  for (const suffix of ['', '-shm', '-wal']) {
+    const f = fixture(t);
+    fs.renameSync(f.path + suffix, f.path + '.moved');
+    preserve(f, unavailable);
+    assert.ok(!fs.existsSync(f.path + suffix));
+  }
+});
+
+test('a locked store keeps the previous result', t => {
+  const f = fixture(t);
+  f.db.close();
+  const writer = new DatabaseSync(f.path);
+  try {
+    writer.exec('PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; DELETE FROM effect_sql_migrations');
+    if (!fs.existsSync(f.path + '-shm')) fs.writeFileSync(f.path + '-shm', '');
+    preserve(f, unavailable);
+  } finally { writer.close(); }
+});
+
+for (const suffix of ['', '-wal', '-shm']) for (const replace of [false, true]) {
+  test((replace ? 'replace ' : 'lose ') + 'database file ' + suffix, t => {
+    for (const prior of [true, false]) {
+      const f = fixture(t);
+      if (prior) fs.writeFileSync(f.out, 'previous');
+      const preload = duringRead(f, `
+        const file = path + '${suffix}';
+        fs.renameSync(file, file + '.old');
+        if (${replace}) fs.copyFileSync(file + '.old', file);`);
+      const before = fs.statSync(f.out, { throwIfNoEntry: false })?.mtimeMs;
+      const result = f.collect({ status: 1, preload });
+      assert.equal(read(f.path + '.observed'), '2');
+      assert.ok(result.stderr.includes(unavailable));
+      assert.equal(fs.statSync(f.out, { throwIfNoEntry: false })?.mtimeMs, before);
+      if (prior) assert.equal(read(f.out), 'previous');
+    }
+  });
+}
+
+test('shutdown during preflight cannot create a new WAL', t => {
+  const f = fixture(t);
+  const preload = hook(`const stat = fs.lstatSync; let once = true;
+    fs.lstatSync = (path, ...args) => {
+      const result = stat(path, ...args);
+      if (once && path.endsWith('-shm')) {
+        once = false;
+        for (const file of [path, path.slice(0, -4) + '-wal']) fs.renameSync(file, file + '.saved');
+      }
+      return result;
+    };`);
+  assert.ok(f.collect({ status: 1, preload }).stderr.includes(unavailable));
+  assert.ok(!fs.existsSync(f.out));
+  for (const suffix of ['-shm', '-wal']) {
+    assert.ok(fs.existsSync(f.path + suffix + '.saved'));
+    assert.ok(!fs.existsSync(f.path + suffix));
+  }
+});
+
+test('history has a hard limit', t => {
+  const f = fixture(t);
+  f.sql(`WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<20001)
+    INSERT INTO @provider_turns SELECT 't'||i, 'thread', NULL, 'completed', '${iso(-20)}', '${iso(-10)}',
+    '{"nativeTurnRef":null}' FROM seq`);
+  preserve(f, 'Too many turns. Choose a shorter window.');
+});
+
+for (const change of [
+  'DROP TABLE effect_sql_migrations', "UPDATE effect_sql_migrations SET migration_id='bad'",
+  'DROP TABLE @run_attempts', 'DROP INDEX @runs_recovery_idx', 'DROP INDEX @turn_items_run_ordinal_idx',
+  'ALTER TABLE @provider_turns DROP COLUMN started_at',
+  'ALTER TABLE @provider_turns ADD COLUMN new_time INTEGER; ALTER TABLE @provider_turns DROP COLUMN completed_at; ALTER TABLE @provider_turns RENAME COLUMN new_time TO completed_at',
+  "UPDATE @provider_turns SET payload_json=CAST(x'FF' AS TEXT)",
+  "UPDATE @provider_turns SET started_at='2026-02-31T12:00:00Z'",
+  "UPDATE @provider_turns SET completed_at='private-marker-time'",
+  "UPDATE @provider_turns SET payload_json=json_set(payload_json,'$.tokenUsage.updatedAt',7)",
+  "UPDATE @runs SET payload_json='private-marker-malformed'",
+]) test('layout guard ' + change, t => {
+  const f = fixture(t);
+  f.turn(baseline[0]);
+  f.sql(change);
+  preserve(f);
+});
