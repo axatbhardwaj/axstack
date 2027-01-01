@@ -194,5 +194,5 @@ pub fn allocate(mut out: Recommendation, paths: Locations, dispatcher: bool, arg
         out.source = info.source.clone()
         out.snapshot_date = info.snapshot_date.clone()
     }
-    out.status = if out.device.status.starts_with("hold_") { "hold_device" } else { "ok" }
+    out.status = "ok"
 }
