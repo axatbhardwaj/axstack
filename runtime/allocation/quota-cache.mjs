@@ -6,6 +6,7 @@ import { decodeUtf8 } from './lib/strict-input.mjs';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import {
   activeSeatBlockRank, AGY_FRESH_TTL, atLeast, BLOCK_RANK, DRIVERS, fableGate, FRESH_TTL, freshTtlFor,
   historicalSeatBlockRank, identity, LAB_OF, LABS, normalizeWindow, paceAccount, pacePool, pacePoolViews, poolBasis, STALE_TTL,
@@ -999,13 +1000,57 @@ export function supersededClock(merged, localAccounts, driver, now, { live = fal
   return (newerStamp || newerLiveReading) ? Math.max(now, maxMs) : null;
 }
 
+function verifiedCurrentRow(cache, key, driver, now) {
+  const entry = cache.accounts?.[key];
+  return entry?.driver === driver && restorableWithWindows(entry, now) && isPersistedHealthy(cache, entry, now)
+    && usable(entry, now) ? entry : null;
+}
+
+function reconcileCurrentWork(driver, local, authoritative, priorCache, localAccounts, now, { keyOf, ...display }) {
+  if (!local.workPool || !local.pool.knownAccounts || local.pool.hold || typeof keyOf !== 'function') return local;
+  const lab = LAB_OF[driver];
+  const rows = localAccounts.filter((a) => a.driver === driver);
+  const basis = poolBasis(lab, rows, { now });
+  if (basis.healthy.length !== local.pool.knownAccounts) return local;
+
+  const replacements = new Map();
+  for (const { account, checkedMs } of basis.healthy) {
+    const key = keyOf(account);
+    const entry = verifiedCurrentRow(priorCache, key, driver, now);
+    if (!entry || !verifiedCurrentRow(authoritative, key, driver, now)) continue;
+
+    const cachedMs = Date.parse(entry.checkedAt);
+    const absentMs = Date.parse(authoritative.history?.[driver]?.absentAt?.[key]);
+    if (cachedMs < checkedMs || cachedMs <= absentMs) continue;
+    // At the same measurement time, keep a proven zero from the cache.
+    if (cachedMs === checkedMs && activeSeatBlockRank(entry, now, 100) !== BLOCK_RANK.exhausted) continue;
+
+    // Keep an applicable window from the local reading when the newer reading omits it.
+    const windows = [...entry.usageLimits.windows];
+    for (const w of account.usageLimits.windows) {
+      if ((w.kind === 'session' || String(w.id ?? '').startsWith('seven_day_'))
+          && !windows.some((r) => w.kind === 'session' ? r.kind === 'session' : r.id === w.id)) windows.push(w);
+    }
+    replacements.set(account, { ...account, usageLimits: { ...entry.usageLimits, windows } });
+  }
+  if (!replacements.size) return local;
+
+  const { workPool } = pacePoolViews(lab, rows.map((row) => replacements.get(row) ?? row), { now, ...display });
+  if (workPool.fable) {
+    workPool.fable.autoOk &&= local.workPool.fable.autoOk;
+    workPool.fable.councilOk &&= local.workPool.fable.councilOk;
+  }
+  if (isDeepStrictEqual(workPool, local.workPool)) return local;
+  return { ...local, workPool: isDeepStrictEqual(workPool, local.pool) ? local.pool : workPool };
+}
+
 /**
  * Reconcile a driver's locally paced pool against a read-only authoritative cache snapshot when
  * the cache holds a strictly newer persisted stamp (within 5m skew) or, for live probes, a strictly
  * newer verified blocking seat reading than `localAccounts`.
  * @param {string} driver @param {any} localPool @param {any} authoritative @param {any[]} localAccounts
  * @param {number} now @param {string | null} [holdUntil]
- * @param {{ live?: boolean, readingClock?: boolean, outlook?: boolean, keyOf?: (a: any) => string, localWorkPool?: any }} [opts]
+ * @param {{ live?: boolean, readingClock?: boolean, outlook?: boolean, keyOf?: (a: any) => string, localWorkPool?: any, priorCache?: any }} [opts]
  */
 export function reconcileDriverPool(
   driver,
@@ -1014,15 +1059,18 @@ export function reconcileDriverPool(
   localAccounts,
   now,
   holdUntil = null,
-  { live = false, readingClock = false, outlook = false, keyOf, localWorkPool } = {},
+  { live = false, readingClock = false, outlook = false, keyOf, localWorkPool, priorCache = authoritative } = {},
 ) {
   const local = { pool: localPool, superseded: false, ...(localWorkPool ? { workPool: localWorkPool } : {}) };
   const clock = supersededClock(authoritative, localAccounts, driver, now, { live, keyOf });
-  if (clock === null) return local;
   const lab = LAB_OF[driver];
   const pace = localWorkPool ? pacePoolViews : (...args) => ({ pool: pacePool(...args) });
   // Reconciled readings can describe the reset but cannot establish a current slope.
   const display = { readingClock, outlook: outlook ? {} : undefined };
+  const currentWork = () => reconcileCurrentWork(driver, local, authoritative, priorCache, localAccounts, now, {
+    keyOf, ...display,
+  });
+  if (clock === null) return currentWork();
   const cleanDisk = restorableCache(authoritative, clock);
   const diskRows = fromCache(cleanDisk, clock, [driver]);
   const disk = pace(lab, diskRows, {
@@ -1037,7 +1085,7 @@ export function reconcileDriverPool(
   const diskRank = BLOCK_RANK[diskPool.state] ?? 0;
   const localRank = BLOCK_RANK[localPool.state] ?? 0;
   if (clock <= now) {
-    if (localRank >= diskRank) return local;
+    if (localRank >= diskRank) return currentWork();
     return { ...disk, superseded: true };
   }
 
