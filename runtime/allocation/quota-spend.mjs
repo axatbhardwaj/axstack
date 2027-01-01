@@ -425,8 +425,9 @@ function groupThreads(doc, now) {
   for (const row of doc.rows) {
     const sign = row.completedAt ? null : timestamp(row.lastActivityAt);
     if (sign !== null && sign < doc.from) { oldRows++; continue; }
-    row.sign = sign !== null && sign <= doc.end && sign <= now ? sign : null;
-    row.active = row.active && row.sign !== null && now - row.sign <= 15n * minute;
+    row.sign = sign !== null && sign <= doc.end ? sign : null;
+    const age = row.sign === null ? null : row.sign > now ? 0n : now - row.sign;
+    row.active = row.active && age !== null && age <= 15n * minute;
     included.push(row);
     if (!row.tid) { unknown.push(row); continue; }
     if (!groups.has(row.tid)) groups.set(row.tid, []);
@@ -494,7 +495,12 @@ function recentReport(inputs, expected, now) {
     }
     const group = groupThreads(doc, now);
     oldRows += group.oldRows;
-    const children = doc.issues.subagents ?? 0;
+    // A partial total with nested work also increments the header counter.
+    // Only the excess over all possible matches proves additional turns.
+    const nested = doc.issues.subagents ?? 0;
+    const partialRows = group.included.filter(row => row.reason === 'partial').length;
+    const possibleOverlap = Math.min(nested, partialRows);
+    const children = nested - possibleOverlap;
     excludedChildren += children;
     for (const row of group.included) {
       if (row.usage && row.requests === null) missingCounts = true;
@@ -512,9 +518,10 @@ function recentReport(inputs, expected, now) {
     const { confirmed, unknownActivity } = group;
     hosts.push({ host, ...stats, exportedAt: doc.exportedAt, running: group.running,
       confirmed, unknownActivity, range: confirmed === null ? null : [confirmed, confirmed + unknownActivity],
-      oldRows: group.oldRows, excludedChildren: children, ...unidentifiedUsage(group.unknown, false) });
+      oldRows: group.oldRows, possibleOverlap, excludedChildren: children, ...unidentifiedUsage(group.unknown, false) });
   }
   const affectedCount = affectedTurns.length + excludedChildren;
+  const affectedCountIsMinimum = hosts.some(host => host.possibleOverlap > 0);
   const incomplete = failed || affectedCount > 0;
   if (!incomplete && tokens === null) tokens = total = 0n;
   const countNote = missingCounts ? 'Request count unknown for some turns. Their average input cannot be calculated.' : null;
@@ -523,7 +530,7 @@ function recentReport(inputs, expected, now) {
   return { code, out: { schemaVersion: 2, tool: TOOL, mode: 'report', grantsAuthority: false, exitCode: code,
     hours, work: 'unknown', coverage: incomplete ? 'incomplete coverage' : 'complete coverage', problems,
     tokens: exact(tokens), ranking: incomplete ? 'incomplete' : 'complete', countNote, scope, activityNote,
-    affectedTurns, affectedCount, excludedChildren, oldRows,
+    affectedTurns, affectedCount, affectedCountIsMinimum, excludedChildren, oldRows,
     measurement: tokens === null ? 'unknown' : hosts.some(h => h.measurement === partial) ? partial : incomplete ? 'partial' : null,
     shareBasis: 'Shares cover measured usage weighted by price.', weighted: weightedAmount(total),
     ...unidentifiedUsage(unidentified, failed),
@@ -586,9 +593,13 @@ function recentText(out) {
     lines.push(`  ${host.host}  ${usage(host)}  ${unidentified(host)}  snapshot ${value(host.exportedAt)}`);
   }
   if (out.affectedCount) {
-    lines.push(`${out.affectedCount} ${out.affectedCount === 1 ? 'turn' : 'turns'} with missing or partial usage`);
+    const prefix = out.affectedCountIsMinimum ? 'At least ' : '';
+    lines.push(`${prefix}${out.affectedCount} ${out.affectedCount === 1 ? 'turn' : 'turns'} with missing or partial usage`);
     for (const r of out.affectedTurns) lines.push(`  ${r.host}  row ${r.position}  ${r.measurement}  ${r.reason}`);
-    for (const h of out.hosts) if (h.excludedChildren) lines.push(`  ${h.host}  ${h.excludedChildren} excluded child turns`);
+    for (const h of out.hosts) {
+      if (h.excludedChildren) lines.push(`  ${h.host}  ${h.excludedChildren} excluded child ${h.excludedChildren === 1 ? 'turn' : 'turns'}`);
+      if (h.possibleOverlap) lines.push(`  ${h.host}  Nested work may overlap with partial turns already listed (up to ${h.possibleOverlap}).`);
+    }
   }
   if (out.oldRows) lines.push(`${out.oldRows} old running ${out.oldRows === 1 ? 'row' : 'rows'} omitted`);
   return [...lines, 'grantsAuthority: false'].join('\n');
