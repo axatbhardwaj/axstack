@@ -162,7 +162,7 @@ test('same identifier on different hosts and price order opposite token order', 
 });
 
 test('stale and absent hosts leave the available amount partial', t => {
-  const stale = snapshot([claude], { exportedAt: iso(-16), host: 'beta' });
+  const stale = snapshot([{ ...claude, completedAt: iso(-20) }], { exportedAt: iso(-16), host: 'beta' });
   const result = replay(t, [snapshot(pair), stale], 2, ['--expected-host', 'gamma']);
   assert.equal(result.tokens, 78);
   assert.equal(result.ranking, 'incomplete');
@@ -321,7 +321,7 @@ test('all fixed reasons and source counts are recognized', t => {
   const reasons = ['invalid', 'ambiguous', 'unavailable', 'partial', 'subagents', 'unsplit', 'overlap',
     'no-total', 'window-boundary', 'contradictory', 'missing-log', 'broken-log', 'file-limit', 'export-limit'];
   const rows = reasons.map((reason, i) => live(i, -1, { reason }));
-  const result = replay(t, [snapshot(rows)]);
+  const result = replay(t, [snapshot(rows)], 2);
   assert.equal(result.affectedCount, reasons.length);
   assert.equal(result.affectedTurns.length, reasons.length);
   const children = replay(t, [snapshot([claude], { issues: { subagents: 2 } })]);
@@ -375,4 +375,35 @@ test('request detail survives partial coverage across three providers', t => {
   assert.equal(result.tokens, 182);
   assert.equal(result.affectedCount, 3);
   assert.equal(result.ranking, 'incomplete');
+});
+
+test('empty peers cannot turn an unknown total into zero', t => {
+  const result = replay(t, [snapshot([]), snapshot([live(1, -2)], { host: 'beta' })]);
+  assert.equal(result.tokens, null);
+  assert.equal(result.weighted, null);
+  assert.equal(result.hosts[0].share, null);
+  const children = replay(t, [snapshot([], { issues: { subagents: 1 } })]);
+  assert.equal(children.tokens, null);
+  assert.equal(children.hosts[0].runs, null);
+});
+
+test('partial unidentified measurements stay labelled and never enter a ranking', t => {
+  const rows = [{ ...claude, tid: null, reason: 'partial' }, live(2, -2, { tid: null })];
+  const result = replay(t, [snapshot(rows)]);
+  for (const r of [result, result.hosts[0]]) {
+    assert.equal(r.unidentifiedTokens, 54);
+    assert.equal(r.unidentifiedMeasurement, 'partial');
+  }
+  assert.match(result.text, /unidentified 54 tokens \(partial\)/);
+  assert.deepEqual(result.activeThreads, []);
+  assert.equal(result.affectedCount, 2);
+});
+
+test('unknown header fields and reason combinations cannot imply coverage', t => {
+  for (const doc of [snapshot([], { issues: { partial: 1 } }), snapshot([live(1, -1, { reason: 'requests-unknown' })]),
+    snapshot([claude], { title: 'private-marker-title' })]) {
+    const result = replay(t, [doc], 2);
+    assert.equal(result.tokens, null);
+    assert.equal(result.ranking, 'incomplete');
+  }
 });
