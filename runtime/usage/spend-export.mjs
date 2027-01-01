@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import * as fs from 'node:fs';
+import { changed, waiting, readCodex } from './codex.mjs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -7,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { parseArgs } from 'node:util';
 import { decodeUtf8 } from '../allocation/lib/strict-input.mjs';
 
-const help = `node runtime/usage/spend-export.mjs --host LABEL --out FILE [--hours N] [--db FILE]
+const help = `node runtime/usage/spend-export.mjs --host LABEL --out FILE [--hours N] [--db FILE] [--codex-logs DIR ...]
 
 Run once on the host where T3 is running. Keep the output private.
 The default database is ~/.t3/userdata/statev2.sqlite.
@@ -21,6 +22,22 @@ A reading or matching step in the last 15 minutes confirms activity, including
 the cutoff. A single Google step can stay silent longer, so activity can go
 unconfirmed even while work continues.
 
+Codex reads ~/.codex/sessions and ~/.codex/archived_sessions by default.
+Repeat --codex-logs to replace those folders. Choose an output outside them.
+The exporter follows links to the selected folders. It never follows links inside them.
+The reader works backwards through regular files, up to 256 MiB per file,
+1 GiB overall and 8 MiB per line. A cut final line can finish on the next run.
+A counted request can confirm activity. Live amounts include only requests
+inside the window. A reading follows tool work, so one answer just before
+the cutoff can fall inside the window. Finished amounts use T3. Request counts
+and window splits require a matching total. A turn that ended before the
+window stays out even if its last request was logged inside the window.
+Completed remote compaction can be absent from these totals. After a fork or
+rollback, an unanchored first reading inside the window leaves live usage
+unknown. An earlier reading provides the baseline for live usage.
+If a log for recorded Codex use was read but no request was found, check
+--codex-logs or retry after a reply. Missing folders do not delay export.
+
 Private JSON axstack-spend-export/2, replaced on success with permissions 0600
   host, exportedAt (UTC), hours, migration, issues (counts by reason), rows
   Each row has tid, runId, turnId, startedAt, completedAt, lastActivityAt,
@@ -32,7 +49,7 @@ Private JSON axstack-spend-export/2, replaced on success with permissions 0600
   Claude's compaction and helper calls separately. This file excludes them.
 
 States and reasons
-  unknown   No reliable amount. Running amounts are not measured yet
+  unknown   No reliable amount. Some running turns lack a measurement
             (not-measured). A missing total is no-total. Missing counts or
             times are unavailable. Inconsistent counts are contradictory.
             invalid flags rejected identifiers and settings.
@@ -43,15 +60,19 @@ States and reasons
             from the start of the window.
   pending   Google reports usage only at completion (until-ended).
   incomplete   The amount is known but the request count is unknown
-            (requests-unknown). No request counts are measured yet.
+            (requests-unknown).
             partial marks an estimate. subagents flags nested work.
 
-Reserved for request measurements
+Codex request measurements
   live      The sum can grow (in-progress).
   final     Both counts are known and the reason is null.
   overlap and ambiguous flag uncertain attribution. missing-log and
   broken-log flag source problems. file-limit and export-limit flag
-  reading limits for a single file or the entire export.`;
+  reading limits for a single file or the entire export.
+  no-reading counts turns with recorded usage but no matching log reading.
+  all-unread flags a host where this affects every Codex turn with usage.
+  compressed-log and unknown-log-name count sessions with unread compressed
+  files or unrecognized filenames, even when T3 supplies a finished total.`;
 
 // Keep all nine fractional digits when deciding which side of a cutoff a sign falls on.
 const millisecond = 1000000n, minute = 60000n * millisecond, hour = 60n * minute;
@@ -175,6 +196,7 @@ function project(doc, row, steps) {
   }
   const latest = reading == null ? null : time(reading.updatedAt);
   const driver = ref?.driver;
+  if (driver === 'codex') requireShape(ref.nativeId === null || text(ref.nativeId));
   const required = row.status === 'completed' && ['claudeAgent', 'codex', 'antigravity'].includes(driver);
   const outside = !open && end !== null && end < doc.from;
   const total = totals(turn?.turnTokenUsage, required && !outside);
@@ -209,6 +231,14 @@ function project(doc, row, steps) {
       if (turn.turnTokenUsage.hasSubagents && result.reason === 'partial') issue(doc, 'subagents');
     }
   }
+  if (driver === 'codex') {
+    const session = row.attemptData === null ? null : payload(row.attemptData).nativeThreadId;
+    const at = open ? latest : end, counters = open ? reading : turn.turnTokenUsage;
+    const used = at !== null && at >= doc.from && at <= doc.now && counters != null &&
+      ['inputTokens', 'outputTokens', 'cachedInputTokens', 'cacheCreationTokens']
+        .some(k => Number.isSafeInteger(counters[k]) && counters[k] > 0);
+    doc.codex.push({ row: result, session, native: ref.nativeId, open, start, end, total, used, requests: [] });
+  }
   doc.rows.push(result);
 }
 
@@ -226,7 +256,7 @@ function projections(db, doc) {
   const steps = db.prepare(`SELECT updated_at FROM ${prefix}turn_items INDEXED BY ${prefix}turn_items_run_ordinal_idx
     WHERE run_id=? AND provider_turn_id=?`);
   const columns = `t.provider_turn_id turnId, t.thread_id tid, t.run_attempt_id attempt, t.status,
-    t.started_at start, t.completed_at end, CAST(t.payload_json AS BLOB) turnData,
+    CAST(a.payload_json AS BLOB) attemptData, t.started_at start, t.completed_at end, CAST(t.payload_json AS BLOB) turnData,
     r.run_id runId, r.thread_id runTid, r.status runStatus, CAST(r.payload_json AS BLOB) runData`;
   const current = db.prepare(`SELECT ${columns} FROM ${prefix}runs r INDEXED BY ${prefix}runs_recovery_idx
     LEFT JOIN ${prefix}run_attempts a INDEXED BY ${prefix}run_attempts_run_ordinal_idx ON a.run_id=r.run_id
@@ -289,7 +319,7 @@ function snapshot(path, hours) {
       .get()?.migration_id;
     requireShape(Number.isSafeInteger(migration) && migration >= 0);
     const now = BigInt(Date.now()) * millisecond;
-    const doc = { migration, now, from: now - BigInt(hours) * hour, issues: {}, rows: [] };
+    const doc = { migration, now, from: now - BigInt(hours) * hour, issues: {}, rows: [], codex: [], time, iso, minute };
     projections(db, doc);
     verify();
     db.exec('COMMIT');
@@ -303,16 +333,25 @@ function snapshot(path, hours) {
 
 function options(argv) {
   const string = { type: 'string' };
-  const { values: v } = parseArgs({ args: argv, options: { host: string, out: string, hours: string, db: string } });
+  const { values: v } = parseArgs({ args: argv, options: { host: string, out: string, hours: string, db: string,
+    'codex-logs': { ...string, multiple: true } } });
   const hours = v.hours ?? '3';
   if (!v.host || !host.test(v.host) || !v.out || !/^(?:[1-9]|1\d|2[0-3])$/.test(hours)) throw unavailable;
-  return { host: v.host, hours: Number(hours), out: resolve(v.out),
+  const roots = v['codex-logs'] ?? [join(homedir(), '.codex/sessions'), join(homedir(), '.codex/archived_sessions')];
+  if (roots.includes('')) throw unavailable;
+  return { roots: roots.map(path => resolve(path)), host: v.host, hours: Number(hours), out: resolve(v.out),
     db: resolve(v.db ?? join(homedir(), '.t3/userdata/statev2.sqlite')) };
 }
 
-function publish(out, source, value) {
+function publish(out, source, value, roots) {
   const dir = dirname(out);
   function check() {
+    const inside = root => out === root || out.startsWith(join(root, '/'));
+    for (const root of roots) {
+      if (inside(root)) throw unavailable;
+      try { if (inside(fs.realpathSync(root))) throw unavailable; }
+      catch (error) { if (error === unavailable) throw error; }
+    }
     if (fs.realpathSync(dir) !== dir) throw unavailable;
     const stat = fs.lstatSync(out, { throwIfNoEntry: false });
     if (stat && (!stat.isFile() || source.identities.includes(identity(out)))) throw unavailable;
@@ -339,16 +378,17 @@ function main(argv) {
   let message = 'Check the arguments with --help.';
   let previous = false;
   try {
-    const { host, hours, out, db } = options(argv);
+    const { host, hours, out, db, roots } = options(argv);
     previous = fs.existsSync(out);
     message = unavailable.message;
     const source = snapshot(db, hours);
+    const resolved = readCodex(source.doc, roots);
     const { now, migration, issues, rows } = source.doc;
     message = 'Choose a writable private destination.';
-    publish(out, source, { format: 'axstack-spend-export/2', host, hours, exportedAt: iso(now), migration, issues, rows });
+    publish(out, source, { format: 'axstack-spend-export/2', host, hours, exportedAt: iso(now), migration, issues, rows }, [...roots, ...resolved]);
     return 0;
   } catch (error) {
-    if (error === layout || error === limit) message = error.message;
+    if ([layout, limit, changed, waiting].includes(error)) message = error.message;
     const result = previous ? 'Kept the previous file.' : 'No file was written.';
     console.error('Usage export failed. ' + message + ' ' + result);
     return 1;
