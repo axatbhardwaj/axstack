@@ -125,3 +125,120 @@ const blank = { effort: null, tier: null };
 form('options omitted', done('x', c, 58, { options: null, settings: blank }));
 form('odd setting', done('x', c, 59, { options: [{ id: 'effort', value: 'very much indeed!' }, defaults[1]],
   settings: { effort: null } }));
+form('empty native identifier', done('e', c, 70, { nativeId: null }));
+for (const p of ['cursor', 'nextAgent']) form(p + ' omits totals', done('k', p, 0, absent));
+form('open limit', live('l', c, -5, -1, { reading: { ...reading(-1), maxTokens: null } }));
+form('one millisecond early', done('x', c, 72, { start: -179 - 1 / 60000, end: -170, ...edge }));
+form('cache exceeds input', done('x', c, 71, { total: { ...total(71), cachedInputTokens: 90 }, ...unknown('contradictory') }));
+for (const p of [c, x, g]) form('reject missing total ' + p, done('k', p, 0, absent));
+form('reject selective loss', done('k', x, 0, absent), done('m', 'cursor', 0, absent));
+form('reject missing status', done('k', 'nextAgent', 73, { total: { ...total(73), usageStatus: undefined } }));
+
+for (const p of [c, x, g]) {
+  for (const ms of [-1, 0, 1]) {
+    const sign = -15 + ms / 60000;
+    if (p !== g || ms) form(p + ' step ' + ms, live('step', p, -30, sign, { reading: undefined }));
+    if (p !== g) form(p + ' reading ' + ms, live('reading', p, -30, sign, { steps: [] }));
+  }
+}
+form('wrong run', live('other', g, -10, null, { steps: [{ run: 'other', time: iso(-1) }] }));
+form('future only', live('future', c, -5, null, { steps: [1], reading: reading(1) }));
+form('future and past', live('mixed', x, -60, -21, { steps: [-21, 1], reading: reading(1) }));
+form('zero', done('zero', c, 0, { total: { ...total(0), cachedInputTokens: 0, cacheCreationTokens: 0, outputTokens: 0 },
+  usage: { inp: 0, cached: 0, created: 0, outp: 0 } }));
+form('negative', done('neg', x, -1, unknown('contradictory')));
+form('different efforts', done('two', x, 10, { options: [...defaults, { id: 'reasoningEffort', value: 'low' }],
+  settings: { effort: null } }));
+for (const digits of [1, 9]) form('precision ' + digits, live('time', x, -5, -1,
+  { steps: [], reading: { updatedAt: iso(-1).replace('000Z', '0'.repeat(digits) + 'Z') } }));
+form('long completed turn', done('long', x, 7, { start: -670, end: -10, ...cross }));
+form('out of order', done('a', c, 7), done('old', x, 8, { start: -3000, end: -2999, hidden: true }), done('b', g, 9));
+form('separate child', done('child', c, 10, { child: true, thread: 'thread-base-c' }));
+form('opening instant', done('open', c, 7, { start: -180, ...edge }), done('google', g, 7, { start: -180 }));
+for (const { name, turns } of forms) test(name, t => {
+  const f = fixture(t), records = [...baseline, ...turns];
+  for (const r of records) f.turn(r);
+  compare(f, records, name.startsWith('reject '));
+});
+
+const replay = [...baseline,
+  done('c-new', c, 60), done('c-edge', c, 61, { start: -179.5, end: -170, ...edge }),
+  done('c-cross', c, 62, { start: -185, end: -170, ...edge }),
+  live('c-live', c, -40), live('c-read', c, -41, -2, { steps: [-30] }), live('c-wait', c, -42, -20, { steps: [-21] }),
+  done('x-new', x, 63, { start: -19, end: -17 }), done('x-edge', x, 64, { start: -179.5, end: -170, ...edge }),
+  done('x-cross', x, 65, { start: -185, end: -170, ...cross }),
+  live('x-live', x, -39), live('x-read', x, -38, -2, { steps: [-30] }),
+  done('goal', null, 0, { start: -6, end: -5, ...quiet, ...absent }),
+  done('g-new', g, 66, { start: -16, end: -14 }), done('g-cross', g, 67, { start: -185, end: -170, ...cross }),
+  live('g-live', g, -37), live('g-wait', g, -36, -20),
+  done('u', g, 0, { start: -12, end: -11, ...failed }),
+  done('z', c, 0, { start: -4, end: -3, status: 'cancelled', ...absent, options: [...defaults, { id: 'fastMode', value: false }] }),
+];
+
+const mutations = {
+  turn: ['nativeTurnRef', 'tokenUsage', 'turnTokenUsage'],
+  reference: ['driver', 'nativeId'], session: ['nativeThreadId'], reading: ['updatedAt'],
+  total: ['usageStatus', 'hasSubagents', 'inputTokens', 'outputTokens', 'cachedInputTokens', 'cacheCreationTokens'],
+  run: ['modelSelection'], selection: ['model', 'options'], option: ['id', 'value'],
+};
+const renameOnly = [c, x, g, 'complete', 'effort', 'run running', 'turn running', 'turn completed', 'turn cancelled'];
+function mutate(data, group, key, how) {
+  const { turn, run } = data, selection = run.modelSelection;
+  if (group === 'name') {
+    const [kind, status] = key.split(' ');
+    const field = kind === 'run' ? 'runStatus' : 'status';
+    if (status && data[field] === status) data[field] = 'changed';
+    if (turn.nativeTurnRef?.driver === key) turn.nativeTurnRef.driver = 'another';
+    if (turn.turnTokenUsage?.usageStatus === key) turn.turnTokenUsage.usageStatus = 'changed';
+    for (const opt of selection.options) if (opt.id === key) opt.id = 'changed';
+    return;
+  }
+  const sources = { ...data, reference: turn.nativeTurnRef, reading: turn.tokenUsage, total: turn.turnTokenUsage, selection };
+  for (const obj of group === 'option' ? selection.options : [sources[group]]) {
+    if (obj?.[key] === undefined) continue;
+    if (how === 'rename') obj.changed = obj[key];
+    if (how === 'type') obj[key] = [42];
+    else delete obj[key];
+  }
+}
+
+function expected(r, key) {
+  if (key === 'tokenUsage' && r.reading && r.end === null) {
+    const last = Math.max(...r.steps);
+    return { ...r, last, active: last >= -15 };
+  }
+  if (['cachedInputTokens', 'cacheCreationTokens'].includes(key) && r.usage) return { ...r, ...unknown('unavailable') };
+  if (key === 'options' || key === 'value') return { ...r, settings: blank };
+  if (key === 'effort') return { ...r, settings: { effort: null } };
+  if (key === g && r.end === null && r.provider === g) return { ...r, reason: 'not-measured' };
+  return r;
+}
+for (const [group, keys] of Object.entries({ ...mutations, name: renameOnly })) {
+  for (const key of keys) for (const how of group === 'name' ? ['rename'] : ['rename', 'remove', 'type']) {
+    const allowed = ['nativeId', 'nativeThreadId', c, x, g, 'effort', ...how === 'type' ? ['value']
+      : ['tokenUsage', 'cachedInputTokens', 'cacheCreationTokens', 'options']];
+    for (const recent of [false, true]) test([how, key, recent ? 'recent' : 'all'].join(' '), t => {
+      const f = fixture(t);
+      const records = structuredClone(replay).map(r => {
+        const change = !recent || r.start >= -60;
+        f.turn(structuredClone(r), change ? data => mutate(data, group, key, how) : undefined);
+        return change ? expected(r, key) : r;
+      });
+      compare(f, records, !allowed.includes(key));
+    });
+  }
+}
+const changes = ['ALTER TABLE @turn_items DROP COLUMN updated_at',
+  'DROP INDEX @turn_items_run_ordinal_idx; ALTER TABLE @turn_items DROP COLUMN run_id',
+  'ALTER TABLE @turn_items DROP COLUMN provider_turn_id', 'DROP TABLE @turn_items'];
+for (const time of ['7', "'private-marker-bad-time'", "''"]) {
+  for (const where of ['', ' WHERE rowid=(SELECT max(rowid) FROM @turn_items WHERE run_id=\'run:g-live\')']) {
+    changes.push('UPDATE @turn_items SET updated_at=' + time + where);
+  }
+}
+for (const change of changes) test(change, t => {
+  const f = fixture(t);
+  for (const r of replay) f.turn(r);
+  f.sql(change);
+  compare(f, replay, true);
+});
