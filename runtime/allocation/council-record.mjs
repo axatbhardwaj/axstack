@@ -45,21 +45,20 @@ function matchingPlanBinding(binding, models, effort) {
 function quotaWindow(bounds, requestedAt) {
   const checkedAt = time(bounds?.checkedAt);
   const validUntil = time(bounds?.validUntil);
-  return checkedAt <= requestedAt && requestedAt <= validUntil;
+  return checkedAt <= requestedAt && requestedAt < validUntil;
 }
 
 function validCohort(cohort) {
   const proposal = time(cohort?.proposals?.checkedAt);
   const judge = time(cohort?.judges?.checkedAt);
-  return proposal <= time(cohort?.proposals?.validUntil)
-    && proposal <= judge && judge <= time(cohort?.judges?.validUntil);
+  return proposal < time(cohort?.proposals?.validUntil)
+    && proposal <= judge && judge < time(cohort?.judges?.validUntil);
 }
 
 function boundsFor(plan) {
   if (!object(plan) || typeof plan.phase !== 'string' || typeof plan.budget !== 'boolean'
     || !text(plan.work) || !text(plan.brief) || !plan.brief.includes(plan.work)
     || !text(plan.judgeRequest) || !plan.judgeRequest.includes(seatRules)
-    || !['design', 'research'].includes(plan.proposalRole)
     || !LOCATION.slice(0, 3).every(key => id(plan[key]))
     || !text(plan.worktreePath) || !plan.worktreePath.startsWith('/')) return null;
   let key;
@@ -68,6 +67,8 @@ function boundsFor(plan) {
   } catch {
     return null;
   }
+  const proposalRole = ['scout', 'research'].includes(plan.phase) ? 'research' : 'design';
+  if (plan.proposalRole !== proposalRole) return null;
   // The target clause travels in the identical proposal input and in every judge's packet.
   const phase = new RegExp(`^${plan.budget ? 'budget ' : ''}${plan.phase} Council\\b`, 'i');
   if (!phase.test(plan.work)) return null;
@@ -187,6 +188,10 @@ export function verifyCouncilRecord(record, plan, ownerActivity) {
     `Proposal ${label}\n${proposals.find(seat => seat.label === label).output}`)].join('\n\n');
   if (record.packet !== packet || !packet.isWellFormed()) errors.push('anonymous packet differs from the original proposals');
   checkAttribution(record, [], errors);
+  const references = allSeats.flatMap(seat => [seat.threadId, seat.runId, attempts.get(seat.threadId)?.taskId]);
+  if (references.some(ref => text(ref) && (packet.includes(ref) || plan.judgeRequest.includes(ref)))) {
+    errors.push('attribution leak in Council judge inputs');
+  }
 
   const expectedReads = slices(packet);
   const proposalEnd = Math.max(...proposals.map(seat => time(seat.completedAt)));
@@ -210,8 +215,10 @@ export function verifyCouncilRecord(record, plan, ownerActivity) {
   }
   if (errors.length) return held(...errors);
 
+  const { parentThreadId, projectId, worktreePath, environmentId } = plan;
+  const location = { worktreePath, environmentId };
   for (const seat of allSeats) {
-    const observed = readCouncilSeat({ ...seat, parentThreadId: plan.parentThreadId, projectId: plan.projectId });
+    const observed = readCouncilSeat({ ...seat, parentThreadId, projectId }, { location });
     if (observed.status !== 'pass' || !(time(observed.createdAt) <= time(attempts.get(seat.threadId).requestedAt))) {
       return held('direct T3 Council evidence is unavailable or does not match');
     }
