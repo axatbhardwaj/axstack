@@ -140,6 +140,9 @@ for (const low of [0, 1]) {
   const accounts = [account('openai', 100 - low), account('openai', 86, 50, 10, 'another')];
   add(`driver-mixed-${low}-and-14`, 'driver', [], { accounts, expected: low ? null : 'openai' });
 }
+add('review-release-required-second', 'reviewer', [], {
+  ...outsideOpenAI, accounts: [reserve], flags: ['--exclude', 'claude', '--lab', 'google', '--purpose', 'release'], expected: 'google',
+});
 
 for (const lab of labs) {
   for (const security of [false, true]) {
