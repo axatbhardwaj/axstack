@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
-import { fixture, now, iso } from './usage-fixture.mjs';
+import { append, codex as request, context, fixture, now, iso, rollout } from './usage-fixture.mjs';
 
 const cli = ['runtime/allocation/quota.mjs', 'spend', 'report'];
 const tid = 'hidden-id-thread';
@@ -209,6 +209,8 @@ test('the three-provider export feeds a restricted report directly', t => {
   for (const [provider, thread, sign] of [['claudeAgent', tid, -1], ['codex', tid + 'x', -2], ['antigravity', tid + 'g', -16]]) {
     f.turn({ id: 'hidden-id-open-' + provider, provider, thread, start: -20, end: null, steps: [sign] });
   }
+  append(rollout(f, 'private-marker-session'), context('hidden-id-codex', -30), request(20, -10, 20, 1),
+    context('hidden-id-open-codex', -5), request(30, -2, 10, 2));
   assert.equal(f.collect().rows.length, 7);
   const before = fs.readFileSync(f.out);
   const flags = ['--permission', '--allow-fs-read=' + resolve('runtime'), '--allow-fs-read=' + f.out];
@@ -223,12 +225,12 @@ test('the three-provider export feeds a restricted report directly', t => {
   assert.deepEqual(fs.readFileSync(f.out), before);
   assert.equal(result.work, 'unknown');
   assert.match(result.text, /work type unknown/i);
-  assert.deepEqual(result.threads.map(r => [r.tokens, r.active]), [[54, true], [24, true], [14, false]]);
-  assert.deepEqual([result.tokens, result.hosts[0].confirmed, result.hosts[0].unknownActivity], [92, 2, 1]);
+  assert.deepEqual(result.threads.map(r => [r.tokens, r.active]), [[54, true], [38, true], [14, false]]);
+  assert.deepEqual([result.tokens, result.hosts[0].confirmed, result.hosts[0].unknownActivity], [106, 2, 1]);
   assert.equal(result.affectedCount, 4);
   assert.equal(result.ranking, 'incomplete');
   assert.equal(result.hosts[0].averageInput, null);
-  assert.equal(result.affectedTurns.filter(r => /not measured/.test(r.reason)).length, 2);
+  assert.equal(result.affectedTurns.filter(r => /not measured/.test(r.reason)).length, 1);
   assert.match(result.text, /unknown until the turn ends/i);
   assert.match(result.text, /window boundary/i);
 });
@@ -461,4 +463,101 @@ test('only partial rows on the same host can overlap a nested work count', t => 
   assert.equal(result.excludedChildren, 2);
   assert.equal(result.hosts[0].possibleOverlap, 1);
   assert.match(result.text, /alpha.*overlap/i);
+});
+
+const turn = (id, end = null, input = 30, n = 3) => ({ id, provider: 'codex', session: 's',
+  thread: tid, start: -30, end, total: end === null ? undefined : { usageStatus: 'complete',
+    hasSubagents: false, inputTokens: input, outputTokens: n * 4, cachedInputTokens: n * 2, cacheCreationTokens: n } });
+
+test('Codex replaces repeated live usage with the final count or a different total', t => {
+  const f = fixture(t), file = rollout(f);
+  f.turn(turn('one'));
+  append(file, context('one', -30), request(10, -20), request(20, -15), request(30, -1), request(30, -1));
+  const live = f.collect();
+  assert.deepEqual(f.collect(), live);
+  for (const [end, input, state, count] of [[null, 30, 'live', 3], [-1, 30, 'final', 3], [-1, 31, 'incomplete', null]]) {
+    f.turn(turn('one', end, input));
+    const [row] = f.collect().rows;
+    assert.deepEqual([row.state, row.requests, row.usage?.inp, row.usage?.outp], [state, count, input, 12]);
+    const result = report(f);
+    assert.equal(result.ranking, end ? 'complete' : 'incomplete');
+    assert.equal(result.hosts[0].confirmed, end ? 0 : 1);
+  }
+});
+
+test('a session resumed in two runs retains only its own new requests', t => {
+  const f = fixture(t);
+  f.turn(turn('one', -10, 20, 2));
+  f.turn({ ...turn('two', -1, 10, 1), start: -10 });
+  const lines = [context('one', -30), request(10, -25), request(20, -10),
+    context('two', -10), request(20, -10), request(30, -2)];
+  for (const root of [undefined, join(f.home, '.codex/archived_sessions')]) append(rollout(f, 's', root), ...lines);
+  for (const mixed of [false, true]) {
+    if (mixed) f.turn({ ...turn('three', -5), provider: 'claudeAgent', thread: 'another' });
+    f.collect();
+    const result = report(f), thread = result.threads.find(r => r.model === 'codex-sample');
+    assert.deepEqual([thread.tokens, thread.runs, thread.requests, thread.averageInput], [42, 2, 3, 10]);
+    assert.equal(result.hosts[0].averageInput, mixed ? null : 10);
+    assert.equal(result.ranking, 'complete');
+  }
+});
+
+for (const damage of ['absent', 'damaged', 'limit']) test('finished Codex usage survives a log that is ' + damage, t => {
+  const f = fixture(t);
+  f.turn(turn('one', -5));
+  f.turn({ ...turn('two', -2, 10, 1), session: 'other' });
+  append(rollout(f, 'other'), context('two', -30), request(10, -2));
+  if (damage !== 'absent') fs.writeFileSync(rollout(f), 'x'.repeat(damage === 'limit' ? 8388609 : 1) + '\n');
+  const doc = f.collect();
+  assert.deepEqual(doc.issues, {});
+  const row = doc.rows.find(r => r.turnId === 'one');
+  assert.deepEqual([row.usage.inp, row.usage.outp, row.requests], [30, 12, null]);
+  assert.equal(report(f).ranking, 'complete');
+});
+
+for (const end of [null, -5]) test('oversized Codex line with valid requests, end=' + end, t => {
+  const f = fixture(t);
+  f.turn({ ...turn('one', end, 20, 2), reading: { updatedAt: iso(-7), inputTokens: 10 } });
+  f.turn({ ...turn('other', -3, 10, 1), provider: 'claudeAgent', thread: 'second' });
+  append(rollout(f), context('one', -30), request(10, -20),
+    { type: 'image', timestamp: iso(-15), payload: 'x'.repeat(9 * 1024 ** 2) }, request(20, -7));
+  const doc = f.collect(), row = doc.rows.find(r => r.turnId === 'one');
+  assert.deepEqual([row.usage?.inp, row.requests, row.reason], end ? [20, null, 'requests-unknown'] : [undefined, null, 'file-limit']);
+  assert.equal(doc.rows.find(r => r.turnId === 'other').usage.inp, 10);
+  const result = report(f, [f.out], end ? 0 : 2);
+  assert.equal(result.tokens, end ? 42 : 14);
+  assert.equal(result.ranking, end ? 'complete' : 'incomplete');
+});
+
+for (const reason of ['compressed-log', 'unknown-log-name']) test('Codex report names ' + reason, t => {
+  const f = fixture(t), file = rollout(f);
+  f.turn({ ...turn('claude', -5, 10, 1), provider: 'claudeAgent', thread: 'second' });
+  append(reason === 'compressed-log' ? file + '.zst' : file.replace('rollout-', 'other-'), 42);
+  for (const end of [null, -5]) {
+    f.turn(turn('one', end));
+    const doc = f.collect(), row = doc.rows.find(r => r.turnId === 'one');
+    assert.deepEqual(doc.issues, { [reason]: 1 });
+    assert.equal(row.reason, end ? 'requests-unknown' : reason);
+    const result = report(f, [f.out], end ? 0 : 2);
+    assert.equal(result.ranking, end ? 'complete' : 'incomplete');
+    assert.match(result.text, new RegExp(reason));
+  }
+});
+
+test('Codex missing readings stay visible through completion and late delivery', t => {
+  const f = fixture(t), file = rollout(f);
+  f.turn({ ...turn('claude', -4), provider: 'claudeAgent', thread: 'second' });
+  append(file, context('before', -240), request(10, -230), context('one', -200));
+  for (const [start, end] of [[-30, -5], [-30, null], [-200, -5]]) {
+    f.turn({ ...turn('one', end), start, reading: { updatedAt: iso(-5), inputTokens: 10 } });
+    const doc = f.collect(), row = doc.rows.find(r => r.turnId === 'one'), known = end && start === -30;
+    assert.equal(doc.issues['no-reading'], 1);
+    assert.deepEqual([row.reason, row.usage?.inp], known ? ['requests-unknown', 30] : ['no-reading', undefined]);
+    assert.match(report(f, [f.out], known ? 0 : 2).text, /Codex may have changed/);
+  }
+  f.turn(turn('one', -5));
+  f.turn(turn('latest', -0.5));
+  append(file, request(20, -3), context('latest', -2));
+  assert.deepEqual(f.collect().issues, { 'no-reading': 1 });
+  assert.doesNotMatch(report(f).text, /Codex may have changed/);
 });

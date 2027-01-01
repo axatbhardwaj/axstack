@@ -278,8 +278,9 @@ const aboveHigh = new Set(['xhigh', 'extra_high', 'very_high', 'max', 'ultra', '
 const efforts = new Set([null, 'none', 'minimal', 'low', 'medium', 'high', 'adaptive', ...aboveHigh]);
 const readFailures = ['missing-log', 'broken-log', 'file-limit', 'export-limit'];
 const headerFields = ['format', 'host', 'hours', 'exportedAt', 'migration', 'issues', 'rows'];
-const issueKeys = [...readFailures, 'invalid', 'subagents'];
-const unknownReasons = [...readFailures, 'invalid', 'ambiguous', 'unavailable', 'partial', 'subagents',
+const logWarnings = ['compressed-log', 'unknown-log-name', 'no-reading'];
+const issueKeys = [...readFailures, ...logWarnings, 'all-unread', 'invalid', 'subagents'];
+const unknownReasons = [...readFailures, ...logWarnings, 'invalid', 'ambiguous', 'unavailable', 'partial', 'subagents',
   'unsplit', 'overlap', 'no-total', 'window-boundary',
   'not-measured', 'contradictory'];
 const rowFields = ['tid', 'turnId', 'runId', 'model', 'effort', 'tier', 'startedAt', 'completedAt',
@@ -507,12 +508,14 @@ function recentReport(inputs, expected, now) {
       if (missingUse(row)) affectedTurns.push({ host, position: row.position,
         measurement: !row.usage ? 'unknown' : row.completedAt ? 'partial' : partial, reason: describe(row.reason) });
     }
-    const stats = summary(group.included, Object.keys(doc.issues).map(describe));
+    if (doc.issues['all-unread']) problems.push('Codex may have changed its log format because no readings matched any recorded use on ' + host + '.');
+    const stats = summary(group.included, Object.keys(doc.issues).filter(k => k !== 'all-unread').map(describe));
     if (stats.tokens !== null && group.included.length) {
       tokens = (tokens ?? 0n) + stats.tokens;
       total = (total ?? 0n) + stats.cost;
     }
-    if (stats.missing.some(gap => readFailures.includes(gap))) failed = true;
+    if (stats.missing.some(gap => readFailures.includes(gap)) ||
+      group.included.some(row => logWarnings.includes(row.reason))) failed = true;
     for (const row of group.unknown) unidentified.push(row);
     for (const thread of group.threads) threads.push(thread);
     const { confirmed, unknownActivity } = group;
