@@ -246,19 +246,25 @@ for (const kind of ['weekly', 'session']) {
   });
 
   const reset = now + hour;
+  const boundary = now + 2_000;
+  const acrossReset = { clocks: [boundary, boundary], at: boundary, label: 'a reset after observation' };
   const equalTimeCases = [
     [0, 1, 'exhausted', 0],
     [0, 7.59, 'exhausted', 0, { clocks: [reset, reset + 1_000], label: 'different resets' }],
     [4, 8, 'emergency', 4, { clocks: [reset, reset + 1_000], label: 'different resets' }],
     [4, 8, 'emergency', 4, { clocks: [null, reset], label: 'no reset on the stricter reading' }],
     [4, 8, 'emergency', 4, { clocks: [reset, null], label: 'no reset on the looser reading' }],
+    [0, 7.59, 'exhausted', 0, acrossReset], [4, 8, 'emergency', 4, acrossReset],
+    [10, 12, 'reserve', 10, acrossReset], [4, 16, 'emergency', 4, acrossReset],
     ...(kind === 'session' ? [
       [4, null, 'emergency', 4], [0, null, 'exhausted', 0, { weeklies: [70, 12] }],
       [4, 70, 'emergency', 4, { weeklies: [70, 8, 8] }], [10, 70, 'reserve', 10, { weeklies: [70, 12] }],
     ] : []),
   ];
   for (const [a, b, state, lower, options = {}] of equalTimeCases) {
-    const { clocks: [resetA, resetB] = [reset, reset], weeklies: [weeklyA, weeklyB, expectedWeekly] = [], label } = options;
+    const {
+      clocks: [resetA, resetB] = [reset, reset], weeklies: [weeklyA, weeklyB, expectedWeekly] = [], at = now, label,
+    } = options;
     for (const [[cached, cachedWeekly, cachedReset], [published, publishedWeekly, publishedReset]] of [
       [[a, weeklyA, resetA], [b, weeklyB, resetB]], [[b, weeklyB, resetB], [a, weeklyA, resetA]],
     ]) {
@@ -287,11 +293,15 @@ for (const kind of ['weekly', 'session']) {
         publish(published, checkedAt, publishedReset, publishedWeekly);
         const before = readFileSync(cachePath);
         await t.test('current work', async () => {
-          assertWork(await dispatch());
+          if (at === boundary) {
+            assertWork(await dispatch(at - 1));
+            assert.deepEqual(readFileSync(cachePath), before);
+          }
+          assertWork(await dispatch(at));
           assert.deepEqual(readFileSync(cachePath), before);
         });
 
-        const status = await writeQuota(now + 1_000);
+        const status = await writeQuota(at + 1_000);
         const after = readFileSync(cachePath);
         await t.test('status write', () => {
           const reading = saved();
@@ -305,7 +315,7 @@ for (const kind of ['weekly', 'session']) {
           assertWork(status);
         });
         await t.test('separate read after the write', async () => {
-          assertWork(await dispatch(now + 2_000));
+          assertWork(await dispatch(at + 2_000));
           assert.deepEqual(readFileSync(cachePath), after);
         });
       });
@@ -318,8 +328,8 @@ for (const [kind, lower, conflict, restricted, refills] of [
   ['session', 4, null, 'emergency', [[16, 'ok'], [4, 'emergency'], [null, 'ok']]],
 ]) {
   test(`a genuinely newer native ${kind} publication restores capacity after an equal-time conflict`, async (t) => {
-    const { publish, dispatch, writeQuota, saved } = await nativeQuota(t, kind, lower);
-    publish(conflict, now - 1_000);
+    const { publish, dispatch, writeQuota, saved } = await nativeQuota(t, kind, lower, undefined, now);
+    publish(conflict, now - 1_000, now);
     await writeQuota();
     assert.equal(work(await dispatch(), 'google').state, restricted);
 
@@ -345,8 +355,8 @@ for (const [kind, lower, conflict, restricted, refills] of [
   });
 }
 
-test('an expired cached native reset does not override an equal-time publication', async (t) => {
-  const { publish, dispatch, writeQuota, saved } = await nativeQuota(t, 'weekly', 4, undefined, now);
+test('a cached native reset already expired at observation does not override an equal-time publication', async (t) => {
+  const { publish, dispatch, writeQuota, saved } = await nativeQuota(t, 'weekly', 4, undefined, now - 2_000);
   publish(8, now - 1_000, now + hour);
   close(work(await dispatch(), 'google').remaining, 8);
   await writeQuota(now + 1_000);
