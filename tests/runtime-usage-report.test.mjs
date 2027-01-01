@@ -174,3 +174,113 @@ test('stale and absent hosts leave the available amount partial', t => {
     assert.match(result.text, new RegExp(host + '.*' + reason));
   }
 });
+
+test('old command replays byte-identical text, JSON, exclusions and errors', (t) => {
+  const f = fixture(t);
+  const old = write(f, 'old', { format: 'axstack-spend-export/1', host: 'alpha', days: 1, exportedAt: iso(),
+    rows: [{ title: 'review fixture-title-marker', tid, model: 'gpt-test', inp: 20, cached: 5, created: 3, outp: 2 },
+      { title: 'status', tid: null, model: 'claude-test', inp: 11, cached: 1, created: 0, outp: 0 }] });
+  // SHA-256 of stdout, NUL, stderr captured with the original command and the same clock.
+  for (const [flags, code, digest] of [
+    [[], 0, '1fe4f90996bd82e8ab34d01ce5ac84f608a2437cecfdd2b6bbcad55bf5d29ac2'],
+    [['--json'], 0, '87ac00ec9618df05a3f31c3f658462657a63748713dc974250a2577bb459da40'],
+    [['--exclude', 'review', '--json'], 0, '82a352c61479f386e31a34a84fa04acf8a839557476d3d43bbbb50e151089c7a'],
+    [['--input', join(f.home, 'missing')], 2, '75635b393808595a6e55270b2b53cd341f2e1b13483a2fbd800c204b71c008cc'],
+    [['--input', old, '--json'], 2, '3bede02b3a228299737f6ba1624d9c9f716e9eff6fdb7e9f8c71d7c194a0942c'],
+    [['--exclude', '['], 1, 'd5206aa8ad33e7ee0ac688b9e132cd578d1e0fed0cc4d604b298540784c0186e'],
+  ]) {
+    const result = run(f.home, [...cli, '--input', old, ...flags], code);
+    assert.equal(createHash('sha256').update(result.stdout + '\0' + result.stderr).digest('hex'), digest);
+  }
+  f.collect();
+  assert.match(report(f, [old, f.out], 1), /mixed/);
+  assert.match(report(f, [f.out], 1, ['--exclude', 'fixture-title-marker']), /titles/);
+});
+
+test('the three-provider export feeds a restricted report directly', t => {
+  const f = fixture(t);
+  const closed = (id, provider, start, end, input, thread) => f.turn({ id, provider, start, end, thread,
+    total: { usageStatus: 'complete', hasSubagents: false, inputTokens: input,
+      outputTokens: 4, cachedInputTokens: 2, cacheCreationTokens: 1 } });
+  closed('hidden-id-edge', 'claudeAgent', -180, -70, 99, tid);
+  closed('hidden-id-next', 'claudeAgent', -70, -20, 50, tid);
+  closed('hidden-id-codex', 'codex', -30, -10, 20, tid + 'x');
+  closed('hidden-id-google', 'antigravity', -25, -5, 10, tid + 'g');
+  for (const [provider, thread, sign] of [['claudeAgent', tid, -1], ['codex', tid + 'x', -2], ['antigravity', tid + 'g', -16]]) {
+    f.turn({ id: 'hidden-id-' + provider, provider, thread, start: -20, end: null, steps: [sign] });
+  }
+  assert.equal(f.collect().rows.length, 7);
+  const before = fs.readFileSync(f.out);
+  const flags = ['--permission', '--allow-fs-read=' + resolve('runtime'), '--allow-fs-read=' + f.out];
+  const preload = `import { registerHooks } from 'node:module';
+    registerHooks({ resolve(specifier, context, next) {
+      if (specifier === 'node:sqlite' || specifier.endsWith('spend-export.mjs')) process.exit(90);
+      return next(specifier, context);
+    } });
+    for (const permission of ['fs.write', 'net', 'child']) if (process.permission.has(permission)) process.exit(91);
+    if (process.permission.has('fs.read', ${JSON.stringify(f.path)})) process.exit(92);`;
+  const result = report(f, [f.out], 0, [], preload, flags);
+  assert.deepEqual(fs.readFileSync(f.out), before);
+  assert.equal(result.work, 'unknown');
+  assert.match(result.text, /work type unknown/i);
+  assert.deepEqual(result.threads.map(r => [r.tokens, r.active]), [[54, true], [24, true], [14, false]]);
+  assert.deepEqual([result.tokens, result.hosts[0].confirmed, result.hosts[0].unknownActivity], [92, 2, 1]);
+  assert.equal(result.affectedCount, 4);
+  assert.equal(result.ranking, 'incomplete');
+  assert.equal(result.hosts[0].averageInput, null);
+  assert.equal(result.affectedTurns.filter(r => /not measured/.test(r.reason)).length, 2);
+  assert.match(result.text, /unknown until the turn ends/i);
+  assert.match(result.text, /window boundary/i);
+});
+
+for (const model of ['claude-test', 'gpt-test', 'gemini-test']) test(model + ' activity cutoffs', t => {
+  const rows = [-15 + millisecond, -15, -15 - millisecond].map((sign, i) => live(i, sign, { model, active: true }));
+  rows.push(live(4, -2, { model, active: false }), live(5, 1, { model }), ended(6, 12, 4, { model, active: true, lastActivityAt: iso(-1) }));
+  const result = replay(t, [snapshot(rows)]);
+  assert.deepEqual(result.hosts[0].running, [{ model, effort: 'high', count: 2 }]);
+  assert.equal(result.hosts[0].unknownActivity, 3);
+  assert.equal(result.threads.find(r => r.position === 5).lastActivityAt, null);
+  const later = replay(t, [snapshot(rows)], 0, [], 'Date.now = () => ' + (now + 1));
+  assert.equal(later.hosts[0].confirmed, 1);
+});
+
+test('missing settings preserve their known counterpart', t => {
+  const rows = [live(1, -2, { effort: null }), live(2, -2, { model: null }), live(3, -2, { model: null, effort: null })];
+  const result = replay(t, [snapshot(rows), snapshot([live(4, -1)], { host: 'beta' })]);
+  const groups = result.hosts.map(h => h.running.map(r => [r.model, r.effort, r.count].join('/')).sort());
+  assert.deepEqual(groups, [['claude-test/unknown/1', 'unknown/high/1', 'unknown/unknown/1'], ['claude-test/high/1']]);
+});
+
+test('both forms of unidentified usage stay outside the thread list', t => {
+  const omitted = { ...claude };
+  delete omitted.tid;
+  const result = replay(t, [snapshot([omitted, { ...codex, tid: null }])]);
+  assert.equal(result.threads.length, 0);
+  assert.deepEqual([result.tokens, result.unidentifiedTokens, result.hosts[0].unidentifiedTokens], [78, 78, 78]);
+  assert.match(result.text, /unidentified 78/i);
+});
+
+test('run identity and denominators span multiple turns', t => {
+  const rows = [measured, { ...measured, turnId: 'other', requests: 2, usage: prices(30, 2) },
+    { ...measured, turnId: 'another', runId: 'second', requests: 1, usage: prices(6, 2) }];
+  const result = replay(t, [snapshot(rows)]);
+  for (const r of [result.hosts[0], result.threads[0]]) {
+    assert.deepEqual([r.runs, r.requests, r.averageInput], [2, 6, 16]);
+  }
+  const mixed = replay(t, [snapshot([...rows, { ...claude, tid: measured.tid }])]);
+  for (const r of [mixed.hosts[0], mixed.threads[0]]) {
+    assert.deepEqual([r.runs, r.requests, r.averageInput], [3, null, null]);
+  }
+});
+
+test('each expensive setting stays visible across runs', t => {
+  const efforts = ['xhigh', 'extra_high', 'very_high', 'max', 'ultra', 'ultracode', 'ultrathink', 'persistent', 'highest', 'extreme'];
+  const tiers = ['priority', 'flex', 'fast', 'scale'];
+  const rows = efforts.map((effort, i) => live(i, -1, { tid, effort, tier: tiers[i] ?? 'default' }));
+  rows.push(live(20, -1, { tid }), live(21, -1, { tid, tier: null }));
+  const result = replay(t, [snapshot(rows)]);
+  for (const r of [result.hosts[0], result.threads[0]]) {
+    assert.deepEqual(r.flags, [...efforts.map(s => 'effort ' + s), ...tiers.map(s => 'tier ' + s)].sort());
+    for (const flag of r.flags) assert.ok(result.text.includes(flag));
+  }
+});
