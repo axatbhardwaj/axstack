@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { readCouncilSeat, readPriorReviewHistory } from '../runtime/allocation/council-t3.mjs';
+import { readCouncilSeat, readPriorReleaseHistory, readPriorReviewHistory } from '../runtime/allocation/council-t3.mjs';
 
 const directory = mkdtempSync(join(tmpdir(), 'axstack-t3-reader-'));
 const response = join(directory, 'response.json');
@@ -355,4 +355,42 @@ test('fails closed on malformed, clipped, or unavailable CLI transport', () => {
   }
   rmSync(response);
   assert.equal(readCouncilSeat(seat).status, 'unknown');
+});
+
+test('reads release history as exact messages without interpreting approval syntax', () => {
+  const record = priorPayload();
+  const request = 'Review the frozen release candidate.\n{"artifact":"fixture","rollback":"fixture"}';
+  const original = record.messages[0];
+  original.text = `Act as the review sub-agent for this task.\n\n${request}`;
+  const followUp = marker(2, 'Please include the rollback check.\n');
+  const replies = [marker(1, 'Starting verification.'), marker(3, 'Malformed JSON: {\nAxstack-Review: example')];
+  record.messages = [original, assistant(1, replies[0].text),
+    { ...original, ...followUp }, assistant(3, replies[1].text)];
+  const history = { ...seat, runId: run(3), role: 'review', request, status: 'completed',
+    followUpRequests: [followUp], replies };
+  stub(record);
+  const result = readPriorReleaseHistory(history);
+  assert.equal(result.status, 'pass', result.reason);
+  assert.equal(result.terminalStatus, 'completed');
+  assert.equal(result.runCount, 3);
+  assert.equal(result.invalidatedByFollowUp, true);
+  assert.deepEqual(result.followUpRequests, [followUp]);
+  assert.deepEqual(result.replies, replies);
+  assert.notEqual(readCouncilSeat({ ...history, output: replies[1].text }).status, 'pass');
+
+  for (const change of [
+    { replies: undefined }, { replies: replies.slice(1) }, { replies: [...replies].reverse() },
+    { replies: [{ ...replies[0], text: 'Changed progress.' }, replies[1]] },
+    { replies: [replies[0], { ...replies[1], runId: run(2) }] },
+    { request: request + '\n' }, { role: 'design' }, { followUpRequests: [] },
+  ]) {
+    assert.notEqual(readPriorReleaseHistory({ ...history, ...change }).status, 'pass');
+  }
+  record.thread.status = 'failed';
+  record.messages.pop();
+  stub(record);
+  const failed = readPriorReleaseHistory({ ...history, status: 'failed', replies: replies.slice(0, 1) });
+  assert.equal(failed.status, 'pass', failed.reason);
+  assert.equal(failed.terminalStatus, 'failed');
+  assert.deepEqual(failed.replies, replies.slice(0, 1));
 });
