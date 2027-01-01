@@ -7,6 +7,7 @@ import { LABS } from './quota-pace.mjs';
 import { COUNCIL_PHASES, councilPhase, JUDGES, MODEL_IDS } from './quota-pick.mjs';
 
 export const EVIDENCE_FORMAT = 'axstack-council-evidence/1';
+const TWO_SEAT_PACKET_FORMAT = 'axstack-council-packet/1';
 export const seatRules = 'Ignore effort already spent on drafts and prefer one fixed rule over opt-in modes unless both modes serve distinct proven needs, because speculative switches multiply failure paths.';
 const LABELS = Object.freeze(['A', 'B', 'C']);
 const HEX = /^[0-9a-f]{64}$/;
@@ -279,8 +280,8 @@ its digest and all prior stages. All commands validate the chain up to this inpu
 Otherwise all commands preflight the same private local UTF-8 JSON object with {packet, packetDigest, proposals: [{run}, {run}, {run}]}.
 Supply the exact frozen packet text with verbatim seatRules and its lowercase SHA-256.
 Copy the three distinct, completed proposal run IDs from T3 history.
-Use --seats 2 for a two-proposal packet input with two distinct first runs. This option is only for
-offline packet delivery. Do not pass an Arena or completed Council record to the two-seat splitter.
+Use --seats 2 with format: 'axstack-council-packet/1' and two distinct first proposal runs.
+This input format is only for offline packet delivery.
 slice prints one anonymous JSON object {index,total,text} with at most 1024 UTF-8 payload bytes.
 Start at decimal INDEX 1 and export through total. Share only these objects with seats.
 verify compares a local UTF-8 JSON array of one seat's actual ordered T3 tool outputs
@@ -309,8 +310,9 @@ function main(args) {
   }
   const errors = [];
   let { packet, packetDigest } = evidence;
-  if (reduced && (arenaRecord(evidence) || Object.hasOwn(evidence, 'format') || Object.hasOwn(evidence, 'judges'))) {
-    console.error('--seats 2 requires an offline packet input');
+  const reducedPacket = evidence.format === TWO_SEAT_PACKET_FORMAT;
+  if (reduced !== reducedPacket || (reduced && (arenaRecord(evidence) || Object.hasOwn(evidence, 'judges')))) {
+    console.error('--seats 2 and the two-seat offline packet format are required together');
     return 1;
   }
   if (arenaRecord(evidence)) {
