@@ -37,6 +37,7 @@ launch, including any named model, against T3 history. See dispatch.mjs --help.
 For a qualifying --purpose release, the owner can also call planLaunch(argv,
 { releaseReview }) with the same independent preflight as dispatch. The
 returned verifyReleaseReview checks the completed seat using original inputs.
+For later release rounds pass both releaseReview and recovery.
 
 Every role requires --task (${tasks.join(', ')}).
 Use --task other when no strength fits. Describe the work accurately once.
@@ -342,18 +343,30 @@ async function launchRecovery(request, recovery) {
 async function launchReleaseReview(request, options) {
   const { flags, task, model, launch } = request;
   const base = { role: flags.role, purpose: flags['--purpose'], task, requestedModel: model };
-  if (launch !== 'subagent') return held({ ...base, reason: 'release review requires a delegated reviewer' });
-  const answer = await dispatch(flags, { read: options.read, releaseReview: options.releaseReview });
-  if (answer.code) return held({ ...answer.result, ...base });
-  if (model && model !== answer.result.target.model) {
-    return held({ ...base, reason: 'named model differs from the eligible independent release reviewer' });
+  if (launch !== 'subagent') {
+    await validateEarlyInputs(flags, options.read);
+    return held({ ...base, reason: 'release review requires a delegated reviewer' });
   }
+  const { recovery, releaseReview } = options;
+  const releaseLaunch = { launch, task, ...(model && { model }) };
+  let readStarted = false;
+  const read = options.read ?? readInputs;
+  const answer = await dispatch(flags, { recovery, releaseReview, releaseLaunch, read: (...args) => {
+    readStarted = true;
+    return read(...args);
+  } });
+  if (!readStarted) await validateEarlyInputs(flags, options.read);
+  if (answer.code) return held({ ...answer.result, ...base });
   return { ...answer, result: { ...answer.result, ...base, taskUsed: false } };
 }
 
-function checkEarlyInputs(flags) {
-  if (flags['--settings']) loadSettings(flags['--settings']);
-  checkEarlyHold(flags);
+async function validateEarlyInputs(flags, read) {
+  // An explicit usage snapshot can be validated without contacting providers.
+  if (flags['--usage-file'] && !read) await readInputs(flags);
+  else {
+    if (flags['--settings']) loadSettings(flags['--settings']);
+    checkEarlyHold(flags);
+  }
 }
 
 export async function planLaunch(argv, options = {}) {
@@ -365,8 +378,7 @@ export async function planLaunch(argv, options = {}) {
   if (!data.snapshot) {
     // Validate explicit snapshot files offline even on an early hold. A
     // caller-supplied input reader replaces the file-backed snapshot.
-    if (request.flags['--usage-file'] && !options.read) await readInputs(request.flags);
-    else checkEarlyInputs(request.flags);
+    await validateEarlyInputs(request.flags, options.read);
     if (request.hold || recovery?.hold) return answer;
   }
   const { code, result } = answer;
