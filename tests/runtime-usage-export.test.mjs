@@ -368,3 +368,129 @@ for (const change of [
   f.sql(change);
   preserve(f);
 });
+
+test('only classified columns and payload properties are read', t => {
+  const f = fixture(t);
+  for (const r of replay) f.turn(r);
+  const trace = join(f.home, 'access');
+  f.collect({ preload: `import { DatabaseSync, constants } from 'node:sqlite';
+    import { appendFileSync } from 'node:fs';
+    const log = line => appendFileSync(${JSON.stringify(trace)}, line + '\\n');
+    const prepare = DatabaseSync.prototype.prepare;
+    let installed = false;
+    DatabaseSync.prototype.prepare = function(...args) {
+      if (!installed) {
+        this.setAuthorizer((action, table, column) => {
+          if (action === constants.SQLITE_READ && column) log(table.replace('${prefix}', '') + '.' + column);
+          return constants.SQLITE_OK;
+        });
+        installed = true;
+      }
+      return prepare.apply(this, args);
+    };
+    const parse = JSON.parse;
+    function trace(obj, path) {
+      if (!obj || typeof obj !== 'object') return obj;
+      if (Array.isArray(obj)) return obj.map(v => trace(v, path));
+      return new Proxy(obj, { get(target, key) {
+        log(path + '.' + String(key));
+        return trace(target[key], path + '.' + String(key));
+      } });
+    }
+    JSON.parse = (...args) => {
+      const obj = parse(...args);
+      return trace(obj, obj.modelSelection ? 'run' : 'turn');
+    };` });
+  const classified = {
+    effect_sql_migrations: 'migration_id',
+    runs: 'run_id thread_id status payload_json',
+    run_attempts: 'run_id attempt_id',
+    provider_turns: 'provider_turn_id thread_id run_attempt_id status started_at completed_at payload_json ROWID',
+    turn_items: 'provider_turn_id run_id updated_at',
+    run: 'modelSelection', 'run.modelSelection': 'model options', 'run.modelSelection.options': 'id value',
+    turn: 'nativeTurnRef tokenUsage turnTokenUsage model', 'turn.nativeTurnRef': 'driver',
+    'turn.tokenUsage': 'updatedAt', 'turn.turnTokenUsage': mutations.total.join(' '),
+  };
+  const allowed = Object.entries(classified).flatMap(([path, names]) => names.split(' ').map(key => path + '.' + key));
+  const accesses = new Set(read(trace).trim().split('\n'));
+  for (const key of accesses) assert.ok(allowed.includes(key), key);
+  for (const key of ['turn.nativeTurnRef.driver', 'turn_items.updated_at', 'run.modelSelection.options.value']) {
+    assert.ok(accesses.has(key), key);
+  }
+});
+
+const states = 'final live pending unknown incomplete';
+const reasons = 'invalid unavailable subagents partial requests-unknown no-total not-measured until-ended ' +
+  'window-boundary unsplit contradictory in-progress overlap ambiguous missing-log broken-log file-limit export-limit';
+test('the private schema is closed and the hand tally excludes uncertain rows', t => {
+  const f = fixture(t);
+  for (const r of replay) f.turn(r);
+  const doc = compare(f, replay);
+  assert.deepEqual(Object.keys(doc).sort(), ['exportedAt', 'format', 'host', 'hours', 'issues', 'migration', 'rows']);
+  for (const key of Object.keys(doc)) assert.equal(read(f.out).split('"' + key + '":').length, 2);
+  assert.deepEqual([doc.format, doc.hours, doc.host, doc.exportedAt], ['axstack-spend-export/2', 3, 'alpha', iso()]);
+  assert.equal(doc.rows.reduce((sum, row) => sum + (row.usage?.inp ?? 0), 0), 282);
+  for (const key of Object.keys(doc.issues)) assert.ok(reasons.split(' ').includes(key));
+  for (const row of doc.rows) {
+    assert.ok(states.split(' ').includes(row.state));
+    assert.ok(reasons.split(' ').includes(row.reason));
+    for (const id of [row.runId, row.tid, row.turnId]) assert.match(id, /^[a-zA-Z0-9][a-zA-Z0-9_.:%-]{0,1023}$/);
+  }
+});
+
+test('unexpected settings and identifiers stay private', t => {
+  const f = fixture(t);
+  f.turn(live('../private-marker-id', x, -5, -1, { model: 'private-marker-model!',
+    options: [{ id: 'effort', value: 'private-marker-effort' }, { id: 'serviceTier', value: '../private-marker-tier' }] }));
+  const [r] = f.collect().rows;
+  assert.deepEqual([r.model, r.effort, r.tier, r.tid, r.turnId, r.runId], Array(6).fill(null));
+});
+
+test('refuse unsafe destinations and leave no partial writes', t => {
+  const f = fixture(t);
+  f.collect();
+  assert.equal(fs.statSync(f.out).mode & 0o777, 0o600);
+  const copy = read(f.out);
+  const link = join(f.home, 'link'), alias = join(f.home, 'alias');
+  fs.symlinkSync(f.out, link);
+  fs.linkSync(f.path, alias);
+  for (const file of [link, alias, f.home]) f.collect({ status: 1, file });
+  const before = fs.readdirSync(f.home);
+  const preload = hook(`fs.renameSync = () => { throw Error('private-marker-failure') };`);
+  f.collect({ status: 1, preload });
+  assert.deepEqual(fs.readdirSync(f.home), before);
+  assert.equal(read(f.out), copy);
+});
+
+test('arguments and the default database location', t => {
+  const f = fixture(t);
+  f.collect({ status: 1, host: '../private-marker-host' });
+  for (const args of [['--hours', '0'], ['--hours', '24'], ['--hours', '1.5'], ['--private-marker-argument']]) {
+    f.collect({ status: 1, args });
+    assert.ok(!fs.existsSync(f.out));
+  }
+  fs.mkdirSync(join(f.home, '.t3/userdata'), { recursive: true });
+  for (const suffix of ['', '-wal', '-shm']) fs.linkSync(f.path + suffix, join(f.home, '.t3/userdata/statev2.sqlite' + suffix));
+  run(f.home, ['--out', f.out, '--host', 'local', '--hours', '2'], 0);
+  assert.equal(JSON.parse(read(f.out)).hours, 2);
+});
+
+test('help identifies every state, limitation and reason', t => {
+  const { stdout } = run(fixture(t).home, ['--help'], 0);
+  for (const word of (states + ' ' + reasons).split(' ')) assert.ok(stdout.split(/[^a-z-]+/).includes(word), word);
+  for (const phrase of ['axstack-spend-export/2', '15 minutes', '3 hours', '24 hours', '60 seconds', 'Google', '20,000']) {
+    assert.ok(stdout.includes(phrase), phrase);
+  }
+});
+
+for (const provider of [c, x, g]) test(provider + ' completion replaces live measurements exactly once', t => {
+  const f = fixture(t);
+  const first = live('first', provider, -20);
+  f.turn(first);
+  assert.deepEqual(compare(f, [first]), f.collect());
+  const finished = done('first', provider, 75, { end: -1 });
+  const next = live('next', provider, -1, -1, { thread: 'thread-first' });
+  f.turn(finished);
+  f.turn(next);
+  compare(f, [finished, next]);
+});
