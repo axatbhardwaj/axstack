@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
-import { fixture, now, iso } from './usage-fixture.mjs';
+import { append, codex as request, context, fixture, now, iso, rollout } from './usage-fixture.mjs';
 
 const cli = ['runtime/allocation/quota.mjs', 'spend', 'report'];
 const tid = 'hidden-id-thread';
@@ -209,6 +209,8 @@ test('the three-provider export feeds a restricted report directly', t => {
   for (const [provider, thread, sign] of [['claudeAgent', tid, -1], ['codex', tid + 'x', -2], ['antigravity', tid + 'g', -16]]) {
     f.turn({ id: 'hidden-id-open-' + provider, provider, thread, start: -20, end: null, steps: [sign] });
   }
+  append(rollout(f, 'private-marker-session'), context('hidden-id-codex', -30), request(20, -10, 20),
+    context('hidden-id-open-codex', -5), request(30, -2));
   assert.equal(f.collect().rows.length, 7);
   const before = fs.readFileSync(f.out);
   const flags = ['--permission', '--allow-fs-read=' + resolve('runtime'), '--allow-fs-read=' + f.out];
@@ -223,12 +225,12 @@ test('the three-provider export feeds a restricted report directly', t => {
   assert.deepEqual(fs.readFileSync(f.out), before);
   assert.equal(result.work, 'unknown');
   assert.match(result.text, /work type unknown/i);
-  assert.deepEqual(result.threads.map(r => [r.tokens, r.active]), [[54, true], [24, true], [14, false]]);
-  assert.deepEqual([result.tokens, result.hosts[0].confirmed, result.hosts[0].unknownActivity], [92, 2, 1]);
+  assert.deepEqual(result.threads.map(r => [r.tokens, r.active]), [[54, true], [38, true], [14, false]]);
+  assert.deepEqual([result.tokens, result.hosts[0].confirmed, result.hosts[0].unknownActivity], [106, 2, 1]);
   assert.equal(result.affectedCount, 4);
   assert.equal(result.ranking, 'incomplete');
   assert.equal(result.hosts[0].averageInput, null);
-  assert.equal(result.affectedTurns.filter(r => /not measured/.test(r.reason)).length, 2);
+  assert.equal(result.affectedTurns.filter(r => /not measured/.test(r.reason)).length, 1);
   assert.match(result.text, /unknown until the turn ends/i);
   assert.match(result.text, /window boundary/i);
 });
