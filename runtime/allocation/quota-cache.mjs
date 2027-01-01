@@ -641,11 +641,12 @@ function mergeHubDriver({
   };
 }
 
-// For one observation, keep the stricter binding native window with its original reset.
-function keepEqualNativeRestrictions(previous, current, now) {
+// For one observation, keep the stricter native window that was binding when measured.
+function keepEqualNativeRestrictions(previous, current) {
+  const observedAt = Date.parse(previous.checkedAt);
   const restricted = previous.windows.filter((w) => (
     ((w.kind === 'weekly' && w.id === 'gemini_weekly') || (w.kind === 'session' && w.id === 'gemini_5h'))
-    && (w.resetsAt === undefined || (canonical(w.resetsAt) && Date.parse(w.resetsAt) > now))
+    && (w.resetsAt === undefined || (canonical(w.resetsAt) && Date.parse(w.resetsAt) > observedAt))
     && atLeast(10, 100 - w.usedPercent)
   ));
   if (!restricted.length) return current;
@@ -719,7 +720,7 @@ function mergeAntigravityDriver({
         }
       } else {
         const usageLimits = isPersistedHealthy(cache, prev, now) && usable(prev, now)
-          ? keepEqualNativeRestrictions(prev.usageLimits, entry.usageLimits, now)
+          ? keepEqualNativeRestrictions(prev.usageLimits, entry.usageLimits)
           : entry.usageLimits;
         accept({ at: iso(now), ok: true }, usageLimits);
       }
@@ -1046,7 +1047,7 @@ function reconcileCurrentWork(driver, local, authoritative, priorCache, localAcc
     // At the same measurement time, keep proven zeroes and binding native windows.
     if (cachedMs === checkedMs && activeSeatBlockRank(entry, now, 100) !== BLOCK_RANK.exhausted) {
       if (driver === 'antigravity') {
-        const usageLimits = keepEqualNativeRestrictions(entry.usageLimits, account.usageLimits, now);
+        const usageLimits = keepEqualNativeRestrictions(entry.usageLimits, account.usageLimits);
         if (usageLimits !== account.usageLimits) replacements.set(account, { ...account, usageLimits });
       }
       continue;
