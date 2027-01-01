@@ -5,7 +5,7 @@ import {
   accountKey, activeHolds, CacheDamage, cohortFor, cohortsFor, FRESH_TTL, fillFailed, freshTtlFor, fromCache, mergeCache, readCacheState,
   reconcileDriverPool, remember, restorableCache, STALE_TTL, updateCache, validPersistedAt,
 } from './quota-cache.mjs';
-import { DRIVERS, LAB_OF, normalizeWindow, pacePool, pacePools, usable } from './quota-pace.mjs';
+import { DRIVERS, LAB_OF, normalizeWindow, pacePool, pacePoolViews, usable } from './quota-pace.mjs';
 import { normalizeAntigravity, readAgy } from './agy-usage.mjs';
 import { readHub } from './hub-usage.mjs';
 
@@ -221,34 +221,35 @@ export function finalizeQuota(probe, authoritative, holds, extraWarnings = []) {
   const effectiveInventory = { ...(fallbackCache?.inventory ?? {}), ...inventoryUpdate };
   const all = [...accounts, ...cached];
   const resolvedHolds = holds ?? {};
-  const pools = pacePools(all, {
-    now: o.now,
-    holds: resolvedHolds,
-    inventory: effectiveInventory,
-    cohorts,
-    readingClock: o.readingClock,
-    // Restored rows already carry hashed keys. Live identities must be hashed exactly once.
-    outlook: o.outlook ? { series: cleanAuth?.series, keyOf: (a) => cached.includes(a) ? a.id : accountKey(a) } : undefined,
-  });
-  const supersededLabs = new Set();
-  if (authoritative) {
-    for (const d of ALL_DRIVERS) {
-      const lab = LAB_OF[d];
-      const reconciled = reconcileDriverPool(
-        d, pools[lab], authoritative, accounts, o.now, resolvedHolds[lab] ?? null,
-        { live: o.usage == null, readingClock: o.readingClock, outlook: o.outlook, keyOf: accountKey },
-      );
-      pools[lab] = reconciled.pool;
-      if (reconciled.superseded) supersededLabs.add(lab);
+  const pools = {};
+  const workPools = {};
+  // Restored rows already carry hashed keys. Live identities must be hashed exactly once.
+  const outlook = o.outlook ? { series: cleanAuth?.series, keyOf: (a) => cached.includes(a) ? a.id : accountKey(a) } : undefined;
+  for (const driver of ALL_DRIVERS) {
+    const lab = LAB_OF[driver];
+    const holdUntil = resolvedHolds[lab] ?? null;
+    const local = pacePoolViews(lab, all.filter((a) => a.driver === driver), {
+      now: o.now, holdUntil, inventory: effectiveInventory, cohort: cohorts ? (cohorts[driver] ?? null) : undefined,
+      readingClock: o.readingClock, outlook,
+    });
+    const { pool, workPool, superseded } = authoritative
+      ? reconcileDriverPool(
+        driver, local.pool, authoritative, accounts, o.now, holdUntil,
+        { live: o.usage == null, readingClock: o.readingClock, outlook: o.outlook, keyOf: accountKey, localWorkPool: local.workPool },
+      ) : local;
+    if (!superseded && (driver === 'antigravity' ? agyError : hubError)) {
+      pool.degraded = true;
+      workPool.degraded = true;
     }
+    pools[lab] = pool;
+    workPools[lab] = workPool;
   }
-  if (hubError) for (const lab of ['claude', 'openai']) if (!supersededLabs.has(lab)) pools[lab].degraded = true;
-  if (agyError && !supersededLabs.has('google')) pools.google.degraded = true;
   const warnings = [...new Set(extraWarnings.filter(Boolean))];
   return {
     source: summarySource(sources),
     sources,
     pools,
+    ...(Object.keys(pools).some((lab) => pools[lab] !== workPools[lab]) ? { workPools } : {}),
     holds: resolvedHolds,
     ...(hubError ? { hubError } : {}),
     ...(agyError ? { agyError } : {}),
