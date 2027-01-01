@@ -1038,6 +1038,19 @@ function verifiedCurrentRow(cache, key, driver, now) {
     && usable(entry, now) ? entry : null;
 }
 
+// Keep any tied disagreement out of affirmative evidence, even when pacing retains the stricter row.
+function tiedEvidenceConflict(driver, accounts, priorCache, now, keyOf) {
+  if (!priorCache || typeof keyOf !== 'function') return false;
+  const windows = (usage) => usage.windows.map((w) => JSON.stringify(normalizeWindow(w))).sort();
+  return accounts.some((account) => {
+    if (account.driver !== driver) return false;
+    const saved = verifiedCurrentRow(priorCache, keyOf(account), driver, now);
+    if (Date.parse(saved?.checkedAt) !== Date.parse(account.usageLimits?.checkedAt)) return false;
+    return saved.usageLimits.notApplicable?.session !== account.usageLimits.notApplicable?.session
+      || !isDeepStrictEqual(windows(saved.usageLimits), windows(account.usageLimits));
+  });
+}
+
 function reconcileCurrentWork(driver, local, authoritative, priorCache, localAccounts, now, { keyOf, ...display }) {
   if (!local.workPool || !local.pool.knownAccounts || local.pool.hold || typeof keyOf !== 'function') return local;
   const lab = LAB_OF[driver];
@@ -1046,6 +1059,7 @@ function reconcileCurrentWork(driver, local, authoritative, priorCache, localAcc
   if (basis.healthy.length !== local.pool.knownAccounts) return local;
 
   const replacements = new Map();
+  let spliced = false;
   for (const { account, checkedMs } of basis.healthy) {
     const key = keyOf(account);
     const entry = verifiedCurrentRow(priorCache, key, driver, now);
@@ -1074,19 +1088,22 @@ function reconcileCurrentWork(driver, local, authoritative, priorCache, localAcc
       if ((w.kind === 'session' || String(w.id ?? '').startsWith('seven_day_'))
           && !windows.some((r) => w.kind === 'session' ? r.kind === 'session' : r.id === w.id)) windows.push(w);
     }
+    spliced ||= windows.length !== entry.usageLimits.windows.length;
     replacements.set(account, { ...account, usageLimits: { ...entry.usageLimits, windows } });
   }
   if (!replacements.size) return local;
 
-  const { workPool } = pacePoolViews(lab, rows.map((row) => replacements.get(row) ?? row), { now, ...display });
+  const next = pacePoolViews(lab, rows.map((row) => replacements.get(row) ?? row), { now, ...display });
+  const { workPool } = next;
+  const familyEvidence = !spliced && local.familyEvidence ? next.familyEvidence : null;
   if (workPool.fable) {
     // A delayed family hold cannot close the model allowance on a reconciled work pool.
     const localUsage = local.workPool.fable.used ?? fableGate(basis.healthy.map(({ paced }) => paced), workPool).used;
     workPool.fable.autoOk &&= local.workPool.fable.autoOk;
     workPool.fable.councilOk &&= Math.max(localUsage ?? 0, local.pool.fable.used ?? 0) < 95;
   }
-  if (isDeepStrictEqual(workPool, local.workPool)) return local;
-  return { ...local, workPool: isDeepStrictEqual(workPool, local.pool) ? local.pool : workPool };
+  if (isDeepStrictEqual(workPool, local.workPool)) return { ...local, familyEvidence };
+  return { ...local, workPool: isDeepStrictEqual(workPool, local.pool) ? local.pool : workPool, familyEvidence };
 }
 
 /**
@@ -1095,7 +1112,7 @@ function reconcileCurrentWork(driver, local, authoritative, priorCache, localAcc
  * newer verified blocking seat reading than `localAccounts`.
  * @param {string} driver @param {any} localPool @param {any} authoritative @param {any[]} localAccounts
  * @param {number} now @param {string | null} [holdUntil]
- * @param {{ live?: boolean, readingClock?: boolean, outlook?: boolean, keyOf?: (a: any) => string, localWorkPool?: any, priorCache?: any }} [opts]
+ * @param {{ live?: boolean, readingClock?: boolean, outlook?: boolean, keyOf?: (a: any) => string, localWorkPool?: any, localFamilyEvidence?: any, priorCache?: any }} [opts]
  */
 export function reconcileDriverPool(
   driver,
@@ -1104,9 +1121,11 @@ export function reconcileDriverPool(
   localAccounts,
   now,
   holdUntil = null,
-  { live = false, readingClock = false, outlook = false, keyOf, localWorkPool, priorCache = authoritative } = {},
+  { live = false, readingClock = false, outlook = false, keyOf, localWorkPool, localFamilyEvidence, priorCache = authoritative } = {},
 ) {
-  const local = { pool: localPool, superseded: false, ...(localWorkPool ? { workPool: localWorkPool } : {}) };
+  const familyEvidence = localFamilyEvidence && !tiedEvidenceConflict(driver, localAccounts, priorCache, now, keyOf)
+    ? localFamilyEvidence : null;
+  const local = { pool: localPool, superseded: false, ...(localWorkPool ? { workPool: localWorkPool, familyEvidence } : {}) };
   const clock = supersededClock(authoritative, localAccounts, driver, now, { live, keyOf });
   const lab = LAB_OF[driver];
   const pace = localWorkPool ? pacePoolViews : (...args) => ({ pool: pacePool(...args) });
@@ -1131,6 +1150,7 @@ export function reconcileDriverPool(
   const localRank = BLOCK_RANK[localPool.state] ?? 0;
   if (clock <= now) {
     if (localRank >= diskRank) return currentWork();
+    if (localWorkPool && !familyEvidence) disk.familyEvidence = null;
     return { ...disk, superseded: true };
   }
 
@@ -1209,7 +1229,7 @@ export function reconcileDriverPool(
     }));
     const base = pacePool(lab, degradedRoster, { now, decisionNow: now, holdUntil, inventory: projInventory, ...display });
     const pool = sanitizeFable({ ...base, state, stale: true, degraded: true, historicalBlock: true, duplicates });
-    return { pool, superseded: false, ...(localWorkPool ? { workPool: pool } : {}) };
+    return { pool, superseded: false, ...(localWorkPool ? { workPool: pool, familyEvidence: null } : {}) };
   };
 
   const projectedRank = BLOCK_RANK[projected.state] ?? 0;
@@ -1250,7 +1270,7 @@ export function reconcileDriverPool(
   // The newer disk clock may tighten the work tier even when the legacy ranks agree. Keep the
   // block without counting a future-dated reading as capacity or upgrading the older projection.
   if (workBlockRank(disk.workPool) > workBlockRank(workPool)) workPool = collapseBlock(disk.workPool.state).pool;
-  return { pool, workPool, superseded: false };
+  return { pool, workPool, superseded: false, familyEvidence: null };
 }
 
 export function fillFailed(cache, accounts, now) {
