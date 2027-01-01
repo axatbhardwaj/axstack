@@ -207,6 +207,21 @@ test('capability-checked dispatch uses review reserves only when healthy alterna
   assert.equal(dispatch(pin, { ...input, capabilities: claude }).lab, 'claude');
 });
 
+test('security release review preserves capability and round gates', (t) => {
+  const dispatch = dispatchFixture(t);
+  const flags = [...reviewer, '--purpose', 'release', '--security'];
+  const input = { remaining: { claudeAgent: 7.59 } };
+  const result = dispatch([...flags, '--round', '3'], input);
+  assert.equal(result.maxRounds, 3);
+  assert.deepEqual(result.delegateArgs.target.options, { effort: 'high' });
+  const cap = dispatch([...flags, '--round', '4'], { ...input, status: 2 });
+  assert.equal(cap.circuitBreaker, 'escalate-to-council');
+  assert.equal(cap.target, undefined);
+  const unavailable = dispatch(flags, { ...input, capabilities: [], status: 2 });
+  assert.match(unavailable.reason, /capability mismatch/);
+  assert.equal(unavailable.target, undefined);
+});
+
 test('capability-checked Council needs all families and reserves cannot scout', (t) => {
   const dispatch = dispatchFixture(t);
   const council = ['--council', '--phase', 'alignment'];
