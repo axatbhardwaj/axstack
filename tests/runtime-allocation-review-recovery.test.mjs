@@ -1062,8 +1062,8 @@ test('current INCOMPLETE verdict needs a dated and sourced resolution', async t 
   assert.equal((await check(evidence)).action, 'verified');
 });
 
-function releaseHistory(round, reduced, operation) {
-  const evidence = fixture({ round: 4, reduced, operation });
+function releaseHistory(round, reduced, operation, reducedCouncil = reduced) {
+  const evidence = fixture({ round: 4, reduced: reducedCouncil, operation });
   const { invocation, owner, payloads } = evidence;
   const writers = ['sol', 'neon'].map(key => ({ runId: `writer:${key}`, model: modelSpec(key).model, action: 'write' }));
   const materials = (ref, digit) => ({ ref, sha256: String(digit).repeat(64) });
@@ -1114,7 +1114,96 @@ function releaseHistory(round, reduced, operation) {
     }
     return { round: n, target: expected, lane: 'sensitive', writerLabs: packet.authors, excludeLabs: [], attempts: [attempt] };
   });
-  return evidence;
+  return { ...evidence, input, plan };
+}
+
+function releaseConsumer(evidence) {
+  const { invocation, owner, record, input } = evidence;
+  const { operation, writerLabs, requestedAt, selection } = invocation;
+  const work = structuredClone(invocation);
+  work.requestId = owner.invocation.requestId = `task:release-consumer:${invocation.round}`;
+  const calls = [];
+  const options = {
+    read: () => {
+      calls.push('read');
+      return { ...input, loaded: { settings: input.settings }, now: requestedAt };
+    },
+    releaseReview: ({ selection }) => {
+      calls.push('preflight');
+      assert.equal(selection.g, input.g);
+      return invocation.target;
+    },
+    recovery: { work, record, reconcileOwner: actual => { calls.push(actual); return owner; } },
+  };
+  const argv = ['--role', 'axstack-reviewer', '--purpose', 'release', ...roundFlags(invocation.round),
+    '--usage-file', 'fixture', '--now', iso(requestedAt), ...writerLabs.flatMap(lab => ['--author-lab', lab])];
+  if (selection.pin) argv.push('--lab', selection.pin);
+  if (operation !== 'reviewer') argv.push(...launchArgs);
+  if (operation === 'named-launch') argv.push('--user-model', selection.model);
+  const run = (args = argv, context = options) => operation === 'reviewer'
+    ? dispatch(parseArgs(args), context) : planLaunch(args, context);
+  return { argv, options, calls, run };
+}
+
+for (const [round, reduced, operation] of [[4, false, 'reviewer'], [5, true, 'launch'], [6, false, 'named-launch']]) {
+  test(`binds verified release recovery at round ${round} through ${operation}`, async t => {
+    const evidence = releaseHistory(round, reduced, operation, !reduced);
+    if (operation === 'reviewer') {
+      evidence.invocation.selection.pin = evidence.owner.invocation.selection.pin = 'claude';
+      evidence.invocation.selection.onlyLab = evidence.owner.invocation.selection.onlyLab = 'claude';
+    }
+    t3Fixture(t)(evidence.payloads);
+    const { argv, options, calls, run } = releaseConsumer(evidence);
+    if (operation === 'reviewer') options.onlyLab = 'claude';
+    if (operation === 'named-launch') {
+      const { recovery } = options;
+      const changed = () => ({ ...evidence.invocation.target, artifact: { ref: 'changed.tgz', sha256: 'c'.repeat(64) } });
+      for (const [args, context] of [
+        [[...argv.slice(0, -1), modelSpec('neon').model], options],
+        [argv, { ...options, releaseReview: changed }],
+        [argv, { ...options, read: () => ({ ...options.read(), now: evidence.plan.validUntil }) }],
+        [argv, { ...options, read: () => ({ ...options.read(), capabilities: { providers: [] } }) }],
+      ]) {
+        const answer = await run(args, context);
+        assert.equal(answer.code, 2);
+        assert.equal(answer.result.delegateArgs, undefined);
+      }
+      assert.equal(calls.some(call => typeof call === 'object'), false, 'preflight holds skip recovery');
+      evidence.owner.unresolvedObjections.push('Earlier PR objection');
+      assert.equal((await run()).code, 2, 'cross-purpose dissent');
+      evidence.owner.unresolvedObjections.pop();
+      const target = changed();
+      assert.equal((await run(argv, { ...options, releaseReview: () => target,
+        recovery: { ...recovery, work: { ...recovery.work, target } } })).code, 2, 'changed candidate needs fresh owner reconciliation');
+      const live = argv.filter((flag, index) => flag !== '--now' && argv[index - 1] !== '--now');
+      const currentTime = t.mock.method(Date, 'now', () => evidence.invocation.requestedAt);
+      try {
+        const expired = await run(live, { ...options, recovery: { ...recovery, reconcileOwner: actual => {
+          const owner = recovery.reconcileOwner(actual);
+          currentTime.mock.mockImplementation(() => evidence.plan.validUntil);
+          return owner;
+        } } });
+        assert.equal(expired.code, 2);
+        assert.match(expired.result.reason, /window expired/);
+      } finally {
+        currentTime.mock.restore();
+      }
+      calls.length = 0;
+    }
+    const answer = await run();
+    assert.equal(answer.code, 0, answer.result.reason);
+    assert.equal(answer.result.round, round);
+    assert.equal(answer.result.grantsAuthority, false);
+    assert.deepEqual(answer.result.releaseReview, evidence.plan);
+    assert.equal(answer.result.delegateArgs.task, evidence.plan.request);
+    assert.equal(typeof answer.verifyReleaseReview, reduced ? 'function' : 'undefined');
+    assert.deepEqual(calls, ['read', 'preflight', evidence.owner.invocation]);
+    assert.equal((await run()).code, 2, 'second consumption');
+    assert.equal(calls.filter(call => typeof call === 'object').length, 1);
+    const bare = await run(argv, { ...options, recovery: undefined, read: () => assert.fail('quota read on bare flag') });
+    assert.equal(bare.code, 2);
+    assert.equal(bare.result.delegateArgs, undefined);
+  });
 }
 
 for (const [round, reduced, operation] of [[4, false, 'reviewer'], [5, true, 'launch'], [6, false, 'named-launch']]) {
