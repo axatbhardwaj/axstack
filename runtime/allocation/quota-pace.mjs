@@ -352,8 +352,11 @@ function familyQuotaEvidence(basis, workPool, hasViableSeats, { now, decisionNow
 
     for (const window of usageLimits.windows) {
       if (!percent(window.usedPercent) || !Number.isFinite(window.windowDurationMins) || window.windowDurationMins <= 0) return null;
-      const familyWindow = (window.kind === 'weekly' && !isScoped(window)) || window.kind === 'session';
-      if (!familyWindow && (window.usedPercent === 100 || (isFable(window) && !fableAllowanceOpen(window.usedPercent)))) {
+      const scoped = isScoped(window);
+      const fable = isFable(window);
+      if ((scoped && window.kind !== 'weekly') || (fable && !scoped)) return null;
+      const familyWindow = !scoped && (window.kind === 'weekly' || window.kind === 'session');
+      if (!familyWindow && (window.usedPercent === 100 || (fable && !fableAllowanceOpen(window.usedPercent)))) {
         return null;
       }
       if (window.resetsAt != null) {
