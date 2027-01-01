@@ -262,14 +262,67 @@ pub enum QuotaInputLabel {
     Route,
 }
 
-priv fn complete_unknown(data: std.json.Value, pool: PoolState) -> bool {
-    if pool.state != "unknown" { return true }
-    let .Some(pools) = data.get_view("pools") else { return false }
-    let .Some(row) = pools.get_view(pool.lab) else { return false }
-    for field in ["state", "knownAccounts", "viableAccounts", "quotaPressure", "remaining"] {
+@derive(std.Json)
+priv struct RouteQuotaInput {
+    @std.Json(raw)
+    workPools: str = ""
+}
+
+priv fn complete_work_pool(row: std.json.Value, pool: PoolState, lab: str) -> bool {
+    for field in ["lab", "driver", "state", "knownAccounts", "viableAccounts", "degraded", "stale",
+        "hold", "quotaPressure", "remaining", "sessionRemaining", "fable"] {
         if row.get_view(field).is_none() { return false }
     }
-    true
+    if pool.lab != lab || pool.driver != provider_driver_for_lab(lab) || invalid_pool_facts(pool) {
+        return false
+    }
+    if pool.viableAccounts < 0 || pool.knownAccounts < pool.viableAccounts { return false }
+    if pool.quotaPressure is .Some(pressure) && !(pressure >= 0.0 && pressure <= std.f64.MAX) { return false }
+    let state = pool.state
+    if state == "unknown" {
+        return pool.knownAccounts == 0 && pool.quotaPressure.is_none()
+            && pool.remaining.is_none() && pool.sessionRemaining.is_none()
+    }
+    if state == "emergency" && pool.historicalBlock { return true }
+    if state == "exhausted" || state == "throttled" || pool.historicalBlock {
+        return !unreadable_pool(pool)
+    }
+    if state != "ok" && state != "behind" && state != "reserve" && state != "emergency" { return false }
+    if pool.viableAccounts == 0 || pool.quotaPressure.is_none() || pool.remaining.is_none() { return false }
+    if state == "emergency" { return emergency_quota(pool) }
+    !emergency_quota(pool) && (state == "reserve") == review_reserve(pool)
+}
+
+priv fn route_pools(label: str, raw: str, report: QuotaReport) -> Option<QuotaPools> fails { InputError } {
+    let input = parse_input<RouteQuotaInput>(label, raw)?
+    if input.workPools.is_empty() { return .None }
+    let work_label = "workPools in $label"
+    let rows = parse_input<Map<str, std.json.Value>>(work_label, input.workPools)?
+    let pools = parse_input<QuotaPools>(work_label, input.workPools)?
+    if rows.keys_view().len() != 3 { fail InputError { message: "Incomplete $work_label" } }
+    for lab in ["claude", "openai", "google"] {
+        let .Some(pool) = pool_at(pools, lab) else { fail InputError { message: "Missing $lab in $work_label" } }
+        let .Some(legacy) = pool_for_lab(report, lab) else { fail InputError { message: "Missing legacy $lab for $work_label" } }
+        let .Some(row) = rows.get_view(lab) else { fail InputError { message: "Missing $lab in $work_label" } }
+        if invalid_pool_facts(legacy) || !complete_work_pool(row, pool, lab) {
+            fail InputError { message: "Invalid $lab in $work_label" }
+        }
+        // A work view may change the pacing or usable cohort, or add a stronger
+        // reconciled hold. It cannot clear a hard stop reported by the legacy view.
+        if legacy.hold != pool.hold || (legacy.stale == .Some(true) && pool.stale != .Some(true))
+            || (legacy.historicalBlock && !pool.historicalBlock)
+            || (legacy.state == "unknown" && pool.state != "unknown")
+            || (pool.viableAccounts > 0 && (legacy.knownAccounts != pool.knownAccounts
+                || legacy.remaining == .Some(0.0) || legacy.sessionRemaining == .Some(0.0))) {
+            fail InputError { message: "Conflicting $lab in $work_label" }
+        }
+        if pool.fable is .Some(work_gate) && work_gate.autoOk {
+            if legacy.fable.is_none() || legacy.fable is .Some(gate) && !gate.autoOk {
+                fail InputError { message: "Conflicting Fable gate in $work_label" }
+            }
+        }
+    }
+    .Some(pools)
 }
 
 pub fn quota_report(
@@ -297,16 +350,8 @@ pub fn quota_report(
         }
     }
     if diagnostic is .Route {
-        // Only route can use an explicit unknown. Typed defaults alone cannot
-        // distinguish omitted fields from a genuine zero count or JSON null.
-        let pools = report.pools
-        if pools.claude is .Some(c) && c.state == "unknown"
-            || pools.openai is .Some(o) && o.state == "unknown"
-            || pools.google is .Some(g) && g.state == "unknown" {
-            let data = parse_input<std.json.Value>(label, raw)?
-            if report.pools.claude is .Some(c) && !complete_unknown(data, c) { report.pools.claude = .None }
-            if report.pools.openai is .Some(o) && !complete_unknown(data, o) { report.pools.openai = .None }
-            if report.pools.google is .Some(g) && !complete_unknown(data, g) { report.pools.google = .None }
+        if route_pools(label, raw, report)? is .Some(pools) {
+            report.pools = pools
         }
     }
     report
