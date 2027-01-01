@@ -394,6 +394,7 @@ pub fn select_route(
     let rejected: Vec<RejectedCandidate> = []
     let allow_reserve = norm_role == "reviewer"
         && (policy.purpose == "peer" || policy.purpose == "release" || !policy.has_reviewer_exclusion)
+    let pin_after_quota_tier = norm_role == "owner" || norm_role == "reviewer"
 
     let card_ids = cards.models.keys_view()
     for i in 0..card_ids.len() {
@@ -414,7 +415,7 @@ pub fn select_route(
             continue
         }
         if contains_str(policy.excluded_labs, lab)
-            || (norm_role != "sweeper" && norm_role != "reviewer" && !policy.lab.is_empty() && policy.lab != lab) {
+            || (norm_role != "sweeper" && !pin_after_quota_tier && !policy.lab.is_empty() && policy.lab != lab) {
             rejected.push(RejectedCandidate { model_id: dispatch_id, lab, reason: "excluded_lab" })
             continue
         }
@@ -471,8 +472,8 @@ pub fn select_route(
     }
 
     if candidates.is_empty() { candidates = fallback }
-    if norm_role == "reviewer" && !policy.lab.is_empty() {
-        // Check for a healthy independent seat before applying a reserve pin.
+    if pin_after_quota_tier && !policy.lab.is_empty() {
+        // Check the owner floor or reviewer reserve against all eligible labs before applying the pin.
         let matched: Vec<CandidateScore> = []
         for i in 0..candidates.len() {
             if candidates[i].lab == policy.lab { matched.push(candidates[i].clone()) }
