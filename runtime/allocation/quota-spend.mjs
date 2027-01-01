@@ -276,9 +276,11 @@ const aboveHigh = new Set(['xhigh', 'extra_high', 'very_high', 'max', 'ultra', '
   'persistent', 'highest', 'extreme']);
 const efforts = new Set([null, 'none', 'minimal', 'low', 'medium', 'high', 'adaptive', ...aboveHigh]);
 const readFailures = ['missing-log', 'broken-log', 'file-limit', 'export-limit'];
-const reasons = [...readFailures, 'invalid', 'ambiguous', 'unavailable', 'partial', 'subagents',
-  'unsplit', 'requests-unknown', 'until-ended', 'overlap', 'no-total', 'window-boundary',
-  'not-measured', 'contradictory', 'in-progress'];
+const headerFields = ['format', 'host', 'hours', 'exportedAt', 'migration', 'issues', 'rows'];
+const issueKeys = [...readFailures, 'invalid', 'subagents'];
+const unknownReasons = [...readFailures, 'invalid', 'ambiguous', 'unavailable', 'partial', 'subagents',
+  'unsplit', 'overlap', 'no-total', 'window-boundary',
+  'not-measured', 'contradictory'];
 const rowFields = ['tid', 'turnId', 'runId', 'model', 'effort', 'tier', 'startedAt', 'completedAt',
   'lastActivityAt', 'active', 'usage', 'requests', 'state', 'reason'];
 
@@ -299,7 +301,7 @@ function validRecentRow(row) {
     || !efforts.has(effort)
     || !(tier === null || matches(/^[a-z][a-z0-9_-]{0,31}$/, tier))) return false;
   if (state === 'pending') return row.completedAt === null && usage === null && requests === null && reason === 'until-ended';
-  if (state === 'unknown') return usage === null && requests === null && reasons.includes(reason);
+  if (state === 'unknown') return usage === null && requests === null && unknownReasons.includes(reason);
   if (!isObject(usage) || Object.keys(usage).length !== 4
     || ![usage.inp, usage.cached, usage.created, usage.outp].every(count)
     || usage.cached + usage.created > usage.inp) return false;
@@ -314,9 +316,9 @@ function validRecentRow(row) {
 // shares a run with the previous turn but has no turn identity to replace.
 function snapshot(doc) {
   const end = timestamp(doc.exportedAt);
-  if (doc.format !== RECENT || !count(doc.migration) || end === null
+  if (!Object.keys(doc).every(key => headerFields.includes(key)) || doc.format !== RECENT || !count(doc.migration) || end === null
     || !count(doc.hours) || doc.hours < 1 || doc.hours > 23
-    || !isObject(doc.issues) || !Object.entries(doc.issues).every(([k, n]) => reasons.includes(k) && count(n) && n > 0)
+    || !isObject(doc.issues) || !Object.entries(doc.issues).every(([k, n]) => issueKeys.includes(k) && count(n) && n > 0)
     || !Array.isArray(doc.rows)) return null;
   const from = end - BigInt(doc.hours) * 60n * minute;
   const turns = new Map(), rows = [];
@@ -385,7 +387,7 @@ const safeNumber = (n) => n <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(n) : nul
 
 // Aggregate only measured vectors. Missing counts invalidate the denominator
 // without hiding a known token amount or inventing a zero.
-function summary(rows, missing = []) {
+function summary(rows, missing = [], unavailable = false) {
   const runs = new Set(), flags = new Set(), gaps = new Set(missing);
   let tokens = null, cost = null, requests = 0n, input = 0n, known = true, identified = true;
   for (const row of rows) {
@@ -404,8 +406,8 @@ function summary(rows, missing = []) {
     for (const field of ['model', 'effort', 'tier']) if (!row[field]) gaps.add(field + ' unknown');
     if (!row.tid) gaps.add('unidentified');
   }
-  const sourceGap = missing.some(gap => readFailures.includes(gap) || gap === 'child usage excluded');
-  if (!rows.length && !sourceGap && missing.every(gap => gap === 'invalid data')) tokens = cost = 0n;
+  const sourceGap = unavailable || missing.some(gap => readFailures.includes(gap) || gap === 'child usage excluded');
+  if (!rows.length && !sourceGap) tokens = cost = 0n;
   const n = known && !sourceGap && cost !== null ? safeNumber(requests) : null;
   if (known && !sourceGap && cost !== null && n === null) gaps.add('request overflow');
   const growing = rows.some(row => row.usage && !row.completedAt);
@@ -463,7 +465,12 @@ function measured(items, total) {
 }
 
 const exact = n => n === null ? null : safeNumber(n) ?? String(n);
-const scope = "Amounts cover the main agent only. Claude's compaction and helper calls are excluded.";
+function unidentifiedUsage(rows, unavailable) {
+  const { tokens, measurement } = summary(rows, [], unavailable);
+  return { unidentifiedTokens: exact(tokens), unidentifiedMeasurement: measurement };
+}
+
+const scope = "Amounts cover only the main agent and exclude Claude's compaction and helper calls.";
 const activityNote = 'More threads may be working. A long Google step can go quiet for over 15 minutes.';
 function recentReport(inputs, expected, now) {
   const { sources, problems, hours } = coverage(inputs, expected, now);
@@ -473,7 +480,7 @@ function recentReport(inputs, expected, now) {
   for (const { host, doc, reason } of sources.values()) {
     if (reason) {
       failed = true;
-      hosts.push({ host, ...summary([], [reason]), exportedAt: null, unidentifiedTokens: null,
+      hosts.push({ host, ...summary([], [reason], true), exportedAt: null, ...unidentifiedUsage([], true),
         running: null, confirmed: null, unknownActivity: null, range: null });
       continue;
     }
@@ -497,7 +504,7 @@ function recentReport(inputs, expected, now) {
     const { confirmed, unknownActivity } = group;
     hosts.push({ host, ...stats, exportedAt: doc.exportedAt, running: group.running,
       confirmed, unknownActivity, range: confirmed === null ? null : [confirmed, confirmed + unknownActivity],
-      oldRows: group.oldRows, excludedChildren: children, unidentifiedTokens: exact(summary(group.unknown).tokens) });
+      oldRows: group.oldRows, excludedChildren: children, ...unidentifiedUsage(group.unknown, false) });
   }
   const affectedCount = affectedTurns.length + excludedChildren;
   const incomplete = failed || affectedCount > 0;
@@ -511,7 +518,7 @@ function recentReport(inputs, expected, now) {
     affectedTurns, affectedCount, excludedChildren, oldRows,
     measurement: tokens === null ? 'unknown' : hosts.some(h => h.measurement === partial) ? partial : incomplete ? 'partial' : null,
     shareBasis: 'Shares cover measured usage weighted by price.', weighted: total === null ? null : shown(total),
-    unidentifiedTokens: !unidentified.length && failed ? null : exact(summary(unidentified).tokens),
+    ...unidentifiedUsage(unidentified, failed),
     hosts: measured(hosts, total), threads: ranked, activeThreads: ranked.filter(t => t.active) } };
 }
 
@@ -532,6 +539,8 @@ function runReport(f) {
 const line = (label, list) => `${label}\n${list.map((x) => `  ${x.name.padEnd(12)} ${x.share.toFixed(1).padStart(5)}%`).join('\n')}`;
 function recentText(out) {
   const value = v => v ?? 'unknown';
+  const unidentified = r => 'unidentified ' + value(r.unidentifiedTokens) + ' tokens' +
+    (r.unidentifiedTokens !== null && r.unidentifiedMeasurement ? ' (' + r.unidentifiedMeasurement + ')' : '');
   const usage = r => [
     'tokens ' + value(r.tokens) + (r.measurement && r.tokens !== null ? ' (' + r.measurement + ')' : ''),
     'weighted ' + value(r.weighted), r.share === null ? 'share unknown' : r.share.toFixed(1) + '%',
@@ -541,7 +550,7 @@ function recentText(out) {
   const lines = [
     `Recent spend · ${value(out.hours)} hours · work type unknown · exit ${out.exitCode}`,
     `${out.ranking === 'complete' ? 'Complete coverage' : 'Incomplete coverage'} · ranking ${out.ranking}`,
-    `Tokens ${value(out.tokens)}${out.measurement && out.tokens !== null ? ' (' + out.measurement + ')' : ''} · weighted ${value(out.weighted)} · unidentified ${value(out.unidentifiedTokens)} tokens`,
+    `Tokens ${value(out.tokens)}${out.measurement && out.tokens !== null ? ' (' + out.measurement + ')' : ''} · weighted ${value(out.weighted)} · ${unidentified(out)}`,
     out.shareBasis, out.scope, ...(out.countNote ? [out.countNote] : []),
     ...out.problems, 'Running threads by host',
   ];
@@ -561,7 +570,7 @@ function recentText(out) {
   }
   lines.push('Hosts');
   for (const host of out.hosts) {
-    lines.push(`  ${host.host}  ${usage(host)}  unidentified ${value(host.unidentifiedTokens)} tokens  snapshot ${value(host.exportedAt)}`);
+    lines.push(`  ${host.host}  ${usage(host)}  ${unidentified(host)}  snapshot ${value(host.exportedAt)}`);
   }
   if (out.affectedCount) {
     lines.push(`${out.affectedCount} ${out.affectedCount === 1 ? 'turn' : 'turns'} with missing or partial usage`);
