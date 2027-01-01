@@ -1,8 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import { readCouncilSeat } from './council-t3.mjs';
 import { duplicateKeys } from './lib/duplicate-keys.mjs';
-import { freshTtlFor } from './quota-pace.mjs';
 import { labOf, pick, releaseReviewEligibility } from './quota-pick.mjs';
+import { ordinaryReviewDeadline } from './quota-sources.mjs';
 
 const ID = /^[A-Za-z0-9](?:[A-Za-z0-9._~:-]|%[0-9A-Fa-f]{2})*$/;
 const DIGEST = /^[0-9a-f]{64}$/;
@@ -101,17 +101,8 @@ export function planReleaseRecovery(expected, selection) {
   try {
     const choice = pick(options);
     if (choice.action !== 'pick') return held(choice.reason);
-    const pool = options.pools[choice.lab];
-    const evidence = options.familyEvidence?.[choice.lab];
-    const checkedAt = Date.parse(evidence?.oldestCheckedAt);
-    const deadline = Date.parse(evidence?.validUntil);
-    if (pool.hold || !(checkedAt <= options.now && options.now < deadline &&
-        deadline <= checkedAt + freshTtlFor(pool.driver)) ||
-        new Date(checkedAt).toISOString() !== evidence.oldestCheckedAt ||
-        new Date(deadline).toISOString() !== evidence.validUntil ||
-        (pool.oldestCheckedAt !== undefined && pool.oldestCheckedAt !== evidence.oldestCheckedAt)) {
-      return held('ordinary release reviewer needs a current verified quota reading');
-    }
+    const deadline = ordinaryReviewDeadline(selection.g, choice.lab, options.now);
+    if (!(options.now < deadline)) return held('ordinary release reviewer needs a current verified quota reading');
     return { action: 'pick', authority: false, lab: choice.lab, target: choice.target, request, reduced: false,
       validUntil: Math.min(deadline, expected.notAfter) };
   } catch {
