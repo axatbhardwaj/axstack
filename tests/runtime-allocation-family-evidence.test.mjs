@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { DRIVERS, pacePoolViews } from '../runtime/allocation/quota-pace.mjs';
+import { DRIVERS, pacePoolViews, WEEKLY_ONLY } from '../runtime/allocation/quota-pace.mjs';
 import { finalizeQuota, gather, mergeProbeIntoDisk, probeQuota } from '../runtime/allocation/quota-sources.mjs';
 
 const table = JSON.parse(readFileSync(new URL('./fixtures/family-quota.json', import.meta.url), 'utf8'));
@@ -67,6 +67,16 @@ test('proof expires at the earliest applicable reset or oldest reading expiry', 
   const local = pacePoolViews('openai', [oldest, viable], { now });
   assertEvidence(local.familyEvidence, { remaining: 8, bindingWindow: 'weekly', checked: now - 80_000, expiry: now + 4_000 });
   assert.strictEqual(local.workPool, local.pool);
+});
+
+test('corroborated weekly-only hub quota stays private to the gathered decision', async () => {
+  const account = seat('weekly only', 4.99, 70);
+  account.usageLimits.windows.pop();
+  account.usageLimits.notApplicable = { session: WEEKLY_ONLY.codex };
+  const quota = await read([account]);
+  assertEvidence(quota.familyEvidence?.openai, { remaining: 4.99, bindingWindow: 'weekly', expiry: now + 90_000 });
+  assert.equal(Object.hasOwn(JSON.parse(JSON.stringify(quota)), 'familyEvidence'), false);
+  assert.equal(Object.hasOwn({ ...quota }, 'familyEvidence'), false);
 });
 
 test('missing quota, failed inventory, and manual holds supply no evidence', async () => {
