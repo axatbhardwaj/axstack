@@ -202,8 +202,10 @@ for (const kind of ['weekly', 'session']) {
     [1, 0, 'exhausted', 'exhausted'], [7.59, 0, 'exhausted', 'exhausted'], [8, 4, 'reserve', 'emergency'],
     [12, 10, 'ok', 'reserve'], [2, 14, 'reserve', 'ok'],
     [7.59, 7.59, 'reserve', 'reserve'],
+    ...(kind === 'session' ? [[4, null, 'throttled', 'ok'], [0, null, 'exhausted', 'ok']] : []),
   ]) {
-    test(`a write with delayed native ${kind} at ${local}% preserves the newer ${newer}% reading`, async (t) => {
+    const savedReading = newer === null ? 'weekly-only' : `${newer}%`;
+    test(`a write with delayed native ${kind} at ${local}% preserves the newer ${savedReading} reading`, async (t) => {
       const { cachePath, publish, dispatch, writeQuota, saved } = await nativeQuota(t, kind, newer);
       const persisted = readFileSync(cachePath);
       const reading = saved();
@@ -215,7 +217,9 @@ for (const kind of ['weekly', 'session']) {
       assert.equal(readFileSync(cachePath).compare(persisted), 0);
       assert.equal(work(before, 'google').state, expectedState);
 
-      assert.equal((await writeQuota(now + 1_000)).sources.agy, 't3-cache');
+      const status = await writeQuota(now + 1_000);
+      assert.equal(status.sources.agy, 't3-cache');
+      assert.equal(work(status, 'google').state, expectedState);
       const written = saved();
       const afterWrite = readFileSync(cachePath);
       const subsequent = await dispatch(now + 2_000);
@@ -224,7 +228,7 @@ for (const kind of ['weekly', 'session']) {
       assert.equal(subsequent.pools.google.state, expectedLegacy);
       const pool = work(subsequent, 'google');
       assert.equal(pool.state, expectedState);
-      if (newer === 0) assert.equal(pool[metric], null);
+      if (newer === 0 || newer === null) assert.equal(pool[metric], null);
       else close(pool[metric], newer);
       assert.deepEqual(written, reading);
     });
@@ -321,6 +325,44 @@ for (const kind of ['weekly', 'session']) {
       });
     }
   }
+
+  for (const [stricter, looser, state, reset] of [[4, 8, 'emergency', now + hour], [10, 12, 'reserve', now]]) {
+    for (const [cached, published] of [[stricter, looser], [looser, stricter]]) {
+      test(`equal-time native ${kind} at ${cached}% then ${published}% preserves ${stricter}% through clock skew`, async (t) => {
+        const { cachePath, publish, dispatch, writeQuota, saved } = await nativeQuota(t, kind, cached, undefined, reset);
+        const later = now + 5_000;
+        const at = now - 1_000;
+        const metric = kind === 'weekly' ? 'remaining' : 'sessionRemaining';
+        await writeQuota(later);
+        const before = JSON.parse(readFileSync(cachePath, 'utf8'));
+        const reading = saved();
+        assert.deepEqual(reading.attempt, { at: iso(later), ok: true });
+        assert.deepEqual(before.inventory.antigravity, reading.attempt);
+
+        publish(published, at, reset);
+        for (const quota of [await dispatch(), await writeQuota(now + 1_000)]) {
+          const pool = work(quota, 'google');
+          assert.equal(pool.state, state);
+          if (cached === 10) assert.equal(pool[metric], null);
+        }
+        const stored = saved();
+        const clocked = JSON.parse(readFileSync(cachePath, 'utf8'));
+        assert.deepEqual(stored.attempt, reading.attempt);
+        assert.deepEqual(clocked.inventory.antigravity, before.inventory.antigravity);
+        assert.deepEqual(clocked.cohorts.antigravity, before.cohorts.antigravity);
+        assert.equal(stored.checkedAt, iso(at));
+        assert.equal(stored.usageLimits.checkedAt, iso(at));
+        const window = stored.usageLimits.windows.find((w) => w.kind === kind);
+        close(100 - window.usedPercent, stricter);
+        assert.equal(window.resetsAt, iso(reset));
+
+        publish(looser, at, reset);
+        const subsequent = work(await dispatch(later + 1_000), 'google');
+        assert.equal(subsequent.state, state);
+        close(subsequent[metric], stricter);
+      });
+    }
+  }
 }
 
 for (const [kind, lower, conflict, restricted, refills] of [
@@ -390,3 +432,21 @@ test('a later native cache reading with a failed attempt cannot restore capacity
   assert.equal(subsequent.state, 'emergency');
   assert.equal(subsequent.remaining, 2);
 });
+
+for (const failed of ['attempt', 'inventory']) {
+  test(`equal-time native readings do not treat a skewed failed ${failed} as verified`, async (t) => {
+    const { cachePath, publish, writeQuota, saved } = await nativeQuota(t, 'weekly', 4, undefined, now);
+    await writeQuota(now + 5_000);
+    const before = JSON.parse(readFileSync(cachePath, 'utf8'));
+    const failedStamp = failed === 'attempt' ? Object.values(before.accounts)[0].attempt : before.inventory.antigravity;
+    failedStamp.ok = false;
+    writeFileSync(cachePath, JSON.stringify(before));
+
+    publish(8, now - 1_000, now + hour);
+    await writeQuota(now + 1_000);
+    const after = JSON.parse(readFileSync(cachePath, 'utf8'));
+    const retained = failed === 'attempt' ? saved().attempt : after.inventory.antigravity;
+    assert.deepEqual(retained, failedStamp);
+    close(100 - saved().usageLimits.windows[0].usedPercent, 8);
+  });
+}

@@ -711,6 +711,13 @@ function mergeAntigravityDriver({
         const attempt = prevAttemptMs > now ? prev.attempt : { at: iso(now), ok: true };
         accept(attempt);
       } else if (prevInvAt > now || prevAttemptMs > now) {
+        if (fresh && Number.isFinite(prevInvAt) && prevInv.ok && Number.isFinite(prevAttemptMs)
+          && prev.attempt.ok && usable(prev, now)) {
+          // Tighten the shared observation without replacing the later probe's provenance.
+          const usageLimits = keepEqualNativeRestrictions(entry.usageLimits, prev.usageLimits);
+          if (usageLimits !== prev.usageLimits) nextAccounts[key] = { ...prev, usageLimits };
+          continue;
+        }
         const evalAt = Math.max(now, prevCheckedMs);
         const prevRequireReset = !isPersistedHealthy(cache, prev, now);
         if (!hasUncoveredBlock(prev, entry, evalAt, prevRequireReset)
@@ -1044,6 +1051,11 @@ function reconcileCurrentWork(driver, local, authoritative, priorCache, localAcc
     const cachedMs = Date.parse(entry.checkedAt);
     const absentMs = Date.parse(authoritative.history?.[driver]?.absentAt?.[key]);
     if (cachedMs < checkedMs || cachedMs <= absentMs) continue;
+    if (driver === 'antigravity' && cachedMs > checkedMs) {
+      // The newer native observation can omit a session. Keep its window set intact.
+      replacements.set(account, { ...account, usageLimits: entry.usageLimits });
+      continue;
+    }
     // At the same measurement time, keep proven zeroes and binding native windows.
     if (cachedMs === checkedMs && activeSeatBlockRank(entry, now, 100) !== BLOCK_RANK.exhausted) {
       if (driver === 'antigravity') {
