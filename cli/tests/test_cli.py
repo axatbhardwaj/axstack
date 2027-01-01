@@ -1184,6 +1184,7 @@ console.log(JSON.stringify(rankHosts({
         for damaged in (None, [], partial, dict(pools, openai=None),
                         dict(pools, openai=dict(pools["openai"], lab="google")),
                         dict(pools, openai=dict(pools["openai"], quotaPressure=-1)),
+                        dict(pools, openai=dict(pools["openai"], sessionRemaining=0)),
                         dict(pools, openai={key: value for key, value in pools["openai"].items()
                                             if key != "hold"})):
             with self.subTest(damaged=damaged):
