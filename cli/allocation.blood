@@ -24,8 +24,8 @@ priv struct Assignment {
 priv struct QuotaWarning {
     lab: str
     reason: str
-    projectedExhaustionAt: str
-    weeklyResetAt: str
+    projectedExhaustionAt: Option<str> = .None
+    weeklyResetAt: Option<str> = .None
 }
 
 @derive(std.Json)
