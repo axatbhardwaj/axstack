@@ -60,9 +60,10 @@ function threadProof(payloads, threadId, binding, role, request, reply, createdA
   ] };
 }
 
-function priorRound(round, start, payloads, counts) {
+function priorRound(round, start, payloads, counts, offset = 0) {
   const target = ticketTarget(round);
-  const attempts = counts.map(([key, count], index) => {
+  const attempts = counts.map(([key, count], seatIndex) => {
+    const index = seatIndex + offset;
     const { lab, model, provider, option } = modelSpec(key);
     const threadId = `thread:prior:${round}:${index}`;
     const launchedAt = start + index;
@@ -74,12 +75,15 @@ function priorRound(round, start, payloads, counts) {
     });
     const targetLine = `base=${target.base} head=${target.head} digest=${target.digest}`;
     const verdict = round === 1 ? 'REQUEST_CHANGES' : 'APPROVE';
-    const formalReview = { verdict, resolution: round === 1 ? { at: origin + 2_500, sourceRef: 't3:repair' } : undefined };
+    const resolution = round === 1 ? { at: origin + 2_500, sourceRef: 't3:repair' } : undefined;
+    const formalReview = { verdict, lane: 'sensitive', resolution };
+    const request = `Review this exact change\nAxstack-Review: ${targetLine}`;
+    const reply = `Axstack-Review: ${verdict} lane=sensitive ${targetLine}\nExact review result.`;
     const endedAt = runs.at(-1).completedAt;
-    threadProof(payloads, threadId, runs[0], 'review', `Review this exact change\nAxstack-Review: ${targetLine}`,
-      `Axstack-Review: ${verdict} lane=sensitive ${targetLine}\nExact review result.`, launchedAt + 1, endedAt, count);
+    threadProof(payloads, threadId, runs[0], 'review', request, reply, launchedAt + 1, endedAt, count);
     return { ...location, threadId, lab, launchedAt, endedAt, taskId: `task:prior:${round}:${index}`,
-      providerInstanceId: provider, model, options: { [option]: 'high' }, role: 'review', purpose: 'own', runs, formalReview };
+      providerInstanceId: provider, model, options: { [option]: 'high' }, role: 'review', purpose: 'own', runs, formalReview,
+      dispatchedLane: 'sensitive', request, markerReplies: [{ runId: runs.at(-1).runId, text: reply, resolution }] };
   });
   return { round, target, lane: 'sensitive', writerLabs: ['openai'], excludeLabs: [], attempts };
 }
@@ -206,7 +210,10 @@ function consumerEvidence(t, install, operation, round, binding = {}) {
   const requestId = `task:${t.name.replaceAll(' ', '-')}:${operation}:${round}`;
   const { workId, location, target, requestedAt } = invocation;
   Object.assign(owner.invocation, { requestId, ...binding });
-  if ('security' in binding) owner.council.security = binding.security;
+  if ('security' in binding) {
+    owner.council.security = binding.security;
+    if (!binding.security) setHistoryLane(evidence, 'normal');
+  }
   install(evidence.payloads);
   const reconciled = [];
   const recovery = { work: { workId, location, target, requestedAt, requestId }, record, reconcileOwner: actual => {
@@ -375,7 +382,11 @@ test('holds missing, incomplete, duplicate, reordered, release and forged prior 
     e => e.owner.rounds[2].attempts[0].runs.splice(1, 1),
     e => e.owner.rounds[2].attempts[0].runs.pop(),
     e => e.owner.rounds[1].attempts[1].taskId = e.owner.rounds[0].attempts[0].taskId,
-    e => e.owner.rounds[0].attempts[0].formalReview.resolution = null,
+    e => {
+      const [attempt] = e.owner.rounds[0].attempts;
+      attempt.formalReview.resolution = null;
+      attempt.markerReplies[0].resolution = null;
+    },
     e => e.owner.rounds[3].attempts[0].launchedAt = origin + 4_000,
     e => e.owner.rounds[0].writerLabs = ['openai', 'google'],
     e => e.payloads['thread:prior:1:0'].messages.at(-1).text = 'Forged verdict.',
@@ -485,6 +496,7 @@ test('keeps honest absent, failed and interrupted attempts in the history', asyn
   const [prior] = round.attempts;
   prior.formalReview = null;
   prior.noReviewRef = 't3:completed-without-verdict';
+  prior.markerReplies = [];
   evidence.payloads[prior.threadId].messages.at(-1).text = 'Unable to give a formal verdict.';
   round.attempts.push({ ...prior, taskId: 'task:failed-launch', threadId: null, runs: [], noReviewRef: 't3:launch-failed' });
   for (const status of ['failed', 'interrupted']) {
@@ -494,7 +506,8 @@ test('keeps honest absent, failed and interrupted attempts in the history', asyn
     Object.assign(attempt.runs[0], { status, runId: runId(attempt.threadId, 1) });
     attempt.formalReview = null;
     attempt.noReviewRef = `t3:${status}`;
-    threadProof(evidence.payloads, attempt.threadId, attempt.runs[0], 'review', 'Check the patch.',
+    attempt.markerReplies = [];
+    threadProof(evidence.payloads, attempt.threadId, attempt.runs[0], 'review', attempt.request,
       'The run did not finish.', attempt.launchedAt + 1, attempt.endedAt);
     const payload = evidence.payloads[attempt.threadId];
     payload.thread.status = status;
@@ -663,4 +676,192 @@ test('full Council keeps effective cache and manual hold vetoes', async t => {
   assert.equal(councilPick(held.owner.council.proposals).action, 'held');
   install(held.payloads);
   assert.equal((await check(held)).action, 'held');
+});
+
+function priorReply(evidence, attempt) {
+  return evidence.payloads[attempt.threadId].messages.at(-1);
+}
+
+function setReviewLane(evidence, attempt, lane) {
+  const reply = priorReply(evidence, attempt);
+  reply.text = reply.text.replace(`lane=${attempt.formalReview.lane}`, `lane=${lane}`);
+  attempt.markerReplies.at(-1).text = reply.text;
+  attempt.formalReview.lane = lane;
+}
+
+function setHistoryLane(evidence, lane) {
+  for (const round of evidence.owner.rounds) {
+    round.lane = lane;
+    for (const attempt of round.attempts) {
+      attempt.dispatchedLane = lane;
+      setReviewLane(evidence, attempt, lane);
+    }
+  }
+}
+
+test('replays different observed verdict lanes in one dispatched round', async t => {
+  const evidence = fixture();
+  setReviewLane(evidence, evidence.owner.rounds[1].attempts[0], 'normal');
+  t3Fixture(t)(evidence.payloads);
+  assert.deepEqual(await check(evidence), { action: 'verified', authority: false, errors: [] });
+});
+
+test('holds a weaker invocation after a sensitive dispatch or observed verdict', async t => {
+  const install = t3Fixture(t);
+  const evidence = fixture({ security: false });
+  setHistoryLane(evidence, 'normal');
+  install(evidence.payloads);
+  assert.equal((await check(evidence)).action, 'verified');
+  const [attempt] = evidence.owner.rounds[1].attempts;
+  attempt.dispatchedLane = 'sensitive';
+  assert.equal((await check(evidence)).action, 'held');
+  attempt.dispatchedLane = 'normal';
+  setReviewLane(evidence, attempt, 'sensitive');
+  install(evidence.payloads);
+  assert.equal((await check(evidence)).action, 'held');
+});
+
+test('resumed history requires every exact marker and a sourced resolution for earlier dissent', async t => {
+  const install = t3Fixture(t);
+  const evidence = fixture();
+  const [attempt] = evidence.owner.rounds[2].attempts;
+  const final = priorReply(evidence, attempt);
+  const earlier = { ...final, runId: attempt.runs[0].runId, text: final.text.replace('APPROVE', 'REQUEST_CHANGES') };
+  evidence.payloads[attempt.threadId].messages.splice(-1, 0, earlier);
+  evidence.payloads[attempt.threadId].thread.itemCount += 1;
+  install(evidence.payloads);
+  assert.equal((await check(evidence)).action, 'held', 'cannot omit the earlier reply');
+  const marker = { runId: earlier.runId, text: earlier.text };
+  attempt.markerReplies.unshift(marker);
+  assert.equal((await check(evidence)).action, 'held', 'later approval cannot settle earlier dissent by itself');
+  marker.resolution = { at: attempt.endedAt, sourceRef: 't3:resolved-earlier-finding' };
+  assert.equal((await check(evidence)).action, 'verified');
+  marker.text += ' ';
+  assert.equal((await check(evidence)).action, 'held', 'exact raw reply');
+  marker.text = earlier.text;
+  attempt.request += ' ';
+  assert.equal((await check(evidence)).action, 'held', 'exact delegated request');
+  attempt.request = attempt.request.trimEnd();
+  marker.text = earlier.text = earlier.text.replace('REQUEST_CHANGES', 'APPROVE');
+  delete marker.resolution;
+  install(evidence.payloads);
+  assert.equal((await check(evidence)).action, 'held', 'a superseded approval also needs a disposition');
+});
+
+const malformedReplies = [
+  text => `A preamble before the verdict.\n${text}`,
+  text => `${text}\nThis repeats the Axstack-Review: marker.`,
+  text => `Here is the recorded marker inline: ${text}`,
+];
+
+function setNonVerdict(evidence, attempt, outcome, malformed = malformedReplies[0]) {
+  const reply = priorReply(evidence, attempt);
+  attempt.formalReview = null;
+  attempt.noReviewRef = 't3:terminal-disposition';
+  if (outcome === 'malformed') {
+    reply.text = malformed(reply.text);
+    attempt.markerReplies = [{ runId: reply.runId, text: reply.text,
+      resolution: { at: attempt.endedAt, sourceRef: 't3:malformed-disposition' } }];
+    return;
+  }
+  attempt.markerReplies = [];
+  if (outcome === 'interrupted') {
+    attempt.runs.at(-1).status = 'interrupted';
+    const payload = evidence.payloads[attempt.threadId];
+    payload.thread.status = 'interrupted';
+    payload.messages.pop();
+    return;
+  }
+  reply.text = 'Review ended without a formal verdict.';
+}
+
+test('reconciles resolved malformed replies without treating them as formal verdicts', async t => {
+  const install = t3Fixture(t);
+  for (const malformed of malformedReplies) {
+    const evidence = fixture();
+    const [attempt] = evidence.owner.rounds[1].attempts;
+    setNonVerdict(evidence, attempt, 'malformed', malformed);
+    install(evidence.payloads);
+    assert.deepEqual(await check(evidence), { action: 'verified', authority: false, errors: [] });
+    attempt.formalReview = { verdict: 'APPROVE', lane: 'sensitive' };
+    assert.equal((await check(evidence)).action, 'held');
+    attempt.formalReview = null;
+    attempt.markerReplies[0].resolution.at = attempt.launchedAt - 1;
+    assert.equal((await check(evidence)).action, 'held');
+  }
+});
+
+function peerStandIn(outcome) {
+  const evidence = fixture();
+  const { invocation, owner, payloads } = evidence;
+  for (const scope of [invocation, owner.invocation, owner.council]) scope.purpose = 'peer';
+  const round = owner.rounds[1];
+  const [refused, partner] = round.attempts;
+  const [substitute] = priorRound(2, origin + 1_200, payloads, [['astra', 1]], 2).attempts;
+  round.attempts.push(substitute);
+  for (const item of owner.rounds) for (const attempt of item.attempts) attempt.purpose = 'peer';
+
+  setNonVerdict(evidence, refused, outcome);
+  const partnerRun = partner.runs[0];
+  const standIn = {
+    taskId: substitute.taskId,
+    partnerTaskId: partner.taskId,
+    trigger: { taskId: refused.taskId, runId: refused.runs.at(-1).runId,
+      kind: outcome === 'malformed' ? 'flag' : 'refusal', at: refused.endedAt + 2,
+      sourceRef: 't3:provider-event', evidence: 'Provider identified this review as declined or flagged.' },
+    securityChecks: [{ runId: partnerRun.runId, at: partnerRun.startedAt + 1, check: 'reviewed access boundaries',
+      result: 'checked every protected operation against the authorization tests', sourceRef: 't3:security-check-output' }],
+  };
+  round.standIn = standIn;
+  return { evidence, round, standIn, refused, partner, substitute };
+}
+
+for (const outcome of ['malformed', 'interrupted', 'missing']) {
+  test(`historical peer stand-in with ${outcome} outcome requires separate refusal or flag`, async t => {
+    const install = t3Fixture(t);
+    const { evidence, standIn, refused } = peerStandIn(outcome);
+    install(evidence.payloads);
+    assert.deepEqual(await check(evidence), { action: 'verified', authority: false, errors: [] });
+    const trigger = standIn.trigger;
+    delete standIn.trigger;
+    assert.equal((await check(evidence)).action, 'held', 'an outcome alone grants no stand-in');
+    standIn.trigger = { ...trigger, sourceRef: refused.noReviewRef };
+    assert.equal((await check(evidence)).action, 'held', 'a generic disposition is not separate evidence');
+  });
+}
+
+test('peer stand-in needs a preceding same-target refusal, two independent bindings and security work', async t => {
+  const install = t3Fixture(t);
+  const controls = [
+    ({ evidence, round }) => {
+      for (const scope of [evidence.invocation, evidence.owner.invocation, evidence.owner.council]) scope.purpose = 'own';
+      for (const item of evidence.owner.rounds) for (const attempt of item.attempts) attempt.purpose = 'own';
+      assert.equal(round.standIn.taskId, round.attempts.at(-1).taskId);
+    },
+    ({ round, substitute }) => { round.excludeLabs = [substitute.lab]; },
+    ({ round, partner }) => { round.excludeLabs = [partner.lab]; },
+    ({ round, refused }) => { round.excludeLabs = [refused.lab]; },
+    ({ standIn, substitute }) => { standIn.trigger.at = substitute.launchedAt + 1; },
+    ({ evidence, standIn }) => { standIn.trigger.taskId = evidence.owner.rounds[0].attempts[0].taskId; },
+    ({ standIn, partner }) => { standIn.trigger.runId = partner.runs[0].runId; },
+    ({ standIn }) => { standIn.securityChecks = []; },
+    ({ standIn }) => { standIn.securityChecks[0] = { lane: 'sensitive' }; },
+    ({ standIn, substitute }) => { standIn.securityChecks[0].runId = substitute.runs[0].runId; },
+    ({ standIn, substitute }) => { standIn.partnerTaskId = substitute.taskId; },
+    ({ evidence, round }) => {
+      const [available] = priorRound(2, origin + 1_160, evidence.payloads, [['neon', 1]], 3).attempts;
+      available.purpose = 'peer';
+      round.attempts.splice(-1, 0, available);
+    },
+    ({ evidence, refused }) => {
+      refused.request += '\nDifferent delegated review scope.';
+      evidence.payloads[refused.threadId].messages[0].text += '\nDifferent delegated review scope.';
+    },
+  ];
+  for (const change of controls) {
+    const replay = peerStandIn('missing');
+    change(replay);
+    install(replay.evidence.payloads);
+    assert.equal((await check(replay.evidence)).action, 'held', String(change));
+  }
 });

@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
+import { LANES, strictest } from '../review/lane-vote.mjs';
 import { verifyCouncilRecord } from './council-record.mjs';
-import { readPriorAttempt, readPriorReview } from './council-t3.mjs';
+import { readPriorReviewHistory } from './council-t3.mjs';
 import { instantOf } from './lib/instant.mjs';
 import { DRIVERS, LABS, freshTtlFor, normalizeWindow, pacePoolViews, poolBasis } from './quota-pace.mjs';
 import { REVIEWER_MODELS, labOf, modelSpec, pick } from './quota-pick.mjs';
@@ -9,7 +10,6 @@ import { reviewBudget } from './review-budget.mjs';
 const OPERATIONS = ['reviewer', 'launch', 'named-launch', 'standard-race', 'budget-race'];
 const LOCATION = ['parentThreadId', 'projectId', 'environmentId', 'worktreePath'];
 const TERMINAL = ['completed', 'failed', 'interrupted', 'cancelled', 'rolled_back'];
-const LANES = ['fast', 'normal', 'sensitive'];
 const REVIEW_MODELS_BY_LAB = { claude: 'opus', openai: 'astra', google: 'neon' };
 const ID = /^[A-Za-z0-9](?:[A-Za-z0-9._~:-]|%[0-9A-Fa-f]{2})*$/;
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -99,47 +99,56 @@ function readbackMatches(observed, attempt, latest) {
 }
 
 function checkReviewReadback(attempt, round, latest, invokedAt) {
-  const { threadId, parentThreadId, projectId, providerInstanceId, model } = attempt;
-  const expected = { threadId, parentThreadId, projectId, providerInstanceId, model, runId: latest.runId };
-  const options = { location: attempt };
-  if (attempt.formalReview === null) {
-    if (!text(attempt.noReviewRef)) return 'prior review attempt has no reconciled disposition';
-    const observed = readPriorAttempt({ ...expected, status: latest.status }, options);
-    return readbackMatches(observed, attempt, latest) ? null : 'direct T3 readback did not confirm the no-review disposition';
+  const { threadId, parentThreadId, projectId, providerInstanceId, model, role, request, markerReplies } = attempt;
+  const observed = readPriorReviewHistory({
+    threadId, parentThreadId, projectId, providerInstanceId, model, role, request, markerReplies,
+    status: latest.status, runId: latest.runId, target: round.target,
+  }, { location: attempt });
+  if (!readbackMatches(observed, attempt, latest)) return 'direct T3 prior review differs from reconciled history';
+
+  const last = observed.replies.at(-1);
+  const current = latest.status === 'completed' && last?.kind === 'verdict' ? last : null;
+  if (current) {
+    if (!object(attempt.formalReview)
+      || attempt.formalReview.verdict !== current.verdict || attempt.formalReview.lane !== current.lane)
+      return 'prior review verdict or lane differs from direct T3 readback';
+  } else if (attempt.formalReview !== null || !text(attempt.noReviewRef)) {
+    return 'prior review has no matching formal verdict or no-verdict disposition';
   }
-  if (!object(attempt.formalReview)) return 'missing prior formal review verdict';
-  const { verdict, resolution } = attempt.formalReview;
-  if (latest.status !== 'completed' || !['APPROVE', 'REQUEST_CHANGES', 'INCOMPLETE'].includes(verdict))
-    return 'formal review requires a completed run and a recognized verdict';
-  if (verdict === 'REQUEST_CHANGES' && !(time(latest.completedAt) <= time(resolution?.at)
-      && time(resolution?.at) <= invokedAt && text(resolution?.sourceRef)))
-    return 'prior review dissent is unresolved';
-  const { base, head, digest } = round.target;
-  const target = `base=${base} head=${head} digest=${digest}`;
-  const observed = readPriorReview({
-    ...expected,
-    requestLine: `Axstack-Review: ${target}`,
-    replyLine: `Axstack-Review: ${verdict} lane=${round.lane} ${target}`,
-  }, options);
-  return readbackMatches(observed, attempt, latest) ? null : 'direct T3 prior review readback differs from reconciled history';
+
+  const lanes = [attempt.dispatchedLane];
+  const runs = new Map(attempt.runs.map(run => [run.runId, run]));
+  let markerIndex = 0;
+  for (const reply of observed.replies) {
+    if (reply.kind === 'absent') continue;
+    const { resolution } = markerReplies[markerIndex++];
+    if (reply.kind === 'verdict') lanes.push(reply.lane);
+    if (reply === current && reply.verdict !== 'REQUEST_CHANGES') continue;
+    if (!text(resolution?.sourceRef) || !(time(runs.get(reply.runId)?.completedAt) <= time(resolution.at)
+      && time(resolution.at) <= invokedAt)) return 'prior dissent, superseded verdict or malformed reply lacks a sourced resolution';
+  }
+  return { lane: strictest(lanes), verdict: current?.verdict ?? null };
 }
 
 function checkAttempt(attempt, round, earliest, latest, history) {
   if (!hasLocation(attempt) || !addIdentities(history, attempt.taskId)
     || !REVIEWER_MODELS.includes(attempt.model) || !id(attempt.providerInstanceId)
-    || !Array.isArray(attempt.runs)) return 'invalid or repeated prior review attempt';
+    || !Array.isArray(attempt.runs) || !Array.isArray(attempt.markerReplies)
+    || !LANES.includes(attempt.dispatchedLane) || !text(attempt.request)) return 'invalid or repeated prior review attempt';
   const lab = labOf(attempt.model);
   const effortKey = modelSpec(REVIEW_MODELS_BY_LAB[lab]).option;
   const launchedAt = time(attempt.launchedAt);
   const endedAt = time(attempt.endedAt);
-  if (round.writerLabs.includes(lab) || round.excludeLabs.includes(lab) || attempt.lab !== lab
+  const claimedStandIn = history.purpose === 'peer' && round.standIn?.taskId === attempt.taskId;
+  if ((round.writerLabs.includes(lab) && !claimedStandIn) || round.excludeLabs.includes(lab) || attempt.lab !== lab
     || attempt.role !== 'review' || attempt.purpose !== history.purpose
     || !isDeepStrictEqual(attempt.options, { [effortKey]: 'high' })
     || !(earliest <= launchedAt && launchedAt <= endedAt && endedAt <= latest)
     || !inCustody(history.custody, attempt, launchedAt, endedAt)) return 'prior review binding or timing differs';
   if (attempt.threadId === null) {
-    return attempt.runs.length === 0 && attempt.formalReview === null && text(attempt.noReviewRef)
-      ? null : 'unreconciled prior launch without a T3 thread';
+    return attempt.runs.length === 0 && attempt.markerReplies.length === 0
+      && attempt.formalReview === null && text(attempt.noReviewRef)
+      ? { lane: attempt.dispatchedLane, verdict: null } : 'unreconciled prior launch without a T3 thread';
   }
   if (!addIdentities(history, attempt.threadId) || !attempt.runs.length)
     return 'missing or repeated prior review thread';
@@ -151,6 +160,52 @@ function checkAttempt(attempt, round, earliest, latest, history) {
     previous = time(run.completedAt);
   }
   return checkReviewReadback(attempt, round, attempt.runs.at(-1), history.invokedAt);
+}
+
+function validStandInTrigger(trigger, refused, substitute) {
+  if (!['refusal', 'flag'].includes(trigger?.kind) || !text(trigger.sourceRef) || !text(trigger.evidence)
+    || trigger.sourceRef === refused.noReviewRef
+    || refused.markerReplies.some(reply => reply.resolution?.sourceRef === trigger.sourceRef)
+    || !(time(refused.endedAt) <= time(substitute.launchedAt))) return false;
+  const run = refused.runs.find(run => run.runId === trigger.runId);
+  const since = refused.threadId === null && trigger.runId === null ? refused.launchedAt : run?.requestedAt;
+  return time(since) <= time(trigger.at) && time(trigger.at) <= time(substitute.launchedAt);
+}
+
+function hasPartnerSecurityProof(checks, partner) {
+  return Array.isArray(checks) && checks.length > 0 && [...checks].every(check => {
+    if (!text(check?.check) || !text(check.result) || !text(check.sourceRef)) return false;
+    const run = partner.runs.find(run => run.runId === check.runId);
+    return run?.status === 'completed' && time(run.startedAt) <= time(check.at) && time(check.at) <= time(run.completedAt);
+  });
+}
+
+function refusedLabStillAvailable(checked, refused, substitute) {
+  const replacementTime = time(substitute.launchedAt);
+  return [...checked.values()].some(({ attempt, verdict }) => attempt !== refused
+    && attempt.lab === refused.lab && time(attempt.launchedAt) <= replacementTime
+    && (time(attempt.endedAt) > replacementTime || verdict === 'APPROVE' || verdict === 'REQUEST_CHANGES'));
+}
+
+// The owner verifies the actual provider event and security tool evidence in
+// T3. The projection must bind them to this round's observed attempts.
+function validPeerStandIn(round, checked, purpose) {
+  const { standIn } = round;
+  if (purpose !== 'peer' || !object(standIn)) return false;
+  const substitute = checked.get(standIn.taskId)?.attempt;
+  const partnerCheck = checked.get(standIn.partnerTaskId);
+  const refusalCheck = checked.get(standIn.trigger?.taskId);
+  const partner = partnerCheck?.attempt;
+  const refused = refusalCheck?.attempt;
+  if (!substitute?.threadId || !partner?.threadId || !refused || !round.writerLabs.includes(substitute.lab)
+    || !['APPROVE', 'REQUEST_CHANGES'].includes(partnerCheck.verdict) || refusalCheck.verdict === 'APPROVE'
+    || partner.request !== substitute.request || refused.request !== substitute.request) return false;
+
+  const outside = LABS.filter(lab => !round.writerLabs.includes(lab) && !round.excludeLabs.includes(lab));
+  return partner.lab !== refused.lab && outside.includes(partner.lab) && outside.includes(refused.lab)
+    && outside.every(lab => lab === partner.lab || lab === refused.lab)
+    && !refusedLabStillAvailable(checked, refused, substitute)
+    && validStandInTrigger(standIn.trigger, refused, substitute) && hasPartnerSecurityProof(standIn.securityChecks, partner);
 }
 
 function checkHistory(owner, invocation, councilOpen, councilClosed) {
@@ -169,11 +224,20 @@ function checkHistory(owner, invocation, councilOpen, councilClosed) {
     const beforeCouncil = round.round < recoveryRound;
     const earliest = beforeCouncil ? previous : Math.max(previous, councilClosed);
     const latest = beforeCouncil ? councilOpen : history.invokedAt;
+    const checked = new Map();
+    let lane = round.lane;
+    let lastLaunch = earliest;
     for (const attempt of round.attempts) {
-      const problem = checkAttempt(attempt, round, earliest, latest, history);
-      if (problem) return problem;
+      const observed = checkAttempt(attempt, round, lastLaunch, latest, history);
+      if (typeof observed === 'string') return observed;
+      lastLaunch = time(attempt.launchedAt);
+      checked.set(attempt.taskId, { ...observed, attempt });
+      lane = strictest([lane, observed.lane]);
     }
     if (!round.attempts.some(attempt => attempt.threadId !== null)) return 'prior review round lacks a launched review';
+    if (lane === 'sensitive' && !invocation.security) return 'current invocation cannot downgrade a sensitive review history';
+    if (round.standIn != null && !validPeerStandIn(round, checked, invocation.purpose))
+      return 'historical peer stand-in lacks a verified refusal, eligible pair or independent security work';
     previous = round.attempts.reduce((end, attempt) => Math.max(end, time(attempt.endedAt)), earliest);
   }
   return history;
@@ -291,9 +355,11 @@ function derivePlan(council, history, start, end) {
  * result (`g`) for each stage without copying its pools. It must page T3 activity across
  * coordinators and all children, check attempts, transfer and work continuity,
  * reconcile actual effects, catalog/capability rereads, quotas and dissent, and
- * reject missing sources. It must never be constructed from the submitted file,
- * a digest, or a self-attestation. The direct readers below cross-check the
- * formal reviews and Council seats. Verification conveys no action authority.
+ * reject missing sources. For a historical peer stand-in, the owner also checks
+ * the separate refusal or flag and the partner's check-specific security work.
+ * The callback must never be constructed from the submitted file, a digest, or
+ * a self-attestation. Direct readers cross-check all prior requests and marker
+ * replies and all Council seats. Verification conveys no action authority.
  */
 export async function verifyReviewRecovery(invocation, record, reconcile) {
   if (!validInvocation(invocation) || !object(record) || typeof reconcile !== 'function')
