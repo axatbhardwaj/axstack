@@ -5,9 +5,11 @@ const MAX_MESSAGES = 1000;
 const MAX_OUTPUT = 8 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 15_000;
 const COUNCIL_ROLES = ['design', 'research', 'review'];
+const REVIEW_ENDS = ['completed', 'failed', 'interrupted', 'cancelled', 'rolled_back'];
 const THREAD_IDENTITY = ['threadId', 'parentThreadId', 'projectId', 'providerInstanceId', 'model'];
 const IDENTIFIER = /^[A-Za-z0-9](?:[A-Za-z0-9._~:-]|%[0-9A-Fa-f]{2})*$/;
 const UTC_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const REVIEW_MARKER = 'Axstack-Review:';
 const REVIEW_REPLY = /^Axstack-Review: (?:APPROVE|REQUEST_CHANGES|INCOMPLETE) lane=(?:fast|normal|sensitive) (base=([0-9a-f]{40}|[0-9a-f]{64}) head=([0-9a-f]{40}|[0-9a-f]{64}) digest=[0-9a-f]{64})$/;
 
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -67,7 +69,7 @@ function threadTimes(thread) {
   return { created, end: settled };
 }
 
-function checkMessages(messages, thread) {
+function checkMessages(messages, thread, terminalStatus) {
   const { threadId, parentThreadId, runCount } = thread;
   const [request, ...replies] = messages;
   if (request?.role !== 'user' || request.runId !== runId(threadId, 1)
@@ -91,13 +93,13 @@ function checkMessages(messages, thread) {
   }
 
   const final = replies.at(-1);
-  if (final?.runId !== thread.latestRunId || !messageText(final.text)) {
+  if (terminalStatus === 'completed' && (final?.runId !== thread.latestRunId || !messageText(final.text))) {
     return fail(threadId, 'missing final assistant reply on the latest run');
   }
-  return { request, final };
+  return { request, final, replies };
 }
 
-function readThread(expected, timeoutMs, firstRunOnly, location) {
+function readThread(expected, timeoutMs, firstRunOnly, location, terminalStatus = 'completed') {
   const id = expected?.threadId;
   if (!object(expected) || !THREAD_IDENTITY.every((field) => identifier(expected[field]))
     || id === expected.parentThreadId
@@ -123,7 +125,7 @@ function readThread(expected, timeoutMs, firstRunOnly, location) {
   const times = threadTimes(thread);
   if (times === null) return unknown(id, 't3 thread timestamps are missing or inconsistent');
 
-  if (error !== null || thread.status !== 'completed' || thread.activeRunId !== null
+  if (error !== null || thread.status !== terminalStatus || thread.activeRunId !== null
     || thread.pendingRequestCount !== 0
     || ['pendingQuestionRequestIds', 'pendingBackgroundTasks'].some((field) =>
       thread[field] != null && (!Array.isArray(thread[field]) || thread[field].length !== 0))) {
@@ -151,7 +153,7 @@ function readThread(expected, timeoutMs, firstRunOnly, location) {
     return fail(id, 'thread run does not match the expected ordinal');
   }
 
-  const checked = checkMessages(messages, thread);
+  const checked = checkMessages(messages, thread, terminalStatus);
   if (checked.status) return checked;
   const { parentThreadId, projectId, providerInstanceId, model, runCount, createdAt, updatedAt, settledAt } = thread;
   return {
@@ -188,20 +190,32 @@ export function readCouncilSeat(seat, { timeoutMs = DEFAULT_TIMEOUT_MS, location
 }
 
 /** Match a prior formal review request and final reply, including resumed runs. */
-export function readPriorReview(prior, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+export function readPriorReview(prior, { timeoutMs = DEFAULT_TIMEOUT_MS, location } = {}) {
   const id = prior?.threadId;
   const reply = typeof prior?.replyLine === 'string' && REVIEW_REPLY.exec(prior.replyLine);
   if (!reply || reply[2].length !== reply[3].length || prior.requestLine !== `Axstack-Review: ${reply[1]}`) {
     return fail(id, 'invalid formal review request and reply lines');
   }
 
-  const read = readThread(prior, timeoutMs, false);
+  const read = readThread(prior, timeoutMs, false, location);
   if (read.status) return read;
   const requests = read.request.text.split(/\r?\n/).filter((line) => /^Axstack-Review:\s+base=/.test(line.trim()));
   const firstLine = read.final.text.replace(/^[\r\n]+/, '').split(/\r?\n/, 1)[0];
   if (!read.request.text.startsWith(rolePrefix('review')) || requests.length !== 1 || requests[0] !== prior.requestLine
-    || firstLine !== prior.replyLine || read.final.text.split('Axstack-Review:').length !== 2) {
+    || firstLine !== prior.replyLine || read.final.text.split(REVIEW_MARKER).length !== 2) {
     return fail(id, 'formal review request or final reply differs from the supplied lines');
+  }
+  return read.observed;
+}
+
+/** Reconcile a launched prior attempt with no formal verdict on any observed run. */
+export function readPriorAttempt(prior, { timeoutMs = DEFAULT_TIMEOUT_MS, location } = {}) {
+  if (!REVIEW_ENDS.includes(prior?.status)) return fail(prior?.threadId, 'invalid prior attempt status');
+  const read = readThread(prior, timeoutMs, false, location, prior.status);
+  if (read.status) return read;
+  if (!read.request.text.startsWith(rolePrefix('review')) || read.replies.some(reply =>
+    reply.text.split(/\r?\n/).some(line => line.trimStart().startsWith(REVIEW_MARKER)))) {
+    return fail(prior.threadId, 'prior attempt contains a formal review or differs from its delegated role');
   }
   return read.observed;
 }
