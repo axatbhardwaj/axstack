@@ -38,10 +38,10 @@ export function fixture(t) {
     CREATE TABLE @runs(run_id TEXT PRIMARY KEY, thread_id TEXT, status TEXT, requested_at TEXT, completed_at TEXT, payload_json TEXT);
     CREATE INDEX @runs_recovery_idx ON @runs(status) WHERE status IN ('queued','preparing','starting','running','waiting');
     CREATE TABLE @run_attempts(attempt_id TEXT PRIMARY KEY, run_id TEXT, payload_json TEXT);
-    CREATE INDEX attempts ON @run_attempts(run_id);
+    CREATE INDEX @run_attempts_run_ordinal_idx ON @run_attempts(run_id);
     CREATE TABLE @provider_turns(provider_turn_id TEXT PRIMARY KEY, thread_id TEXT, run_attempt_id TEXT,
       status TEXT, started_at TEXT, completed_at TEXT, payload_json TEXT);
-    CREATE INDEX turns ON @provider_turns(run_attempt_id);
+    CREATE INDEX @provider_turns_attempt_idx ON @provider_turns(run_attempt_id);
     CREATE TABLE @turn_items(run_id TEXT, provider_turn_id TEXT, ordinal INTEGER, updated_at TEXT);
     CREATE INDEX @turn_items_run_ordinal_idx ON @turn_items(run_id, ordinal);`);
   function insert(table, ...values) {
