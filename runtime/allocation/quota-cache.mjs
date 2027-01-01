@@ -642,7 +642,7 @@ function mergeHubDriver({
 }
 
 // For one observation, keep the stricter native window that was binding when measured.
-function keepEqualNativeRestrictions(previous, current) {
+function keepEqualNativeRestrictions(previous, current, { keepLaterReset = false } = {}) {
   const observedAt = Date.parse(previous.checkedAt);
   const restricted = previous.windows.filter((w) => (
     ((w.kind === 'weekly' && w.id === 'gemini_weekly') || (w.kind === 'session' && w.id === 'gemini_5h'))
@@ -653,7 +653,10 @@ function keepEqualNativeRestrictions(previous, current) {
 
   const windows = current.windows.map((w) => {
     const prior = restricted.find((p) => p.kind === w.kind && p.id === w.id);
-    return prior && prior.usedPercent > w.usedPercent ? normalizeWindow(prior) : w;
+    if (!prior || prior.usedPercent < w.usedPercent) return w;
+    const laterReset = keepLaterReset && prior.resetsAt !== undefined
+      && (!canonical(w.resetsAt) || Date.parse(prior.resetsAt) > Date.parse(w.resetsAt));
+    return prior.usedPercent > w.usedPercent || laterReset ? normalizeWindow(prior) : w;
   });
   const session = restricted.find((w) => w.kind === 'session');
   if (session && !windows.some((w) => w.kind === 'session')) windows.push(normalizeWindow(session));
@@ -714,7 +717,7 @@ function mergeAntigravityDriver({
         if (fresh && Number.isFinite(prevInvAt) && prevInv.ok && Number.isFinite(prevAttemptMs)
           && prev.attempt.ok && usable(prev, now)) {
           // Tighten the shared observation without replacing the later probe's provenance.
-          const usageLimits = keepEqualNativeRestrictions(entry.usageLimits, prev.usageLimits);
+          const usageLimits = keepEqualNativeRestrictions(entry.usageLimits, prev.usageLimits, { keepLaterReset: true });
           if (usageLimits !== prev.usageLimits) nextAccounts[key] = { ...prev, usageLimits };
           continue;
         }
@@ -1077,8 +1080,10 @@ function reconcileCurrentWork(driver, local, authoritative, priorCache, localAcc
 
   const { workPool } = pacePoolViews(lab, rows.map((row) => replacements.get(row) ?? row), { now, ...display });
   if (workPool.fable) {
+    // A delayed family hold cannot close the model allowance on a reconciled work pool.
+    const localUsage = local.workPool.fable.used ?? fableGate(basis.healthy.map(({ paced }) => paced), workPool).used;
     workPool.fable.autoOk &&= local.workPool.fable.autoOk;
-    workPool.fable.councilOk &&= local.workPool.fable.councilOk;
+    workPool.fable.councilOk &&= Math.max(localUsage ?? 0, local.pool.fable.used ?? 0) < 95;
   }
   if (isDeepStrictEqual(workPool, local.workPool)) return local;
   return { ...local, workPool: isDeepStrictEqual(workPool, local.pool) ? local.pool : workPool };
