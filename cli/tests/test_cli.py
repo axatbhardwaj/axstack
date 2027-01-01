@@ -1931,7 +1931,7 @@ setTimeout(()=>{}, 70000);
                 self.assertTrue(all(type(v) in (int, float)
                                     for v in scores.values()))
         after = self.write("old-cards.json", cards)
-        args = ["route", "--strength", "other", "--node", self.node, *self.route_quota()]
+        args = ["route", "--strength", "coding_bugfix", *self.real_allocation()]
         self.assertEqual(self.cli(*args, "--cards", before),
                          self.cli(*args, "--cards", after))
 
