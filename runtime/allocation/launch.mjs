@@ -44,6 +44,9 @@ Optional --purpose is separate from --task. Choose it to match the job.
   peer            Reviewer checking someone else's pull request, e.g. a
                   contributor's patch. Favours Google when pools are close
                   and permits human work without a writer lab.
+  release         Mandatory release or installation reviewer. Requires all
+                  writer labs and prefers eligible healthy pools to reserves.
+                  Selects the reviewer and grants no release or installation authority.
   maintenance     Sweeper doing routine upkeep, e.g. collect stale issues.
                   Requires Haiku medium and --tokens. Stops above ${MAINTENANCE_TOKENS.toLocaleString('en-US')} tokens.
 Verifiers accept no purpose. Drivers have no complexity purpose. Describe
