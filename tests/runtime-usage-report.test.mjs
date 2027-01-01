@@ -7,12 +7,12 @@ import { test } from 'node:test';
 import { fixture, now, iso } from './usage-fixture.mjs';
 
 const cli = ['runtime/allocation/quota.mjs', 'spend', 'report'];
-const tid = 'private-marker-thread';
+const tid = 'hidden-id-thread';
 function run(home, args, status, preload = '', flags = []) {
   const script = 'Date.now = () => ' + now + ';\n' + preload;
   const result = spawnSync(process.execPath, [...flags, '--import=data:text/javascript,' + encodeURIComponent(script), ...args],
     { encoding: 'utf8', env: { HOME: home, PATH: process.env.PATH }, timeout: 10000 });
-  assert.doesNotMatch(result.stdout + result.stderr, /private-marker|fixture-title-marker/);
+  assert.doesNotMatch(result.stdout + result.stderr, /hidden-id|private-marker|fixture-title-marker/);
   assert.equal(result.status, status, result.error?.message ?? result.stderr + result.stdout);
   return result;
 }
@@ -38,7 +38,7 @@ function report(f, files = [f.out], status = 0, args = [], preload, flags) {
 
 test('fresh Claude activity survives an unmeasured running turn', t => {
   const f = fixture(t);
-  f.turn({ id: 'private-marker-turn', thread: tid, provider: 'claudeAgent', start: -5, end: null, steps: [-1] });
+  f.turn({ id: 'hidden-id-turn', thread: tid, provider: 'claudeAgent', start: -5, end: null, steps: [-1] });
   assert.equal(f.collect().rows[0].reason, 'not-measured');
   const result = report(f);
   assert.equal(result.hosts[0].confirmed, 1);
