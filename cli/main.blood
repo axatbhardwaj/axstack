@@ -33,7 +33,8 @@ priv fn route_usage() -> str {
     s.push("                             release selects an independent reviewer for a required release or installation review.\n")
     s.push("  --tokens N                 Required for maintenance and scout panels (Haiku limit 80000)\n")
     s.push("  --lab LAB                  Pin claude|openai|google for a driver, author or owner\n")
-    s.push("  --author-lab LAB|MODEL     Repeat for each writer for review or author continuity. Alias: --exclude-lab\n")
+    s.push("  --author-lab LAB|MODEL     Repeat for each writer for review or author continuity\n")
+    s.push("  --exclude-lab LAB|MODEL    Alias for --author-lab for reviewers only\n")
     s.push("  --exclude LAB|MODEL        Additional reviewer exclusion, repeatable\n")
     s.push("  --security                 Apply the launch path's security rules\n")
     s.push("  --allow-expanded-models    Unsupported. Use the launch path's model.\n")
@@ -169,6 +170,7 @@ priv fn run_route(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Env, st
     let aliases_path = ""
     let live_load = false
     let role = "driver"
+    let legacy_writer = false
     let forwarded: Vec<str> = []
     let seen: Vec<str> = []
     let direct_strength = ""
@@ -245,8 +247,9 @@ priv fn run_route(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Env, st
                 fail InputError { message: "Invalid value for $a" }
             }
             if a == "--exclude-lab" {
+                legacy_writer = true
                 let .Some(writer) = resolve_lab_or_model(value) else {
-                    fail InputError { message: "Invalid writer for --exclude-lab" }
+                    fail InputError { message: "Use a valid writer for --exclude-lab, the reviewer alias for --author-lab." }
                 }
                 forwarded.push("--author-lab")
                 forwarded.push(writer)
@@ -268,6 +271,9 @@ priv fn run_route(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Env, st
         i += 1
     }
 
+    if legacy_writer && role != "reviewer" {
+        fail InputError { message: "Only reviewers accept --exclude-lab, so use --author-lab for author continuity." }
+    }
     let dispatcher = role == "owner" || role == "scout"
     if dispatcher && !flags.cards.is_empty() {
         fail InputError { message: "Omit --cards because the dispatcher uses no cards for this role." }
@@ -339,7 +345,7 @@ priv fn run_route(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Env, st
     if standard { decision.notes.push("--tier standard is accepted for compatibility and the launch path chooses the effort.") }
     if dispatcher && !router_set && !direct_strength.is_empty() { decision.ignored_hints.push("--strength") }
     if !quota_path.is_empty() {
-        decision.reason = "The launch path cannot read a saved quota report yet. Both status and candidates still read it."
+        decision.reason = "The launch path cannot read a saved quota report yet. Both status and candidates still accept saved reports."
         decision.unchecked.push("live quota")
     } else {
         allocate(mut decision, paths, dispatcher, forwarded)?
