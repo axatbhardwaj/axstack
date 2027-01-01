@@ -304,7 +304,7 @@ describe('launch helper', { concurrency: 2 }, () => {
     assert.doesNotMatch(estimated.reason, /no healthy|judgment/i);
     assert.match(estimated.reason, /estimated/);
     save(events, [{ error: 'hub unavailable' }, { kind: 'antigravity', error: 'unavailable' }]);
-    assert.equal((await run(driver)).unknownPools.length, 3);
+    assert.equal((await run(driver, 2)).unknownPools.length, 3);
   });
 
   test('a sole healthy driver pool needs no score comparison', async t => {
@@ -455,23 +455,21 @@ describe('launch helper', { concurrency: 2 }, () => {
     }
   });
 
-  test('user choices behind pace and with unknown quota follow the same lab as dispatch', async t => {
+  test('a named driver behind pace retains its measured dispatcher binding', async t => {
     const { run, args, live, events, save } = fixture(t);
-    for (const state of ['behind', 'unknown']) {
-      save(events, usage('ok', state));
-      const query = [...driver, '--capabilities', live];
-      const usual = await run(query);
-      assert.notEqual(usual.delegateArgs.target.model, opus);
-      assert.equal(usual.pools.claude.state, state);
-      const picked = await run([...query, ...user(opus)]);
-      const expected = await dispatch(parseArgs([...args, ...role('driver'), '--lab', 'claude', '--capabilities', live]));
-      assert.deepEqual(picked.delegateArgs, expected.result.delegateArgs);
-      assert.equal(picked.usualModel, usual.delegateArgs.target.model);
-      assert.equal(picked.taskUsed, false);
-      assert.equal(picked.pools.claude.state, state);
-      assert.equal(picked.unknownPools.includes('claude'), state === 'unknown');
-      assert.equal(picked.rule, 'user');
-    }
+    save(events, usage('ok', 'behind'));
+    const query = [...driver, '--capabilities', live];
+    const usual = await run(query);
+    assert.notEqual(usual.delegateArgs.target.model, opus);
+    assert.equal(usual.pools.claude.state, 'behind');
+    const picked = await run([...query, ...user(opus)]);
+    const expected = await dispatch(parseArgs([...args, ...role('driver'), '--lab', 'claude', '--capabilities', live]));
+    assert.deepEqual(picked.delegateArgs, expected.result.delegateArgs);
+    assert.equal(picked.usualModel, usual.delegateArgs.target.model);
+    assert.equal(picked.taskUsed, false);
+    assert.equal(picked.pools.claude.state, 'behind');
+    assert.equal(picked.unknownPools.includes('claude'), false);
+    assert.equal(picked.rule, 'user');
   });
 
   test('unusual choices take effort from the role even when its usual model is absent', async t => {
@@ -620,8 +618,10 @@ describe('launch helper', { concurrency: 2 }, () => {
       await refuse(driver, astra, new RegExp(state));
     }
     save(events, usage());
-    save(events, usage('ok', 'exhausted'));
-    await refuse([...driver, '--capabilities', live], sonnet, /exhausted/);
+    for (const state of ['exhausted', 'unknown', 'stale']) {
+      save(events, usage('ok', state));
+      await refuse([...driver, '--capabilities', live], sonnet, new RegExp(state));
+    }
     save(events, usage());
     const cache = save(join(dir, 'cache'), { version: 1, accounts: {}, holds: { openai: reset } });
     await refuse([...driver, '--cache-file', cache], astra, /manual/);
@@ -815,7 +815,7 @@ describe('launch helper', { concurrency: 2 }, () => {
     assert.match(maintenance.purposeReason, /without.*tokens/i);
   });
 
-  test('unreadable quota follows the dispatcher for the named model in every role', async t => {
+  test('unreadable quota holds named launch and dispatch in every role', async t => {
     const { run, args, live, save, events } = fixture(t);
     save(events, []);
     for (const [name, extra, model, lab] of [
@@ -824,9 +824,10 @@ describe('launch helper', { concurrency: 2 }, () => {
     ]) {
       const flags = [...role(name), ...extra, '--capabilities', live];
       const ordinary = await dispatch(parseArgs([...args, ...flags]), { onlyLab: lab });
-      const result = await run([...flags, ...task('coding_bugfix'), ...user(model)], ordinary.code);
-      assert.deepEqual(result.delegateArgs, ordinary.result.delegateArgs);
-      assert.equal(result.delegateArgs.target.model, model);
+      assert.equal(ordinary.code, 2);
+      assert.equal(ordinary.result.delegateArgs, undefined);
+      const result = await run([...flags, ...task('coding_bugfix'), ...user(model)], 2);
+      assert.match(result.reason, /pool unknown/);
       assert.ok(result.unknownPools.includes(lab));
     }
   });
@@ -958,7 +959,7 @@ describe('launch helper', { concurrency: 2 }, () => {
       const result = await run(driver, 0, ['--import', 'data:text/javascript,' + encodeURIComponent(preload)]);
       assert.equal(result.delegateArgs.target.model, opus);
       if (later.length) assert.equal((await run(driver, 2)).pools.claude.state, 'exhausted');
-      else assert.equal((await run(driver)).unknownPools.length, 3);
+      else assert.equal((await run(driver, 2)).unknownPools.length, 3);
     }
   });
 });
@@ -990,7 +991,7 @@ test('task and purpose influence match the actual change in final launch setting
         const target = result.delegateArgs?.target;
         if (!purpose) plain.set(type, target);
         if (type === 'other') other = target;
-        const blocked = ['exhausted', 'emergency'].includes(state) || (named && purpose === 'maintenance');
+        const blocked = ['unknown', 'exhausted', 'emergency'].includes(state) || (named && purpose === 'maintenance');
         assert.equal(code, blocked ? 2 : 0, result.reason);
         assert.equal(result.pools.google.state, state);
         if (!named) {
@@ -1001,7 +1002,11 @@ test('task and purpose influence match the actual change in final launch setting
           if (code === 2) assert.equal(result.reason, replay.result.reason);
           else assert.deepEqual(result.delegateArgs, replay.result.delegateArgs);
         }
-        if (code === 2) { noSettings(result); continue; }
+        if (code === 2) {
+          noSettings(result);
+          if (state === 'unknown') assert.deepEqual(result.unknownPools.sort(), ['claude', 'google', 'openai']);
+          continue;
+        }
         assert.equal(result.role, 'axstack-' + name);
         if (name === 'driver' && !named && state !== 'ok') assert.match(result.reason, new RegExp(state));
         if (!named && (name === 'driver' || name === 'reviewer')) {
@@ -1025,7 +1030,6 @@ test('task and purpose influence match the actual change in final launch setting
           assert.equal(result.taskUsed, false);
           assert.match(result.reason, name === 'driver' ? /no healthy/i : unused);
         }
-        if (state === 'unknown') assert.deepEqual(result.unknownPools.sort(), ['claude', 'google', 'openai']);
       }
     }
   }
