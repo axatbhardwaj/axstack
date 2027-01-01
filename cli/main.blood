@@ -172,6 +172,7 @@ priv fn run_route(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Env, st
     let lab = ""
     let tokens: Option<i64> = .None
     let has_writer = false
+    let has_reviewer_exclusion = false
     let seen: Vec<str> = []
     let security = false
     let allow_extended = false
@@ -276,7 +277,7 @@ priv fn run_route(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Env, st
             let raw = args[i].clone()
             let parsed = if a == "--exclude-lab" { resolve_lab_or_model(raw) } else { writer_lab(raw) }
             let .Some(resolved) = parsed else { fail InputError { message: "Invalid lab or model for $a" } }
-            if a != "--exclude" { has_writer = true }
+            if a == "--exclude" { has_reviewer_exclusion = true } else { has_writer = true }
             excluded_labs.push(resolved)
         } else if a == "--live-load" {
             live_load = true
@@ -299,7 +300,7 @@ priv fn run_route(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Env, st
         return 1
     }
     let policy = SwitchPolicy {
-        role, verifier_mode, purpose, tokens, lab, security, has_writer, excluded_labs,
+        role, verifier_mode, purpose, tokens, lab, security, has_writer, has_reviewer_exclusion, excluded_labs,
         allow_extended_effort: allow_extended,
         allow_expanded_models: allow_expanded,
     }
