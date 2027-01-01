@@ -8,8 +8,8 @@ import { decodeUtf8 } from './lib/strict-input.mjs';
 import { classificationTarget, completeFacts } from './classification.mjs';
 import { checkEvidence, seatRules } from './council-evidence.mjs';
 import { invalidRaceFlag, RACE_FORMAT, RACE_MODES, raceEvidence, racePlan } from './race-dispatch.mjs';
-import { planReleaseReview, verifyReleaseReview } from './release-review.mjs';
-import { checkReviewRound, reviewGate } from './review-budget.mjs';
+import { planReleaseRecovery, planReleaseReview, verifyReleaseReview } from './release-review.mjs';
+import { checkReviewRound, reviewBudget, reviewGate } from './review-budget.mjs';
 import { checkEarlyHold, defaultCachePath } from './quota-cache.mjs';
 import { DRIVERS, LABS } from './quota-pace.mjs';
 import {
@@ -137,6 +137,9 @@ Output: every pick names a sanitized reason (preference, pacing, pin or incumben
   independently frozen release candidate after owner preflight.
   The result includes the exact review task and deadline. Verify the completed seat with the returned
   verifyReleaseReview(seat, ownerActivity, asOf) using independent activity and the original selection.
+  At later release rounds supply both options. Use the full independent candidate for work.target
+  and reconcile the separate cumulative release series. Only a reduced release plan returns the
+  one-seat verifier. An ordinary release plan keeps its full review count.
 ${outlookHelp}
   Results with pools include quotaWarnings only for early exhaustion. These do not change picks.
 Read-only: reads settings, quota cache (90s hub / 390s Antigravity fresh / 6h stale fallback and holds),
@@ -577,21 +580,23 @@ function restrictInstances(settings, onlyLab) {
   ) };
 }
 
-function releaseHold(reason) {
-  return { code: 2, result: { action: 'held', role: 'axstack-reviewer', purpose: 'release',
+function releaseHold(reason, budget) {
+  return { code: 2, result: { ...budget, action: 'held', role: 'axstack-reviewer', purpose: 'release',
     reason, excluded: [], grantsAuthority: false } };
 }
 
-async function releaseSelection(reconcile, flags, inputs, budget, lab) {
+async function releaseSelection(reconcile, flags, inputs, budget, { onlyLab, recovery, releaseLaunch, clock }) {
   const { loaded, g, now, catalogs, capabilities } = inputs;
   if (typeof reconcile !== 'function' || !loaded?.settings || !Array.isArray(catalogs)) {
     return releaseHold('release review needs owner preflight, verified settings and effective catalogs');
   }
-  const selection = { g, now, settings: loaded.settings, catalogs, lab, exclude: flags['--exclude'].slice() };
+  const pin = flags['--lab'];
+  const selection = { g, now, settings: loaded.settings, catalogs, lab: onlyLab ?? pin, exclude: flags['--exclude'].slice() };
   const authorLabs = new Set(flags['--author-lab']);
   let expected;
   try {
-    expected = structuredClone(await reconcile({ flags: structuredClone(flags), selection }));
+    expected = structuredClone(await reconcile({ flags: structuredClone(flags),
+      selection: { ...selection, exclude: selection.exclude.slice() } }));
     const writers = new Set(expected.writerHistory.map(({ model }) => labOf(model)));
     if (writers.size !== authorLabs.size || !writers.isSubsetOf(authorLabs)) {
       return releaseHold('release writer history differs from --author-lab');
@@ -599,18 +604,35 @@ async function releaseSelection(reconcile, flags, inputs, budget, lab) {
   } catch {
     return releaseHold('independent release preflight could not be verified');
   }
-  const plan = planReleaseReview(expected, selection);
+  const plan = recovery ? planReleaseRecovery(expected, selection) : planReleaseReview(expected, selection);
   if (plan.action !== 'pick') return releaseHold(plan.reason);
   const { target } = plan;
   const gap = capabilities && capabilityMismatch(capabilities, target, DRIVERS[plan.lab]);
   if (gap) return releaseHold(`capability mismatch: ${gap}`);
+  const { launch, task, model } = releaseLaunch ?? {};
+  if (model && model !== target.model) {
+    return releaseHold('named model differs from the eligible independent release reviewer');
+  }
+  if (recovery) {
+    const operation = model ? 'named-launch' : releaseLaunch ? 'launch' : 'reviewer';
+    const binding = { lab: plan.lab, target, reduced: plan.reduced };
+    const gate = await reviewGate(flags, operation, recovery, {
+      selection: { ...binding, ...(releaseLaunch && { launch, task }), ...(model && { model }),
+        ...(pin && { pin }), ...(onlyLab && { onlyLab }) },
+      release: { expected, validUntil: plan.validUntil, clock },
+    });
+    if (gate.hold) return releaseHold(gate.hold.reason, { ...gate.budget, ...gate.hold });
+    budget = gate.budget;
+  }
   const delegateArgs = { role: 'review', isolation: 'shared', target, task: plan.request };
   return {
     code: 0,
     result: { ...budget, action: 'pick', role: 'axstack-reviewer', purpose: 'release',
       reason: 'eligible independent release reviewer', lab: plan.lab, target, delegateArgs,
       releaseReview: plan, launchMode: 'delegate_task', isolation: 'shared', grantsAuthority: false },
-    verifyReleaseReview: (seat, activity, asOf) => verifyReleaseReview(seat, expected, activity, selection, asOf),
+    ...(plan.reduced !== false && {
+      verifyReleaseReview: (seat, activity, asOf) => verifyReleaseReview(seat, expected, activity, selection, asOf),
+    }),
   };
 }
 
@@ -622,7 +644,7 @@ export async function dispatch(f, options = {}) {
   return answer;
 }
 
-async function decide(f, { read = readInputs, onlyLab, recovery, releaseReview } = {}) {
+async function decide(f, { read = readInputs, onlyLab, recovery, releaseReview, releaseLaunch } = {}) {
   const { role } = f;
   if (releaseReview !== undefined && (role !== 'axstack-reviewer' || f['--purpose'] !== 'release')) {
     throw Error('release review preflight requires --role axstack-reviewer and --purpose release');
@@ -639,10 +661,16 @@ async function decide(f, { read = readInputs, onlyLab, recovery, releaseReview }
   }
   const reviewLab = role === 'axstack-reviewer' ? onlyLab : undefined;
   if (reviewLab && f['--lab'] && f['--lab'] !== reviewLab) throw Error('conflicting lab restriction');
+  const laterRelease = f['--purpose'] === 'release' && f['--after-council'] === true
+    && typeof releaseReview === 'function' && typeof recovery?.reconcileOwner === 'function'
+    && recovery.work && recovery.record && Number(f['--round']) > reviewBudget(f['--security']).maxRounds;
   let review;
   if (role === 'axstack-reviewer') {
     const gap = provenanceGap({ role, authorLabs: f['--author-lab'], purpose: f['--purpose'] });
     if (gap) return { code: 2, result: { action: 'held', role, reason: gap, excluded: [] } };
+  }
+  if (laterRelease) checkReviewRound(f['--round']);
+  else if (role === 'axstack-reviewer') {
     const selection = { ...(f['--lab'] && { lab: f['--lab'] }), ...(reviewLab && { onlyLab: reviewLab }) };
     const { budget, hold } = await reviewGate(f, 'reviewer', recovery,
       Object.keys(selection).length ? { selection } : undefined);
@@ -651,7 +679,12 @@ async function decide(f, { read = readInputs, onlyLab, recovery, releaseReview }
   }
   const checkCrossProvider = role !== 'axstack-owner';
   const inputs = await read(f, checkCrossProvider, true);
-  if (releaseReview !== undefined) return releaseSelection(releaseReview, f, inputs, review, reviewLab ?? f['--lab']);
+  if (releaseReview !== undefined) {
+    return releaseSelection(releaseReview, f, inputs, review, {
+      onlyLab: reviewLab, recovery: laterRelease ? recovery : undefined, releaseLaunch,
+      clock: f['--now'] ? () => inputs.now : Date.now,
+    });
+  }
   const { loaded, g, now, capabilities, reread, catalogs, reviewCatalogs } = inputs;
   // Comparing one reviewer lab still checks whether a healthy alternative can fill the required seat.
   const request = {
