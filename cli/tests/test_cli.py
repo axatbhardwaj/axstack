@@ -1137,6 +1137,42 @@ console.log(JSON.stringify(rankHosts({
         self.assertEqual({row["lab"] for row in chosen["ranked_candidates"]}, {"google"})
         self.work_route(report, *review, "--lab", "claude")
 
+    def test_release_review_reserve(self):
+        seats = [("openai", 70, 70), ("claude", 30, 70)]
+        report = self.work_quota(seats, google=7.59)
+        reviewer = ("--role", "reviewer", "--security")
+        own = (*reviewer, "--author-lab", "gpt-6.2-sol")
+        release = (*own, "--purpose", "release")
+        second = ("--exclude", "claude")
+
+        self.work_route(report, *release, selected="claude")
+        self.work_route(report, *release, "--lab", "google")
+        required = self.work_route(report, *release, *second, selected="google")
+        self.assertEqual(required["selected_effort"], "high")
+        self.work_route(report, *own, *second)
+        self.work_route(report, *own, *second, "--purpose", "peer", selected="google")
+        human_peer = self.work_quota([("claude", 30, 70)], google=7.59)
+        self.work_route(human_peer, *reviewer, *second, "--purpose", "peer", selected="google")
+        missing = self.work_route(report, *reviewer, *second, "--purpose", "release")
+        self.assertEqual(missing["reason"], "reviewer_requires_exclude_lab")
+
+        args = ("route", "--cards", CARDS, "--quota-json", self.write("release-quota", report))
+        for lab in ("openai", "claude"):
+            with self.subTest(pin=lab):
+                self.cli(*args, *release, *second, "--lab", lab, code=1, error="--lab")
+        self.work_route(report, *release, *second, "--author-lab", "google")
+        self.cli(*args, "--role", "author", "--purpose", "release", code=1, error="--purpose")
+        self.assertIn("peer|release", self.cli("route", "--help"))
+
+        stale = deepcopy(report)
+        stale["pools"]["google"]["stale"] = True
+        for reason, blocked in (("pool_stale", stale),
+                                ("pool_state_unknown", self.work_quota(seats)),
+                                ("pool_emergency_only", self.work_quota(seats, google=4.99))):
+            with self.subTest(reason=reason):
+                held = self.work_route(blocked, *release, *second, "--lab", "google")
+                self.assertIn(reason, {row["reason"] for row in held["rejected"] if row["lab"] == "google"})
+
     def test_owner_floor_falls_back_to_eligible_family(self):
         report = self.work_quota([("openai", 15, 70)], reset="2026-01-03T07:00:00Z")
         self.assertNotIn("workPools", report)
