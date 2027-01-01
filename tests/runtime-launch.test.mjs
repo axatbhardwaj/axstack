@@ -594,6 +594,33 @@ describe('launch helper', { concurrency: 2 }, () => {
     }
   });
 
+  test('an essential named Fable reviewer respects both reserve windows and the allowance across pool membership', async t => {
+    const { run, events, live, save } = fixture(t);
+    const flags = [...reviewer, ...user(fable), '--capabilities', live];
+    const windowUsage = (kind, tightest, usedPercent, id) => ({
+      id, driver: 'claudeAgent', usageLimits: { checkedAt: now, windows: [
+        { kind: 'weekly', windowDurationMins: 10080, usedPercent: kind === 'weekly' ? 100 - tightest : 30, resetsAt: reset },
+        { kind: 'session', windowDurationMins: 300, usedPercent: kind === 'session' ? 100 - tightest : 30 },
+        { kind: 'weekly', id: 'seven_day_fable', windowDurationMins: 10080, usedPercent, resetsAt: reset },
+      ] },
+    });
+    for (const kind of ['weekly', 'session']) {
+      for (const [main, added, blocked] of [
+        [20, undefined, false], [94.99, undefined, false], [95, undefined, true],
+        [20, 20, false], [94, 96, true], [95, 20, true],
+      ]) {
+        const readings = usage('exhausted', 'unknown', 'ok');
+        readings[0].accounts.push(windowUsage(kind, added === undefined ? 7.59 : 14.18, main, 'primary'));
+        if (added !== undefined) readings[0].accounts.push(windowUsage(kind, 1, added, 'extra'));
+        save(events, readings);
+        const result = await run(flags, blocked ? 2 : 0);
+        assert.equal(result.pools.claude.state, 'reserve');
+        if (blocked) assert.match(result.reason, /Fable.*allowance/i);
+        else assert.deepEqual(result.delegateArgs.target, { providerInstanceId: 'claudeAgent', model: fable, options: { effort: 'high' } });
+      }
+    }
+  });
+
   test('a bare lab name is never a model, with or without a live list', async t => {
     const { run, live } = fixture(t);
     for (const lab of ['openai', 'claude', 'google']) {

@@ -356,11 +356,17 @@ export function pacePoolViews(lab, accounts, { now = Date.now(), ...opts } = {})
   if (!atLeast(tightest, 5)) workPool.state = 'emergency';
   else if (atLeast(10, tightest)) workPool.state = 'reserve';
   else workPool.state = atLeast(workPool.quotaPressure, 0.8) ? 'ok' : 'behind';
-  if (lab === 'claude' && membershipChanged) {
+  if (lab === 'claude' && (membershipChanged || workPool.state !== pool.state)) {
     const gate = fableGate(viable.map(({ paced }) => paced), workPool);
-    workPool.fable = { ...gate, autoOk: gate.autoOk && pool.fable.autoOk, councilOk: gate.councilOk && pool.fable.councilOk };
+    // Keep an allowance veto across membership changes. Use the work tier for the family quota gate.
+    workPool.fable = { ...gate, autoOk: gate.autoOk && pool.fable.autoOk,
+      councilOk: gate.councilOk && fableAllowanceOpen(pool.fable.used) };
   }
   return membershipChanged || workPool.state !== pool.state ? { pool, workPool } : same;
+}
+
+function fableAllowanceOpen(used) {
+  return used === null || used < 95;
 }
 
 // Fable usage is a percentage of Fable's own cap; 80% of it is 40% of the whole week.
@@ -368,10 +374,11 @@ export function fableGate(viable, pool) {
   const windows = viable.map((r) => r.fable).filter(Boolean);
   const used = windows.length ? mean(windows.map((w) => w.used)) : null;
   const elapsed = windows.length ? mean(windows.map((w) => w.elapsed)) : 0;
-  const open = pool.state !== 'exhausted' && pool.state !== 'throttled';
+  const councilOpen = !['exhausted', 'throttled', 'emergency'].includes(pool.state);
+  const autoOpen = councilOpen && pool.state !== 'reserve';
   return { used, elapsed,
-    autoOk: used !== null && used < Math.min(80, 100 * elapsed + 20) && atLeast(pool.remaining ?? 0, 20) && open,
-    councilOk: (used === null || used < 95) && open };
+    autoOk: used !== null && used < Math.min(80, 100 * elapsed + 20) && atLeast(pool.remaining ?? 0, 20) && autoOpen,
+    councilOk: fableAllowanceOpen(used) && councilOpen };
 }
 
 /** @param {any[]} accounts @param {{ now?: number, decisionNow?: number, holds?: Record<string, string>, inventory?: Record<string, any> | null, cohorts?: Record<string, any[] | null>, readingClock?: boolean, outlook?: any }} [opts] */

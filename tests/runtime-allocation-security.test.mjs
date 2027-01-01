@@ -132,7 +132,7 @@ function dispatchFixture(t) {
     providerInstances: Object.fromEntries(providers.map(({ driverKind }) =>
       [driverKind, { driver: driverKind, enabled: true }])),
   });
-  function usage(age, remaining, sessionRemaining) {
+  function usage(age, remaining, sessionRemaining, fableUsed) {
     const reset = iso(84 * 3600000);
     return [{
       kind: 'cliproxy', checkedAt: iso(-age), accounts: ['codex', 'claudeAgent'].map((driver) => ({
@@ -140,7 +140,10 @@ function dispatchFixture(t) {
           windows: [{ id: 'weekly', kind: 'weekly', label: 'weekly', usedPercent: 100 - (remaining[driver] ?? 80),
             resetsAt: reset, windowDurationMins: 10080 },
           { id: 'session', kind: 'session', label: 'session', usedPercent: 100 - (sessionRemaining[driver] ?? 90),
-            resetsAt: iso(2 * 3600000), windowDurationMins: 300 }],
+            resetsAt: iso(2 * 3600000), windowDurationMins: 300 },
+          ...(driver === 'claudeAgent' && fableUsed !== undefined ? [
+            { id: 'seven_day_fable', kind: 'weekly', usedPercent: fableUsed, resetsAt: reset, windowDurationMins: 10080 },
+          ] : [])],
         },
       })),
     }, {
@@ -151,9 +154,9 @@ function dispatchFixture(t) {
     }];
   }
   return (args, { age = 0, missingUsage = false, capabilities = providers, reread, status = 0,
-    remaining = {}, sessionRemaining = {}, classify } = {}) => {
+    remaining = {}, sessionRemaining = {}, classify, fableUsed } = {}) => {
     const command = fileURLToPath(new URL('../runtime/allocation/dispatch.mjs', import.meta.url));
-    const input = write('usage.json', missingUsage ? [] : usage(age, remaining, sessionRemaining));
+    const input = write('usage.json', missingUsage ? [] : usage(age, remaining, sessionRemaining, fableUsed));
     const caps = capabilities === null ? [] : ['--capabilities', write('caps.json', { providers: capabilities })];
     if (reread) caps.push('--capabilities-reread', write('reread.json', { providers: reread }));
     const facts = classify ? ['--classify', write('facts.json', classify)] : [];
@@ -241,6 +244,38 @@ test('capability-checked Council needs all families and reserves cannot scout', 
   const scout = dispatch(['--role', 'axstack-scout', '--tokens', '100'], { ...options, capabilities: null });
   assert.match(scout.reason, /incomplete council.*proposal google/);
   assert.equal(scout.proposals, undefined);
+});
+
+test('Council Fable uses the same reserve limits for weekly and session quota', (t) => {
+  const dispatch = dispatchFixture(t);
+  const council = ['--council', '--phase', 'spec'];
+  for (const window of ['sessionRemaining', 'remaining']) {
+    for (const remaining of [5, 7.59, 10]) {
+      const input = { [window]: { claudeAgent: remaining }, capabilities: null };
+      for (const used of [20, 95]) {
+        const result = dispatch(council, { ...input, fableUsed: used });
+        assert.equal(result.pools.claude.state, 'reserve');
+        assert.equal(result.pools.claude.fable.autoOk, false);
+        for (const panel of [result.proposals, result.judges]) {
+          const claude = panel.find(({ lab }) => lab === 'claude');
+          if (used < 95) {
+            assert.equal(claude.delegateArgs.target.model, 'claude-fable-5-2', `${window} at ${remaining}%`);
+            assert.equal(claude.fallback, undefined);
+          } else {
+            assert.equal(claude.delegateArgs.target.model, 'claude-opus-5-6');
+            assert.equal(claude.fallback.reason, 'Fable council gate closed');
+          }
+        }
+      }
+      const ordinary = dispatch(['--role', 'axstack-driver', '--lab', 'claude'], { ...input, status: 2, fableUsed: 20 });
+      assert.equal(ordinary.delegateArgs, undefined);
+    }
+    const emergency = dispatch(council, { [window]: { claudeAgent: 4.99 }, capabilities: null, status: 2, fableUsed: 20 });
+    assert.equal(emergency.pools.claude.state, 'emergency');
+    assert.equal(emergency.pools.claude.fable.councilOk, false);
+    assert.equal(emergency.proposals, undefined);
+    assert.equal(emergency.judges, undefined);
+  }
 });
 
 test('Council capability re-read recovers a reserve seat and preserves quota holds', (t) => {
