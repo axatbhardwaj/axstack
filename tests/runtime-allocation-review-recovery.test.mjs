@@ -516,6 +516,11 @@ test('keeps honest absent, failed and interrupted attempts in the history', asyn
   }
   install(evidence.payloads);
   assert.deepEqual(await check(evidence), { action: 'verified', authority: false, errors: [] });
+  const unlaunched = round.attempts.find(attempt => attempt.threadId === null);
+  for (const claim of [null, {}, [{ runId: prior.runs[0].runId, text: 'Follow-up' }]]) {
+    unlaunched.followUpRequests = claim;
+    assert.equal((await check(evidence)).action, 'held');
+  }
 });
 
 const claudeRow = accounts => accounts.find(row => row.driver === DRIVERS.claude);
@@ -997,4 +1002,61 @@ test('peer stand-in needs a preceding same-target refusal, two independent bindi
     install(replay.evidence.payloads);
     assert.equal((await check(replay.evidence)).action, 'held', String(change));
   }
+});
+
+test('authenticates historical follow-ups and requires disposition without verdict credit', async t => {
+  const evidence = fixture();
+  const [attempt] = evidence.owner.rounds[2].attempts;
+  const payload = evidence.payloads[attempt.threadId];
+  const final = priorReply(evidence, attempt);
+  const early = { ...final, runId: attempt.runs[0].runId, text: final.text.replace('APPROVE', 'REQUEST_CHANGES') };
+  const followUp = { runId: attempt.runs[1].runId, text: 'Continue the review.' };
+  payload.messages.splice(1, 0, early, { ...payload.messages[0], ...followUp });
+  payload.thread.itemCount += 2;
+  const resolution = { at: attempt.endedAt, sourceRef: 't3:resolved-invalidated-replies' };
+  const earlyMarker = { runId: early.runId, text: early.text, resolution };
+  attempt.markerReplies[0].resolution = resolution;
+  attempt.markerReplies.unshift(earlyMarker);
+  attempt.formalReview = null;
+  attempt.noReviewRef = 't3:follow-up-invalidated-the-review';
+  t3Fixture(t)(evidence.payloads);
+  assert.equal((await check(evidence)).action, 'held', 'unrecorded follow-up');
+  attempt.followUpRequests = [followUp];
+  assert.equal((await check(evidence)).action, 'verified');
+  followUp.text += ' ';
+  assert.equal((await check(evidence)).action, 'held', 'changed follow-up');
+  followUp.text = followUp.text.trimEnd();
+  attempt.formalReview = { verdict: 'APPROVE', lane: 'sensitive' };
+  assert.equal((await check(evidence)).action, 'held', 'invalidated approval');
+  attempt.formalReview = null;
+  delete earlyMarker.resolution;
+  assert.equal((await check(evidence)).action, 'held', 'unresolved earlier dissent');
+});
+
+test('wrong-target markers stay without credit and retain their observed lane', async t => {
+  const evidence = fixture();
+  setHistoryLane(evidence, 'normal');
+  const [attempt] = evidence.owner.rounds[1].attempts;
+  const reply = priorReply(evidence, attempt);
+  reply.text = reply.text.replace('lane=normal', 'lane=sensitive').replace(/digest=./, 'digest=0');
+  attempt.markerReplies[0] = { runId: reply.runId, text: reply.text,
+    resolution: { at: attempt.endedAt, sourceRef: 't3:resolved-wrong-target' } };
+  attempt.formalReview = null;
+  attempt.noReviewRef = 't3:wrong-review-target';
+  t3Fixture(t)(evidence.payloads);
+  assert.equal((await check(evidence)).action, 'verified');
+  for (const scope of [evidence.invocation, evidence.owner.invocation, evidence.owner.council]) scope.security = false;
+  assert.equal((await check(evidence)).action, 'held', 'malformed sensitive lane cannot be downgraded');
+});
+
+test('current INCOMPLETE verdict needs a dated and sourced resolution', async t => {
+  const evidence = fixture();
+  const [attempt] = evidence.owner.rounds[1].attempts;
+  const reply = priorReply(evidence, attempt);
+  attempt.markerReplies[0].text = reply.text = reply.text.replace('APPROVE', 'INCOMPLETE');
+  attempt.formalReview.verdict = 'INCOMPLETE';
+  t3Fixture(t)(evidence.payloads);
+  assert.equal((await check(evidence)).action, 'held');
+  attempt.markerReplies[0].resolution = { at: attempt.endedAt, sourceRef: 't3:resolved-incomplete-review' };
+  assert.equal((await check(evidence)).action, 'verified');
 });
