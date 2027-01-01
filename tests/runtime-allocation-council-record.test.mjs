@@ -35,6 +35,9 @@ test('explicit two-seat offline preflight delivers exact UTF-8 reads', (t) => {
   const proposals = ['thread:proposal:1', 'thread:proposal:2'].map(id => ({ run: runId(id) }));
   writeFileSync(input, JSON.stringify({ packet, packetDigest, proposals }));
   assert.equal(runCli('preflight', input).status, 1);
+  assert.equal(runCli('preflight', input, '--seats', '2').status, 1);
+  writeFileSync(input, JSON.stringify({ format: 'axstack-council-packet/1', packet, packetDigest, proposals }));
+  assert.equal(runCli('preflight', input).status, 1);
   const preflight = runCli('preflight', input, '--seats', '2');
   assert.equal(preflight.status, 0, preflight.stderr);
   assert.equal(preflight.stdout.trim(), packetDigest);
@@ -54,6 +57,9 @@ test('explicit two-seat offline preflight delivers exact UTF-8 reads', (t) => {
   assert.equal(runCli('preflight', input, '--seats', '2').status, 1);
   writeFileSync(input, JSON.stringify({ packet, packetDigest, proposals: [...proposals, { run: runId('third') }] }));
   assert.equal(runCli('preflight', input).status, 0);
+  assert.equal(runCli('preflight', input, '--seats', '2').status, 1);
+  writeFileSync(input, JSON.stringify({ format: 'axstack-council-packet/1', packet, packetDigest,
+    proposals: [...proposals, { run: runId('third') }] }));
   assert.equal(runCli('preflight', input, '--seats', '2').status, 1);
 });
 
