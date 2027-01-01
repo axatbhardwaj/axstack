@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
+import { readInputs } from '../runtime/allocation/dispatch.mjs';
 import { finalizeQuota, gather, mergeProbeIntoDisk, probeQuota } from '../runtime/allocation/quota-sources.mjs';
 
 const now = Date.parse('2026-03-01T10:00:00Z');
@@ -165,4 +169,91 @@ test('a verified newer zero excludes that seat even while its family remains hea
   assert.equal(work(quota).viableAccounts, 1);
   assert.equal(work(quota).remaining, 40);
   assert.equal(Object.hasOwn(quota, 'workPools'), false);
+});
+
+async function nativeQuota(t, kind, remaining) {
+  const base = mkdtempSync(join(tmpdir(), 'axstack-work-pools-'));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  mkdirSync(join(base, 'caches'));
+  mkdirSync(join(base, 'userdata'));
+  const settings = { providerInstances: { antigravity: { driver: 'antigravity', enabled: true } } };
+  const settingsPath = join(base, 'userdata', 'settings.json');
+  const cachePath = join(base, 'quota.json');
+  writeFileSync(settingsPath, JSON.stringify(settings));
+  const publish = (value, checkedAt, resetAt = now + hour) => writeFileSync(join(base, 'caches', 'antigravity.json'), JSON.stringify({
+    usageLimits: { checkedAt: iso(checkedAt), windows: [
+      window('weekly', kind === 'weekly' ? value : 70, iso(resetAt), 'gemini_weekly'),
+      ...(kind === 'session' ? [window('session', value, iso(resetAt), 'gemini_5h')] : []),
+    ] },
+  }));
+  publish(remaining, now - 1_000);
+  await gather({ now: now - 1_000, cachePath, settingsPath, settings });
+  const dispatch = async () => (await readInputs({
+    '--now': iso(now), '--cache-file': cachePath, '--settings': settingsPath,
+  })).g;
+  return { cachePath, publish, dispatch };
+}
+
+for (const kind of ['weekly', 'session']) {
+  for (const [local, newer, legacyWeekly, expectedState] of [
+    [1, 0, 'exhausted', 'exhausted'], [8, 4, 'reserve', 'emergency'],
+    [12, 10, 'ok', 'reserve'], [2, 14, 'reserve', 'ok'],
+  ]) {
+    test(`dispatch uses the newer native ${kind} reading for ${local}% to ${newer}%`, async (t) => {
+      const { cachePath, publish, dispatch } = await nativeQuota(t, kind, newer);
+      const persisted = readFileSync(cachePath);
+      publish(local, now - 3_000);
+      const quota = await dispatch();
+      const expectedLegacy = legacyWeekly === 'reserve' && kind === 'session' ? 'throttled' : legacyWeekly;
+      assert.equal(quota.pools.google.state, expectedLegacy);
+      assert.equal(readFileSync(cachePath).compare(persisted), 0);
+      const pool = work(quota, 'google');
+      assert.equal(pool.state, expectedState);
+      assert.equal(kind === 'weekly' ? pool.remaining : pool.sessionRemaining, newer || null);
+    });
+  }
+
+  test(`a newer non-future ${kind} reading can move the family mean to 10%`, async () => {
+    const accounts = (remaining, checked) => [14, remaining].map((value, i) => (
+      seat(`seat ${i}`, kind === 'weekly' ? value : 70, kind === 'session' ? value : 70, { checked })
+    ));
+    const local = await probeQuota({ now, usage: [{ accounts: accounts(8, now - 2_000) }] });
+    const newer = await probeQuota({ now: now - 1_000, usage: [{ accounts: accounts(6, now - 1_000) }] });
+    const disk = mergeProbeIntoDisk(newer, { version: 1, accounts: {}, holds: {} });
+    const quota = finalizeQuota(local, disk, {});
+    const metric = kind === 'weekly' ? 'remaining' : 'sessionRemaining';
+    assert.equal(quota.pools.openai[metric], 11);
+    assert.equal(work(quota).state, 'reserve');
+    assert.equal(work(quota)[metric], 10);
+    assert.equal(work(quota).viableAccounts, 2);
+  });
+}
+
+test('conflicting native readings with equal timestamps preserve a verified zero', async (t) => {
+  const { publish, dispatch } = await nativeQuota(t, 'weekly', 0);
+  publish(1, now - 1_000);
+  const pool = work(await dispatch(), 'google');
+  assert.equal(pool.state, 'exhausted');
+  assert.equal(pool.viableAccounts, 0);
+});
+
+test('a later unexpired reset preserves the newer restriction when legacy ranks tie', async (t) => {
+  const { publish, dispatch } = await nativeQuota(t, 'weekly', 4);
+  publish(8, now - 3_000, now + hour / 2);
+  const quota = await dispatch();
+  assert.equal(quota.pools.google.state, 'reserve');
+  assert.equal(quota.pools.google.remaining, 8);
+  assert.equal(work(quota, 'google').state, 'emergency');
+  assert.equal(work(quota, 'google').remaining, 4);
+});
+
+test('a later native cache reading with a failed attempt cannot restore capacity', async (t) => {
+  const { cachePath, publish, dispatch } = await nativeQuota(t, 'weekly', 14);
+  const cached = JSON.parse(readFileSync(cachePath, 'utf8'));
+  Object.values(cached.accounts)[0].attempt.ok = false;
+  writeFileSync(cachePath, JSON.stringify(cached));
+  publish(2, now - 3_000);
+  const pool = work(await dispatch(), 'google');
+  assert.equal(pool.state, 'emergency');
+  assert.equal(pool.remaining, 2);
 });
