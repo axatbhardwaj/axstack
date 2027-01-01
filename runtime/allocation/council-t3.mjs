@@ -144,7 +144,9 @@ function readThread(expected, timeoutMs, firstRunOnly, location, terminalStatus 
   const times = threadTimes(thread);
   if (times === null) return unknown(id, 't3 thread timestamps are missing or inconsistent');
 
-  if (error !== null || thread.status !== terminalStatus || thread.activeRunId !== null
+  // Only historical reads can request a failed terminal status.
+  const validError = error === null || (terminalStatus === 'failed' && messageText(error));
+  if (!validError || thread.status !== terminalStatus || thread.activeRunId !== null
     || thread.pendingRequestCount !== 0
     || ['pendingQuestionRequestIds', 'pendingBackgroundTasks'].some((field) =>
       thread[field] != null && (!Array.isArray(thread[field]) || thread[field].length !== 0))) {

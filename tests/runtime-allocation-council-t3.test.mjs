@@ -394,3 +394,39 @@ test('reads release history as exact messages without interpreting approval synt
   assert.equal(failed.terminalStatus, 'failed');
   assert.deepEqual(failed.replies, replies.slice(0, 1));
 });
+
+test('only matching failed historical threads may report a private error string', async (t) => {
+  const record = priorPayload();
+  const privateError = 'Synthetic private failure detail.';
+  record.thread.status = 'failed';
+  record.messages.pop();
+  const history = reviewHistory(record);
+  const release = { ...history, replies: record.messages.slice(1).map(({ runId, text }) => ({ runId, text })) };
+  const readers = [[readPriorReviewHistory, history], [readPriorReleaseHistory, release]];
+  for (const [read, expected] of readers) await t.test(read.name, () => {
+    for (const error of [null, privateError]) {
+      stub({ ...record, error });
+      const observed = read(expected);
+      assert.equal(observed.status, 'pass', observed.reason);
+      assert.equal(observed.terminalStatus, 'failed');
+      assert.equal(Object.hasOwn(observed, 'error'), false);
+      assert.equal(JSON.stringify(observed).includes(privateError), false);
+    }
+    for (const error of [undefined, '', ' \n', '\ud800', 3, { message: privateError }]) {
+      stub({ ...record, error });
+      const observed = read(expected);
+      assert.notEqual(observed.status, 'pass');
+      assert.equal(JSON.stringify(observed).includes(privateError), false);
+    }
+    for (const changes of [{ status: 'interrupted' }, { pendingRequestCount: 1 }, { textTruncated: true }]) {
+      const thread = { ...record.thread, ...changes };
+      stub({ ...record, thread, error: privateError });
+      assert.notEqual(read(expected).status, 'pass');
+      if (thread.status !== expected.status) assert.notEqual(read({ ...expected, status: thread.status }).status, 'pass');
+    }
+    stub({ ...priorPayload(), error: privateError });
+    assert.notEqual(read({ ...expected, status: 'completed' }).status, 'pass');
+  });
+  stub({ ...payload(), error: privateError });
+  assert.notEqual(readCouncilSeat(seat).status, 'pass');
+});
