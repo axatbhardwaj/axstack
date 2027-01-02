@@ -1,46 +1,5 @@
 namespace axstack
 
-@derive(std.Json, Copy)
-pub struct DomainStrengths {
-    coding_bugfix: f64
-    agentic_terminal: f64
-    frontend_ui_design: f64
-    deep_reasoning_math: f64
-    long_context: f64
-    research_factuality: f64
-    writing_comms: f64
-}
-
-@derive(std.Json)
-pub struct ModelVariant {
-    variant_id: str
-    effort: str
-    aa_index_v5_1_1: Option<f64> = .None
-    t3_min_per_turn: Option<f64> = .None
-    t3_cost_per_turn_usd: Option<f64> = .None
-    aa_cost_per_task_usd: Option<f64> = .None
-    output_tps: Option<f64> = .None
-}
-
-@derive(std.Json)
-pub struct ModelEntry {
-    name: str
-    dispatch_model_id: str
-    lab: str
-    driver: str = ""
-    effort_option: str = ""
-    domain_strengths_0_100: DomainStrengths
-    variants: Vec<ModelVariant>
-}
-
-@derive(std.Json)
-pub struct ModelCards {
-    source: str = ""
-    snapshot_date: str = ""
-    generated_at: str = ""
-    models: Map<str, ModelEntry>
-}
-
 pub fn canonical_lab(raw: str) -> str {
     let lower = std.text.ascii_lower_str(raw)
     if lower == "anthropic" || lower == "claude" { return "claude" }
@@ -97,11 +56,6 @@ pub fn normalize_role(raw: str) -> Option<str> {
         return .Some(stripped)
     }
     .None
-}
-
-priv fn is_allowed_lab(lab: str) -> bool {
-    let c = canonical_lab(lab)
-    c == "claude" || c == "openai" || c == "google"
 }
 
 pub fn provider_driver_for_lab(lab: str) -> str {
