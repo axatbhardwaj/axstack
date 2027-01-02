@@ -59,6 +59,7 @@ function* backwards(fd, size, budget, group) {
       if (i < 0 && position) break;
       if (length > 8 * MiB) group.problem = 'file-limit';
       else if (length) yield { bytes: Buffer.concat(pieces.reverse(), length), tail };
+      if (group.owners && length > 8 * MiB) return;
       pieces = [];
       length = 0;
       tail = false;
@@ -102,7 +103,7 @@ function answer(group, p, at) {
   }
 }
 
-function event({ bytes, tail }, group, doc, finished) {
+function event({ bytes, tail }, group, doc) {
   let value;
   try {
     const decoded = decodeUtf8(bytes);
@@ -116,15 +117,15 @@ function event({ bytes, tail }, group, doc, finished) {
     if (!tail || !(error instanceof SyntaxError)) return { damaged: true };
     return;
   }
-  const record = value?.type === 'token_usage_record' && group.owners;
-  if (!record && !finished) return;
+  if (group.owners && value?.type !== 'token_usage_record') return;
   if (!object(value) || typeof value.type !== 'string') throw changed;
   let at;
   try { at = doc.time(value.timestamp); } catch { throw changed; }
   if (at === null) throw changed;
   const p = value.payload;
-  if (record) {
-    if (at >= group.since && at <= doc.now) answer(group, p, at);
+  if (group.owners) {
+    try { if (at <= doc.now) answer(group, p, at); }
+    catch (error) { if (error !== changed || at >= group.since) throw error; }
     return;
   }
   const reading = value.type === 'event_msg' && p?.type === 'token_count';
@@ -156,26 +157,24 @@ function scan(file, { listed, branch }, group, doc, budget) {
     const stat = fs.fstatSync(fd);
     if (!stat.isFile() || listed.dev !== stat.dev || listed.ino !== stat.ino
       || fs.realpathSync(file) !== file || fs.lstatSync(file).ino !== stat.ino) throw Error();
-    const key = stat.dev + ':' + stat.ino;
+    const key = stat.dev + ':' + stat.ino + ':' + !!group.owners;
     if (budget.read.has(key)) return;
     budget.read.add(key);
     const events = [];
     let header = false;
-    let prior, finished = !group.onlyLive;
+    let prior;
     for (const line of backwards(fd, stat.size, budget, group)) {
-      const e = event(line, group, doc, finished);
+      const e = event(line, group, doc);
       if (e?.damaged) group.damaged = true;
-      if (!finished) continue;
+      if (group.owners) continue;
       if (!e || e.at > doc.now && e.context === undefined && e.origin === undefined) continue;
       if (e.origin !== undefined) { header = e.origin; continue; }
       events.push(e);
       // Include a preceding counter and its context to catch a resume that
       // starts by replaying the previous turn's final measurement.
       if (e.context != null) {
-        if (prior && !group.byId.has(e.context)) {
-          if (!group.owners) break;
-          finished = false;
-        }
+        if (prior && !group.byId.has(e.context)) break;
+        if (prior && prior.at < doc.from && group.onlyLive) break;
         prior = null;
       } else if (e.total && e.at < group.from) prior = e;
     }
@@ -264,27 +263,33 @@ function reconcile(doc, turn) {
     row.lastActivityAt = doc.iso(last);
     row.active = doc.now - last <= 15n * doc.minute;
   }
-  Object.assign(row, { state: 'live', reason: 'in-progress', usage, requests: inside.length });
+  Object.assign(row, { state: 'live', reason: turn.limit ?? 'in-progress', usage, requests: inside.length });
 }
 
 export function readCodex(doc, roots) {
   const groups = new Map(), claims = new Map(), budget = { left: 1024 * MiB, read: new Set() };
+  const live = new Map(), scans = [];
   for (const turn of doc.codex) {
     const { session, native, start, open } = turn;
     if (!session || typeof session !== 'string') { turn.problem = 'missing-log'; continue; }
     if (!groups.has(session)) groups.set(session, { files: new Map(), warnings: new Set(), byId: new Map(), events: new Map(),
       onlyLive: true, seen: new Set(), bad: new Map(), from: doc.now, since: doc.now });
     const group = groups.get(session);
-    if (open) {
-      group.owners ??= new Map();
-      group.session = session;
+    if (open && native) {
+      live.set(session, group);
+      if (start !== null && start < (group.liveSince ?? doc.now)) group.liveSince = start;
       turn.answers = new Map();
       turn.high = {};
     }
     if (!native) { turn.problem = 'missing-log'; continue; }
     if (!group.byId.has(native)) group.byId.set(native, []);
     group.byId.get(native).push(turn);
-    if (!open) group.onlyLive = false;
+    if (open && !group.onlyLive) continue;
+    if (!open && group.onlyLive) {
+      group.onlyLive = false;
+      scans.push(group);
+      group.from = group.since = doc.now;
+    }
     if (start !== null && start < group.since) group.since = start;
     const since = start === null || open && start < doc.from ? doc.from : start - doc.minute;
     if (since < group.from) group.from = since;
@@ -297,25 +302,35 @@ export function readCodex(doc, roots) {
     }
   }
   for (const dir of resolved) discover(groups, dir);
+  // Resolve finished rows first. A live marker cannot extend a finished scan.
+  if (scans.length) for (const group of groups.values()) {
+    if (group.onlyLive && group.byId.size) scans.push(group);
+  }
   for (const group of groups.values()) {
     for (const warning of group.warnings) doc.issues[warning] = (doc.issues[warning] ?? 0) + 1;
+  }
+  for (const [session, group] of live) {
+    scans.push({ ...group, session, owners: new Map(), events: new Map(), since: group.liveSince ?? doc.now });
+    if (!group.onlyLive) group.byId = new Map([...group.byId].filter(([, turns]) => turns.some(t => !t.open)));
+  }
+  for (const group of scans) {
     const warning = group.warnings.values().next().value;
     if (!group.files.size) group.problem ??= warning ?? 'missing-log';
     for (const [file, info] of group.files) {
       try {
         scan(file, info, group, doc, budget);
       } catch (error) {
-        if (error === changed) throw error;
+        if (error === changed && (group.owners || !group.onlyLive)) throw error;
         group.problem ??= 'broken-log';
       }
     }
     for (const e of group.events.values()) {
       const turns = group.byId.get(e.native);
-      if (!turns || turns.every(t => t.open)) continue;
+      if (!turns) continue;
       const previous = claims.get(e.key);
       if (previous || turns.length > 1) {
-        for (const t of turns) t.problem = 'ambiguous';
-        if (previous) previous.problem = 'ambiguous';
+        for (const t of turns) if (!t.open) t.problem = 'ambiguous';
+        if (previous && !previous.open) previous.problem = 'ambiguous';
       } else {
         claims.set(e.key, turns[0]);
         turns[0].requests.push(e);
@@ -323,21 +338,25 @@ export function readCodex(doc, roots) {
     }
     for (const [native, turns] of group.byId) {
       for (const turn of turns) {
+        if (turn.open !== !!group.owners) continue;
         if (turn.open) {
           turn.requests = [...turn.answers.values()];
           const all = sum(turn.requests);
           if (!all || Object.keys(all).some(k => all[k] > turn.high[k])) turn.problem ??= 'contradictory';
           turn.read = turn.requests.some(e => e.at >= doc.from);
-          if (group.problem === 'file-limit' || group.problem === 'export-limit') turn.problem = group.problem;
+          if (group.problem === 'file-limit' || group.problem === 'export-limit') {
+            if (turn.read && turn.start !== null && turn.start >= doc.from && turn.start <= doc.now) turn.limit = group.problem;
+            else turn.problem = group.problem;
+          }
           if (!turn.read) turn.problem ??= group.problem ?? (group.damaged ? 'broken-log' : warning);
         } else {
           turn.read = group.seen.has(native);
           turn.problem ??= group.problem ?? group.bad.get(native) ?? (turn.requests.length ? null : warning);
         }
         if (turn.problem === 'legacy-counter') doc.issues['legacy-counter'] = (doc.issues['legacy-counter'] ?? 0) + 1;
-        if (!turn.problem && (turn.open || turn.used) && !turn.read) {
+        if (!turn.problem && turn.used && !turn.read) {
           turn.problem = 'no-reading';
-          if (turn.used) doc.issues['no-reading'] = (doc.issues['no-reading'] ?? 0) + 1;
+          doc.issues['no-reading'] = (doc.issues['no-reading'] ?? 0) + 1;
         }
       }
     }
