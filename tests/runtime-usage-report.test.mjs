@@ -593,7 +593,30 @@ for (const damage of ['before', 'after', 'none']) for (const end of [null, -1]) 
     append(file, request(50, -10, 20, 1));
     if (damage === 'after') fs.appendFileSync(file, '{"type":\n');
     const [row] = f.collect().rows;
-    assert.deepEqual([row.reason, row.usage, row.requests], [damage === 'none' ? (end ? 'ambiguous' : 'no-reading') : 'broken-log', null, null]);
-    assert.equal(report(f, [f.out], damage === 'none' && end ? 0 : 2).ranking, 'incomplete');
+    assert.deepEqual([row.reason, row.usage, row.requests], [damage === 'none' ? (end ? 'ambiguous' : 'unavailable') : 'broken-log', null, null]);
+    assert.equal(report(f, [f.out], damage === 'none' ? 0 : 2).ranking, 'incomplete');
   });
 }
+
+test('Codex waits for its first answer without a source failure', t => {
+  const f = fixture(t);
+  f.turn(turn('one'));
+  append(rollout(f), context('one', -30));
+  const doc = f.collect();
+  assert.deepEqual([doc.rows[0].reason, doc.issues], ['unavailable', {}]);
+  assert.equal(report(f).tokens, null);
+});
+
+for (const start of [-181, -180, -10, null]) test('Codex hidden original at file limit, start=' + start, t => {
+  const f = fixture(t), file = rollout(f), known = start !== null && start >= -180;
+  f.turn({ ...turn('one'), start, requested: -10, ...start === null ? { status: 'pending', runStatus: 'starting' } : {} });
+  append(file, record('a', -300));
+  fs.truncateSync(file, 257 * 1024 ** 2);
+  fs.appendFileSync(file, '\n');
+  append(file, record('a', -1));
+  const [row] = f.collect().rows;
+  assert.deepEqual([row.reason, row.state, row.usage?.inp], ['file-limit', known ? 'live' : 'unknown', known ? 10 : undefined]);
+  const result = report(f, [f.out], 2);
+  assert.match(result.text, /file-limit/);
+  assert.equal(/at least/.test(result.text), known);
+});
