@@ -130,20 +130,6 @@ priv fn parse_threshold_arg(raw: str) -> Option<f64> {
     .Some(val)
 }
 
-priv fn is_valid_strength(s: str) -> bool {
-    s == "coding_bugfix"
-        || s == "agentic_terminal"
-        || s == "frontend_ui_design"
-        || s == "deep_reasoning_math"
-        || s == "long_context"
-        || s == "research_factuality"
-        || s == "writing_comms"
-}
-
-priv fn is_valid_cli_tier(t: str) -> bool {
-    t == "light" || t == "standard" || t == "frontier"
-}
-
 priv fn is_valid_lab(s: str) -> Option<str> {
     let c = canonical_lab(s)
     if c == "claude" || c == "openai" || c == "google" {
