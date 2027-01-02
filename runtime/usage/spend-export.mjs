@@ -13,7 +13,9 @@ const help = `node runtime/usage/spend-export.mjs --host LABEL --out FILE [--hou
 Run once on the host where T3 is running. Keep the output private.
 The default database is ~/.t3/userdata/statev2.sqlite.
 The window ends at the snapshot and covers 3 hours by default (1 to 23 whole hours).
-The search starts 24 hours before the window and can miss longer finished turns.
+History stops after 32 consecutive turns started more than 24 hours before
+the window. Longer finished turns can be missed. One damaged finished turn
+can trigger the warning that T3 changed its format.
 The exporter stops above 20,000 turns. Indexed live runs have no age cutoff.
 Open turns on ended runs are visible only within the history search.
 A renamed run status can escape detection outside the newest 20,000 runs
@@ -27,6 +29,7 @@ Repeat --codex-logs to replace those folders. Choose an output outside them.
 The exporter follows links to the selected folders. It never follows links inside them.
 The reader works backwards through regular files, up to 256 MiB per file,
 1 GiB overall and 8 MiB per line. A cut final line can finish on the next run.
+Damage mid-log can understate the next turn’s usage until it ends.
 A counted request can confirm activity. Live amounts include only requests
 inside the window. A reading follows tool work, so one answer just before
 the cutoff can fall inside the window. Finished amounts use T3. Request counts

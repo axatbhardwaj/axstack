@@ -170,6 +170,7 @@ test('stale and absent hosts leave the available amount partial', t => {
     const entry = result.hosts.find(r => r.host === host);
     assert.equal(entry.tokens, null);
     assert.equal(entry.confirmed, null);
+    assert.equal(entry.exportedAt, host === 'beta' ? iso(-16) : null);
     assert.deepEqual(entry.missing, [reason]);
     assert.match(result.text, new RegExp(host + '.*' + reason));
   }
@@ -288,9 +289,11 @@ test('each expensive setting stays visible across runs', t => {
 });
 
 test('missing data never turns into measured zero', t => {
-  const unknown = replay(t, [snapshot([live(1, -3, { tid: null })])]);
+  const unknown = replay(t, [snapshot([live(1, -3, { tid: null }), live(2, -1)])]);
   assert.equal(unknown.unidentifiedTokens, null);
-  assert.equal(unknown.hosts[0].confirmed, null);
+  assert.equal(unknown.hosts[0].confirmed, 1);
+  assert.deepEqual(unknown.hosts[0].range, [1, null]);
+  assert.match(unknown.text, /1 confirmed.*upper bound unknown/);
   assert.equal(unknown.weighted, null);
   const known = replay(t, [snapshot([ended(1, 0, 0)])]);
   assert.equal(known.tokens, 0);
@@ -430,7 +433,10 @@ for (const [ahead, offset, expected] of [
   const doc = snapshot([live(1, -1, { lastActivityAt })], { exportedAt });
   const result = replay(t, [doc], expected === 'stale' ? 2 : 0);
   const host = result.hosts[0];
-  if (expected === 'stale') return assert.deepEqual(host.missing, ['stale']);
+  if (expected === 'stale') {
+    assert.ok(result.text.includes('snapshot ' + exportedAt));
+    return assert.deepEqual([host.missing, host.exportedAt], [['stale'], exportedAt]);
+  }
   assert.equal(result.threads[0].activity, expected);
   assert.equal(result.threads[0].lastActivityAt, offset > 0 ? null : lastActivityAt);
   assert.equal(host.confirmed, Number(expected === 'active'));
@@ -463,6 +469,19 @@ test('only partial rows on the same host can overlap a nested work count', t => 
   assert.equal(result.excludedChildren, 2);
   assert.equal(result.hosts[0].possibleOverlap, 1);
   assert.match(result.text, /alpha.*overlap/i);
+});
+
+test('both formats accept fifteen minutes and recent ties use host then file order', t => {
+  const f = fixture(t), exportedAt = iso(-15);
+  const old = write(f, 'old', { format: 'axstack-spend-export/1', host: 'alpha', days: 1, exportedAt,
+    rows: [{ title: 'replace!', tid, model: 'gpt-test', ...prices(1, 0) }] });
+  const bytes = fs.readFileSync(old);
+  bytes[bytes.indexOf('!')] = 255;
+  fs.writeFileSync(old, bytes);
+  run(f.home, [...cli, '--input', old], 0);
+  const rows = [ended(2, 1, 0, { completedAt: iso(-20) }), ended(1, 1, 0, { completedAt: iso(-20) })];
+  const result = replay(t, ['beta', 'alpha'].map(host => snapshot(rows, { host, exportedAt })));
+  assert.deepEqual(result.threads.map(r => r.host + r.position), ['alpha1', 'alpha2', 'beta1', 'beta2']);
 });
 
 const turn = (id, end = null, input = 30, n = 3) => ({ id, provider: 'codex', session: 's',
@@ -561,3 +580,17 @@ test('Codex missing readings stay visible through completion and late delivery',
   assert.deepEqual(f.collect().issues, { 'no-reading': 1 });
   assert.doesNotMatch(report(f).text, /Codex may have changed/);
 });
+
+for (const damage of ['before', 'after', 'none']) for (const end of [null, -1]) {
+  test(`Codex counter drop with damage ${damage}, end=${end}`, t => {
+    const f = fixture(t), file = rollout(f);
+    f.turn({ ...turn('one', end, 120, 2), start: -200 });
+    append(file, context('one', -200), request(100, -190, 100, 1));
+    if (damage === 'before') fs.appendFileSync(file, '{"type":\n');
+    append(file, request(50, -10, 20, 1));
+    if (damage === 'after') fs.appendFileSync(file, '{"type":\n');
+    const [row] = f.collect().rows;
+    assert.deepEqual([row.reason, row.usage, row.requests], [damage === 'none' ? 'ambiguous' : 'broken-log', null, null]);
+    assert.equal(report(f, [f.out], damage === 'none' ? 0 : 2).ranking, 'incomplete');
+  });
+}

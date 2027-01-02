@@ -607,6 +607,16 @@ test('query plans restrict history to newest rows and use indexes for live work'
   assert.deepEqual(f.collect(), doc);
 });
 
+test('history stops after exactly 32 consecutive old starts', t => {
+  const f = fixture(t);
+  f.turn(done('visible', c, 10));
+  for (let i = 0; i < 32; i++) {
+    f.turn(done('old' + i, c, 10, { start: -2000, end: -1999 }));
+    if (i >= 30) assert.equal(f.collect().rows.length, 31 - i);
+  }
+  assert.match(run(f.home, ['--help'], 0).stdout, /32/);
+});
+
 const start = (id = 'one', session = 's') => live(id, x, -200, null, { session, ...quiet });
 const finish = (input = 30) => done('one', x, input, { start: -200, end: -5, session: 's',
   total: { ...total(input), cachedInputTokens: 6, cacheCreationTokens: 3, outputTokens: 12 } });
@@ -890,9 +900,11 @@ for (const [totals, last, expected, requests] of [
 ]) test('Codex spending across ' + totals, t => {
   const f = mixed(t);
   f.turn(start());
+  let count = 0;
   append(rollout(f), { ...task, payload: { ...task.payload, type: 'turn_started' } }, ...totals.map((n, i) => {
-    const entry = codex(n, i - 10, last[i], totals.indexOf(n) + 1);
-    return entry;
+    if (n < totals[i - 1]) count = 0;
+    if (n !== totals[i - 1]) count++;
+    return codex(n, i - 10, last[i], count);
   }));
   const row = f.row();
   assert.deepEqual([row.usage.inp, row.requests], [expected, requests]);
@@ -940,6 +952,7 @@ for (const mode of ['crash', 'old', 'deleted', 'copy time']) test('Codex history
   else f.turn({ ...start('old', 'other'), start: -80 });
   append(file, task, codex(20, -10));
   assert.equal(f.row().usage?.inp, mode === 'old' ? undefined : 10);
+  if (mode === 'old') assert.equal(f.row().reason, 'contradictory');
   if (mode === 'crash') assert.deepEqual([f.row({}, 'old').usage.inp, f.row({}, 'old').requests], [10, null]);
 });
 
@@ -984,14 +997,16 @@ for (const missing of ['cache writes', 'turn ID']) test('old Codex record just b
   assert.equal(f.row().usage?.inp, missing === 'turn ID' ? 10 : undefined);
 });
 
-test('a Codex reset can revisit the same vector and a drop in output alone resets spending', t => {
+test('a Codex reset can revisit a vector before an unexplained output drop', t => {
   const f = mixed(t), drop = codex(30, -2);
   f.turn(start());
   drop.payload.info.total_token_usage.output_tokens = 1;
   append(rollout(f), task, codex(10, -10), codex(20, -9),
     { type: 'event_msg', timestamp: iso(-8), payload: { type: 'thread_rolled_back' } },
-    codex(10, -7), codex(20, -6), drop);
-  assert.deepEqual([f.row().usage.inp, f.row().requests], [50, 5]);
+    codex(10, -7), codex(20, -6));
+  assert.deepEqual([f.row().usage.inp, f.row().requests], [40, 4]);
+  append(rollout(f), drop);
+  assert.deepEqual([f.row().usage, f.row().requests, f.row().reason], [null, null, 'ambiguous']);
 });
 
 test('a compressed Codex sibling explains missing readings', t => {
@@ -1144,3 +1159,14 @@ test('a resumed Codex turn with only a replay leaves a partial booking unchanged
   assert.deepEqual(f.collect().issues, {});
   assert.deepEqual([f.row().usage, f.row().reason], [amount(10), 'partial']);
 });
+
+for (const [begin, end] of [[-200, null], [-200, -1], [-60, -1]]) {
+  test(`Codex fall with unexplained spending, ${begin} to ${end}`, t => {
+    const f = mixed(t), file = rollout(f);
+    f.turn({ ...finish(120), start: begin, end });
+    append(file, context('one', begin), codex(10, begin + 5), codex(100, -40, 90, 2), codex(50, -10, 20, 1));
+    const row = f.row();
+    if (begin === -60) assert.deepEqual([row.usage.inp, row.requests], [120, null]);
+    else assert.deepEqual([row.usage, row.requests, row.reason], [null, null, 'ambiguous']);
+  });
+}
