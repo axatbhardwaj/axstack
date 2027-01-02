@@ -456,7 +456,7 @@ function groupThreads(doc, now) {
   }
   const counts = [...running.values()].sort((a, b) => b.count - a.count || compare(a.model, b.model) || compare(a.effort, b.effort));
   const identified = !unknown.some(row => !row.completedAt);
-  const confirmed = identified ? threads.filter(t => t.active).length : null;
+  const confirmed = threads.filter(t => t.active).length;
   const unknownActivity = identified ? threads.filter(t => t.activity === 'unknown').length : null;
   return { threads, running: counts, confirmed, unknownActivity, oldRows, included, unknown };
 }
@@ -490,7 +490,8 @@ function recentReport(inputs, expected, now) {
   for (const { host, doc, reason } of sources.values()) {
     if (reason) {
       failed = true;
-      hosts.push({ host, ...summary([], [reason], true), exportedAt: null, ...unidentifiedUsage([], true),
+      hosts.push({ host, ...summary([], [reason], true), exportedAt: reason === 'stale' ? doc.exportedAt : null,
+        ...unidentifiedUsage([], true),
         running: null, confirmed: null, unknownActivity: null, range: null });
       continue;
     }
@@ -520,7 +521,7 @@ function recentReport(inputs, expected, now) {
     for (const thread of group.threads) threads.push(thread);
     const { confirmed, unknownActivity } = group;
     hosts.push({ host, ...stats, exportedAt: doc.exportedAt, running: group.running,
-      confirmed, unknownActivity, range: confirmed === null ? null : [confirmed, confirmed + unknownActivity],
+      confirmed, unknownActivity, range: [confirmed, unknownActivity === null ? null : confirmed + unknownActivity],
       oldRows: group.oldRows, possibleOverlap, excludedChildren: children, ...unidentifiedUsage(group.unknown, false) });
   }
   const affectedCount = affectedTurns.length + excludedChildren;
@@ -574,7 +575,9 @@ function recentText(out) {
   ];
   for (const host of out.hosts) {
     if (!host.range) {
-      lines.push(`  ${host.host}  working count unknown  ${host.running ? 'unidentified open work' : host.missing[0]}`);
+      lines.push(`  ${host.host}  working count unknown  ${host.missing[0]}`);
+    } else if (host.range[1] === null) {
+      lines.push(`  ${host.host}  ${host.confirmed} confirmed  upper bound unknown due to unidentified open work`);
     } else {
       const range = host.range.join(' to ');
       lines.push(`  ${host.host}  ${host.confirmed} confirmed  ${host.unknownActivity} with activity unknown  working ${range}`);
