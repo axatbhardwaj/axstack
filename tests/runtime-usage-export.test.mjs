@@ -1101,7 +1101,7 @@ for (const [begin, end] of [[-200, null], [-200, -1], [-60, -1]]) {
 test('Codex never credits a lost prior answer to a refused turn', t => {
   const f = mixed(t), file = rollout(f);
   f.turn({ ...start(), start: -30, reading: reading(-1) });
-  append(file, context('old', -60), codex(60, -55, 60), task, codex(80, -10, 20));
+  append(file, context('old', -60), codex(60, -55, 60, 1), task, codex(80, -10, 20, 2));
   assert.deepEqual([f.row().reason, f.row().usage], ['no-reading', null]);
   append(file, codex(100, -5), context(7, -290), context(undefined, -4), meta(null), codex(20, -3),
     { type: 'compacted', timestamp: iso(-1), payload: { latest_token_usage_record: record('copy', -1).payload } });
