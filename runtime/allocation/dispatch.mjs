@@ -7,8 +7,9 @@ import { instantOf } from './lib/instant.mjs';
 import { decodeUtf8 } from './lib/strict-input.mjs';
 import { classificationTarget, completeFacts } from './classification.mjs';
 import { checkEvidence, seatRules } from './council-evidence.mjs';
-import { RACE_FORMAT, RACE_MODES, raceCapHold, raceEvidence, racePlan } from './race-dispatch.mjs';
-import { reviewBudget, reviewOverrun } from './review-budget.mjs';
+import { invalidRaceFlag, RACE_FORMAT, RACE_MODES, raceEvidence, racePlan } from './race-dispatch.mjs';
+import { planReleaseRecovery, planReleaseReview, verifyReleaseReview } from './release-review.mjs';
+import { checkReviewRound, reviewBudget, reviewGate } from './review-budget.mjs';
 import { checkEarlyHold, defaultCachePath } from './quota-cache.mjs';
 import { DRIVERS, LABS } from './quota-pace.mjs';
 import {
@@ -39,11 +40,14 @@ Flags: --role (${ROLES.join('|')}), --council, --arena, --phase (${PHASES.join('
   --round, --security, --capabilities, --capabilities-reread, --settings, --usage-file,
   --catalog-dir, --cache-file, --now, --json, --help.
 Council: --phase defaults to spec. --budget selects budget research. Every phase is always judged:
-  three proposals from distinct labs on identical inputs, then three fresh blind high judges
-  (Fable or a disclosed Opus fallback, Astra, Neon). --judge is a compatible no-op alias.
+  one proposal per lab on identical inputs, then one fresh blind high judge per lab
+  (Fable or a disclosed Opus fallback, Astra, Neon). Normally this is six calls. For new Council
+  work, verified quota below 5% can omit one lab when both other labs are above 10% and the omitted
+  bindings pass every other check. This plans four calls and ranks A and B. Arena and Scout keep
+  all three labs. --judge is a compatible no-op alias.
   Scout and budget research need --tokens up to 80000 for the Haiku seat. --role axstack-scout
   is the scouting panel. Any missing seat holds. Proposals and judges return separate delegateArgs.
-  A plan is never completed calls. --evidence FILE checks supplied records offline
+  A plan is never completed calls. --evidence FILE checks supplied three-lab records offline
   (seats, labs, runs, digests, attribution, ranks): exit 0 valid, 2 held, 1 unreadable.
 Evidence JSON: { format: "axstack-council-evidence/1", phase, budget?, briefDigest, brief,
   packetDigest, packet, proposals[]: { label A|B|C, lab, model, effort, run, briefDigest,
@@ -122,8 +126,20 @@ Output: every pick names a sanitized reason (preference, pacing, pin or incumben
   Owner and driver Opus targets use medium, including lab pins.
   --security keeps these targets at high.
   Reviewer --round counts all attempts. Cap 2, or 3 for --security (including sensitive paths).
-  --after-council requires --round and owner verification of three proposals and three judgments against T3 history.
-  Later rounds then have no limit. Recovery never grants approval.
+  CLI --after-council holds without independent owner reconciliation. For a later round use
+  dispatch(parseArgs(argv), { recovery: { work, record, reconcileOwner } }) in the owner's process.
+  Supply workId, requestId, location, target and requestedAt in work from actual request and work
+  facts. Supply the Council record separately. reconcileOwner receives the actual invocation and
+  independently checks full T3 review history, Council and custody. Use one fresh requestId per
+  assignment. Verified later rounds have no limit. Recovery never grants approval.
+  For a qualifying --purpose release use dispatch(parseArgs(argv), { releaseReview }) where
+  releaseReview({ flags, selection }) checks the actual selection inputs and returns the
+  independently frozen release candidate after owner preflight.
+  The result includes the exact review task and deadline. Verify the completed seat with the returned
+  verifyReleaseReview(seat, ownerActivity, asOf) using independent activity and the original selection.
+  At later release rounds supply both options. Use the full independent candidate for work.target
+  and reconcile the separate cumulative release series. Only a reduced release plan returns the
+  one-seat verifier. An ordinary release plan keeps its full review count.
 ${outlookHelp}
   Results with pools include quotaWarnings only for early exhaustion. These do not change picks.
 Read-only: reads settings, quota cache (90s hub / 390s Antigravity fresh / 6h stale fallback and holds),
@@ -139,9 +155,6 @@ const BOOL = ['--arena', '--council', '--judge', '--budget', '--security', '--af
 // Single-role flags that a Council panel rejects, so that no flag silently narrows or skips a seat.
 const NOT_PANEL = ['--round', '--security', '--after-council'];
 const EVIDENCE_ONLY = ['--arena', '--council', '--phase', '--budget', '--judge', '--evidence', '--json'];
-// Flags a race plan never takes, so that no single-role or panel flag narrows or skips a race slot.
-const NOT_RACE = ['--arena', '--role', '--council', '--phase', '--budget', '--judge', '--author-lab', '--exclude', '--lab', '--purpose',
-  '--tokens', '--mode', '--capabilities-reread'];
 const REREAD_AFTER_SECONDS = 30;
 const REREAD_NEXT = 'Re-read the same host\'s capabilities at least 30 s later and rerun with --capabilities-reread FILE.';
 const RACE_EVIDENCE = ['--race', '--evidence', '--json'];
@@ -212,7 +225,7 @@ export function parseArgs(argv) {
   // Evidence checks need no context size, so that only the phase table is validated here.
   if (f['--evidence']) councilPhase({ ...request, tokens: 0 });
   else checkRequest(request);
-  checkRound(f['--round']);
+  checkReviewRound(f['--round']);
   if (f['--after-council'] && (role !== 'axstack-reviewer' || !f['--round'])) {
     throw Error('--after-council requires --role axstack-reviewer and --round');
   }
@@ -234,22 +247,16 @@ function readCapabilities(f) {
 
 const given = (f, k) => (Array.isArray(f[k]) ? f[k].length > 0 : f[k] !== undefined);
 
-// Rounds have no upper cap, so a number that JavaScript would round must fail here.
-function checkRound(round) {
-  if (round === undefined || (/^[1-9]\d*$/.test(round) && Number.isSafeInteger(Number(round)))) return;
-  throw Error('--round must be a positive integer');
-}
-
 // Race flags are checked before any input is read, so that a bad combination never probes usage.
 function raceArgs(f) {
   if (!RACE_MODES.includes(f['--race'])) throw Error(`invalid --race; use ${RACE_MODES.join(' or ')}`);
-  const bad = NOT_RACE.find((k) => given(f, k));
+  const bad = invalidRaceFlag(f);
   if (bad) throw Error(`--race does not take ${bad}`);
   if (f['--evidence']) {
     const extra = Object.keys(f).filter((k) => given(f, k) && !RACE_EVIDENCE.includes(k));
     if (extra.length) throw Error(`--race --evidence takes only ${RACE_EVIDENCE.join(', ')}`);
   }
-  checkRound(f['--round']);
+  checkReviewRound(f['--round']);
   if (f['--after-council'] && !f['--round']) throw Error('--after-council requires --round');
   if (f['--now'] && !Object.hasOwn(f, '--usage-file')) throw Error('--now requires --usage-file');
   return { ...f, role: null, reads: readCapabilities(f) };
@@ -421,7 +428,7 @@ export async function readInputs(f, checkCrossProvider = true, outlook = false) 
   });
   const dirCatalogs = f['--catalog-dir'] ? loadCatalogs(loaded?.settings, f['--catalog-dir']) : null;
   const capCatalogs = hasCapabilities ? capabilitiesToCatalogs(capabilities, { checkCrossProvider }) : null;
-  return { loaded, g, capabilities, reread, dirCatalogs,
+  return { loaded, g, now, capabilities, reread, dirCatalogs,
     catalogs: dirCatalogs && capCatalogs ? intersectCatalogs(dirCatalogs, capCatalogs) : (capCatalogs ?? dirCatalogs) };
 }
 
@@ -509,36 +516,39 @@ function rereadResult(base, excluded, gaps, extras) {
     grantsAuthority: false } };
 }
 
-function councilResult(picked, excluded, capabilities, checkCrossProvider, extras, arena) {
+function councilResult(picked, roster, excluded, capabilities, checkCrossProvider, extras, arena) {
   const { proposals, judges, ...base } = picked;
   for (const seat of [...proposals, ...judges]) {
     const err = capabilities && capabilityMismatch(capabilities, seat.target, DRIVERS[seat.lab], { checkCrossProvider });
     if (err) return { code: 2, result: { ...base, action: 'held', excluded, reason: `capability mismatch: ${err}`, ...extras } };
   }
   const proposalRole = ['scout', 'research'].includes(picked.phase) ? 'research' : 'design';
-  const evidenceCheck = `node runtime/allocation/dispatch.mjs --council --phase ${picked.phase}${picked.budget ? ' --budget' : ''}${arena ? ' --arena' : ''} --evidence FILE`;
-  return { code: 0, result: { ...base, excluded, mode: 'judged', requiredCalls: arena ? 9 : 6, seatRules,
+  const evidence = roster.omittedLab ? { grantsAuthority: false } : {
+    evidenceCheck: `node runtime/allocation/dispatch.mjs --council --phase ${picked.phase}${picked.budget ? ' --budget' : ''}${arena ? ' --arena' : ''} --evidence FILE`,
+  };
+  const blindLabels = ['A', 'B', 'C'].slice(0, roster.labs.length);
+  const requiredCalls = proposals.length + judges.length + (arena ? proposals.length : 0);
+  return { code: 0, result: { ...base, excluded, mode: 'judged', requiredCalls, seatRules,
     ...(arena ? { arena: true, challenges: proposals.map(seat => panelSeat(seat, 'review')) } : {}),
     proposals: proposals.map((seat) => panelSeat(seat, proposalRole)),
     judges: judges.map((seat) => panelSeat(seat, 'review')),
-    blindLabels: ['A', 'B', 'C'],
-    judgeRubric: { forcedRank: ['#1', '#2', '#3'],
+    blindLabels,
+    judgeRubric: { forcedRank: blindLabels.map((_, i) => `#${i + 1}`),
       requiredSections: ['forced-rank', 'objections-with-evidence', 'strongest-idea'], bannedScoring: '1-10' },
-    evidenceCheck, ...extras } };
+    ...evidence, ...extras } };
 }
 
 // A race checks catalogs and capabilities separately, so that each hold names its fixed code.
-async function race(f) {
+async function race(f, read, recovery) {
   if (f['--evidence']) return raceEvidence(f['--race'], JSON.parse(fs.readFileSync(f['--evidence'], 'utf8')));
-  const hold = raceCapHold(f);
-  if (hold) return hold;
-  const missing = (gap) => ({ code: 2, result: { action: 'held', mode: f['--race'], slots: [], gaps: [gap] } });
-  if (!f['--capabilities'] && !f['--catalog-dir']) return missing('race: provide --capabilities or --catalog-dir');
-  const inputs = await readInputs(f, true);
-  if (!inputs) return missing('race: enabled instances unknown');
-  const { loaded, g, capabilities, dirCatalogs } = inputs;
-  return racePlan(f, { pools: g.workPools ?? g.pools, settings: loaded?.settings, catalogs: dirCatalogs,
-    capabilityGap: (c) => capabilities && capabilityMismatch(capabilities, c.target, DRIVERS[c.lab]) });
+  return racePlan(f, async () => {
+    if (!f['--capabilities'] && !f['--catalog-dir']) return { gap: 'race: provide --capabilities or --catalog-dir' };
+    const inputs = await read(f, true);
+    if (!inputs) return null;
+    const { loaded, g, capabilities, dirCatalogs } = inputs;
+    return { pools: g.workPools ?? g.pools, settings: loaded?.settings, catalogs: dirCatalogs,
+      capabilityGap: (c) => capabilities && capabilityMismatch(capabilities, c.target, DRIVERS[c.lab]) };
+  }, recovery);
 }
 
 async function classify(f) {
@@ -570,16 +580,78 @@ function restrictInstances(settings, onlyLab) {
   ) };
 }
 
+function releaseHold(reason, budget) {
+  return { code: 2, result: { ...budget, action: 'held', role: 'axstack-reviewer', purpose: 'release',
+    reason, excluded: [], grantsAuthority: false } };
+}
+
+async function releaseSelection(reconcile, flags, inputs, budget, { onlyLab, recovery, releaseLaunch, clock }) {
+  const { loaded, g, now, catalogs, capabilities } = inputs;
+  if (typeof reconcile !== 'function' || !loaded?.settings || !Array.isArray(catalogs)) {
+    return releaseHold('release review needs owner preflight, verified settings and effective catalogs');
+  }
+  const pin = flags['--lab'];
+  const selection = { g, now, settings: loaded.settings, catalogs, lab: onlyLab ?? pin, exclude: flags['--exclude'].slice() };
+  const authorLabs = new Set(flags['--author-lab']);
+  let expected;
+  try {
+    expected = structuredClone(await reconcile({ flags: structuredClone(flags),
+      selection: { ...selection, exclude: selection.exclude.slice() } }));
+    const writers = new Set(expected.writerHistory.map(({ model }) => labOf(model)));
+    if (writers.size !== authorLabs.size || !writers.isSubsetOf(authorLabs)) {
+      return releaseHold('release writer history differs from --author-lab');
+    }
+  } catch {
+    return releaseHold('independent release preflight could not be verified');
+  }
+  const plan = recovery ? planReleaseRecovery(expected, selection) : planReleaseReview(expected, selection);
+  if (plan.action !== 'pick') return releaseHold(plan.reason);
+  const { target } = plan;
+  const gap = capabilities && capabilityMismatch(capabilities, target, DRIVERS[plan.lab]);
+  if (gap) return releaseHold(`capability mismatch: ${gap}`);
+  const { launch, task, model } = releaseLaunch ?? {};
+  if (model && model !== target.model) {
+    return releaseHold('named model differs from the eligible independent release reviewer');
+  }
+  if (recovery) {
+    const operation = model ? 'named-launch' : releaseLaunch ? 'launch' : 'reviewer';
+    const binding = { lab: plan.lab, target, reduced: plan.reduced };
+    const gate = await reviewGate(flags, operation, recovery, {
+      selection: { ...binding, ...(releaseLaunch && { launch, task }), ...(model && { model }),
+        ...(pin && { pin }), ...(onlyLab && { onlyLab }) },
+      release: { expected, validUntil: plan.validUntil, clock },
+    });
+    if (gate.hold) return releaseHold(gate.hold.reason, { ...gate.budget, ...gate.hold });
+    budget = gate.budget;
+  }
+  const delegateArgs = { role: 'review', isolation: 'shared', target, task: plan.request };
+  return {
+    code: 0,
+    result: { ...budget, action: 'pick', role: 'axstack-reviewer', purpose: 'release',
+      reason: 'eligible independent release reviewer', lab: plan.lab, target, delegateArgs,
+      releaseReview: plan, launchMode: 'delegate_task', isolation: 'shared', grantsAuthority: false },
+    ...(plan.reduced !== false && {
+      verifyReleaseReview: (seat, activity, asOf) => verifyReleaseReview(seat, expected, activity, selection, asOf),
+    }),
+  };
+}
+
 export async function dispatch(f, options = {}) {
-  const answer = await decide(f, options);
-  if (answer.code === 2 && !f['--evidence']) checkEarlyHold(f);
+  const flags = { ...f, '--author-lab': [...(f['--author-lab'] ?? [])].map(labOf),
+    '--exclude': [...(f['--exclude'] ?? [])].map(labOf) };
+  const answer = await decide(flags, options);
+  if (answer.code === 2 && !flags['--evidence']) checkEarlyHold(flags);
   return answer;
 }
 
-async function decide(f, { read = readInputs, onlyLab } = {}) {
-  if (f['--classify']) return classify(f);
-  if (f['--race'] !== undefined) return race(f);
+async function decide(f, { read = readInputs, onlyLab, recovery, releaseReview, releaseLaunch } = {}) {
   const { role } = f;
+  if (releaseReview !== undefined && (role !== 'axstack-reviewer' || f['--purpose'] !== 'release')) {
+    throw Error('release review preflight requires --role axstack-reviewer and --purpose release');
+  }
+  if (f['--classify']) return classify(f);
+  if (f['--race'] !== undefined) return race(f, read, recovery);
+  if (f['--after-council'] && role !== 'axstack-reviewer') throw Error('--after-council requires --role axstack-reviewer and --round');
   if (f['--evidence']) {
     const source = decodeUtf8(fs.readFileSync(f['--evidence']));
     if (source === null) throw Error('Council evidence requires UTF-8');
@@ -587,21 +659,34 @@ async function decide(f, { read = readInputs, onlyLab } = {}) {
       { phase: f['--phase'] ?? 'spec', budget: f['--budget'] === true, arena: f['--arena'] === true });
     return { code: result.action === 'valid' ? 0 : 2, result };
   }
+  const reviewLab = role === 'axstack-reviewer' ? onlyLab : undefined;
+  if (reviewLab && f['--lab'] && f['--lab'] !== reviewLab) throw Error('conflicting lab restriction');
+  const laterRelease = f['--purpose'] === 'release' && f['--after-council'] === true
+    && typeof releaseReview === 'function' && typeof recovery?.reconcileOwner === 'function'
+    && recovery.work && recovery.record && Number(f['--round']) > reviewBudget(f['--security']).maxRounds;
   let review;
   if (role === 'axstack-reviewer') {
     const gap = provenanceGap({ role, authorLabs: f['--author-lab'], purpose: f['--purpose'] });
     if (gap) return { code: 2, result: { action: 'held', role, reason: gap, excluded: [] } };
-    const round = Number(f['--round'] ?? 1);
-    review = { round, ...reviewBudget(f['--security'], f['--after-council']) };
-    const overrun = reviewOverrun(round, review);
-    if (overrun) return { code: 2, result: { action: 'held', role, ...review, ...overrun, excluded: [] } };
+  }
+  if (laterRelease) checkReviewRound(f['--round']);
+  else if (role === 'axstack-reviewer') {
+    const selection = { ...(f['--lab'] && { lab: f['--lab'] }), ...(reviewLab && { onlyLab: reviewLab }) };
+    const { budget, hold } = await reviewGate(f, 'reviewer', recovery,
+      Object.keys(selection).length ? { selection } : undefined);
+    if (hold) return { code: 2, result: { action: 'held', role, ...budget, ...hold, excluded: [] } };
+    review = budget;
   }
   const checkCrossProvider = role !== 'axstack-owner';
   const inputs = await read(f, checkCrossProvider, true);
-  const { loaded, g, capabilities, reread, catalogs, reviewCatalogs } = inputs;
+  if (releaseReview !== undefined) {
+    return releaseSelection(releaseReview, f, inputs, review, {
+      onlyLab: reviewLab, recovery: laterRelease ? recovery : undefined, releaseLaunch,
+      clock: f['--now'] ? () => inputs.now : Date.now,
+    });
+  }
+  const { loaded, g, now, capabilities, reread, catalogs, reviewCatalogs } = inputs;
   // Comparing one reviewer lab still checks whether a healthy alternative can fill the required seat.
-  const reviewLab = role === 'axstack-reviewer' ? onlyLab : undefined;
-  if (reviewLab && f['--lab'] && f['--lab'] !== reviewLab) throw Error('conflicting lab restriction');
   const request = {
     role, newWork: true, pools: g.workPools ?? g.pools, reviewCatalogs,
     settings: restrictInstances(loaded?.settings, reviewLab ? undefined : onlyLab), lab: reviewLab ?? f['--lab'], authorLabs: f['--author-lab'],
@@ -609,7 +694,8 @@ async function decide(f, { read = readInputs, onlyLab } = {}) {
     phase: f['--phase'], budget: f['--budget'], security: f['--security'],
   };
   // The first read picks once and alone decides which seats are missing and why; no catalog is ever merged.
-  const plan = role === 'axstack-council' || role === 'axstack-scout' ? planCouncil({ ...request, catalogs }) : null;
+  const plan = role === 'axstack-council' || role === 'axstack-scout'
+    ? planCouncil({ ...request, catalogs, familyEvidence: g.familyEvidence, now, arena: f['--arena'] }) : null;
   /** @type {any} */
   const picked = plan ? plan.result : pick({ ...request, catalogs });
   const quotaWarnings = Object.values(picked.pools ?? {}).filter((p) => p.runsOutBeforeReset)
@@ -623,18 +709,19 @@ async function decide(f, { read = readInputs, onlyLab } = {}) {
     const gaps = role === 'axstack-council' && capabilities ? gapSeats(plan, capabilities, inputs.dirCatalogs) : [];
     if (gaps.length && !reread) return rereadResult(picked, excluded, gaps, extras);
     // Seats the first read serves stay frozen and each gap binds to the re-read alone, so that no other seat changes.
-    const panel = gaps.length ? plan.seats.map((s) => s.seat ?? bindGap(gaps.find((g) => g.kind === s.kind && g.lab === s.lab),
-      { capabilities, reread }, inputs.dirCatalogs)) : [];
-    if (panel.length && panel.every(Boolean)) {
+    const panel = gaps.length ? plan.seats.map(({ kind, lab, seat }) => ({ kind, seat: seat ??
+      bindGap(gaps.find((gap) => gap.kind === kind && gap.lab === lab), { capabilities, reread }, inputs.dirCatalogs) })) : [];
+    if (panel.length && panel.every(({ seat }) => seat)) {
+      const byKind = (kind) => panel.filter((entry) => entry.kind === kind).map(({ seat }) => seat);
       return councilResult({ ...picked, action: 'pick', reason: COUNCIL_PICK_REASON, effort: plan.effort,
-        proposals: panel.slice(0, 3), judges: panel.slice(3) }, excluded, null, checkCrossProvider, extras, f['--arena']);
+        proposals: byKind('proposal'), judges: byKind('judge') }, plan.roster, excluded, null, checkCrossProvider, extras, f['--arena']);
     }
     const capReasons = excluded.filter((e) => e.reason?.startsWith('capability mismatch:')).map((e) => e.reason);
     return { code: 2, result: { ...picked, excluded, reason: capReasons.length ? `${picked.reason} (${capReasons.join('; ')})` : picked.reason,
       ...extras } };
   }
-  if (role === 'axstack-council' || role === 'axstack-scout') {
-    return councilResult(picked, excluded, capabilities, checkCrossProvider, extras, f['--arena']);
+  if (plan) {
+    return councilResult(picked, plan.roster, excluded, capabilities, checkCrossProvider, extras, f['--arena']);
   }
   if (capabilities) {
     const err = capabilityMismatch(capabilities, picked.target, DRIVERS[picked.lab], { checkCrossProvider });

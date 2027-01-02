@@ -132,7 +132,7 @@ releases.
 
 For children use T3 Code's `delegate_task`. Check current capabilities,
 quota, host load, project availability and concurrency. Reserve leadership
-and both outside reviewers first, counting each reservation once. Choose
+and the required outside reviewers first, counting each reservation once. Choose
 each phase owner by capability and available capacity. Use T3 observations where
 available. Missing or stale capacity holds the affected assignment. Bind the
 host, project, provider, model, effort, access and revision. Give independent
@@ -195,9 +195,39 @@ can hide another review requesting changes.
    task succeeded. Collect all verdicts privately before sharing findings.
    Unresolved dissent, missing records or mismatches block approval.
 
-For consequential or disputed choices, give three model families the same
-brief independently. Shuffle and anonymize their proposals. Have a fresh
-high-effort judge from each family rank the same packet, explain objections
-and identify the strongest idea. Exclude self-votes. Verify every participant
-as above. Keep the evidence, dissent and rationale private. A missing seat
-leaves the choice open.
+For consequential or disputed choices, convene a Council of three families
+unless the [two-family rule](#two-eligible-families) applies. Freeze the work,
+phase and roster. Get one independent blind proposal per family on the same
+brief. Shuffle and anonymize all proposals. A fresh blind high-effort judge
+from each of the same families must read the entire packet in order, rank
+every proposal, explain objections and identify the strongest idea.
+Remove same-family credit. A tie selects no winner. Verify every attempt
+as above and resolve dissent against evidence. Keep the record private.
+Recheck eligibility before launch. If a seat is missing or eligibility
+changes, hold and replan. Never salvage an incomplete panel by dropping a lab.
+
+### Two eligible families
+
+For new Council and release review assignments only, use two families when
+quota alone blocks exactly one family **below 5%** (including proven zero)
+and both others are independently eligible **above 10%**. Neither boundary
+qualifies. Never launch the omitted family under this rule.
+
+Verify fresh readings for every distinct subscription. Within each family,
+average remaining quota over usable subscriptions per applicable window,
+then take the lower weekly or session mean. Multiple subscriptions still
+count as one family. Zero requires every subscription to be exhausted by
+quota. Verify all other requirements even for the omitted roles, including
+provider, model, effort, context, allowance, pins and capability rechecks.
+Missing, stale, conflicting or restored-only evidence, manual holds and
+provider failures cannot justify a reduction. Otherwise keep the normal
+requirements and holds. Arena, Scout, voting, peer and scheduled review
+counts stay unchanged.
+
+For a qualifying release, require one fresh blind high-effort approval
+from a remaining family that never wrote, repaired or edited the change
+during integration, including discarded attempts. Verify the exact source,
+artifact, target, proof and rollback. Reconcile all attempts and resolve
+objections. Hold if neither family is independent. This rule is separate
+from the own PR fallback. Keep all other release gates, installation
+reviews and consent.

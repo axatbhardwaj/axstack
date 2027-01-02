@@ -225,18 +225,20 @@ test('security release review preserves capability and round gates', (t) => {
   assert.equal(unavailable.target, undefined);
 });
 
-test('capability-checked Council needs all families and reserves cannot scout', (t) => {
+test('Council needs capability proof to omit a family and reserves cannot scout', (t) => {
   const dispatch = dispatchFixture(t);
   const council = ['--council', '--phase', 'alignment'];
   for (const remaining of [0, 1, 4.99, 5, 7.59, 10, 10.01]) {
     for (const caps of [{}, { capabilities: null }]) {
-      const result = dispatch(council, { ...caps, remaining: { antigravity: remaining }, status: remaining < 5 ? 2 : 0 });
-      if (remaining < 5) {
+      const held = remaining < 5 && caps.capabilities === null;
+      const result = dispatch(council, { ...caps, remaining: { antigravity: remaining }, status: held ? 2 : 0 });
+      if (held) {
         assert.match(result.reason, /incomplete council.*proposal google.*judge google/);
         assert.equal(result.proposals, undefined);
         assert.equal(result.judges, undefined);
       } else {
-        for (const panel of [result.proposals, result.judges]) assert.equal(new Set(panel.map(({ lab }) => lab)).size, 3);
+        const labs = remaining < 5 ? ['claude', 'openai'] : ['claude', 'openai', 'google'];
+        for (const panel of [result.proposals, result.judges]) assert.deepEqual(panel.map(({ lab }) => lab), labs);
       }
     }
   }

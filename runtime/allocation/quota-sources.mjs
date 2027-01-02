@@ -5,7 +5,8 @@ import {
   accountKey, activeHolds, CacheDamage, cohortFor, cohortsFor, FRESH_TTL, fillFailed, freshTtlFor, fromCache, mergeCache, readCacheState,
   reconcileDriverPool, remember, restorableCache, STALE_TTL, updateCache, validPersistedAt,
 } from './quota-cache.mjs';
-import { DRIVERS, LAB_OF, normalizeWindow, pacePool, pacePoolViews, usable } from './quota-pace.mjs';
+import { DRIVERS, LAB_OF, normalizeWindow, pacePool, pacePoolViews, poolBasis,
+  pooledReviewDeadline, reviewDeadlineForBasis, usable } from './quota-pace.mjs';
 import { normalizeAntigravity, readAgy } from './agy-usage.mjs';
 import { readHub } from './hub-usage.mjs';
 
@@ -17,7 +18,17 @@ const HUB_DRIVERS = ['claudeAgent', 'codex'];
 const HUB_REASONS = ['hub unavailable', 'hub management key missing or unsafe', 'hub usage unavailable', 'invalid usage snapshot'];
 const reason = (error) => (HUB_REASONS.includes(error) ? error : 'hub unavailable');
 const iso = (ms) => new Date(ms).toISOString();
+const reviewReadings = new WeakMap();
 export { normalizeAntigravity };
+
+export function ordinaryReviewDeadline(g, lab, now) {
+  const proof = reviewReadings.get(g);
+  const reading = proof?.readings[lab];
+  const pool = (g?.workPools ?? g?.pools)?.[lab];
+  if (!reading || now < proof.now || pool !== reading.pool || JSON.stringify(pool) !== reading.snapshot ||
+      g.familyEvidence !== proof.familyEvidence || JSON.stringify(g.familyEvidence) !== proof.evidence) return NaN;
+  return reading.deadline;
+}
 
 export function loadSettings(requested) {
   const info = fs.lstatSync(requested);
@@ -225,6 +236,8 @@ export function finalizeQuota(probe, authoritative, holds, extraWarnings = [], p
   const resolvedHolds = holds ?? {};
   const pools = {};
   const workPools = {};
+  const familyEvidence = {};
+  const readings = {};
   // Restored rows already carry hashed keys. Live identities must be hashed exactly once.
   const outlook = o.outlook ? { series: cleanAuth?.series, keyOf: (a) => cached.includes(a) ? a.id : accountKey(a) } : undefined;
   for (const driver of ALL_DRIVERS) {
@@ -234,29 +247,47 @@ export function finalizeQuota(probe, authoritative, holds, extraWarnings = [], p
       now: o.now, holdUntil, inventory: effectiveInventory, cohort: cohorts ? (cohorts[driver] ?? null) : undefined,
       readingClock: o.readingClock, outlook,
     });
-    const { pool, workPool, superseded } = authoritative
+    const { pool, workPool, superseded, familyEvidence: evidence } = authoritative
       ? reconcileDriverPool(
         driver, local.pool, authoritative, accounts, o.now, holdUntil,
-        { live: o.usage == null, readingClock: o.readingClock, outlook: o.outlook, keyOf: accountKey, localWorkPool: local.workPool, priorCache },
+        { live: o.usage == null, readingClock: o.readingClock, outlook: o.outlook, keyOf: accountKey,
+          localWorkPool: local.workPool, localFamilyEvidence: local.familyEvidence, priorCache },
       ) : local;
-    if (!superseded && (driver === 'antigravity' ? agyError : hubError)) {
+    const sourceFailed = !superseded && (driver === 'antigravity' ? agyError : hubError);
+    if (sourceFailed) {
       pool.degraded = true;
       workPool.degraded = true;
     }
     pools[lab] = pool;
     workPools[lab] = workPool;
+    familyEvidence[lab] = sourceFailed ? null : evidence;
+    if (inventoryUpdate[driver]?.ok === true && !sourceFailed && !workPool.hold) {
+      // Only a direct observation can prove capacity. Reconciliation may shorten its deadline.
+      const direct = poolBasis(lab, probe.accounts.filter(row => row.driver === driver), { now: o.now });
+      if (direct.healthy.some(({ account, paced }) => paced.workViable && typeof account.id === 'string' && account.id.trim())) {
+        const deadline = Math.min(reviewDeadlineForBasis(direct, o.now), pooledReviewDeadline(workPool));
+        if (deadline > o.now) readings[lab] = { pool: workPool, snapshot: JSON.stringify(workPool), deadline };
+      }
+    }
   }
+  // The legacy cache can collapse distinct hub logins. Its restored rows
+  // can pace work but cannot prove the inventory needed to omit a family.
+  if (!probe.hubSeen) Object.defineProperty(familyEvidence, 'missingCurrentHubInventory', { value: true });
   const warnings = [...new Set(extraWarnings.filter(Boolean))];
-  return {
+  // Keep the gathered decision evidence available to callers without changing CLI status/default/idle output.
+  const gathered = Object.defineProperty({
     source: summarySource(sources),
     sources,
     pools,
     ...(Object.keys(pools).some((lab) => pools[lab] !== workPools[lab]) ? { workPools } : {}),
+    familyEvidence,
     holds: resolvedHolds,
     ...(hubError ? { hubError } : {}),
     ...(agyError ? { agyError } : {}),
     ...(warnings.length ? { warnings } : {}),
-  };
+  }, 'familyEvidence', { enumerable: false });
+  reviewReadings.set(gathered, { now: o.now, readings, familyEvidence, evidence: JSON.stringify(familyEvidence) });
+  return gathered;
 }
 
 /** readingClock adds pools[lab].oldestCheckedAt for quota status only, so that other callers keep their output bytes.

@@ -4,11 +4,15 @@
 import { isDeepStrictEqual } from 'node:util';
 import { bindPinned } from './quota-pick.mjs';
 import { checkRaceEvidence } from './race-evidence.mjs';
-import { reviewBudget, reviewOverrun } from './review-budget.mjs';
+import { reviewBudget, reviewGate, reviewOverrun } from './review-budget.mjs';
 import { planGaps, planRace, raceSlots } from './writer-race.mjs';
 
 export const RACE_MODES = ['standard', 'budget'];
 export const RACE_FORMAT = 'axstack-race-evidence/1';
+export const invalidRaceFlag = (flags) => [
+  '--arena', '--role', '--council', '--phase', '--budget', '--judge', '--author-lab', '--exclude', '--lab', '--purpose',
+  '--tokens', '--mode', '--capabilities-reread',
+].find((key) => Array.isArray(flags[key]) ? flags[key].length : flags[key] !== undefined);
 const DELEGATE_ROLE = { 'axstack-author': 'implementation', 'axstack-reviewer': 'review', 'axstack-verifier': 'test' };
 const REASON = 'pin: race table binding';
 const RECHECK = 'Rerun this exact command before each delegate_task; any hold stops the race and binds no slot.';
@@ -34,29 +38,33 @@ function render(plan, budget) {
     evidenceCheck: `node runtime/allocation/dispatch.mjs --race ${plan.mode} --evidence FILE` };
 }
 
-const budgetOf = (round, security, afterCouncil) => ({ round, ...reviewBudget(security, afterCouncil) });
-
-/** A cap hold before any input is read, or null, so that a spent review budget never probes usage. */
-export function raceCapHold(f) {
-  const budget = budgetOf(Number(f['--round'] ?? 1), f['--security'] === true, f['--after-council'] === true);
-  const overrun = reviewOverrun(budget.round, budget);
-  if (!overrun) return null;
-  return { code: 2, result: { action: 'held', mode: f['--race'], ...budget, ...overrun, slots: [],
-    gaps: [`formal-review: ${overrun.circuitBreaker}`] } };
-}
-
 /**
- * Plan a race from live inputs. `capabilityGap(binding)` returns a mismatch or null.
+ * Plan from live inputs, read lazily after the review gate when source is a
+ * function. `capabilityGap(binding)` returns a mismatch or null.
  * Every hold reason is a fixed code, so that no catalog, capability or account text reaches the output.
  */
-export function racePlan(f, { pools, settings, catalogs, capabilityGap }) {
+export async function racePlan(f, source, recovery) {
+  const mode = f['--race'];
+  const specs = raceSlots(mode);
+  const invalid = f.role ? '--role' : invalidRaceFlag(f);
+  if (invalid) throw Error(`--race does not take ${invalid}`);
+  const missing = (gap) => ({ code: 2, result: { action: 'held', mode, slots: [], gaps: [gap] } });
+  if (f['--evidence']) return missing('race: evidence is an offline check');
+  const writerLabs = specs.filter((slot) => slot.role === 'axstack-author').map((slot) => slot.lab);
+  const excludeLabs = specs.find((slot) => slot.slot === 'formal-review').excludeLabs;
+  const { budget, hold } = await reviewGate(f, `${mode}-race`, recovery, { writerLabs, excludeLabs, selection: { mode } });
+  if (hold) return { code: 2, result: { action: 'held', mode, ...budget, ...hold, slots: [],
+    gaps: [`formal-review: ${hold.circuitBreaker}`] } };
+  const inputs = typeof source === 'function' ? await source() : source;
+  if (!inputs || inputs.gap) return missing(inputs?.gap ?? 'race: enabled instances unknown');
+  const { pools, settings, catalogs, capabilityGap } = inputs;
   const resolve = ({ key, effort, scope }) => {
     const c = bindPinned({ key, effort, scope, pools, settings, catalogs });
     if (c.action !== 'pick') return c;
     return capabilityGap(c) ? { action: 'held', reason: 'capability' } : c;
   };
-  const plan = planRace({ mode: f['--race'], resolve });
-  const result = render(plan, budgetOf(Number(f['--round'] ?? 1), f['--security'] === true, f['--after-council'] === true));
+  const plan = planRace({ mode, resolve });
+  const result = render(plan, budget);
   return { code: plan.action === 'plan' ? 0 : 2, result };
 }
 
@@ -75,7 +83,10 @@ function recordedGaps(mode, rec) {
   const flags = [rec.security, rec.afterCouncil];
   const round = Number.isSafeInteger(rec.round) && rec.round > 0 ? rec.round : null;
   if (!round || !flags.every((x) => typeof x === 'boolean')) return { core, gaps: ['plan: review budget malformed'] };
-  const expected = render(core, budgetOf(round, ...flags));
+  // Recorded comparisons preserve the old plan shape and cannot provide live slots.
+  const [security, afterCouncil] = flags;
+  const budget = { round, ...(afterCouncil ? { security, afterCouncil, maxRounds: null } : reviewBudget(security)) };
+  const expected = render(core, budget);
   // Accept the exact evidence command recorded in a frozen v12 plan as well.
   if (rec.evidenceCheck === `axstack dispatch --race ${mode} --evidence FILE`) expected.evidenceCheck = rec.evidenceCheck;
   const keys = [...new Set([...Object.keys(expected), ...Object.keys(rec)])].filter((k) => k !== 'slots');

@@ -19,7 +19,7 @@ Commands:
   status       Paced pool state for claude, openai and google; --json pools carry oldestCheckedAt, the ISO
                time of the oldest fresh healthy reading in the pool (null when none is proven, no identities)
   pick         One role target (--role ID) or a judged Council panel (--role axstack-council | --council);
-               each pick has target (delegate_task) and modelSelection (t3_thread_launch)
+               each selected seat has target (delegate_task) and modelSelection (t3_thread_launch)
   rebalance    Plan idle thread changes for t3_thread_configure (never changes threads)
   default      Saved New-chat default via axstack-owner pacing (Opus medium); dry-run unless --apply
   hold         Treat --lab as exhausted until --until ISO
@@ -40,9 +40,12 @@ Flags:
                       (default for default: caches beside userdata; pick and rebalance verify only when given)
   --now ISO           Fixture clock; requires --usage-file
   --json              JSON output (status prints a table otherwise)
-  --role ID           ${ROLES.join('|')}
-  --council           Alias of --role axstack-council: three proposals and three blind high judges, always judged;
-                      holds unless every seat is available. Single-role filters are invalid on panels.
+  --role ID           ${ROLES.join('|')}; axstack-council and axstack-scout select panels
+  --council           Alias of --role axstack-council. One proposal and one fresh blind high judge per family,
+                      normally three families. Two require provider catalogs and fresh quota evidence: only
+                      quota blocks one family below 5%, and both others are independently eligible above 10%.
+                      Percentages use the tighter applicable quota window. Holds unless every seat in the
+                      selected roster is available. Single-role filters are invalid on panels.
   --phase P           Council phase (${PHASES.join('|')}), default spec
   --budget            Budget research proposals with --phase research
   --author-lab LAB    Repeatable lab or complete writer model ID; reviewer never shares an author lab; providers,
@@ -53,8 +56,8 @@ Flags:
   --mode M            Verifier: browser | device | video; holds on exhausted, throttled or reserve pools
   --purpose P         Pick only, ${PURPOSES.join('|')}. Driver and author take performance and investigation
                       and prefer Neon inside the 0.06x band. Reviewer takes peer (prefers Neon) or release.
-                      Release or installation review requires all writer labs and prefers healthy pools to
-                      reserves. This selects a reviewer and grants no release or installation authority.
+                      Release or installation reviewer picks require all writer labs and prefer healthy pools
+                      to reserves. Picks are advisory. Release and installation approval gates apply separately.
                       Author complex pins Astra medium. Sweeper maintenance pins Haiku medium with --tokens
                       up to 80000. Planning uses --council.
   --current MODEL     Owner hysteresis: keep any eligible incumbent unless a challenger leads by 0.20x quotaPressure
@@ -411,9 +414,12 @@ async function run(f) {
         print({ role, action: 'held', reason: gap, excluded: [] });
         return 2;
       }
-      const { loaded, g } = await inputs(f, false);
+      const { now, loaded, g } = await inputs(f, false);
       const catalogs = f['--catalog-dir'] ? loadCatalogs(loaded?.settings, f['--catalog-dir']) : null;
-      const r = pick({ ...request, newWork: true, pools: g.workPools ?? g.pools, settings: loaded?.settings, catalogs });
+      const r = pick({
+        ...request, newWork: true, now, pools: g.workPools ?? g.pools, familyEvidence: g.familyEvidence,
+        settings: loaded?.settings, catalogs,
+      });
       print(r);
       return r.action === 'held' ? 2 : 0;
     }

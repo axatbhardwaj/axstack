@@ -11,7 +11,8 @@ intent, success criteria, execution authority, dependencies and isolated branch.
 Reuse prior evidence. A clear small request can supply the plan and proof.
 
 For substantial work, check the research, agreed scope and reviewed design
-and plan. Get both outside families' input and reserve fresh reviewers.
+and plan. Get the required independent input and reserve fresh reviewers
+under [Evidence and Council](../axstack-observe/SKILL.md#evidence-and-council).
 Route missing facts to Observe, scope decisions to Orient and unresolved
 design to Decide. Keep unrelated work moving.
 
@@ -100,6 +101,15 @@ or failed. Verify
 [all review attempts](../axstack-observe/SKILL.md#evidence-and-council)
 and require approval per Observe. After repairs rerun affected checks and obtain
 fresh reviews of the new head. Follow project review rules for smaller work.
+
+Count PR and release rounds separately across repairs, replacements, changed
+candidates, handoffs and restarts. Multiple seats in one round count once.
+Carry all writer exclusions and open objections across both purposes.
+If findings remain at the cap or work stalls, reconcile the attempts
+and run a recovery Council. Change approach and prove the repair. For each
+round beyond the cap, the owner must verify the complete prior history and
+the original launch evidence for both Council panels, whether two or three
+families participated. A flag or a Council result alone cannot clear the hold.
 
 Report the result, proof, limits, rollback and owner of open work. Stop at
 the authorized boundary. Check targets, downstream effects, protections and

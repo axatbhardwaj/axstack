@@ -1,6 +1,7 @@
 // Adapted from Axstack 12.0.0, skills/axstack/scripts/quota-pace.js. Copyright (c) 2026 Axat Bhardwaj (MIT, see LICENSE).
 // Pure pacing: subscription windows -> per-lab pool state. No I/O, clock passed in.
 import { seriesFields } from './quota-series.mjs';
+import { instantOf } from './lib/instant.mjs';
 
 export const LABS = ['claude', 'openai', 'google'];
 export const DRIVERS = { claude: 'claudeAgent', openai: 'codex', google: 'antigravity' };
@@ -27,6 +28,8 @@ const plain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isScoped = (w) => String(w.id ?? '').startsWith('seven_day_');
 const isFable = (w) => w.id === 'seven_day_fable' || /fable/i.test(w.label ?? '');
 const isOpus = (w) => isScoped(w) && /opus/i.test(`${w.id} ${w.label ?? ''}`);
+const invalidReviewResets = new WeakSet();
+const reviewDeadlines = new WeakMap();
 
 function windowId(w, kind) {
   const id = String(w.id ?? '');
@@ -42,9 +45,11 @@ export function normalizeWindow(w) {
   const kind = KINDS.includes(w.kind) ? w.kind : 'other';
   const id = windowId(w, kind);
   const reset = typeof w.resetsAt === 'string' ? Date.parse(w.resetsAt) : Number.NaN;
-  return { id, kind, label: id, ...(typeof w.usedPercent === 'number' ? { usedPercent: w.usedPercent } : {}),
+  const normalized = { id, kind, label: id, ...(typeof w.usedPercent === 'number' ? { usedPercent: w.usedPercent } : {}),
     ...(Number.isFinite(reset) ? { resetsAt: new Date(reset).toISOString() } : {}),
     ...(typeof w.windowDurationMins === 'number' ? { windowDurationMins: w.windowDurationMins } : {}) };
+  if (invalidReviewResets.has(w) || (w.resetsAt != null && !instantOf(w.resetsAt))) invalidReviewResets.add(normalized);
+  return normalized;
 }
 
 // Remnant-guarded weekly pace: steady weekly burn is 100 / spanHours (= 1.00x) with a 0.10 * spanHours floor.
@@ -335,15 +340,82 @@ export function pacePool(lab, accounts, { now = Date.now(), ...opts } = {}) {
   return pacePoolFromBasis(lab, poolBasis(lab, accounts, { now, inventory: opts.inventory }), { now, ...opts });
 }
 
+// A family reduction needs proof from every seat, including those omitted from the work averages.
+function familyQuotaEvidence(basis, workPool, hasViableSeats, { now, decisionNow = now, workBlocked }) {
+  if (now !== decisionNow || workPool.hold) return null;
+  if (!basis.healthy.length || basis.degraded.length || basis.duplicates || basis.inventoryFailed) return null;
+
+  const ids = new Set();
+  const ttl = freshTtlFor(basis.driver);
+  let validUntil = Date.parse(basis.oldestCheckedAt) + ttl;
+  for (const { account, paced } of basis.healthy) {
+    const { id, usageLimits } = account;
+    const stableId = account.workspaceId ?? account.email ?? id;
+    if (typeof id !== 'string' || !id.trim() || typeof stableId !== 'string' || !stableId.trim()
+      || ids.has(id) || workBlocked?.has(id)) return null;
+    ids.add(id);
+    if (paced.sessionRemaining !== null && usageLimits.notApplicable?.session != null) return null;
+
+    for (const window of usageLimits.windows) {
+      if (!percent(window.usedPercent) || !Number.isFinite(window.windowDurationMins) || window.windowDurationMins <= 0) return null;
+      const scoped = isScoped(window);
+      const fable = isFable(window);
+      if ((scoped && window.kind !== 'weekly') || (fable && !scoped)) return null;
+      const familyWindow = !scoped && (window.kind === 'weekly' || window.kind === 'session');
+      if (!familyWindow && (window.usedPercent === 100 || (fable && !fableAllowanceOpen(window.usedPercent)))) {
+        return null;
+      }
+      if (window.resetsAt != null) {
+        const reset = Date.parse(window.resetsAt);
+        if (!Number.isFinite(reset)) return null;
+        validUntil = Math.min(validUntil, reset);
+      }
+    }
+  }
+  if (validUntil <= now) return null;
+
+  let remaining;
+  let bindingWindow;
+  if (hasViableSeats) {
+    const sessionBinds = (workPool.sessionRemaining ?? Infinity) < workPool.remaining;
+    remaining = sessionBinds ? workPool.sessionRemaining : workPool.remaining;
+    bindingWindow = sessionBinds ? 'session' : 'weekly';
+  } else {
+    if (!basis.healthy.every(({ paced }) => paced.remaining === 0 || paced.sessionRemaining === 0)) return null;
+    remaining = 0;
+    if (basis.healthy.every(({ paced }) => paced.remaining === 0)) bindingWindow = 'weekly';
+    else if (basis.healthy.every(({ paced }) => paced.sessionRemaining === 0)) bindingWindow = 'session';
+    else bindingWindow = 'mixed';
+  }
+  return { remaining, bindingWindow, oldestCheckedAt: basis.oldestCheckedAt, validUntil: new Date(validUntil).toISOString() };
+}
+
+// Ordinary reviewers use general and Opus windows. Only a genuine future reset limits assignment.
+export function reviewDeadlineForBasis({ driver, healthy, oldestCheckedAt }, now) {
+  let deadline = Date.parse(oldestCheckedAt) + freshTtlFor(driver);
+  for (const { account } of healthy) {
+    for (const window of account.usageLimits.windows) {
+      if (window.kind !== 'session' && (window.kind !== 'weekly' || (isScoped(window) && !isOpus(window)))) continue;
+      if (invalidReviewResets.has(window) || (window.resetsAt != null && !instantOf(window.resetsAt))) return NaN;
+      const reset = Date.parse(window.resetsAt);
+      if (reset > now) deadline = Math.min(deadline, reset);
+    }
+  }
+  return deadline;
+}
+
+export const pooledReviewDeadline = pool => reviewDeadlines.get(pool) ?? NaN;
+export const carryReviewDeadline = (pool, from) => reviewDeadlines.set(pool, pooledReviewDeadline(from));
+
 /** Apply both policies to the same verified readings and preserve historical and manual holds. */
 export function pacePoolViews(lab, accounts, { now = Date.now(), ...opts } = {}) {
   const basis = poolBasis(lab, accounts, { now, inventory: opts.inventory });
   const pool = pacePoolFromBasis(lab, basis, { now, ...opts });
   const same = { pool, workPool: pool };
-  if (!pool.knownAccounts || pool.hold) return same;
+  if (!pool.knownAccounts || pool.hold) return { ...same, familyEvidence: null };
 
   const viable = basis.healthy.filter(({ account, paced }) => paced.workViable && !opts.workBlocked?.has(account.id));
-  if (!viable.length) return same;
+  if (!viable.length) return { ...same, familyEvidence: familyQuotaEvidence(basis, pool, false, { now, ...opts }) };
   const workPool = { ...pool };
   const membershipChanged = viable.length !== pool.viableAccounts;
   if (membershipChanged) {
@@ -362,7 +434,9 @@ export function pacePoolViews(lab, accounts, { now = Date.now(), ...opts } = {})
     workPool.fable = { ...gate, autoOk: gate.autoOk && pool.fable.autoOk,
       councilOk: gate.councilOk && fableAllowanceOpen(pool.fable.used) };
   }
-  return membershipChanged || workPool.state !== pool.state ? { pool, workPool } : same;
+  const views = membershipChanged || workPool.state !== pool.state ? { pool, workPool } : same;
+  reviewDeadlines.set(views.workPool, reviewDeadlineForBasis(basis, now));
+  return { ...views, familyEvidence: familyQuotaEvidence(basis, views.workPool, true, { now, ...opts }) };
 }
 
 function fableAllowanceOpen(used) {
