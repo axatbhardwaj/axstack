@@ -439,7 +439,8 @@ for (const change of [
 test('only classified columns and payload properties are read', t => {
   const f = projection(t);
   for (const r of replay) f.turn(r);
-  append(rollout(f), meta({}));
+  append(rollout(f, 'private-marker-session'), meta({}));
+  append(rollout(f), record('a', -1));
   f.turn(start());
   const trace = join(f.home, 'access');
   f.collect({ preload: `import { DatabaseSync, constants } from 'node:sqlite';
@@ -478,7 +479,10 @@ test('only classified columns and payload properties are read', t => {
     turn_items: 'provider_turn_id run_id updated_at',
     run: 'modelSelection', 'run.modelSelection': 'model options', 'run.modelSelection.options': 'id value',
     turn: 'nativeTurnRef tokenUsage turnTokenUsage model', 'turn.nativeTurnRef': 'driver nativeId',
-    log: 'type timestamp payload', 'log.payload': 'type turn_id info history_base forked_from_id parent_thread_id', 'log.payload.info': 'last_token_usage total_token_usage',
+    log: 'type timestamp payload', 'log.payload.info': 'last_token_usage total_token_usage',
+    'log.payload': 'type turn_id info history_base forked_from_id parent_thread_id thread_id response_id usage turn_token_usage',
+    ...Object.fromEntries(['usage', 'turn_token_usage'].map(k => ['log.payload.' + k,
+      'input_tokens cached_input_tokens cache_write_input_tokens output_tokens total_tokens reasoning_output_tokens'])),
     ...Object.fromEntries(['last', 'total'].map(k => ['log.payload.info.' + k + '_token_usage',
       'input_tokens cached_input_tokens cache_write_input_tokens output_tokens'])),
     'turn.tokenUsage': 'updatedAt inputTokens outputTokens cachedInputTokens cacheCreationTokens', 'turn.turnTokenUsage': mutations.total.join(' '),
@@ -486,6 +490,7 @@ test('only classified columns and payload properties are read', t => {
   const allowed = Object.entries(classified).flatMap(([path, names]) => names.split(' ').map(key => path + '.' + key));
   const accesses = new Set(read(trace).trim().split('\n'));
   assert.deepEqual([...accesses].filter(key => !allowed.includes(key)), []);
+  assert.ok(accesses.has('log.payload.response_id'));
   for (const key of ['log.payload.history_base', 'log.payload.info.last_token_usage.input_tokens', 'turn.nativeTurnRef.driver', 'turn_items.updated_at', 'run.modelSelection.options.value']) {
     assert.ok(accesses.has(key), key);
   }
@@ -792,6 +797,15 @@ test('file and export limits erase dependent live amounts', t => {
   assert.ok(rows.every(r => r.usage === null && r.requests === null));
 });
 
+test('flat totals with changed last usage cannot prove a live answer', t => {
+  const f = fixture(t), original = codex(10, -10), conflict = structuredClone(original);
+  f.turn(start());
+  conflict.payload.info.last_token_usage.input_tokens = 9;
+  append(rollout(f), task, original, conflict);
+  const [row] = f.collect().rows;
+  assert.deepEqual([row.usage, row.requests], [null, null]);
+});
+
 test('a missing native reference affects only the dependent Codex measurement', t => {
   const f = fixture(t);
   f.turn({ ...start(), nativeId: null });
@@ -814,6 +828,16 @@ test('a failed second file in a Codex session cannot hide use', t => {
     };`);
   const [row] = f.collect({ preload }).rows;
   assert.deepEqual([row.usage, row.reason], [amount(10), 'in-progress']);
+});
+
+test('zero Codex readings followed by a rise prove no live answers', t => {
+  const f = fixture(t), zero = codex(100, -5);
+  f.turn(start());
+  for (const key of counterFields) zero.payload.info.last_token_usage[key] = 0;
+  append(rollout(f), context('old', -210), codex(100, -209), task, zero);
+  assert.equal(f.collect().rows[0].usage, null);
+  append(rollout(f), codex(100, -4), codex(110, -2));
+  assert.equal(f.collect().rows[0].reason, 'no-reading');
 });
 
 test('partial and nested T3 amounts keep their marks even with matching requests', t => {
@@ -954,7 +978,7 @@ test('a compressed Codex sibling explains missing readings', t => {
   f.turn({ ...finish(), start: -30 });
   append(file + '.zst', 42);
   append(file, context('old', -60), codex(10, -55), task);
-  assert.deepEqual(f.collect().issues, { 'compressed-log': 1 });
+  assert.deepEqual(f.collect().issues, { 'compressed-log': 1, 'all-unread': 1 });
 });
 
 test('an unrelated readable session cannot cause a wait for a missing Codex log', t => {
@@ -1163,4 +1187,25 @@ test('Codex keeps answers across unreadable markers and divergent reading copies
   fs.appendFileSync(file, 'damaged\n');
   append(rollout(f, 's_copy'), meta({ forked_from_id: 'p' }), task, codex(10, -20), codex(25, -10, 15, 2), record('a', -5));
   assert.deepEqual([f.row().usage, f.row().requests], [amount(10), 1]);
+});
+
+test('Codex live records require both cache write counters', t => {
+  const f = fixture(t), file = rollout(f);
+  f.turn(start());
+  for (const block of ['usage', 'turn_token_usage']) {
+    const bad = record('a', -1);
+    delete bad.payload[block].cache_write_input_tokens;
+    fs.rmSync(file, { force: true });
+    fs.rmSync(f.out, { force: true });
+    append(file, bad);
+    preserve(f, changed);
+  }
+});
+
+test('one Codex response cannot belong to two running turns of a session', t => {
+  const f = fixture(t);
+  f.turn(start());
+  f.turn(start('two'));
+  append(rollout(f), record('a', -3), record('a', -2, 1, 'two'));
+  for (const row of f.collect().rows) assert.deepEqual([row.reason, row.usage], ['ambiguous', null]);
 });
