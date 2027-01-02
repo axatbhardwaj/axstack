@@ -23,6 +23,8 @@ export const DEFAULT_CATEGORIES = Object.freeze([
   ['Research', String.raw`research|scout|audit|trends|investigat|analy`],
 ]);
 
+const completion = 'Claude and Google report usage only when the turn ends. The exporter reads no Claude log.';
+
 export const help = `Usage:
   node runtime/allocation/quota.mjs spend report --input FILE [--input FILE ...] [--exclude REGEX]
     [--categories FILE] [--expected-host NAME ...] [--json]
@@ -40,6 +42,7 @@ Recent usage: one ${RECENT} file per host from spend-export.mjs.
   Live Codex usage is at least the sum of the answer records available
   since Codex 0.153.0. The final T3 total replaces it and can be lower
   because it excludes completed remote compaction.
+  ${completion}
   A missing request count prevents a per-request
   average even when every token is accounted for. IDs stay in the private file.
   Exit 0 if all sources were read, even when some measurements are unknown.
@@ -282,7 +285,7 @@ const efforts = new Set([null, 'none', 'minimal', 'low', 'medium', 'high', 'adap
 const readFailures = ['missing-log', 'broken-log', 'file-limit', 'export-limit'];
 const headerFields = ['format', 'host', 'hours', 'exportedAt', 'migration', 'issues', 'rows'];
 const logWarnings = ['legacy-counter', 'compressed-log', 'unknown-log-name', 'no-reading'];
-const issueKeys = [...readFailures, ...logWarnings, 'all-unread', 'invalid', 'subagents'];
+const issueKeys = [...readFailures, ...logWarnings, 'all-unread', 'no-claude-totals', 'invalid', 'subagents'];
 const unknownReasons = [...readFailures, ...logWarnings, 'invalid', 'ambiguous', 'unavailable', 'partial', 'subagents',
   'unsplit', 'overlap', 'no-total', 'window-boundary',
   'not-measured', 'contradictory'];
@@ -378,7 +381,7 @@ function coverage(inputs, expected, now) {
 
 const descriptions = {
   'legacy-counter': 'Codex cache write count missing',
-  'until-ended': 'unknown until the turn ends', 'in-progress': 'still running',
+  'until-ended': 'usage unknown until the turn ends', 'in-progress': 'still running',
   'not-measured': 'not measured', contradictory: 'contradictory counters',
   'window-boundary': 'too close to or across the window boundary', 'no-total': 'no final total',
   overlap: 'possible overlap with another turn', unsplit: 'usage on either side of the cutoff cannot be separated',
@@ -484,7 +487,7 @@ function unidentifiedUsage(rows, unavailable) {
   return { unidentifiedTokens: exact(tokens), unidentifiedMeasurement: measurement };
 }
 
-const scope = "Amounts cover only the main agent and exclude Claude's compaction and helper calls.";
+const scope = "Amounts cover only the main agent and exclude Claude's compaction and helper calls. " + completion;
 const activityNote = 'More threads may be working. A long Google step can go quiet for over 15 minutes.';
 function recentReport(inputs, expected, now) {
   const { sources, problems, hours } = coverage(inputs, expected, now);
@@ -514,7 +517,11 @@ function recentReport(inputs, expected, now) {
         measurement: !row.usage ? 'unknown' : row.completedAt ? 'partial' : partial, reason: describe(row.reason) });
     }
     if (doc.issues['all-unread']) problems.push('Codex may have changed its log format or be older than 0.153.0. No recorded use matched on ' + host + '.');
-    const stats = summary(group.included, Object.keys(doc.issues).filter(k => k !== 'all-unread').map(describe));
+    if (doc.issues['no-claude-totals']) {
+      problems.push('T3 may have changed how it stores totals. No completed Claude turn on ' + host + ' has one.');
+    }
+    const gaps = Object.keys(doc.issues).filter(k => k !== 'all-unread' && k !== 'no-claude-totals');
+    const stats = summary(group.included, gaps.map(describe));
     if (stats.tokens !== null && group.included.length) {
       tokens = (tokens ?? 0n) + stats.tokens;
       total = (total ?? 0n) + stats.cost;
