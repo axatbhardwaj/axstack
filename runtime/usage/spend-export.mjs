@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import * as fs from 'node:fs';
-import { changed, waiting, readCodex } from './codex.mjs';
+import { changed, readCodex } from './codex.mjs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -29,17 +29,13 @@ Repeat --codex-logs to replace those folders. Choose an output outside them.
 The exporter follows links to the selected folders. It never follows links inside them.
 The reader works backwards through regular files, up to 256 MiB per file,
 1 GiB overall and 8 MiB per line. A cut final line can finish on the next run.
-Damage mid-log can understate the next turn’s usage until it ends.
-A counted request can confirm activity. Live amounts include only requests
-inside the window. A reading follows tool work, so one answer just before
-the cutoff can fall inside the window. Finished amounts use T3. Request counts
-and window splits require a matching total. A turn that ended before the
-window stays out even if its last request was logged inside the window.
-Completed remote compaction can be absent from these totals. After a fork or
-rollback, an unanchored first reading inside the window leaves live usage
-unknown. An earlier reading provides the baseline for live usage.
-If a log for recorded Codex use was read but no request was found, check
---codex-logs or retry after a reply. Missing folders do not delay export.
+Since Codex 0.153.0, live usage counts distinct answer records for this
+thread and turn inside the window. "At least" means missing records can
+leave the sum low. A counted request can confirm activity. The final T3
+total replaces this sum and can be lower because it excludes completed
+remote compaction. Finished request counts and splits at the window
+start require readings that add up to the final total.
+A missing cache write counter on a finished turn gives legacy-counter.
 
 Private JSON axstack-spend-export/2, replaced on success with permissions 0600
   host, exportedAt (UTC), hours, migration, issues (counts by reason), rows
@@ -391,7 +387,7 @@ function main(argv) {
     publish(out, source, { format: 'axstack-spend-export/2', host, hours, exportedAt: iso(now), migration, issues, rows }, [...roots, ...resolved]);
     return 0;
   } catch (error) {
-    if ([layout, limit, changed, waiting].includes(error)) message = error.message;
+    if ([layout, limit, changed].includes(error)) message = error.message;
     const result = previous ? 'Kept the previous file.' : 'No file was written.';
     console.error('Usage export failed. ' + message + ' ' + result);
     return 1;
