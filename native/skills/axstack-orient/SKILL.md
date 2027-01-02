@@ -21,9 +21,12 @@ designers and reviewers can test the direction itself.
 2. **Attack the premise and choose the smallest adequate change:** Test
    assumptions against a concrete example. Push back candidly with evidence
    when doing nothing, subtracting complexity or removing an unneeded guard
-   beats building something new. For consequential or ambiguous scope, get a
-   quick outside-family sanity check or use
-   [Council](../axstack-observe/SKILL.md#evidence-and-council).
+   beats building something new. For substantial or ambiguous work (skip for
+   routine, clear requests), run a quick **multi-family premise check** —
+   ask both outside model families independently what could invalidate the
+   premise, which constraints conflict and what questions would change
+   scope — reserving [Council](../axstack-observe/SKILL.md#evidence-and-council)
+   for genuinely consequential or disputed choices.
 3. **One material question at a time:** Map which decisions depend on
    others. When scope crosses module or service boundaries, name each side's
    independent contract upfront so unrelated concerns stay decoupled. Ask

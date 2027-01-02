@@ -41,6 +41,18 @@ design to Decide. Keep unrelated work moving.
 - **Attack the premise (2-fix stop):** After **two failed fixes** on the
   same hypothesis, stop patching. Name the shared assumption, compare
   keeping versus removing the mechanism and escalate to the owner.
+- **Optimization swarm (performance work with multiple candidates only):**
+  Skip the swarm when one obvious fix exists. When racing distinct
+  optimization ideas against a measured bottleneck, split only the build
+  work across isolated worktrees under one writing family (each worker
+  proves correctness; keep builders and reviewers independent of scout
+  notes). Benchmark one candidate at a time on a quiet host alternating
+  baseline and candidate (never overlap benchmarks or run them alongside
+  builds/tests; discard contended runs; retake a fresh baseline if the
+  harness changes). Keep only correct candidates whose gains exceed noise,
+  combine compatible winners and re-measure against the baseline (falling
+  back to the best single winner if combining fails or gains less), then
+  obtain the required outside review on what you keep.
 
 ## Prove and review
 
