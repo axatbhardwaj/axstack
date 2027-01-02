@@ -12,18 +12,31 @@ no implementation plan.
 
 ## Choose a design
 
-- **Exhaust the design space proportionally:** For non-trivial choices,
-  compare doing nothing, subtracting complexity and the smallest adequate
-  change against genuine alternatives. Rule out simpler options only with a
-  concrete unmet requirement.
-- **Model the domain cleanly:** Prefer one authoritative source of state
-  and direct interfaces over wrappers, duplicate flags or shadow caches.
+- **Exhaust the design space proportionally:** For non-trivial or
+  hard-to-reverse choices, compare two or three structurally distinct
+  options — always including doing nothing, subtracting complexity or the
+  smallest adequate change — against the same constraints, failure modes
+  and reversal cost. Skip multi-option matrices for routine, obvious
+  changes.
+- **Model the domain cleanly:** Represent valid states and transitions from
+  one authoritative source of truth so impossible combinations cannot be
+  represented. Derive views on demand instead of caching duplicate flags or
+  shadow state, and use the project's accepted terms.
+- **Independent requirements (cross-boundary contracts):** When a change
+  crosses a module, service or shared contract boundary, keep each side's
+  observable contract explicit so producer and consumer can be checked
+  independently without shared mocks hiding drift.
+- **Anti-over-engineering guard:** Rule out simpler options only with a
+  concrete unmet spec requirement. Never add extra layers, custom
+  switchers, manifest engines, lock protocols or CLIs for hypothetical
+  future needs.
 - **Use Council sparingly:** Reserve
   [Council](../axstack-observe/SKILL.md#evidence-and-council) for
   consequential, irreversible or genuinely disputed architectural choices.
 - **Prototype risky unknowns:** If one technical unknown could flip the
-  choice, run a short isolated proof of concept with a clear failure
-  criterion. Record what happened and what remains unproven.
+  choice, run a short isolated throwaway proof of concept with a clear
+  failure criterion and capped scope. Record what happened and what remains
+  unproven.
 
 ## Make the decision usable
 
@@ -36,7 +49,8 @@ check. For substantial work, produce one concise reviewable packet:
   spec-only request.
 - **Plan:** Use the project's tracker. Split independent outcomes into
   parallel tickets with a dependency graph, design diagram, owner,
-  exclusions, acceptance criteria, proof per requirement and rollback.
+  exclusions, acceptance criteria, observable check per requirement and
+  rollback.
 
 Have an independent outside-family reviewer check the spec and plan against
 the original request and approved scope (two outside high-effort reviewers
