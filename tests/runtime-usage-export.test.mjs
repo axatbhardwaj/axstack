@@ -696,7 +696,7 @@ test('each byte of an unfinished Codex record preserves earlier answers', t => {
   const f = fixture(t), line = JSON.stringify(record('last', -1, 21, 'cut0000', 'cut0000'));
   for (let i = 0; i <= line.length; i++) {
     const id = 'cut' + String(i).padStart(4, '0');
-    f.turn(start(id, id));
+    f.turn({ ...start(id, id), start: -30 });
     append(rollout(f, id), ...Array.from({ length: 20 }, (_, j) => record(String(j), j - 25, j + 1, id, id)));
     fs.appendFileSync(rollout(f, id), line.replaceAll('cut0000', id).slice(0, i));
   }
