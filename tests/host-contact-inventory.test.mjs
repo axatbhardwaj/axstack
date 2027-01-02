@@ -138,7 +138,8 @@ const readers = new Map([
       /\s*catch\s*\{\s*InputError\s*\{\s*\.\.\s*\}\s*=>\s*FleetHoldCheck\s*\{\s*\}\s*\}\s*\}\s*/.source +
       /let device\s*=\s*pick_device\(\s*pred\.host_placement,\s*load_opt,\s*aliases,\s*holds\s*\)/.source)]],
   ['cli/selector.blood', [
-    /contains_str\(open\.offerable,\s*name\)/, /pick_device\([^)]*,\s*holds\)/]],
+    /contains_str\(open\.offerable,\s*name\)/,
+    /pub fn pick_device\([^)]*\bholds:\s*FleetHoldCheck\b[^)]*\)\s*->\s*DeviceDecision\s*\{(?:(?!\b(?:pub|priv)\s+fn\b)[\s\S])*?let\s+\.Some\(open\)\s*=\s*holds\.report\s+else\s*\{\s*return\s+DeviceDecision\s*\{\s*status:\s*"hold_unknown_host_holds",/]],
 ]);
 
 // #1195 owns these files. Its scheduler consumes guarded load reports and

@@ -162,40 +162,108 @@ pub fn review_reserve(pool: PoolState) -> bool {
     tightest_remaining(pool) <= RESERVE_MAX_REMAINING_PCT + QUOTA_TOLERANCE
 }
 
-priv fn route_block_reason(pool: PoolState, model: str) -> Option<str> {
-    if invalid_pool_facts(pool) { return .Some("pool_state_unknown") }
-    if pool.historicalBlock { return .Some("historical_block") }
-    if pool.hold is .Some(_) {
-        return .Some("lab_on_hold")
+test "emergency_quota and review_reserve use tightest remaining window" {
+    let low_session = PoolState { lab: "openai", remaining: .Some(60.0), sessionRemaining: .Some(3.0) }
+    let reserve_weekly = PoolState { lab: "google", remaining: .Some(7.5), sessionRemaining: .Some(50.0) }
+    let healthy = PoolState { lab: "claude", remaining: .Some(20.0), sessionRemaining: .Some(20.0) }
+    let empty = PoolState { lab: "claude", remaining: .Some(0.0), sessionRemaining: .Some(50.0) }
+    let weekly_only = PoolState { lab: "openai", remaining: .Some(60.0), sessionRemaining: .None }
+    assert emergency_quota(low_session) && !emergency_quota(reserve_weekly) && !emergency_quota(empty)
+    assert review_reserve(reserve_weekly) && review_reserve(low_session) && !review_reserve(healthy)
+    assert !emergency_quota(weekly_only) && !review_reserve(weekly_only)
+}
+
+priv struct ExpectedPool {
+    lab: str
+    state: str
+    driver: str
+    viable: i64
+    pressure: Option<f64>
+    remaining: f64
+    reserve: bool
+    has_fable: bool
+}
+
+priv fn check_pool(report: QuotaReport, exp: ExpectedPool) {
+    let .Some(p) = pool_for_lab(report, exp.lab) else { assert false; return }
+    assert p.lab == exp.lab && p.state == exp.state && p.driver == exp.driver
+    assert p.knownAccounts == 0 && p.viableAccounts == exp.viable
+    assert p.quotaPressure == exp.pressure && p.remaining == .Some(exp.remaining)
+    assert p.hold.is_none() && p.sessionRemaining.is_none()
+    assert p.degraded == .Some(false) && p.stale == .Some(false) && !p.historicalBlock
+    assert !invalid_pool_facts(p)
+    assert tightest_remaining(p) == exp.remaining
+    assert !emergency_quota(p) && review_reserve(p) == exp.reserve
+    if exp.has_fable {
+        let .Some(f) = p.fable else { assert false; return }
+        assert f.used.is_none() && f.elapsed == .Some(0.0) && !f.autoOk && f.councilOk
+    } else {
+        assert p.fable.is_none()
     }
-    let state = pool.state
-    if state != "ok" && state != "behind" && state != "reserve" && state != "emergency" {
-        return .Some("pool_state_${pool.state}")
+}
+
+test "replayed quota reports decode every pool and window rule" {
+    let reports = replay_reports()
+    let expected: Vec<Vec<ExpectedPool>> = [
+        [
+            ExpectedPool { lab: "claude", state: "exhausted", driver: "claudeAgent", viable: 0, pressure: .None, remaining: 0.0, reserve: true, has_fable: false },
+            ExpectedPool { lab: "openai", state: "ok", driver: "codex", viable: 2, pressure: .Some(1.5), remaining: 60.0, reserve: false, has_fable: false },
+            ExpectedPool { lab: "google", state: "ok", driver: "antigravity", viable: 1, pressure: .Some(1.0), remaining: 55.0, reserve: false, has_fable: false },
+        ],
+        [
+            ExpectedPool { lab: "claude", state: "exhausted", driver: "", viable: 0, pressure: .None, remaining: 0.0, reserve: true, has_fable: false },
+            ExpectedPool { lab: "openai", state: "exhausted", driver: "", viable: 0, pressure: .None, remaining: 0.0, reserve: true, has_fable: false },
+            ExpectedPool { lab: "google", state: "exhausted", driver: "", viable: 0, pressure: .None, remaining: 0.0, reserve: true, has_fable: false },
+        ],
+        [
+            ExpectedPool { lab: "claude", state: "ok", driver: "", viable: 1, pressure: .Some(2.0), remaining: 60.0, reserve: false, has_fable: true },
+            ExpectedPool { lab: "openai", state: "ok", driver: "", viable: 1, pressure: .Some(2.0), remaining: 60.0, reserve: false, has_fable: false },
+            ExpectedPool { lab: "google", state: "ok", driver: "", viable: 1, pressure: .Some(2.0), remaining: 60.0, reserve: false, has_fable: false },
+        ],
+        [
+            ExpectedPool { lab: "claude", state: "behind", driver: "", viable: 2, pressure: .Some(0.1), remaining: 60.0, reserve: false, has_fable: false },
+            ExpectedPool { lab: "openai", state: "ok", driver: "", viable: 2, pressure: .Some(2.0), remaining: 60.0, reserve: false, has_fable: false },
+            ExpectedPool { lab: "google", state: "ok", driver: "", viable: 1, pressure: .Some(0.5), remaining: 60.0, reserve: false, has_fable: false },
+        ],
+        [
+            ExpectedPool { lab: "claude", state: "ok", driver: "", viable: 2, pressure: .Some(3.5), remaining: 60.0, reserve: false, has_fable: false },
+            ExpectedPool { lab: "openai", state: "behind", driver: "", viable: 2, pressure: .Some(0.6), remaining: 60.0, reserve: false, has_fable: false },
+            ExpectedPool { lab: "google", state: "ok", driver: "", viable: 1, pressure: .Some(0.5), remaining: 60.0, reserve: false, has_fable: false },
+        ],
+        [
+            ExpectedPool { lab: "claude", state: "ok", driver: "", viable: 2, pressure: .Some(1.5), remaining: 60.0, reserve: false, has_fable: false },
+            ExpectedPool { lab: "openai", state: "ok", driver: "", viable: 2, pressure: .Some(1.5), remaining: 60.0, reserve: false, has_fable: false },
+            ExpectedPool { lab: "google", state: "ok", driver: "", viable: 1, pressure: .Some(1.5), remaining: 60.0, reserve: false, has_fable: false },
+        ],
+        [
+            ExpectedPool { lab: "claude", state: "exhausted", driver: "", viable: 0, pressure: .None, remaining: 0.0, reserve: true, has_fable: false },
+            ExpectedPool { lab: "openai", state: "ok", driver: "", viable: 2, pressure: .Some(1.5), remaining: 60.0, reserve: false, has_fable: false },
+            ExpectedPool { lab: "google", state: "exhausted", driver: "", viable: 0, pressure: .None, remaining: 0.0, reserve: true, has_fable: false },
+        ],
+        [
+            ExpectedPool { lab: "claude", state: "behind", driver: "", viable: 2, pressure: .Some(0.10), remaining: 60.0, reserve: false, has_fable: false },
+            ExpectedPool { lab: "openai", state: "ok", driver: "", viable: 2, pressure: .Some(1.5), remaining: 60.0, reserve: false, has_fable: false },
+            ExpectedPool { lab: "google", state: "behind", driver: "", viable: 1, pressure: .Some(0.50), remaining: 60.0, reserve: false, has_fable: false },
+        ],
+    ]
+    assert reports.len() == expected.len()
+    for i in 0..reports.len() {
+        let report = std.json.decode<QuotaReport>(reports[i])?
+        assert report.action == "status"
+        if i == 0 { assert report.now == "2026-12-30T21:41:24Z" && report.source == "fixture" }
+        for pool in expected[i] { check_pool(report, pool) }
     }
-    if pool.stale is .Some(true) {
-        return .Some("pool_stale")
-    }
-    if pool.viableAccounts <= 0 {
-        return .Some("no_viable_accounts")
-    }
-    let .Some(pressure) = pool.quotaPressure else {
-        return .Some("quota_pressure_unknown")
-    }
-    if !(pressure >= 0.0 && pressure <= std.f64.MAX) { return .Some("quota_pressure_unknown") }
-    if pool.remaining.is_none() {
-        return .Some("remaining_unknown")
-    }
-    if model.starts_with("claude-fable") {
-        let .Some(fable) = pool.fable else { return .Some("fable_quota_unknown") }
-        if !fable.autoOk || fable.used.is_none() {
-            return .Some("fable_auto_blocked")
-        }
-    }
-    let remaining = tightest_remaining(pool)
-    if remaining <= 0.0 { return .Some("pool_state_exhausted") }
-    if emergency_quota(pool) || state == "emergency" {
-        return .Some("pool_emergency_only")
-    }
-    if state == "reserve" && !review_reserve(pool) { return .Some("pool_state_reserve") }
-    .None
+}
+
+priv fn replay_reports() -> Vec<str> {
+    [
+        r#"{"action":"status","now":"2026-12-30T21:41:24Z","source":"fixture","pools":{"claude":{"lab":"claude","driver":"claudeAgent","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":0,"quotaPressure":null,"remaining":0,"fable":null,"state":"exhausted"},"openai":{"lab":"openai","driver":"codex","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":1.5,"remaining":60,"fable":null,"state":"ok"},"google":{"lab":"google","driver":"antigravity","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":1,"quotaPressure":1,"remaining":55,"fable":null,"state":"ok"}}}"#,
+        r#"{"action":"status","pools":{"claude":{"lab":"claude","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":0,"quotaPressure":null,"remaining":0,"state":"exhausted"},"openai":{"lab":"openai","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":0,"quotaPressure":null,"remaining":0,"state":"exhausted"},"google":{"lab":"google","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":0,"quotaPressure":null,"remaining":0,"state":"exhausted"}}}"#,
+        r#"{"action":"status","pools":{"claude":{"lab":"claude","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":1,"quotaPressure":2.0,"remaining":60,"fable":{"used":null,"elapsed":0,"autoOk":false,"councilOk":true},"state":"ok"},"openai":{"lab":"openai","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":1,"quotaPressure":2.0,"remaining":60,"fable":null,"state":"ok"},"google":{"lab":"google","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":1,"quotaPressure":2.0,"remaining":60,"fable":null,"state":"ok"}}}"#,
+        r#"{"action":"status","pools":{"claude":{"lab":"claude","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":0.1,"remaining":60,"state":"behind"},"openai":{"lab":"openai","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":2.0,"remaining":60,"state":"ok"},"google":{"lab":"google","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":1,"quotaPressure":0.5,"remaining":60,"state":"ok"}}}"#,
+        r#"{"action":"status","pools":{"claude":{"lab":"claude","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":3.5,"remaining":60,"state":"ok"},"openai":{"lab":"openai","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":0.6,"remaining":60,"state":"behind"},"google":{"lab":"google","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":1,"quotaPressure":0.5,"remaining":60,"state":"ok"}}}"#,
+        r#"{"action":"status","pools":{"claude":{"lab":"claude","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":1.5,"remaining":60,"state":"ok"},"openai":{"lab":"openai","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":1.5,"remaining":60,"state":"ok"},"google":{"lab":"google","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":1,"quotaPressure":1.5,"remaining":60,"state":"ok"}}}"#,
+        r#"{"action":"status","pools":{"claude":{"lab":"claude","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":0,"quotaPressure":null,"remaining":0,"state":"exhausted"},"openai":{"lab":"openai","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":1.5,"remaining":60,"state":"ok"},"google":{"lab":"google","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":0,"quotaPressure":null,"remaining":0,"state":"exhausted"}}}"#,
+        r#"{"action":"status","pools":{"claude":{"lab":"claude","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":0.10,"remaining":60,"state":"behind"},"openai":{"lab":"openai","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":2,"quotaPressure":1.5,"remaining":60,"state":"ok"},"google":{"lab":"google","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":1,"quotaPressure":0.50,"remaining":60,"state":"behind"}}}"#,
+    ]
 }

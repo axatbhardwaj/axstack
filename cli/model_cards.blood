@@ -1,46 +1,5 @@
 namespace axstack
 
-@derive(std.Json, Copy)
-pub struct DomainStrengths {
-    coding_bugfix: f64
-    agentic_terminal: f64
-    frontend_ui_design: f64
-    deep_reasoning_math: f64
-    long_context: f64
-    research_factuality: f64
-    writing_comms: f64
-}
-
-@derive(std.Json)
-pub struct ModelVariant {
-    variant_id: str
-    effort: str
-    aa_index_v5_1_1: Option<f64> = .None
-    t3_min_per_turn: Option<f64> = .None
-    t3_cost_per_turn_usd: Option<f64> = .None
-    aa_cost_per_task_usd: Option<f64> = .None
-    output_tps: Option<f64> = .None
-}
-
-@derive(std.Json)
-pub struct ModelEntry {
-    name: str
-    dispatch_model_id: str
-    lab: str
-    driver: str = ""
-    effort_option: str = ""
-    domain_strengths_0_100: DomainStrengths
-    variants: Vec<ModelVariant>
-}
-
-@derive(std.Json)
-pub struct ModelCards {
-    source: str = ""
-    snapshot_date: str = ""
-    generated_at: str = ""
-    models: Map<str, ModelEntry>
-}
-
 pub fn canonical_lab(raw: str) -> str {
     let lower = std.text.ascii_lower_str(raw)
     if lower == "anthropic" || lower == "claude" { return "claude" }
@@ -99,9 +58,27 @@ pub fn normalize_role(raw: str) -> Option<str> {
     .None
 }
 
-priv fn is_allowed_lab(lab: str) -> bool {
-    let c = canonical_lab(lab)
-    c == "claude" || c == "openai" || c == "google"
+test "resolve_lab_or_model and normalize_role check exact names and case" {
+    assert resolve_lab_or_model("claude-opus-5-6") == .Some("claude")
+    assert resolve_lab_or_model("gpt-6.3-astra") == .Some("openai")
+    assert resolve_lab_or_model("gemini-helium") == .Some("google")
+    assert resolve_lab_or_model("claude-bogus").is_none()
+    assert resolve_lab_or_model("anthropc").is_none()
+    let roles = replay_roles()
+    let expected_roles = ["driver", "scout", "sweeper", "owner", "verifier", "reviewer"]
+    assert roles.len() == expected_roles.len()
+    for i in 0..roles.len() { assert normalize_role(roles[i]) == .Some(expected_roles[i].clone()) }
+    assert normalize_role("axstack-Driver") == .Some("driver")
+    assert normalize_role("unknown").is_none()
+    let labs = replay_labs()
+    let drivers = ["claudeAgent", "codex", "antigravity"]
+    let options = ["effort", "reasoningEffort", "thought_level"]
+    assert labs.len() == drivers.len() && labs.len() == options.len()
+    for i in 0..labs.len() {
+        assert canonical_lab(labs[i]) == labs[i]
+        assert provider_driver_for_lab(labs[i]) == drivers[i]
+        assert effort_option_for_lab(labs[i]) == options[i]
+    }
 }
 
 pub fn provider_driver_for_lab(lab: str) -> str {
@@ -118,4 +95,12 @@ pub fn effort_option_for_lab(lab: str) -> str {
     if c == "openai" { return "reasoningEffort" }
     if c == "google" { return "thought_level" }
     "effort"
+}
+
+priv fn replay_roles() -> Vec<str> {
+    ["driver", "scout", "sweeper", "owner", "verifier", "Reviewer"]
+}
+
+priv fn replay_labs() -> Vec<str> {
+    ["claude", "openai", "google"]
 }
