@@ -130,12 +130,23 @@ pub fn ignored_scoring(raw: str, dispatcher: bool) -> Vec<str> fails { InputErro
     ignored
 }
 
+priv fn is_regular_file(path: str) -> bool needs { std.sys.Fs } {
+    let fd = try { std.sys.Fs.open(path, .ReadNonBlock)? } catch { std.sys.IoError { .. } => return false }
+    let ok = try {
+        let entry = std.sys.Fs.stat_fd(fd)?
+        entry.kind is .File
+    } catch { std.sys.IoError { .. } => false }
+    let _ = try { std.sys.Fs.close(move fd)?; true } catch { std.sys.IoError { .. } => false }
+    ok
+}
+
 pub fn allocate(mut out: Recommendation, paths: Locations, dispatcher: bool, args: Vec<str>)
     needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InputError } {
     let name = if dispatcher { "dispatch.mjs" } else { "launch.mjs" }
     let path = paths.quota_script
-    require_path("--node", paths.node, paths.config)?
-    require_path("--quota-script", path, paths.config)?
+    require_path(paths, "--node", paths.node, "route")?
+    require_path(paths, "--quota-script", path, "route")?
+    if !is_regular_file(path) { fail InputError { message: "Expected a file for --quota-script: $path" } }
     let end: u64 = 0
     for i in 0..path.len() {
         if path.byte(i) == 47 { end = i + 1 }
