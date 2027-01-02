@@ -1,0 +1,51 @@
+import { FILES, PROFILE, requireSafe } from './context-files.js';
+import { ROLE_DIRS } from './context-layout.js';
+import { hashContent } from './manifest.js';
+
+const directory = `${PROFILE}/modules`;
+
+// Parse a closed front matter set, because unknown keys cannot be routed safely.
+export function frontMatter(text, keys) {
+  const lines = text.split(/\r?\n/);
+  const end = lines.indexOf('---', 1);
+  const body = lines.slice(end + 1).join('\n');
+  requireSafe(lines[0] === '---' && end > 1 && body.trim());
+  const pattern = new RegExp(`^(${keys.join('|')}):[ \\t]+(.+)$`);
+  const fields = new Map();
+  for (const line of lines.slice(1, end)) {
+    const match = pattern.exec(line);
+    requireSafe(match && !fields.has(match[1]) && match[2].trim());
+    // Check the raw value before trimming, because trim() strips \v and \f that must still hold.
+    requireSafe(!/[^\P{Cc}\t]/u.test(match[2]));
+    const value = match[2].trim();
+    requireSafe(!/\p{Cc}/u.test(value));
+    fields.set(match[1], value);
+  }
+  return { fields, body };
+}
+
+export function parseModule(name, text) {
+  const { fields } = frontMatter(text, ['when', 'inline']);
+  const when = fields.get('when');
+  const inline = fields.get('inline');
+  requireSafe(when);
+  const line = `- ${when} → \`~/${directory}/${name}\`${inline ? ` — ${inline}` : ''}`;
+  return { name, hash: hashContent(text), line };
+}
+
+export function indexedCore(profile, path) {
+  if (!profile) return;
+  const { core, modules } = profile;
+  requireSafe(FILES.some(([target]) => target === path));
+  // Role handoffs are indexed by their owner modules, after normal source validation.
+  const lines = modules
+    .filter(({ name }) => !ROLE_DIRS.some(dir => `modules/${name}`.startsWith(`${dir}/`)))
+    .map(entry => entry.line);
+  if (!lines.length) return core;
+  return [
+    core, '## On-demand modules',
+    'Read only matching files when their triggers apply, because unrelated modules are optional.',
+    'Hold if a necessary check is missing, because no module or omission grants authority.',
+    ...lines, '',
+  ].join('\n');
+}

@@ -6,10 +6,13 @@ each phase can run independently. Keep the four folders together under
 
 ## Changes and review
 
-- Axstack is pure Markdown — four OODA skills with no build, CLI or runtime.
+- Axstack consists of four Markdown OODA skills under `native/skills/` plus
+  tiny standalone Node helpers under `tools/` (no build step, no CLI router
+  or dispatcher enforcement).
 - Verify skill and Markdown updates deterministically only (file, link,
   anchor and whitespace checks plus diff review) — never run agent reruns
-  or eval sessions to test skill edits.
+  or eval sessions to test skill edits. Verify changes under `tools/`
+  empirically on a real target.
 - Use T3 Code's `delegate_task` for delegated work. Keep parallel writers
   in isolated worktrees with disjoint files and one writing family per PR.
   Workers never push or merge.
