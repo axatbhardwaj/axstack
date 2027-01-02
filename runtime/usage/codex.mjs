@@ -120,7 +120,6 @@ function event({ bytes, tail }, group, doc) {
     return;
   }
   if (group.owners && value?.type !== 'token_usage_record') {
-    try { group.edge = doc.time(value?.timestamp) ?? doc.now; } catch { group.edge = doc.now; }
     const p = value?.payload;
     const start = value?.type === 'turn_context' ||
       value?.type === 'event_msg' && ['task_started', 'turn_started'].includes(p?.type);
@@ -133,7 +132,6 @@ function event({ bytes, tail }, group, doc) {
   if (at === null) throw changed;
   const p = value.payload;
   if (group.owners) {
-    group.edge = at;
     try { if (at <= doc.now) answer(group, p, at); }
     catch (error) { if (error !== changed || at >= group.since) throw error; }
     return;
@@ -175,7 +173,7 @@ function scan(file, { listed, branch }, group, doc, budget) {
     let prior;
     // Reading backwards, collect damage until its preceding marker is known.
     let pending = false, following;
-    group.edge = doc.now;
+    const previous = group.problem;
     for (const line of backwards(fd, stat.size, budget, group)) {
       const e = event(line, group, doc);
       if (group.owners) {
@@ -201,7 +199,13 @@ function scan(file, { listed, branch }, group, doc, budget) {
         prior = null;
       } else if (e.total && e.at < group.from) prior = e;
     }
-    if (pending && (!following || group.byId.has(following))) group.unowned = true;
+    const applies = !following || group.byId.has(following);
+    if (pending && applies) group.unowned = true;
+    if (group.owners && group.problem?.endsWith('-limit')) {
+      group.limit ??= group.problem;
+      if (applies) group.quietLimit ??= group.problem;
+      group.problem = previous;
+    }
     if (group.problem === 'file-limit' || group.problem === 'export-limit') return;
     const occurrences = new Map();
     let native, last, first, earlier = false;
@@ -342,12 +346,7 @@ export function readCodex(doc, roots) {
     if (!group.files.size) group.problem ??= warning ?? 'missing-log';
     for (const [file, info] of group.files) {
       try {
-        const previous = group.problem;
         scan(file, info, group, doc, budget);
-        if (group.owners && group.problem?.endsWith('-limit')) {
-          if (!group.limit || group.edge > group.limit.at) group.limit = { at: group.edge, reason: group.problem };
-          group.problem = previous;
-        }
       } catch (error) {
         if (error === changed && (group.owners || !group.onlyLive)) throw error;
         group.problem = 'broken-log';
@@ -373,8 +372,7 @@ export function readCodex(doc, roots) {
           const all = sum(turn.requests);
           if (!all || Object.keys(all).some(k => all[k] > turn.high[k])) turn.problem ??= 'contradictory';
           turn.read = turn.requests.some(e => e.at >= doc.from);
-          const since = turn.read ? null : turn.start ?? doc.from;
-          const failure = group.problem ?? (group.limit && (since === null || group.limit.at >= since) ? group.limit.reason : null);
+          const failure = group.problem ?? (turn.read ? group.limit : group.quietLimit);
           const damage = turn.read ? group.cut || group.damaged !== undefined
             : group.unowned || group.damaged?.has(native);
           if (!turn.read || turn.start === null || turn.start < doc.from || turn.start > doc.now) {
