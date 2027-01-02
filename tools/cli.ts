@@ -6,11 +6,13 @@ import { main as quietCheck } from "./quiet-check.mjs";
 import { run as singleServer } from "./single-server.mjs";
 import { main as ledger } from "./voa/ledger.ts";
 import { main as sweep } from "./voa/sweep.ts";
+import { ownerSync } from "./owner-sync/index.ts";
 
 const state = homedir() + "/.local/state/axstack-voa";
 const help = `axstack <command>
   quota [status] [--json] [--settings FILE]   Claude, OpenAI and Google subscription quota
   context-sync [--apply]                      Preview or apply the curated context sync
+  owner-sync <command>                        Prepare, validate and publish pilot owner handoffs
   single-server [--dry-run] [--help]          Keep one live T3 server on this host
   quiet-check --input FILE --continuity FILE  Quiet facts for Review Manager (--help for the contract)
   voa <command>                               VOA snapshot, weekly cycle and ledger (voa help)
@@ -62,6 +64,7 @@ async function main([command = "help", ...args]: string[]) {
   switch (command) {
     case "quota": return script(args, () => import("./quota.mjs"));
     case "context-sync": return script(args, () => import("./context-sync/sync.mjs"));
+    case "owner-sync": return ownerSync(args);
     case "single-server": process.exitCode = await singleServer(args); return;
     case "quiet-check": return quietCheck(args);
     case "voa": return voa(args);

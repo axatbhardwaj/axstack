@@ -62,6 +62,9 @@ jobs:
         with:
           bun-version: 1.4.5
 
+      - name: Test owner-sync against disposable Git remotes
+        run: bun test tools/owner-sync/owner-sync.test.ts
+
       - name: Build the axstack binary and check every command starts
         run: |
           scripts/build.sh "$RUNNER_TEMP/axstack"
@@ -71,5 +74,6 @@ jobs:
           ./axstack single-server --help
           ./axstack quiet-check --help
           ./axstack voa help
+          ./axstack owner-sync help
           # An unbound home holds (exit 2), and still proves the sync bundle loads.
           HOME=$(mktemp -d) ./axstack context-sync || test $? -eq 2
