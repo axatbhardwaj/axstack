@@ -1174,12 +1174,13 @@ test('seeded Codex answer histories never exceed true usage', t => {
 
 test('Codex scans past an old turn and ignores markers and clock setbacks', t => {
   const f = mixed(t), file = rollout(f);
-  f.turn(start());
   f.turn(done('prior', x, 10, { start: -50, end: -40, session: 's' }));
   append(file, record('a', -10), context('old', -300), codex(10, -290), context('prior', -50), codex(20, -40),
     task, codex(30, -10), codex(10, -200), record('b', -15, 2));
+  const before = f.row({}, 'prior');
+  f.turn(start());
   assert.deepEqual([f.row().usage.inp, f.row().requests], [20, 2]);
-  assert.equal(f.row({}, 'prior').requests, 1);
+  assert.deepEqual(f.row({}, 'prior'), before);
 });
 
 test('Codex keeps answers across unreadable markers and divergent reading copies', t => {
@@ -1243,13 +1244,15 @@ for (const kind of ['line', 'file', 'export', 'damage', 'waiting', 'inside', 'ea
       if (kind === 'export' || kind === 'five') {
         for (let i = 0; i < 5; i++) {
           const id = 'other' + i;
-          paddedLog(rollout(f, id), kind === 'five' ? 240 * mib : i ? 200 * mib : 224 * mib + delta - fs.statSync(file).size,
+          paddedLog(rollout(f, id), kind === 'five' ? 240 * mib : i ? 200 * mib : 219 * mib + delta - fs.statSync(file).size,
             [...old, record('answer', -1, 1, id, id)]);
           f.turn(start(id, id));
         }
       } else if (kind === 'waiting') f.turn({ ...start('live'), nativeId: null });
       else f.turn(start(kind === 'marker' ? 'old' : 'live'));
-      assert.deepEqual(f.collect().rows.find(row => row.turnId === 'one'), before);
+      const rows = f.collect().rows;
+      assert.deepEqual(rows.find(row => row.turnId === 'one'), before);
+      if (kind === 'export') assert.equal(rows.some(row => row.reason === 'export-limit'), delta > 0);
     });
   }
 }
