@@ -110,11 +110,13 @@ function event({ bytes, tail }, group, doc) {
     if (decoded === null) {
       if (tail) new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: true });
       if (!tail) return { damaged: true };
+      if (group.owners) group.cut = true;
       return;
     }
     value = JSON.parse(decoded);
   } catch (error) {
     if (!tail || !(error instanceof SyntaxError)) return { damaged: true };
+    if (group.owners) group.cut = true;
     return;
   }
   if (group.owners && value?.type !== 'token_usage_record') {
@@ -311,10 +313,8 @@ export function readCodex(doc, roots) {
   for (const dir of resolved) discover(groups, dir);
   // Resolve finished rows first. A live marker cannot extend a finished scan.
   const finished = new Set(doc.codex.filter(t => !t.open).map(t => t.native));
-  if (scans.length) for (const group of groups.values()) {
-    if (group.onlyLive && [...group.byId.keys()].some(id => finished.has(id))) scans.push(group);
-  }
   for (const group of groups.values()) {
+    if (group.onlyLive && [...group.byId.keys()].some(id => finished.has(id))) scans.push(group);
     for (const warning of group.warnings) doc.issues[warning] = (doc.issues[warning] ?? 0) + 1;
   }
   for (const [session, group] of live) {
@@ -359,7 +359,7 @@ export function readCodex(doc, roots) {
           turn.read = turn.requests.some(e => e.at >= doc.from);
           const since = turn.read ? null : turn.start ?? doc.from;
           const failure = group.problem ?? (group.limit && (since === null || group.limit.at >= since) ? group.limit.reason : null);
-          const damage = group.damaged !== undefined && (since === null || group.damaged >= since);
+          const damage = turn.read ? group.cut || group.damaged !== undefined : group.damaged >= since;
           if (!turn.read || turn.start === null || turn.start < doc.from || turn.start > doc.now) {
             turn.problem ??= failure ?? (damage ? 'broken-log' : warning);
           } else turn.limit = failure;
