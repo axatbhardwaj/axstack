@@ -176,3 +176,91 @@ test "pick_device resolves multiple aliases by priority and holds when unhealthy
     assert unknown.status == "hold_unknown_host_holds"
     assert unknown.selected_host.is_none()
 }
+
+test "contains_str matches replayed exclusion lists" {
+    let lists = replay_lists()
+    let labs = ["claude", "openai", "google"]
+    let expected: Vec<Vec<bool>> = [[false, false, false], [true, true, false]]
+    assert lists.len() == expected.len()
+    for i in 0..lists.len() {
+        for j in 0..labs.len() { assert contains_str(lists[i], labs[j]) == expected[i][j] }
+    }
+}
+
+test "pick_device reproduces all three original calls" {
+    let placement = HostPlacementPred {
+        status: "advisory_ready",
+        required_flags: ["browser_test"],
+        eligible_hosts: .Some(["host-worker-gpu", "host-worker-test"]),
+    }
+    let loads = replay_loads()
+    let aliases = replay_aliases()
+    let direct_holds = FleetHoldCheck {
+        report: .Some(FleetHolds {
+            schemaVersion: 1, state: "valid", record: .None, syncedAt: .None,
+            hosts: [], offerable: ["host-worker-gpu", "host-worker-test"],
+        }),
+    }
+    let aliased_holds = FleetHoldCheck {
+        report: .Some(FleetHolds {
+            schemaVersion: 1, state: "valid", record: .None, syncedAt: .None,
+            hosts: [], offerable: ["worker-a", "worker-b"],
+        }),
+    }
+
+    let d0 = pick_device(placement, loads[0].clone(), Map.new<str, str>(), direct_holds)
+    assert d0.status == "selected_without_live_load"
+    assert d0.selected_host == .Some("host-worker-gpu") && d0.selected_host_alias == .Some("host-worker-gpu")
+    assert d0.pressure.is_none() && d0.eligible_hosts == ["host-worker-gpu", "host-worker-test"] && d0.held_hosts.is_empty()
+
+    let d1 = pick_device(placement, loads[1].clone(), aliases, aliased_holds)
+    assert d1.status == "selected"
+    assert d1.selected_host == .Some("worker-a") && d1.selected_host_alias == .Some("host-worker-gpu")
+    assert d1.pressure == .Some(0.25) && d1.eligible_hosts == ["worker-a", "worker-b"] && d1.held_hosts.is_empty()
+
+    let d2 = pick_device(placement, loads[2].clone(), aliases, aliased_holds)
+    assert d2.status == "hold_no_healthy_host"
+    assert d2.selected_host.is_none() && d2.selected_host_alias.is_none()
+    assert d2.pressure.is_none() && d2.eligible_hosts == ["worker-a", "worker-b"] && d2.held_hosts.is_empty()
+}
+
+priv fn replay_lists() -> Vec<Vec<str>> {
+    [[], ["claude", "openai"]]
+}
+
+priv fn replay_loads() -> Vec<Option<LoadReport>> {
+    [
+        .None,
+        .Some(LoadReport {
+            hosts: [
+                HostLoad {
+                    host: "worker-a", priority: .Some(1), eligible: true,
+                    reachable: true, headroom: true, pressure: 0.25,
+                    reason: "healthy",
+                },
+                HostLoad {
+                    host: "worker-b", priority: .Some(2), eligible: true,
+                    reachable: true, headroom: true, pressure: 0.10,
+                    reason: "healthy",
+                },
+            ],
+        }),
+        .Some(LoadReport {
+            hosts: [
+                HostLoad {
+                    host: "worker-a", priority: .Some(1), eligible: true,
+                    reachable: false, headroom: false, pressure: 1.0,
+                    reason: "down",
+                },
+            ],
+        }),
+    ]
+}
+
+priv fn replay_aliases() -> Map<str, str> {
+    let aliases = Map.new<str, str>()
+    aliases.insert("gpu-nick", "host-worker-gpu")
+    aliases.insert("worker-a", "host-worker-gpu")
+    aliases.insert("worker-b", "host-worker-test")
+    aliases
+}
