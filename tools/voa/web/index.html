@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#172945">
+  <title>VOA · Axstack</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#content">Skip to dashboard</a>
+  <header class="masthead">
+    <div class="brand"><img src="/icon.svg" width="36" height="36" alt=""> <strong>VOA</strong><span>Axstack</span></div>
+    <div class="mast-actions">
+      <button id="theme" type="button" aria-label="Change theme"><span aria-hidden="true">◐</span><span id="theme-label">System</span></button>
+      <button id="refresh" type="button"><span aria-hidden="true">↻</span> Refresh</button>
+    </div>
+  </header>
+  <div class="layout">
+    <aside class="rail">
+      <nav aria-label="Dashboard views">
+        <button data-view="needs" type="button" aria-label="Needs You &amp; Holds" aria-current="page"><span class="nav-mark" aria-hidden="true">!</span><span class="nav-full">Needs You &amp; Holds</span><span class="nav-short">Needs you</span></button>
+        <button data-view="week" type="button" aria-label="Weekly Cycle"><span class="nav-mark" aria-hidden="true">◷</span><span class="nav-full">Weekly Cycle</span><span class="nav-short">Weekly</span></button>
+        <button data-view="owners" type="button" aria-label="Captains &amp; Yonkos"><span class="nav-mark" aria-hidden="true">◎</span><span class="nav-full">Captains &amp; Yonkos</span><span class="nav-short">Owners</span></button>
+        <button data-view="feeds" type="button" aria-label="Feeds &amp; Calendar"><span class="nav-mark" aria-hidden="true">≋</span><span class="nav-full">Feeds &amp; Calendar</span><span class="nav-short">Feeds</span></button>
+        <button data-view="health" type="button" aria-label="Quota &amp; Health"><span class="nav-mark" aria-hidden="true">⌁</span><span class="nav-full">Quota &amp; Health</span><span class="nav-short">Health</span></button>
+      </nav>
+      <label class="routing">Open T3 threads
+        <select id="route">
+          <option value="axat-vps">Via axat-vps (:8443)</option>
+          <option value="io">Via io</option>
+          <option value="direct">Per-host direct</option>
+        </select>
+      </label>
+    </aside>
+    <main id="content">
+      <div id="alerts" aria-live="polite"></div>
+      <div class="page-head">
+        <div><h1 id="page-title">Needs You &amp; Holds</h1><p id="updated" class="muted" role="status">Reading VOA sources…</p></div>
+        <label class="search"><span class="sr-only">Search this view</span><input id="query" type="search" placeholder="Search this view" autocomplete="off"></label>
+      </div>
+      <div id="filters" class="filters" aria-label="View filters"></div>
+      <div id="view"><p class="empty">Loading dashboard…</p></div>
+    </main>
+  </div>
+  <dialog id="owner-dialog" aria-labelledby="owner-title">
+    <div class="dialog-head"><h2 id="owner-title"></h2><form method="dialog"><button type="submit" aria-label="Close handoff">✕</button></form></div>
+    <div id="owner-body"></div>
+  </dialog>
+  <div id="copy-status" class="toast" role="status" hidden></div>
+  <noscript>Enable JavaScript to read the VOA dashboard.</noscript>
+</body>
+</html>

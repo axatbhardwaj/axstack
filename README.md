@@ -30,8 +30,14 @@ mv ~/.local/bin/axstack.new ~/.local/bin/axstack
 | `axstack single-server` | Keep one live T3 server per host | [single-server.mjs](tools/single-server.mjs) |
 | `axstack quiet-check` | Quiet facts for Review Manager | [quiet-check.mjs](tools/quiet-check.mjs) |
 | `axstack voa <command>` | VOA snapshot, weekly cycle and ledger (`axstack voa help`) | [cli.ts](tools/cli.ts) |
+| `axstack voa serve` | Read-only VOA dashboard and installable PWA | [server.ts](tools/voa/serve/server.ts) |
 
 `quota`, `context-sync`, `single-server` and `quiet-check` also run directly with `node`.
+
+Run `axstack voa serve` and open `http://127.0.0.1:8445` on the same host.
+The dashboard combines VOA snapshots and owner handoffs with live quota and
+workflow status. Use `axstack voa serve --help` for fixture paths or an
+alternate port. The compiled binary contains the web assets.
 
 Run `axstack owner-sync help` for the handoff commands. Pass the JSON from
 `prepare` as `prepared` alongside per-owner `results` to `publish` on stdin.
