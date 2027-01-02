@@ -1,8 +1,0 @@
-Package {
-    name: "axstack"
-    version: "0.2.0"
-    toolchain: "0.0.26"
-    entry: "axstack.main"
-    caps: [.Fs, .Process, .Env, .Stdio]
-    ffi: Ffi {}
-}

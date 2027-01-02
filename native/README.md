@@ -1,25 +1,23 @@
-# Six Markdown skills for T3 Code
+# Four Markdown skills for T3 Code
 
-Start with the skill that fits your request. A bounded change can go
-straight to **Act**.
+Start with the phase that fits your request. For example, ask **Observe**
+to “Compare the export ticket with the open PR and current code. What still
+breaks for a name like Lee, Jo? Leave the files alone.”
 
-| Skill | Example request |
+| Skill | When to use it |
 | --- | --- |
-| [Observe](skills/axstack-observe/SKILL.md) | Why does the export sometimes split one name into two fields? |
-| [Orient](skills/axstack-orient/SKILL.md) | Help me decide how the export should handle commas in names. |
-| [Decide](skills/axstack-decide/SKILL.md) | Compare quoting strategies and plan a round-trip test. |
-| [Act](skills/axstack-act/SKILL.md) | Fix CSV quoting and verify that “Lee, Jo” stays in one field. |
-| [Explain](skills/axstack-explain/SKILL.md) | Draw a diagram in chat showing how the parser handles quoted commas. |
-| [Publish](skills/axstack-publish/SKILL.md) | Publish the export guide privately at `https://example.org/export`. |
+| [Observe](skills/axstack-observe/SKILL.md) | Check a fact or investigate conflicting evidence |
+| [Orient](skills/axstack-orient/SKILL.md) | Work out which behavior the user needs |
+| [Decide](skills/axstack-decide/SKILL.md) | Test a design, write a spec or plan the work |
+| [Act](skills/axstack-act/SKILL.md) | Make and verify an authorized change |
 
-**Explain** uses visuals in chat and teaches or quizzes only when asked.
-**Publish** requires an explicit request naming one article, one address
-and its audience (private or public).
+A bounded request can go straight to **Act**. Try “Fix quoting in the CSV
+exporter, keep the headers and verify a round trip with Lee, Jo.”
 
 ## Add the skills
 
-Use a trusted checkout of this repository. Keep the six folders under
-`native/skills/` together because the other skills link to Observe's shared rules.
+Use a trusted checkout of this repository. The four folders under
+`native/skills/` belong together because they share guidance in Observe.
 They need no build, installer or Axstack command. They are separate from v12.
 
 1. Choose the skills folder for the provider used by your T3 session.
@@ -31,12 +29,12 @@ They need no build, installer or Axstack command. They are separate from v12.
    update procedure once at the shared source. Leave those links in place.
    Stop on unknown links, uncertain ownership or concurrent edits.
 3. For a fresh install, create missing folders under a trusted location.
-   Copy the six folders side by side without overwriting or merging anything.
+   Copy the four folders side by side without overwriting or merging anything.
    For an authorized manual replacement, first stop use of the affected
    skills and move each conflicting folder intact to a fresh backup outside
    discovery. Preserve local edits, instructions and unrelated skills.
 4. Compare the copies with the source. Each folder should contain just its
-   matching `SKILL.md`. Start a fresh T3 session, check that all six names
+   matching `SKILL.md`. Start a fresh T3 session, check that all four names
    appear and ask for `axstack-observe` explicitly. Repeat for each provider.
 
 If copying stops midway or you want to roll back, move only the copies you
