@@ -88,7 +88,7 @@ pub fn missing_location(flag: str) -> str {
     "No settings file was given. Provide $flag or use --config. Example: axstack $command --config paths.json"
 }
 
-priv fn require_path(flag: str, path: str, config: str) needs { std.sys.Fs } fails { InputError } {
+pub fn require_path(flag: str, path: str, config: str) needs { std.sys.Fs } fails { InputError } {
     if path.is_empty() && config.is_empty() { fail InputError { message: missing_location(flag) } }
     if path.is_empty() { fail InputError { message: "Provide $flag or set it in --config" } }
     if !(std.sys.Fs.exists(path) ?? false) {
