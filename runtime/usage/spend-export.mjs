@@ -70,6 +70,7 @@ Codex request measurements
   reading limits for a single file or the entire export.
   no-reading counts turns with recorded usage but no matching log reading.
   all-unread flags a host where this affects every Codex turn with usage.
+  Missing, packed, damaged and limited logs can also cause all-unread.
   compressed-log and unknown-log-name count sessions with unread compressed
   files or unrecognized filenames, even when T3 supplies a finished total.`;
 
