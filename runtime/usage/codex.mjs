@@ -121,6 +121,10 @@ function event({ bytes, tail }, group, doc) {
   }
   if (group.owners && value?.type !== 'token_usage_record') {
     try { group.edge = doc.time(value?.timestamp) ?? doc.now; } catch { group.edge = doc.now; }
+    const p = value?.payload;
+    const start = value?.type === 'turn_context' ||
+      value?.type === 'event_msg' && ['task_started', 'turn_started'].includes(p?.type);
+    if (start && typeof p?.turn_id === 'string') return { context: p.turn_id };
     return;
   }
   if (!object(value) || typeof value.type !== 'string') throw changed;
@@ -169,12 +173,23 @@ function scan(file, { listed, branch }, group, doc, budget) {
     const events = [];
     let header = false;
     let prior;
-    // The next dated line bounds older damage only for turns without answers.
+    // Reading backwards, collect damage until its preceding marker is known.
+    let pending = false, following;
     group.edge = doc.now;
     for (const line of backwards(fd, stat.size, budget, group)) {
       const e = event(line, group, doc);
-      if (e?.damaged && (group.damaged === undefined || group.edge > group.damaged)) group.damaged = group.edge;
-      if (group.owners) continue;
+      if (group.owners) {
+        if (e?.damaged) {
+          group.damaged ??= new Set();
+          pending = true;
+        }
+        if (e?.context) {
+          if (pending && group.byId.has(e.context)) group.damaged.add(e.context);
+          following = e.context;
+          pending = false;
+        }
+        continue;
+      }
       if (!e || e.at > doc.now && e.context === undefined && e.origin === undefined) continue;
       if (e.origin !== undefined) { header = e.origin; continue; }
       events.push(e);
@@ -186,6 +201,7 @@ function scan(file, { listed, branch }, group, doc, budget) {
         prior = null;
       } else if (e.total && e.at < group.from) prior = e;
     }
+    if (pending && (!following || group.byId.has(following))) group.unowned = true;
     if (group.problem === 'file-limit' || group.problem === 'export-limit') return;
     const occurrences = new Map();
     let native, last, first, earlier = false;
@@ -334,7 +350,7 @@ export function readCodex(doc, roots) {
         }
       } catch (error) {
         if (error === changed && (group.owners || !group.onlyLive)) throw error;
-        group.problem ??= 'broken-log';
+        group.problem = 'broken-log';
       }
     }
     for (const e of group.events.values()) {
@@ -359,7 +375,8 @@ export function readCodex(doc, roots) {
           turn.read = turn.requests.some(e => e.at >= doc.from);
           const since = turn.read ? null : turn.start ?? doc.from;
           const failure = group.problem ?? (group.limit && (since === null || group.limit.at >= since) ? group.limit.reason : null);
-          const damage = turn.read ? group.cut || group.damaged !== undefined : group.damaged >= since;
+          const damage = turn.read ? group.cut || group.damaged !== undefined
+            : group.unowned || group.damaged?.has(native);
           if (!turn.read || turn.start === null || turn.start < doc.from || turn.start > doc.now) {
             turn.problem ??= failure ?? (damage ? 'broken-log' : warning);
           } else turn.limit = failure;
