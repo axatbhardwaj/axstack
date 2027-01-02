@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
-import { append, codex as request, context, fixture, now, iso, rollout } from './usage-fixture.mjs';
+import { append, codex as request, context, fixture, now, iso, record, rollout } from './usage-fixture.mjs';
 
 const cli = ['runtime/allocation/quota.mjs', 'spend', 'report'];
 const tid = 'hidden-id-thread';
@@ -212,6 +212,7 @@ test('the three-provider export feeds a restricted report directly', t => {
   }
   append(rollout(f, 'private-marker-session'), context('hidden-id-codex', -30), request(20, -10, 20, 1),
     context('hidden-id-open-codex', -5), request(30, -2, 10, 2));
+  append(rollout(f, 'private-marker-session'), record('a', -2, 1, 'hidden-id-open-codex', 'private-marker-session'));
   assert.equal(f.collect().rows.length, 7);
   const before = fs.readFileSync(f.out);
   const flags = ['--permission', '--allow-fs-read=' + resolve('runtime'), '--allow-fs-read=' + f.out];
@@ -492,15 +493,17 @@ test('Codex replaces repeated live usage with the final count or a different tot
   const f = fixture(t), file = rollout(f);
   f.turn(turn('one'));
   append(file, context('one', -30), request(10, -20), request(20, -15), request(30, -1), request(30, -1));
+  append(file, record('a', -20), record('b', -15, 2), record('c', -1, 3), record('c', -1, 3));
   const live = f.collect();
   assert.deepEqual(f.collect(), live);
-  for (const [end, input, state, count] of [[null, 30, 'live', 3], [-1, 30, 'final', 3], [-1, 31, 'incomplete', null]]) {
+  for (const [end, input, state, count] of [[null, 30, 'live', 3], [-1, 30, 'final', 3], [-1, 31, 'incomplete', null], [-1, 21, 'incomplete', null]]) {
     f.turn(turn('one', end, input));
     const [row] = f.collect().rows;
     assert.deepEqual([row.state, row.requests, row.usage?.inp, row.usage?.outp], [state, count, input, 12]);
     const result = report(f);
     assert.equal(result.ranking, end ? 'complete' : 'incomplete');
     assert.equal(result.hosts[0].confirmed, end ? 0 : 1);
+    for (const r of [result, result.hosts[0], result.threads[0]]) assert.equal(/at least/.test(r.measurement), !end);
   }
 });
 
@@ -555,7 +558,7 @@ for (const reason of ['compressed-log', 'unknown-log-name']) test('Codex report 
   for (const end of [null, -5]) {
     f.turn(turn('one', end));
     const doc = f.collect(), row = doc.rows.find(r => r.turnId === 'one');
-    assert.deepEqual(doc.issues, { [reason]: 1 });
+    assert.deepEqual(doc.issues, end ? { [reason]: 1, 'all-unread': 1 } : { [reason]: 1 });
     assert.equal(row.reason, end ? 'requests-unknown' : reason);
     const result = report(f, [f.out], end ? 0 : 2);
     assert.equal(result.ranking, end ? 'complete' : 'incomplete');
@@ -572,7 +575,7 @@ test('Codex missing readings stay visible through completion and late delivery',
     const doc = f.collect(), row = doc.rows.find(r => r.turnId === 'one'), known = end && start === -30;
     assert.equal(doc.issues['no-reading'], 1);
     assert.deepEqual([row.reason, row.usage?.inp], known ? ['requests-unknown', 30] : ['no-reading', undefined]);
-    assert.match(report(f, [f.out], known ? 0 : 2).text, /Codex may have changed/);
+    assert.match(report(f, [f.out], known ? 0 : 2).text, /Codex may have changed.*0\.153\.0/);
   }
   f.turn(turn('one', -5));
   f.turn(turn('latest', -0.5));
@@ -590,7 +593,7 @@ for (const damage of ['before', 'after', 'none']) for (const end of [null, -1]) 
     append(file, request(50, -10, 20, 1));
     if (damage === 'after') fs.appendFileSync(file, '{"type":\n');
     const [row] = f.collect().rows;
-    assert.deepEqual([row.reason, row.usage, row.requests], [damage === 'none' ? 'ambiguous' : 'broken-log', null, null]);
-    assert.equal(report(f, [f.out], damage === 'none' ? 0 : 2).ranking, 'incomplete');
+    assert.deepEqual([row.reason, row.usage, row.requests], [damage === 'none' ? (end ? 'ambiguous' : 'no-reading') : 'broken-log', null, null]);
+    assert.equal(report(f, [f.out], damage === 'none' && end ? 0 : 2).ranking, 'incomplete');
   });
 }
