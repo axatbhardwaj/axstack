@@ -313,7 +313,7 @@ function validRecentRow(row) {
   if (state === 'incomplete') return requests === null && ['partial', 'subagents', 'requests-unknown'].includes(reason)
     && (reason !== 'requests-unknown' || row.completedAt !== null);
   if (!count(requests) || !requests || !row.startedAt) return false;
-  if (state === 'live') return reason === 'in-progress' && row.completedAt === null;
+  if (state === 'live') return ['in-progress', 'file-limit', 'export-limit'].includes(reason) && row.completedAt === null;
   return state === 'final' && reason === null && row.completedAt !== null;
 }
 
