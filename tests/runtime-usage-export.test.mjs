@@ -55,9 +55,10 @@ function done(id, provider, n, fields = {}) {
 }
 function live(id, provider, start = -5, sign = -1, fields = {}) {
   const use = 'reading' in fields ? fields.reading : reading(sign);
+  const pending = !fields.noTurn && (provider === c || provider === g);
   const missing = use?.inputTokens && use.updatedAt <= iso() ? 'no-reading' : 'unavailable';
   return { id, provider, start, end: null, steps: [sign], reading: provider === g ? undefined : reading(sign),
-    usage: null, reason: provider === g ? 'until-ended' : provider === x ? missing : 'not-measured', last: sign,
+    usage: null, reason: pending ? 'until-ended' : provider === x ? missing : 'not-measured', last: sign,
     active: sign !== null && sign >= -15, ...fields };
 }
 const unknown = (reason) => ({ usage: null, reason });
@@ -265,7 +266,7 @@ function expected(r, key) {
   if (key === x && r.id === 'x-edge') return { ...r, ...edge };
   if (key === c && r.id === 'c-cross') return { ...r, ...cross };
   if (key === x && r.provider === x && r.end === null) return { ...r, reason: 'not-measured' };
-  if (key === g && r.end === null && r.provider === g) return { ...r, reason: 'not-measured' };
+  if ([c, g].includes(key) && r.end === null && r.provider === key) return { ...r, reason: 'not-measured' };
   return r;
 }
 for (const [group, keys] of Object.entries({ ...mutations, name: renameOnly })) {
@@ -556,6 +557,8 @@ test('arguments and the default database location', t => {
 
 test('help identifies every state, limitation and reason', t => {
   const { stdout } = run(fixture(t).home, ['--help'], 0);
+  assert.match(stdout, /Claude and Google.*turn ends/);
+  assert.match(stdout, /reads no Claude log/);
   for (const word of (states + ' ' + reasons).split(' ')) assert.ok(stdout.split(/[^a-z-]+/).includes(word), word);
   for (const phrase of ['axstack-spend-export/2', '15 minutes', '3 hours', '24 hours', '60 seconds', 'Google', '20,000']) {
     assert.ok(stdout.includes(phrase), phrase);
@@ -1292,4 +1295,83 @@ test('Codex pending turns validate records from the window edge', t => {
   fs.unlinkSync(f.out);
   append(file, { ...record('a', -180), payload: false });
   preserve(f, changed);
+});
+
+test('Claude waits for a provider turn to start and ignores unrelated steps', t => {
+  const f = fixture(t);
+  const records = [
+    live('ready', c, null, null, { ...quiet, requested: -2, status: 'pending', runStatus: 'starting' }),
+    live('silent', c, -40, null, { reading: undefined, steps: [
+      { run: 'other', time: iso(-1) },
+      { turn: 'other', time: iso(-1) },
+    ] }),
+  ];
+  for (const r of records) f.turn(r);
+  compare(f, records);
+});
+
+test('Claude uses a late total after an unavailable or cancelled turn', t => {
+  for (const fields of [{ ...failed, status: 'completed' }, { ...absent, status: 'cancelled' }]) {
+    const f = fixture(t);
+    const missing = done('late', c, 7, fields);
+    f.turn(missing);
+    compare(f, [missing]);
+    const supplied = done('late', c, 7);
+    f.turn(supplied);
+    compare(f, [supplied]);
+  }
+});
+
+test('Claude copied history cannot turn 7 into 207 or supply activity', t => {
+  const f = fixture(t);
+  const thread = 'copied';
+  const open = live('current', c, -30, -16, { thread, session: thread, steps: [] });
+  f.turn(open);
+  compare(f, [open]);
+  const original = fs.readFileSync(f.out);
+  const root = join(f.home, '.claude');
+  const project = join(root, 'projects', '-example');
+  const answer = (id, input_tokens) => ({
+    type: 'assistant', sessionId: thread, timestamp: iso(-1),
+    message: { id, usage: { input_tokens, output_tokens: 4 } },
+  });
+  const old = answer('old', 200);
+  const mark = { type: 'user', sessionId: thread, timestamp: iso(-2) };
+  append(join(project, 'original.jsonl'), mark, old);
+  append(join(project, 'copied.jsonl'), old, answer('new', 7));
+  append(join(project, thread, 'subagents', 'agent-test.jsonl'), answer('bad', 'private-marker'));
+  const preload = `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    for (const api of [fs, fs.promises]) {
+      for (const key of Object.keys(api)) {
+        const method = api[key];
+        if (typeof method !== 'function' || !/^[a-z]/.test(key)) continue;
+        api[key] = new Proxy(method, {
+          apply(target, receiver, args) {
+            if (args.some(arg => String(arg).includes('/.claude'))) process.exit(83);
+            return Reflect.apply(target, receiver, args);
+          }
+        });
+      }
+    }
+    syncBuiltinESMExports();
+  `;
+  function repeat() {
+    f.collect({ preload });
+    assert.deepEqual(fs.readFileSync(f.out), original);
+  }
+  repeat();
+  fs.chmodSync(root, 0);
+  try {
+    repeat();
+  } finally {
+    fs.chmodSync(root, 0o700);
+  }
+  const finished = done('current', c, 7, { thread, session: thread, start: -30, end: -2 });
+  const next = live('next', c, -2, -1, { thread, session: thread });
+  f.turn(finished);
+  f.turn(next);
+  f.collect({ preload });
+  compare(f, [finished, next]);
 });
