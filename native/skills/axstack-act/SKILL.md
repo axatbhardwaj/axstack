@@ -18,6 +18,8 @@ design to Decide. Keep unrelated work moving.
 
 - **Minimize reader load:** Prefer direct, modular code over single-use
   wrappers and comments that restate the code. Follow KISS, YAGNI and SOLID.
+  A PR can be as large as its approved spec and plan call for, as long as it
+  stays aligned with that spec and avoids unasked abstractions or ceremony.
 - **Outcome-oriented execution:** Retire superseded internal paths, flags
   and compatibility shims once no live or external caller depends on them
   (tests exercising only the retired path do not count as live callers).
@@ -37,18 +39,23 @@ design to Decide. Keep unrelated work moving.
   interfaces with real inputs and assert observable outputs or state
   changes. Use a failing check first for reproducible bugs and risky
   regressions, then show it passing. Never call an unrun check a pass.
-- **Verify visible effects on a real target:** Exercise the real user path
-  and a realistic failure or recovery case on the best authorized target —
-  not synthetic mocks alone. When crossing an interface, verify the
-  producer's real output and the consumer separately. Capture screenshots
-  for UI changes. Run build, lint, format and test checks. State any
-  untested gap explicitly.
+- **Empirical end-to-end verification for working software; deterministic
+  only for skills and docs:** For working software, exercise the real user
+  path and a realistic failure or recovery case end-to-end on the best
+  authorized target (not synthetic mocks alone). Verify producer and consumer
+  outputs across interfaces, capture screenshots for UI changes, run build,
+  lint, format and test checks, and state any untested gap explicitly. For
+  skills and Markdown docs, run deterministic checks (file, link, anchor and
+  format checks) plus diff review only — never spin up agent reruns or eval
+  sessions to test skill updates.
 - **Proportionate independent review:** Follow
   [Evidence and Council](../axstack-observe/SKILL.md#evidence-and-council).
-  Freeze the diff and proof on the exact head. Obtain **one fresh outside
-  reviewer** for ordinary changes (capped at 2 rounds), or **two fresh
-  high-effort outside reviewers** for high-risk or sensitive changes (auth,
-  secrets, funds, migrations, production config, security).
+  Obtain **one fresh outside reviewer** for ordinary changes (capped at 2
+  rounds), or **two fresh high-effort outside reviewers** for high-risk or
+  sensitive changes (auth, secrets, funds, migrations, production config,
+  security). Reviewers block **only** on real bugs, unmet spec requirements
+  or genuine security/data-loss risks; note non-blocking or hypothetical edge
+  cases cleanly in the PR description instead of blocking.
 
 Report the result, proof, limits, rollback and open work. Stop at the
 authorized boundary. Check target protections and human consent before

@@ -42,8 +42,9 @@ active threads and live config) before locking scope or acting.
   with primary evidence. Never soften a real blocker or call an unrun or
   partial check a pass.
 - **Smallest adequate change (KISS and YAGNI):** Consider doing nothing or
-  removing complexity first. Add only what a concrete unmet requirement
-  justifies today.
+  removing complexity first. Build the simplest modular solution that
+  satisfies the approved spec — do not invent unasked abstractions, custom
+  switchers or synthetic edge-case matrices.
 - **Model the domain:** Derive every view of a fact or state from one
   authoritative record. Eliminate duplicate flags and shadow state.
 - **Guard the context window:** Quote only decisive lines in the thread and
@@ -101,9 +102,11 @@ so work converges instead of spiraling:
 
 - **Ordinary changes** (features, bug fixes, docs, internal tooling):
   require **one fresh independent reviewer** from a different model family
-  than the author. The reviewer checks the original request, exact diff and
-  real-target proof. If unresolved after **2 rounds**, stop and escalate a
-  concise keep-vs-simplify choice to the owner.
+  than the author. Reviewers block **only** on real bugs, unmet spec
+  requirements or genuine security/data-loss risks; note non-blocking or
+  hypothetical edge cases in the PR description instead of blocking. If
+  unresolved after **2 rounds**, stop and escalate a concise keep-vs-simplify
+  choice to the owner.
 - **High-risk or sensitive changes** (auth, secrets, funds or money paths,
   migrations, production config, security, stop policies): require **two
   fresh high-effort reviewers** from distinct outside model families.
