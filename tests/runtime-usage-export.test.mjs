@@ -830,6 +830,13 @@ test('a failed second file in a Codex session cannot hide use', t => {
     };`);
   const [row] = f.collect({ preload }).rows;
   assert.deepEqual([row.usage, row.reason], [null, 'broken-log']);
+
+  f.turn(finish());
+  append(rollout(f), context('one', -200), codex(10, -190), codex(20, -10), codex(30, -5));
+  const roots = ['.codex/sessions', 'middle', '.codex/archived_sessions'].map(dir => join(f.home, dir));
+  append(rollout(f, 's', roots[1]), 'x'.repeat(9 * 1024 ** 2));
+  const args = roots.flatMap(dir => ['--codex-logs', dir]);
+  assert.equal(f.collect({ args, preload }).rows[0].reason, 'broken-log');
 });
 
 test('zero Codex readings followed by a rise prove no live answers', t => {
