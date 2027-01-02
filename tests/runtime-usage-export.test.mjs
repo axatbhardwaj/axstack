@@ -152,6 +152,8 @@ form('open limit', live('l', c, -5, -1, { reading: { ...reading(-1), maxTokens: 
 form('one millisecond early', done('x', c, 72, { start: -179 - 1 / 60000, end: -170, ...edge }));
 form('cache exceeds input', done('x', c, 71, { total: { ...total(71), cachedInputTokens: 90 }, ...unknown('contradictory') }));
 form('missing total claudeAgent', done('k', c, 0, absent));
+form('Claude missing total despite reversed times', done('k', c, 0, { ...absent, start: -10, end: -11 }));
+form('reject malformed Claude total', done('k', c, 7, { total: { ...total(7), inputTokens: 'private-marker' } }));
 for (const p of [x, g]) form('reject missing total ' + p, done('k', p, 0, absent));
 form('reject selective loss', done('k', x, 0, absent), done('m', 'cursor', 0, absent));
 form('reject missing status', done('k', 'nextAgent', 73, { total: { ...total(73), usageStatus: undefined }, ...unknown('unavailable') }));
