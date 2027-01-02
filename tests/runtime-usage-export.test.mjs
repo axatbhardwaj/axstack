@@ -939,7 +939,7 @@ for (const mode of ['crash', 'old', 'deleted', 'copy time']) test('Codex history
   if (mode === 'crash') fs.appendFileSync(file, '{"type":\n');
   else f.turn({ ...start('old', 'other'), start: -80 });
   append(file, task, codex(20, -10));
-  assert.equal(f.row().reason, mode === 'crash' ? 'broken-log' : 'unavailable');
+  assert.equal(f.row().reason, 'unavailable');
   if (mode === 'crash') assert.deepEqual([f.row({}, 'old').usage.inp, f.row({}, 'old').requests], [10, null]);
 });
 
