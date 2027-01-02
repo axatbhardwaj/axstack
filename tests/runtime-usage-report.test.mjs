@@ -676,3 +676,48 @@ for (const size of [5, 9 * 1024 ** 2]) test('Codex quiet turn after old damage o
   fs.symlinkSync(file, rollout(f, 's_copy'));
   assert.equal(f.collect().rows[0].reason, 'broken-log');
 });
+
+const damageLines = {
+  old: context('old', -2100), x: context('x', -5), listed: context('listed', -20),
+  y: { type: 'event_msg', timestamp: iso(-10), payload: { type: 'turn_started', turn_id: 'y' } },
+  task: { type: 'event_msg', timestamp: iso(-2), payload: { type: 'task_started', turn_id: 'old' } },
+  header: { type: 'session_meta', timestamp: iso(-2100), payload: {} },
+  earlier: request(10, -2090), later: request(20, -2), malformed: context(7, -1),
+};
+for (const [log, expected, used] of [
+  ['old torn x', 'unavailable'],
+  ['old earlier torn torn x', 'unavailable'],
+  ['x torn earlier', 'broken-log'],
+  ['x torn later', 'broken-log'],
+  ['x torn task', 'broken-log'],
+  ['x task torn', 'unavailable'],
+  ['torn old x', 'unavailable'],
+  ['torn old earlier x', 'unavailable'],
+  ['header torn listed x', 'broken-log'],
+  ['header torn x', 'broken-log'],
+  ['x / torn', 'broken-log'],
+  ['old torn later', 'unavailable'],
+  ['old later torn x', 'unavailable'],
+  ['x / old torn', 'unavailable'],
+  ['y torn x', 'unavailable'],
+  ['old torn x', 'no-reading', true],
+  ['x malformed torn', 'broken-log'],
+]) test('Codex damage ownership ' + log + ' gives ' + expected, t => {
+  const f = fixture(t);
+  f.turn({ ...turn('x'), start: -5, reading: used ? { updatedAt: iso(-1), inputTokens: 10 } : undefined });
+  if (log.includes('listed')) f.turn(turn('listed', -10));
+  if (log.startsWith('y ')) f.turn({ ...turn('y'), start: -10 });
+  for (const [i, part] of log.split(' / ').entries()) {
+    const file = rollout(f, i ? 's_copy' : 's');
+    append(file);
+    for (const key of part.split(' ')) {
+      if (key === 'torn') fs.appendFileSync(file, '{"type":\n');
+      else append(file, damageLines[key]);
+    }
+  }
+  const { rows } = f.collect();
+  const x = rows.find(row => row.turnId === 'x'), y = rows.find(row => row.turnId === 'y');
+  assert.deepEqual([x.reason, x.usage, x.requests], [expected, null, null]);
+  if (y) assert.equal(y.reason, 'broken-log');
+  report(f, [f.out], y || expected !== 'unavailable' ? 2 : 0);
+});
