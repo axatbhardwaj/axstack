@@ -1,22 +1,6 @@
 namespace axstack
 
 @derive(std.Json)
-pub struct CandidateScore {
-    model_id: str
-    card_id: str
-    effort: str
-    effort_option: str
-    lab: str
-    driver: str
-    score: f64
-    strength_fit: f64
-    aa_index: f64
-    aa_cost_per_task_usd: f64
-    quota_pressure: Option<f64>
-    quota_remaining_pct: Option<f64>
-}
-
-@derive(std.Json)
 pub struct DeviceDecision {
     status: str
     selected_host: Option<str> = .None
@@ -25,20 +9,6 @@ pub struct DeviceDecision {
     eligible_hosts: Vec<str> = []
     held_hosts: Vec<HeldHost> = []
     reason: str = ""
-}
-
-pub struct SwitchPolicy {
-    role: str = "driver"
-    verifier_mode: str = "browser"
-    purpose: str = ""
-    lab: str = ""
-    tokens: Option<i64> = .None
-    has_writer: bool = false
-    has_reviewer_exclusion: bool = false
-    security: bool = false
-    allow_extended_effort: bool = false
-    allow_expanded_models: bool = false
-    excluded_labs: Vec<str> = []
 }
 
 pub fn contains_str(list: Vec<str>, needle: str) -> bool {
