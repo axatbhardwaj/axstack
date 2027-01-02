@@ -162,6 +162,15 @@ pub fn review_reserve(pool: PoolState) -> bool {
     tightest_remaining(pool) <= RESERVE_MAX_REMAINING_PCT + QUOTA_TOLERANCE
 }
 
+test "emergency_quota and review_reserve use tightest remaining window" {
+    let low_session = PoolState { lab: "openai", remaining: .Some(60.0), sessionRemaining: .Some(3.0) }
+    let reserve_weekly = PoolState { lab: "google", remaining: .Some(7.5), sessionRemaining: .Some(50.0) }
+    let healthy = PoolState { lab: "claude", remaining: .Some(20.0), sessionRemaining: .Some(20.0) }
+    let empty = PoolState { lab: "claude", remaining: .Some(0.0), sessionRemaining: .Some(50.0) }
+    assert emergency_quota(low_session) && !emergency_quota(reserve_weekly) && !emergency_quota(empty)
+    assert review_reserve(reserve_weekly) && review_reserve(low_session) && !review_reserve(healthy)
+}
+
 test "quota report decodes null quotaPressure, null fable, and null fable.used" {
     let raw = r#"{"action":"status","pools":{"claude":{"lab":"claude","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":0,"quotaPressure":null,"remaining":0,"fable":null,"state":"exhausted"},"openai":{"lab":"openai","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":1,"quotaPressure":2.0,"remaining":60,"fable":{"used":null,"elapsed":0,"autoOk":false,"councilOk":true},"state":"ok"}}}"#
     let report = std.json.decode<QuotaReport>(raw)?
