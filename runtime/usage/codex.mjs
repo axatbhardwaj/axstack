@@ -176,7 +176,7 @@ function scan(file, { listed, branch }, group, doc, budget) {
       // A replay anchors the turn. A first rise can include a lost final response.
       const uncertain = before ? rising && positive(delta) && positive(e.usage) && differs
         : branch || header || earlier || differs;
-      const unexplainedDrop = before && !rising && positive(delta) && differs;
+      const unexplainedDrop = before && !rising && positive(delta) && differs && !group.bad.has(native);
       if (unexplainedDrop || first && uncertain) {
         if (e.at >= doc.from || group.byId.get(native)?.some(turn => !turn.open)) group.bad.set(native, 'ambiguous');
       }
