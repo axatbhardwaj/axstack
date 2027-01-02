@@ -1287,6 +1287,19 @@ for (const purpose of ['own', 'release']) {
       const reply = allReplies(attempt).at(-1);
       install(evidence.payloads);
       assert.deepEqual(await check(evidence), { action: 'verified', authority: false, errors: [] });
+      attempt.options = { ...attempt.options, serviceTier: 'default', sandboxed: true };
+      assert.equal((await check(evidence)).action, 'held', 'attempt-only options');
+      for (const run of attempt.runs) run.options = { ...attempt.options };
+      assert.equal((await check(evidence)).action, 'verified', 'matching non-effort options');
+      attempt.runs[0].options.serviceTier = 'standard';
+      assert.equal((await check(evidence)).action, 'held', 'run-only option drift');
+      attempt.runs[0].options.serviceTier = 'default';
+      for (const binding of [attempt, ...attempt.runs]) binding.options.reasoningEffort = 'high';
+      assert.equal((await check(evidence)).action, 'held', 'duplicate effort aliases');
+      for (const binding of [attempt, ...attempt.runs]) delete binding.options.reasoningEffort;
+      for (const binding of [attempt, ...attempt.runs]) binding.options.sandboxed = {};
+      assert.equal((await check(evidence)).action, 'held', 'malformed option values');
+      for (const binding of [attempt, ...attempt.runs]) binding.options.sandboxed = true;
       if (attempt.formalReview) {
         const { noReviewRef, formalReview } = attempt;
         delete attempt.noReviewRef;
@@ -1318,10 +1331,17 @@ test('a peer stand-in cannot use an ineligible binding or a late verdict', async
     install(replay.evidence.payloads);
     assert.match((await check(replay.evidence)).errors[0], /peer stand-in lacks/);
   }
-  const { evidence, partner, substitute } = peerStandIn('missing');
+  const { evidence, partner, standIn, substitute } = peerStandIn('missing');
   wakeHistorical(evidence, partner, substitute.launchedAt + 100);
   install(evidence.payloads);
   assert.equal((await check(evidence)).action, 'verified', 'the original verdict preceded the replacement');
+  const [original, resumed] = partner.runs;
+  original.completedAt = substitute.launchedAt + 2;
+  standIn.securityChecks[0].at = original.completedAt;
+  assert.equal((await check(evidence)).action, 'verified', 'the original partner can finish after replacement');
+  Object.assign(standIn.securityChecks[0], { runId: resumed.runId, at: resumed.completedAt });
+  assert.equal((await check(evidence)).action, 'held', 'security proof cannot come from a later wake');
+  Object.assign(standIn.securityChecks[0], { runId: original.runId, at: original.completedAt });
   evidence.payloads[partner.threadId].messages.at(-2).text = 'Waiting for evidence.';
   partner.markerReplies.shift();
   install(evidence.payloads);
@@ -1366,6 +1386,7 @@ for (const purpose of ['own', 'release']) {
       }
       const invokedAt = evidence.invocation.requestedAt;
       wakeHistorical(evidence, attempt, invokedAt);
+      if (purpose === 'own' && index === 2) attempt.noReviewRef = 't3:no-verdict-before-close';
       install(evidence.payloads);
       assert.deepEqual(await check(evidence), { action: 'verified', authority: false, errors: [] });
       first.completedAt += 1;
@@ -1389,3 +1410,36 @@ for (const purpose of ['own', 'release']) {
     }
   });
 }
+
+test('PR approval after a failed run earns credit only through the round close', async t => {
+  const install = t3Fixture(t);
+  for (const index of [1, 2]) {
+    for (const offset of [0, 1]) {
+      const evidence = fixture();
+      const [attempt] = evidence.owner.rounds[index].attempts;
+      const cutoff = index === 1 ? evidence.owner.rounds[2].attempts[0].launchedAt : evidence.owner.council.notBefore;
+      wakeHistorical(evidence, attempt, cutoff + offset);
+      const messages = evidence.payloads[attempt.threadId].messages;
+      messages.splice(1, 1);
+      evidence.payloads[attempt.threadId].thread.itemCount--;
+      attempt.runs.at(-2).status = 'failed';
+      attempt.markerReplies.shift();
+      const [reply] = attempt.markerReplies;
+      reply.text = messages.at(-1).text = reply.text.replace('REQUEST_CHANGES', 'APPROVE');
+      attempt.formalReview.verdict = 'APPROVE';
+      const { resolution } = reply;
+      install(evidence.payloads);
+      assert.equal((await check(evidence)).action, offset ? 'held' : 'verified', 'missing in-round verdict needs disposition');
+      delete reply.resolution;
+      assert.equal((await check(evidence)).action, offset ? 'held' : 'verified');
+      attempt.noReviewRef = 't3:failure-before-close';
+      assert.equal((await check(evidence)).action, offset ? 'held' : 'verified', 'the late approval itself needs resolution');
+      reply.resolution = resolution;
+      assert.equal((await check(evidence)).action, 'verified', 'preserves recorded approval and disposition');
+      if (offset) {
+        attempt.formalReview = null;
+        assert.equal((await check(evidence)).action, 'verified', 'late approval metadata is optional');
+      }
+    }
+  }
+});
