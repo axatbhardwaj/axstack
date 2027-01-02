@@ -580,3 +580,17 @@ test('Codex missing readings stay visible through completion and late delivery',
   assert.deepEqual(f.collect().issues, { 'no-reading': 1 });
   assert.doesNotMatch(report(f).text, /Codex may have changed/);
 });
+
+for (const damage of ['before', 'after', 'none']) for (const end of [null, -1]) {
+  test(`Codex counter drop with damage ${damage}, end=${end}`, t => {
+    const f = fixture(t), file = rollout(f);
+    f.turn({ ...turn('one', end, 120, 2), start: -200 });
+    append(file, context('one', -200), request(100, -190, 100, 1));
+    if (damage === 'before') fs.appendFileSync(file, '{"type":\n');
+    append(file, request(50, -10, 20, 1));
+    if (damage === 'after') fs.appendFileSync(file, '{"type":\n');
+    const [row] = f.collect().rows;
+    assert.deepEqual([row.reason, row.usage, row.requests], [damage === 'none' ? 'ambiguous' : 'broken-log', null, null]);
+    assert.equal(report(f, [f.out], damage === 'none' ? 0 : 2).ranking, 'incomplete');
+  });
+}
