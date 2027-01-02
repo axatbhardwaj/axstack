@@ -94,10 +94,10 @@ class RouteTests(unittest.TestCase):
         (self.folder / "cards").write_text(json.dumps(cards))
         (self.folder / "usage").write_text(json.dumps(snapshot or usage(remaining)))
         script = "dispatch" if role in ("owner", "scout") else "launch"
-        uses_cards = script == "launch" and (role == "driver" or "--cards" in flags)
+        uses_cards = role == "driver"
         args = [] if script == "dispatch" else [
             "--task", "coding_bugfix",
-            *(["--cards", str(self.folder / "cards")] if role == "driver" and "--cards" not in flags else []),
+            *(["--cards", str(self.folder / "cards")] if uses_cards else []),
         ]
         direct = self.run_command(self.node, script + ".mjs", "--role", "axstack-" + role,
                                   *args, *flags, "--json")
@@ -492,30 +492,43 @@ process.exitCode = 2;
     def test_missing_quota_script_and_node(self):
         (self.folder / "usage").write_text(json.dumps(usage(dict.fromkeys(DRIVERS, 60))))
         absent = self.folder / "absent/quota.mjs"
+
+        def expect_err(args, flag, route_example=False):
+            with self.subTest(args=args, flag=flag):
+                self.calls.write_text("")
+                res = self.run_command(self.binary, "route", "--strength", "other", *args)
+                self.assertEqual((res.returncode, res.stdout, self.calls.read_text()), (1, "", ""))
+                self.assertIn(flag, res.stderr)
+                if route_example:
+                    self.assertIn("axstack route", res.stderr)
+                    for other in ("status", "candidates"):
+                        self.assertNotIn(other, res.stderr)
+
         for role in ("driver", "owner"):
-            res = self.run_command(self.binary, "route", "--role", role, "--strength", "other",
-                                   "--node", self.node, "--quota-script", str(absent))
-            self.assertEqual(res.returncode, 1)
-            self.assertEqual(res.stdout, "")
-            self.assertIn("--quota-script", res.stderr)
-            res = self.run_command(self.binary, "route", "--role", role, "--strength", "other",
-                                   "--quota-script", str(absent))
-            self.assertEqual(res.returncode, 1)
-            self.assertEqual(res.stdout, "")
-            self.assertIn("--node", res.stderr)
+            expect_err(["--role", role, "--node", self.node, "--quota-script", str(absent)], "--quota-script")
+            expect_err(["--role", role, "--quota-script", str(absent)], "--node", True)
+        expect_err(["--node", self.node], "--quota-script", True)
+        expect_err(["--live-load", "--load-script", str(self.folder / "quota.mjs")], "--node", True)
+        link = self.folder / "quota-link.mjs"
+        link.symlink_to(self.folder / "quota.mjs")
+        self.assertEqual(self.run_command(self.binary, "route", "--strength", "other",
+                                          "--node", self.node, "--quota-script", str(link)).returncode, 0)
         cfg = json.loads((self.folder / "paths.json").read_text())
         cfg["quota_script"] = str(absent)
         (self.folder / "paths.json").write_text(json.dumps(cfg))
         self.assertIn("--quota-script", self.route("--strength", "other", code=1, calls=[]))
+        folder_quota = self.folder / "quota.mjs"
+        folder_quota.unlink()
+        folder_quota.mkdir()
+        for role in ("driver", "owner"):
+            expect_err(["--role", role, "--node", self.node, "--quota-script", str(folder_quota)], "--quota-script")
+        folder_quota.rmdir()
+        folder_quota.write_text("")
         for script, role in (("launch.mjs", "driver"), ("dispatch.mjs", "owner")):
             (self.folder / script).unlink()
+            expect_err(["--role", role, "--quota-script", str(folder_quota)], "--node", True)
             res = self.run_command(self.binary, "route", "--role", role, "--strength", "other",
-                                   "--quota-script", str(self.folder / "quota.mjs"))
-            self.assertEqual(res.returncode, 1)
-            self.assertEqual(res.stdout, "")
-            self.assertIn("--node", res.stderr)
-            res = self.run_command(self.binary, "route", "--role", role, "--strength", "other",
-                                   "--node", self.node, "--quota-script", str(self.folder / "quota.mjs"))
+                                   "--node", self.node, "--quota-script", str(folder_quota))
             self.assertEqual(res.returncode, 2)
             held = json.loads(res.stdout)
             self.assertIn(script, held["reason"])
@@ -532,8 +545,8 @@ process.exitCode = 2;
         for key, bad, error in [
             ("proposals", proposals[:2], "Incomplete"),
             ("judges", judges[:2], "Incomplete"),
-            ("proposals", [proposals[0], proposals[0], proposals[2]], "Duplicate"),
-            ("judges", [judges[0], judges[0], judges[2]], "Duplicate"),
+            ("proposals", [proposals[0], judges[0], proposals[2]], "Duplicate"),
+            ("judges", [judges[0], seat("claude-opus-5-6", "effort", "high"), judges[2]], "Duplicate"),
         ]:
             with self.subTest(key=key, error=error):
                 reply = dict(action="pick", reason="panel", proposals=proposals, judges=judges)
