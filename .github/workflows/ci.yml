@@ -20,10 +20,11 @@ jobs:
       - name: Check the merge against its first parent
         run: git diff --check HEAD^1 HEAD
 
-      - name: Check the four skills and local Markdown links
+      - name: Check the four skills, tools syntax, and local Markdown links
         shell: python3 -I {0}
         run: |
           import re
+          import subprocess
           from pathlib import Path
 
           def require(path):
@@ -31,10 +32,16 @@ jobs:
                   raise SystemExit(f"Missing, empty or linked file: {path}")
 
           for name in ("README.md", "native/README.md", "AGENTS.md", "CLAUDE.md",
-                       "LICENSE", ".axstack/stops.json", ".husky/pre-commit"):
+                       "LICENSE", ".axstack/stops.json", ".husky/pre-commit",
+                       "tools/quota.mjs", "tools/single-server.mjs",
+                       "tools/quiet-check.mjs", "tools/context-sync/sync.mjs",
+                       "tools/voa/axstack-voa"):
               require(Path(name))
           for phase in ("observe", "orient", "decide", "act"):
               require(Path(f"native/skills/axstack-{phase}/SKILL.md"))
+
+          for script in Path("tools").rglob("*.mjs"):
+              subprocess.run(["node", "--check", str(script)], check=True)
 
           for doc in [Path("README.md"), Path("AGENTS.md"), *Path("native").rglob("*.md")]:
               require(doc)

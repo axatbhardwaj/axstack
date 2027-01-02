@@ -1,7 +1,8 @@
 # Axstack
 
-Four Markdown skills for T3 Code. [Copy the four folders together](native/README.md)
-and start with the one that fits your request. No build or installer is needed.
+Four Markdown OODA skills for T3 Code plus lightweight standalone Node helpers
+under `tools/`. [Copy the four skill folders together](native/README.md) and
+start with the phase that fits your request. No build step is needed.
 
 | Skill | Example request |
 | --- | --- |
@@ -10,17 +11,23 @@ and start with the one that fits your request. No build or installer is needed.
 | [Decide](native/skills/axstack-decide/SKILL.md) | Compare fixes, try a round trip and map the ticket dependencies. |
 | [Act](native/skills/axstack-act/SKILL.md) | Fix the exporter and verify that “Lee, Jo” comes back as one field. |
 
+## Standalone helpers (`tools/`)
+
+Plain Node scripts (system `node`, zero build step):
+
+- [`tools/quota.mjs`](tools/quota.mjs) — Read-only Claude, OpenAI and Google subscription quota status (`node tools/quota.mjs [--json]`).
+- [`tools/context-sync/sync.mjs`](tools/context-sync/sync.mjs) — Syncs the bound curated context repo to local agent instruction files.
+- [`tools/single-server.mjs`](tools/single-server.mjs) — Ensures one live T3 server per host.
+- [`tools/quiet-check.mjs`](tools/quiet-check.mjs) — Quiet check helper for Review Manager.
+- [`tools/voa/axstack-voa`](tools/voa/axstack-voa) — VOA ledger, snapshot refresh and weekly cycle helper.
+
 See [contributor instructions](AGENTS.md) for review and local checks.
 
 ## Earlier installations
 
-This repository no longer ships the v12 package. Existing installations and
-their automation are managed separately. For recovery, use the
-[pre-retirement source](https://github.com/axatbhardwaj/axstack/tree/0744bdf53bfebc60222e989e8e3955b194176a4d),
-[workflow health guide](https://github.com/axatbhardwaj/axstack/blob/0744bdf53bfebc60222e989e8e3955b194176a4d/docs/workflow-health.md)
-or [retired desktop archive](https://github.com/axatbhardwaj/axstack/tree/0744bdf53bfebc60222e989e8e3955b194176a4d/voa-now).
-The published [v12.0.0 source](https://github.com/axatbhardwaj/axstack/tree/v12.0.0)
-remains available separately.
+The retired v12 package archive remains available at
+[pre-retirement source](https://github.com/axatbhardwaj/axstack/tree/0744bdf53bfebc60222e989e8e3955b194176a4d)
+and [v12.0.0](https://github.com/axatbhardwaj/axstack/tree/v12.0.0).
 
 ## Credits
 
@@ -28,7 +35,6 @@ Axstack uses the [MIT license](LICENSE). Orient draws on Matt Pocock's
 [Grill Me and Grilling](https://github.com/mattpocock/skills/tree/349eb107553f051004ac8fb48323ba4e0e804193/skills/productivity)
 under [MIT](notices/grill-me/LICENSE).
 
-The archive above records the sources for these retired components.
 Their notices remain available for [Anatomy](notices/anatomy/LICENSE),
 [frontend-design](notices/frontend-design/LICENSE.txt),
 [Socratic Tutor](notices/socratic-tutor/LICENSE.md),
