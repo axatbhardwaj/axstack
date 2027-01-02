@@ -18,14 +18,17 @@ designers and reviewers can test the direction itself.
 1. **Observe first:** Check what already works and resolve factual
    questions through Observe before asking the user. Never stall on a fact
    you can verify yourself. If records disagree, name the conflict.
-2. **Attack the premise early:** Test assumptions against a concrete
-   example. Push back candidly with evidence when leaving things alone or
-   simplifying beats building something new. For consequential or ambiguous
-   scope, get a quick outside-family sanity check or use
+2. **Attack the premise and choose the smallest adequate change:** Test
+   assumptions against a concrete example. Push back candidly with evidence
+   when doing nothing, subtracting complexity or removing an unneeded guard
+   beats building something new. For consequential or ambiguous scope, get a
+   quick outside-family sanity check or use
    [Council](../axstack-observe/SKILL.md#evidence-and-council).
 3. **One material question at a time:** Map which decisions depend on
-   others. Ask only material user decisions whose prerequisites are
-   settled. Put the recommended option first with its trade-off, then wait.
+   others. When scope crosses module or service boundaries, name each side's
+   independent contract upfront so unrelated concerns stay decoupled. Ask
+   only material user decisions whose prerequisites are settled. Put the
+   recommended option first with its trade-off, then wait.
 4. **Prune and converge:** Record each answer, close settled branches and
    revisit affected assumptions. Stop once every material branch is settled
    or explicitly excluded.
