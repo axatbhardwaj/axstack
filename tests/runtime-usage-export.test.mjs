@@ -1096,7 +1096,7 @@ for (const [begin, end] of [[-200, null], [-200, -1], [-60, -1]]) {
     append(file, context('one', begin), codex(10, begin + 5), codex(100, -40, 90, 2), codex(50, -10, 20, 1));
     const row = f.row();
     if (begin === -60) assert.deepEqual([row.usage.inp, row.requests], [120, null]);
-    else assert.deepEqual([row.usage, row.requests, row.reason], [null, null, end ? 'ambiguous' : 'unavailable']);
+    else assert.deepEqual([row.usage, row.requests, row.reason], [null, null, end ? 'ambiguous' : 'no-reading']);
   });
 }
 
@@ -1223,11 +1223,11 @@ function paddedLog(file, size, lines) {
   fs.appendFileSync(file, tail);
 }
 
-for (const kind of ['line', 'file', 'export', 'damage', 'waiting', 'inside']) {
+for (const kind of ['line', 'file', 'export', 'damage', 'waiting', 'inside', 'early', 'marker', 'five']) {
   for (const delta of ['line', 'file', 'export'].includes(kind) ? [-1, 0, 1] : [0]) {
     test(`Codex finished rows survive live scans at ${kind} ${delta}`, t => {
-      const f = fixture(t), crossing = kind !== 'inside', file = rollout(f);
-      const old = [context('old', -300), codex(10, -290)];
+      const f = fixture(t), crossing = !['inside', 'early'].includes(kind), file = rollout(f);
+      const old = kind === 'early' ? [context('old', -90), codex(10, -85)] : [context('old', -300), codex(10, -290)];
       f.turn({ ...finish(20), start: crossing ? -200 : -30,
         total: { ...total(20), cachedInputTokens: 4, cacheCreationTokens: 2, outputTokens: 8 } });
       const lines = [...old, context('one', crossing ? -200 : -30), codex(20, crossing ? -190 : -20),
@@ -1235,19 +1235,20 @@ for (const kind of ['line', 'file', 'export', 'damage', 'waiting', 'inside']) {
       if (kind === 'file') paddedLog(file, 256 * mib + delta, lines);
       else {
         append(file);
-        if (kind !== 'export') fs.appendFileSync(file, 'x'.repeat(kind === 'damage' ? 7 : kind === 'line' ? 8 * mib + delta : 9 * mib) + '\n');
+        if (!['export', 'five'].includes(kind)) fs.appendFileSync(file, 'x'.repeat(kind === 'damage' ? 7 : kind === 'line' ? 8 * mib + delta : 9 * mib) + '\n');
         append(file, ...lines);
       }
       const [before] = f.collect().rows;
       assert.deepEqual([before.state, before.usage.inp, before.requests], ['final', crossing ? 10 : 20, crossing ? 1 : 2]);
-      if (kind === 'export') {
+      if (kind === 'export' || kind === 'five') {
         for (let i = 0; i < 5; i++) {
           const id = 'other' + i;
-          paddedLog(rollout(f, id), i ? 200 * mib : 224 * mib + delta - fs.statSync(file).size,
+          paddedLog(rollout(f, id), kind === 'five' ? 240 * mib : i ? 200 * mib : 224 * mib + delta - fs.statSync(file).size,
             [...old, record('answer', -1, 1, id, id)]);
           f.turn(start(id, id));
         }
-      } else f.turn(kind === 'waiting' ? { ...start('live'), nativeId: null } : start('live'));
+      } else if (kind === 'waiting') f.turn({ ...start('live'), nativeId: null });
+      else f.turn(start(kind === 'marker' ? 'old' : 'live'));
       assert.deepEqual(f.collect().rows.find(row => row.turnId === 'one'), before);
     });
   }
@@ -1261,4 +1262,14 @@ test('Codex uses the earliest original before T3 starts and checks its usage', t
   assert.deepEqual([f.row().usage.inp, f.row().requests], [7, 1]);
   append(file, record('first', -400, 1, 'one', 's', 99));
   assert.equal(f.row().reason, 'ambiguous');
+});
+
+test('Codex keeps conflicting finished claims separate from live answers', t => {
+  const f = mixed(t);
+  f.turn(finish());
+  f.turn(start('second', 'other'), data => { data.turn.nativeTurnRef.nativeId = 'one'; });
+  for (const id of ['s', 'other']) append(rollout(f, id), context('one', -200), codex(10, -190), codex(20, -10), codex(30, -5));
+  append(rollout(f, 'other'), record('a', -1, 1, 'one', 'other'));
+  assert.equal(f.row().reason, 'ambiguous');
+  assert.equal(f.row({}, 'second').usage.inp, 10);
 });
