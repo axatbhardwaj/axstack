@@ -13,6 +13,7 @@ const TERMINAL = ['completed', 'failed', 'interrupted', 'cancelled', 'rolled_bac
 const LANES = ['fast', 'normal', 'sensitive'];
 const REVIEW_MODELS_BY_LAB = { claude: 'opus', openai: 'astra', google: 'neon' };
 const HISTORICAL_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const EFFORT_KEYS = ['effort', 'reasoningEffort', 'thought_level'];
 const ID = /^[A-Za-z0-9](?:[A-Za-z0-9._~:-]|%[0-9A-Fa-f]{2})*$/;
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const DIGEST = /^[0-9a-f]{64}$/;
@@ -106,7 +107,7 @@ function addIdentities(history, ...identities) {
 function terminalRun(run, threadId, index, effort, attempt, earliest, latest) {
   if (!object(run) || run.runId !== runIdOf(threadId, index + 1)
     || !TERMINAL.includes(run.status) || run.providerInstanceId !== attempt.providerInstanceId
-    || run.model !== attempt.model || !isDeepStrictEqual(run.options, attempt.options)) return false;
+    || run.model !== attempt.model || !optionMap(run.options) || !isDeepStrictEqual(run.options, attempt.options)) return false;
   const requested = time(run.requestedAt);
   const completed = time(run.completedAt);
   if (!(earliest <= requested && requested <= completed && completed <= latest)) return false;
@@ -127,6 +128,9 @@ function readbackMatches(observed, attempt, latest) {
 const resolved = (resolution, since, through) => text(resolution?.sourceRef)
   && time(since) <= time(resolution.at) && time(resolution.at) <= through;
 
+const replyFor = (replies, run) => replies.findLast(reply => reply.runId === run?.runId);
+const verdictOf = (run, reply) => run?.status === 'completed' && reply?.kind === 'verdict' ? reply : null;
+
 function checkReleaseReadback(attempt, round, latest, history, eligible) {
   const observed = readPriorReleaseHistory({ ...attempt, status: latest.status, runId: latest.runId }, { location: attempt });
   if (!readbackMatches(observed, attempt, latest)) return 'direct T3 prior release differs from reconciled history';
@@ -142,7 +146,7 @@ function checkReleaseReadback(attempt, round, latest, history, eligible) {
   return { lane: attempt.dispatchedLane };
 }
 
-function checkReviewReadback(attempt, round, latest, invokedAt, eligible) {
+function checkReviewReadback(attempt, round, latest, invokedAt, eligible, close) {
   const { threadId, parentThreadId, projectId, providerInstanceId, model, role, request, markerReplies } = attempt;
   const observed = readPriorReviewHistory({
     threadId, parentThreadId, projectId, providerInstanceId, model, role, request, markerReplies,
@@ -151,15 +155,15 @@ function checkReviewReadback(attempt, round, latest, invokedAt, eligible) {
   }, { location: attempt });
   if (!readbackMatches(observed, attempt, latest)) return 'direct T3 prior review differs from reconciled history';
 
-  const last = observed.replies.at(-1);
-  const current = !observed.invalidatedByFollowUp && latest.status === 'completed' && last?.kind === 'verdict'
-    ? last : null;
-  if (attempt.formalReview !== null || (eligible && current)) {
+  const current = verdictOf(latest, observed.replies.at(-1));
+  const timelyFinal = eligible && current && time(latest.completedAt) <= close;
+  const inRound = attempt.runs.findLast(run => time(run.completedAt) <= close);
+  if (attempt.formalReview !== null || timelyFinal) {
     if (!current || !object(attempt.formalReview)
       || attempt.formalReview.verdict !== current.verdict || attempt.formalReview.lane !== current.lane)
       return 'prior review verdict or lane differs from direct T3 readback';
   }
-  if ((!current || !eligible) && !text(attempt.noReviewRef))
+  if (!(eligible && verdictOf(inRound, replyFor(observed.replies, inRound))) && !text(attempt.noReviewRef))
     return 'prior review has no matching formal verdict or no-verdict disposition';
 
   const lanes = [attempt.dispatchedLane];
@@ -169,11 +173,19 @@ function checkReviewReadback(attempt, round, latest, invokedAt, eligible) {
     if (reply.lane !== undefined) lanes.push(reply.lane);
     if (reply.kind === 'absent') continue;
     const { resolution } = markerReplies[markerIndex++];
-    if (eligible && reply === current && reply.verdict === 'APPROVE') continue;
+    if (timelyFinal && reply === current && reply.verdict === 'APPROVE') continue;
     if (!resolved(resolution, runs.get(reply.runId)?.completedAt, invokedAt))
       return 'prior review reply lacks a sourced resolution';
   }
   return { lane: strictest(lanes), eligible, replies: observed.replies };
+}
+
+function optionMap(options) {
+  return object(options) && [Object.prototype, null].includes(Object.getPrototypeOf(options))
+    && Reflect.ownKeys(options).every(key => {
+      const { enumerable, value } = Object.getOwnPropertyDescriptor(options, key);
+      return enumerable && text(key) && (text(value) || typeof value === 'boolean');
+    });
 }
 
 function checkAttempt(attempt, round, earliest, latest, history, packet) {
@@ -192,7 +204,8 @@ function checkAttempt(attempt, round, earliest, latest, history, packet) {
   const claimedStandIn = history.purpose === 'peer' && round.standIn?.taskId === attempt.taskId;
   if ((round.writerLabs.includes(lab) && !claimedStandIn) || round.excludeLabs.includes(lab) || attempt.lab !== lab
     || attempt.role !== 'review' || attempt.purpose !== history.purpose
-    || !HISTORICAL_EFFORTS.includes(effort) || !isDeepStrictEqual(attempt.options, { [effortKey]: effort })
+    || !optionMap(attempt.options) || !Object.hasOwn(attempt.options, effortKey) || !HISTORICAL_EFFORTS.includes(effort)
+    || EFFORT_KEYS.some(key => key !== effortKey && Object.hasOwn(attempt.options, key))
     || !(earliest <= launchedAt && launchedAt <= firstEnd && firstEnd <= latest
       && firstEnd <= endedAt && endedAt <= history.invokedAt)
     || !inCustody(history.custody, attempt, launchedAt, endedAt)) return 'prior review binding or timing differs';
@@ -217,7 +230,7 @@ function checkAttempt(attempt, round, earliest, latest, history, packet) {
   }
   const final = attempt.runs.at(-1);
   return packet ? checkReleaseReadback(attempt, round, final, history, eligible)
-    : checkReviewReadback(attempt, round, final, history.invokedAt, eligible);
+    : checkReviewReadback(attempt, round, final, history.invokedAt, eligible, latest);
 }
 
 function validStandInTrigger(trigger, refused, replacementTime) {
@@ -230,12 +243,11 @@ function validStandInTrigger(trigger, refused, replacementTime) {
   return time(since) <= time(trigger.at) && time(trigger.at) <= replacementTime;
 }
 
-function hasPartnerSecurityProof(checks, partner, replacementTime) {
+function hasPartnerSecurityProof(checks, run, close) {
+  if (run?.status !== 'completed' || !(time(run.completedAt) <= close)) return false;
   return Array.isArray(checks) && checks.length > 0 && [...checks].every(check => {
     if (!text(check?.check) || !text(check.result) || !text(check.sourceRef)) return false;
-    const run = partner.runs.find(run => run.runId === check.runId);
-    return run?.status === 'completed' && time(run.startedAt) <= time(check.at)
-      && time(check.at) <= time(run.completedAt) && time(run.completedAt) <= replacementTime;
+    return check.runId === run.runId && time(run.startedAt) <= time(check.at) && time(check.at) <= time(run.completedAt);
   });
 }
 
@@ -243,18 +255,18 @@ function reviewerAt({ attempt, replies }, at) {
   if (time(attempt.launchedAt) > at) return null;
   const run = attempt.runs.findLast(run => time(run.requestedAt) <= at);
   if (run ? time(run.completedAt) > at : initialEnd(attempt) > at) return 'active';
-  const reply = replies.findLast(reply => reply.runId === run?.runId);
+  const reply = replyFor(replies, run);
   // A later follow-up can mask an earlier verdict in the direct readback.
   if (reply?.kind === 'malformed' && attempt.followUpRequests?.some(({ runId }) =>
     attempt.runs.some(run => run.runId === runId && time(run.requestedAt) > at))) return 'uncertain';
-  return run?.status === 'completed' && reply?.kind === 'verdict' ? reply.verdict : null;
+  return verdictOf(run, reply)?.verdict ?? null;
 }
 
 const substantiveVerdict = verdict => ['APPROVE', 'REQUEST_CHANGES'].includes(verdict);
 
 // The owner verifies the actual provider event and security tool evidence in
 // T3. The projection must bind them to this round's observed attempts.
-function validPeerStandIn(round, checked, purpose) {
+function validPeerStandIn(round, checked, purpose, close) {
   const { standIn } = round;
   if (purpose !== 'peer' || !object(standIn)) return false;
   const substituteCheck = checked.get(standIn.taskId);
@@ -268,6 +280,8 @@ function validPeerStandIn(round, checked, purpose) {
     || partner.request !== substitute.request || refused.request !== substitute.request) return false;
 
   const replacementTime = time(substitute.launchedAt);
+  const partnerRun = partner.runs.findLast(run => time(run.requestedAt) <= replacementTime);
+  const partnerVerdict = verdictOf(partnerRun, replyFor(partnerCheck.replies, partnerRun))?.verdict;
   const refusal = reviewerAt(refusalCheck, replacementTime);
   const otherAvailable = [...checked.values()].some(check => {
     if (!check.eligible || check.attempt === refused || check.attempt.lab !== refused.lab) return false;
@@ -278,9 +292,9 @@ function validPeerStandIn(round, checked, purpose) {
   return partner.lab !== refused.lab && outside.includes(partner.lab) && outside.includes(refused.lab)
     && outside.every(lab => lab === partner.lab || lab === refused.lab)
     && !otherAvailable && !['active', 'uncertain', 'APPROVE'].includes(refusal)
-    && substantiveVerdict(reviewerAt(partnerCheck, replacementTime))
+    && substantiveVerdict(partnerVerdict)
     && validStandInTrigger(standIn.trigger, refused, replacementTime)
-    && hasPartnerSecurityProof(standIn.securityChecks, partner, replacementTime);
+    && hasPartnerSecurityProof(standIn.securityChecks, partnerRun, close);
 }
 
 function checkHistory(owner, invocation, councilOpen, councilClosed) {
@@ -312,7 +326,8 @@ function checkHistory(owner, invocation, councilOpen, councilClosed) {
     }
     const beforeCouncil = round.round < recoveryRound;
     const earliest = beforeCouncil ? previous : Math.max(previous, councilClosed);
-    const latest = beforeCouncil ? councilOpen : history.invokedAt;
+    const nextLaunch = index + 1 < owner.rounds.length ? time(owner.rounds[index + 1]?.attempts?.[0]?.launchedAt) : Infinity;
+    const latest = Math.min(beforeCouncil ? councilOpen : history.invokedAt, nextLaunch);
     const checked = new Map();
     let lane = round.lane;
     let lastLaunch = earliest;
@@ -325,7 +340,7 @@ function checkHistory(owner, invocation, councilOpen, councilClosed) {
     }
     if (!release && !round.attempts.some(attempt => attempt.threadId !== null)) return 'prior review round lacks a launched review';
     if (lane === 'sensitive' && !invocation.security) return 'current invocation cannot downgrade a sensitive review history';
-    if (round.standIn != null && !validPeerStandIn(round, checked, invocation.purpose))
+    if (round.standIn != null && !validPeerStandIn(round, checked, invocation.purpose, latest))
       return 'historical peer stand-in lacks a verified refusal, eligible pair or independent security work';
     previous = round.attempts.reduce((end, attempt) => Math.max(end, initialEnd(attempt)), earliest);
   }
