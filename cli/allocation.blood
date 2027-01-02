@@ -134,7 +134,8 @@ pub fn allocate(mut out: Recommendation, paths: Locations, dispatcher: bool, arg
     needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InputError } {
     let name = if dispatcher { "dispatch.mjs" } else { "launch.mjs" }
     let path = paths.quota_script
-    if path.is_empty() { fail InputError { message: "Provide --quota-script or set quota_script in --config for route." } }
+    require_path("--node", paths.node, paths.config)?
+    require_path("--quota-script", path, paths.config)?
     let end: u64 = 0
     for i in 0..path.len() {
         if path.byte(i) == 47 { end = i + 1 }
