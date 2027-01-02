@@ -1,0 +1,54 @@
+[
+  {
+    "slug": "axstack",
+    "kind": "captain",
+    "file": "modules/captains/axstack.md",
+    "environmentId": "e7396ed4-18a6-4e8b-9dfa-efc00fb38932",
+    "threadId": "mcp:launch:c4b5bef853c21c6cbb6be48f33c08ead211960ab8f5ca142acc422a6859059af",
+    "repos": ["axatbhardwaj/axstack", "axatbhardwaj/axstack-context"],
+    "ignoreCommitPrefix": "chore(owners):",
+    "ignoreCommitRepo": "axatbhardwaj/axstack-context"
+  },
+  {
+    "slug": "review-manager",
+    "kind": "captain",
+    "file": "modules/captains/review-manager.md",
+    "environmentId": "e7396ed4-18a6-4e8b-9dfa-efc00fb38932",
+    "threadId": "mcp:launch:c8df7f60a1b9acc6b7b1d0da7cdf3b9eeae074e8a2d70bf565ff63ec4dda6416",
+    "progressFile": "~/.local/share/axstack/runs/review-manager/progress.md",
+    "assignedPullRequests": true,
+    "skipThread": true
+  },
+  {
+    "slug": "defi-delivery",
+    "kind": "yonko",
+    "file": "modules/yonkos/defi-delivery.md",
+    "environmentId": "e7396ed4-18a6-4e8b-9dfa-efc00fb38932",
+    "threadId": "ea2fde87-bb0a-4f9d-81c5-5b0120f41fba",
+    "voaFiles": ["~/.local/state/axstack-voa/week.json", "~/.local/state/axstack-voa/snapshot.json"]
+  },
+  {
+    "slug": "defi-architecture",
+    "kind": "yonko",
+    "file": "modules/yonkos/defi-architecture.md",
+    "environmentId": "e7396ed4-18a6-4e8b-9dfa-efc00fb38932",
+    "threadId": "mcp:launch:9ddcf7f628b178a39218a93c6cf6703f23df6571958c618b76e6b7eec6439a1a",
+    "repos": ["defi-com/interfaces"]
+  },
+  {
+    "slug": "defi-wallet-core",
+    "kind": "captain",
+    "file": "modules/captains/defi-wallet-core.md",
+    "environmentId": "e7396ed4-18a6-4e8b-9dfa-efc00fb38932",
+    "threadId": "mcp:launch:6d3c76fdd5577b51785f092688bfbf54360b36b620468aff292e59abf7bf4352",
+    "repos": ["defi-com/wallet-core", "defi-com/bindings"]
+  },
+  {
+    "slug": "defi-middleware",
+    "kind": "captain",
+    "file": "modules/captains/defi-middleware.md",
+    "environmentId": "e7396ed4-18a6-4e8b-9dfa-efc00fb38932",
+    "threadId": "thread:import:c32fc704a9dd10acfb749db9a9bf3806",
+    "repos": ["defi-com/mobile"]
+  }
+]

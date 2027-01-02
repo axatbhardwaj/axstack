@@ -15,6 +15,8 @@ each phase can run independently. Keep the four folders together under
   anchor and whitespace checks plus diff review) — never run agent reruns
   or eval sessions to test skill edits. Verify changes under `tools/`
   empirically on a real target.
+- Verify [owner-sync](tools/owner-sync/index.ts) with a disposable bare Git remote
+  and a temporary CLI build.
 - Use T3 Code's `delegate_task` for delegated work. Keep parallel writers
   in isolated worktrees with disjoint files and one writing family per PR.
   Workers never push or merge.
