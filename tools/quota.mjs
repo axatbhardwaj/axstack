@@ -118,8 +118,8 @@ async function fetchAccount(config, account) {
       if (isPct(usage.five_hour?.utilization)) sessionUsed = usage.five_hour.utilization;
       for (const w of usage.limits ?? []) {
         if (w?.kind === 'weekly_scoped' && isPct(w.percent)) {
-          const rawName = String(w.scope?.model?.display_name ?? '').trim().toLowerCase().replace(/\s+/g, '-');
-          if (/^[a-z0-9][a-z0-9._-]{0,31}$/.test(rawName)) {
+          const rawName = String(w.scope?.model?.display_name ?? '').trim().toLowerCase();
+          if (['opus', 'sonnet', 'haiku', 'fable'].includes(rawName)) {
             scoped[rawName] = Math.max(0, Math.round((100 - w.percent) * 10) / 10);
           }
         }
@@ -191,7 +191,7 @@ function readGooglePool(settings, settingsPath, now) {
     const sessionRemaining = session && isPct(session.usedPercent) ? Math.max(0, 100 - session.usedPercent) : null;
     const pool = summarizeLab([{ ok: true, weeklyRemaining, sessionRemaining, scoped: {} }]);
     if (stale) pool.status = 'stale';
-    pool.checkedAt = u.checkedAt;
+    pool.checkedAt = Number.isFinite(checkedMs) ? new Date(checkedMs).toISOString() : null;
     return pool;
   } catch {
     return unavailablePool('antigravity cache unavailable');
