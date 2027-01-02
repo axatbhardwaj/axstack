@@ -88,8 +88,8 @@ It starts nothing and grants no permission. It does not check live T3
 models or the review round. Run the usual checks before launching.
 
 Node runs one script beside `quota_script`. Install the matching release
-if the script is missing. Owners and scouts need no task type. They
-ignore configured cards and reject an explicit `--cards`.
+if the script is missing. Owners and scouts need no task type and reject
+`--cards`.
 For now `route --quota-json FILE` holds without reading live quota.
 Saved reports still work without Node for `status` and `candidates`.
 
@@ -120,9 +120,14 @@ Use `--lab claude|openai|google` to pin an owner, driver or author.
 
 The launch helper (`launch.mjs`) and dispatcher (`dispatch.mjs`) apply
 the same quota and eligibility rules used for launches. Only drivers
-can change models on scores. Pass `--cards FILE` to require a specific
-file or let the helper use its usual file. The reason explains how
-the task affected the decision. A supplied purpose gets its own explanation.
+can change models on scores. The `cards` entry in `--config` goes only
+to drivers. Pass `--cards FILE` to require a specific file for any of
+the five launch helper roles, or omit it to let the helper use its
+usual file for drivers. A cards file older than 30 days is refused for
+a driver from `--config` and for all five launch helper roles with
+`--cards`. Rebuild the file or remove the `cards` entry from `--config`.
+The reason explains how the task affected the decision. A supplied
+purpose gets its own explanation.
 
 `--tier standard` remains accepted. The launch path chooses the effort.
 Omit other tiers, `--allow-expanded-models` and `--allow-extended-effort`.
