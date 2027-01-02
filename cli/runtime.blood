@@ -83,13 +83,17 @@ pub fn resolve_locations(move flags: Locations) -> Locations needs { std.sys.Fs 
     flags
 }
 
-pub fn missing_location(flag: str) -> str {
-    let command = if flag == "--load-script" { "route --live-load" } else if flag == "--cards" { "route" } else { "status" }
+priv fn missing_for(command: str, flag: str) -> str {
     "No settings file was given. Provide $flag or use --config. Example: axstack $command --config paths.json"
 }
 
-priv fn require_path(flag: str, path: str, config: str) needs { std.sys.Fs } fails { InputError } {
-    if path.is_empty() && config.is_empty() { fail InputError { message: missing_location(flag) } }
+pub fn missing_location(flag: str) -> str {
+    let command = if flag == "--load-script" { "route --live-load" } else if flag == "--cards" { "route" } else { "status" }
+    missing_for(command, flag)
+}
+
+pub fn require_path(paths: Locations, flag: str, path: str, command: str) needs { std.sys.Fs } fails { InputError } {
+    if path.is_empty() && paths.config.is_empty() { fail InputError { message: missing_for(command, flag) } }
     if path.is_empty() { fail InputError { message: "Provide $flag or set it in --config" } }
     if !(std.sys.Fs.exists(path) ?? false) {
         fail InputError { message: "Cannot find $flag path: $path" }
@@ -205,8 +209,9 @@ pub fn script_output(
 ) -> (std.sys.BytesOutput, str)
     needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InputError } {
     let node = paths.node.clone()
-    require_path("--node", node, paths.config)?
-    require_path(flag, script, paths.config)?
+    let command = if flag == "--load-script" { "route --live-load" } else { "status" }
+    require_path(paths, "--node", node, command)?
+    require_path(paths, flag, script, command)?
     let cmd = std.sys.command(node)
     let entries = std.sys.Env.vars_bytes()
     let home = ""

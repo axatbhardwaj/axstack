@@ -22,7 +22,9 @@ priv fn route_usage() -> str {
     s.push("  Node runs dispatch.mjs for owners and scouts or launch.mjs for other roles beside the quota script.\n")
     s.push("  Live T3 models and the review round are unchecked. Scouts need a complete panel.\n")
     s.push("Routing options:\n")
-    s.push("  --cards FILE               Optional launch helper scores. Omit for owners and scouts.\n")
+    s.push("  --cards FILE               Optional scores. Config cards go only to drivers. Omit for owners and scouts.\n")
+    s.push("                             Cards older than 30 days are refused for drivers from config and for all five helper roles by flag.\n")
+    s.push("                             Rebuild the file or remove the config entry.\n")
     s.push("  --quota-json FILE          Saved reports hold for now. Use status or candidates to read them.\n")
     s.push("  --load-json FILE           Optional load.mjs --json file (default: runs live load.mjs --json when --live-load)\n")
     s.push("  --live-load                Probe fleet load after checking current holds\n")
@@ -275,10 +277,12 @@ priv fn run_route(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Env, st
         fail InputError { message: "Only reviewers accept --exclude-lab, so use --author-lab for author continuity." }
     }
     let dispatcher = role == "owner" || role == "scout"
-    if dispatcher && !flags.cards.is_empty() {
+    let cards_flag = !flags.cards.is_empty()
+    if dispatcher && cards_flag {
         fail InputError { message: "Omit --cards because the dispatcher uses no cards for this role." }
     }
     let paths = resolve_locations(move flags)?
+    if !cards_flag && role != "driver" { paths.cards = "" }
     if router_set && direct_set {
         std.sys.Stdio.eprintln("Use --router-json or direct --strength/--tier/--owner, not both.")
         return 1
