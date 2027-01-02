@@ -14,7 +14,7 @@ const stamp = new Intl.DateTimeFormat("en-IN", {
 const clean = (s: string) => s.replace(/[\x00-\x1f\x7f-\x9f]/g, " ").slice(0, 100);
 console.log("External feeds · " + stamp.format(data.at) + " IST");
 if (now - data.at > 1800000) {
-  console.error("Stale · run axstack-voa refresh");
+  console.error("Stale · run axstack voa refresh");
   process.exit(1);
 }
 const rows = priorities(data.feeds, now);

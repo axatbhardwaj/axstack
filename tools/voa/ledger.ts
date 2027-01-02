@@ -188,10 +188,10 @@ function edit(slices: Slice[], command: string, args: string[]) {
       return;
     }
   }
-  throw new Error("Invalid arguments. Run node ledger.ts help");
+  throw new Error("Invalid arguments. Run axstack voa help");
 }
 
-const help = `node ledger.ts --file PATH COMMAND
+const help = `Ledger commands (axstack voa COMMAND, or node ledger.ts --file PATH COMMAND)
   init                                Create a new empty ledger
   add-slice ID PROJECT TITLE...       Create a slice
   add PARENT_ID ID TITLE...           Add a checkpoint to a slice or checkpoint
@@ -215,7 +215,7 @@ function printEntry(item: Entry, indent = "") {
   for (const child of children(item)) printEntry(child, indent + "  ");
 }
 
-function main(args: string[]) {
+function run(args: string[]) {
   const path = args[0] === "--file" ? args.splice(0, 2)[1] : undefined;
   if (args[0] === "checkpoint") args.shift();
   const command = args.shift();
@@ -228,11 +228,13 @@ function main(args: string[]) {
   else throw new Error("Expected list [--json]");
 }
 
-if (import.meta.main) {
+export function main(args: string[]) {
   try {
-    main(process.argv.slice(2));
+    run(args);
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
   }
 }
+
+if (import.meta.main) main(process.argv.slice(2));

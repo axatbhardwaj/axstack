@@ -1,8 +1,9 @@
 # Axstack
 
-Four Markdown OODA skills for T3 Code plus lightweight standalone Node helpers
-under `tools/`. [Copy the four skill folders together](native/README.md) and
-start with the phase that fits your request. No build step is needed.
+Four Markdown OODA skills for T3 Code plus lightweight helpers under `tools/`
+that compile into one `axstack` command. [Copy the four skill folders
+together](native/README.md) and start with the phase that fits your request.
+The skills need no build step.
 
 | Skill | Example request |
 | --- | --- |
@@ -11,15 +12,25 @@ start with the phase that fits your request. No build step is needed.
 | [Decide](native/skills/axstack-decide/SKILL.md) | Compare fixes, try a round trip and map the ticket dependencies. |
 | [Act](native/skills/axstack-act/SKILL.md) | Fix the exporter and verify that “Lee, Jo” comes back as one field. |
 
-## Standalone helpers (`tools/`)
+## The `axstack` command
 
-Plain Node scripts (system `node`, zero build step):
+With [Bun](https://bun.sh) 1.4 or later, build the binary and replace any
+installed copy atomically:
 
-- [`tools/quota.mjs`](tools/quota.mjs) — Read-only Claude, OpenAI and Google subscription quota status (`node tools/quota.mjs [--json]`).
-- [`tools/context-sync/sync.mjs`](tools/context-sync/sync.mjs) — Syncs the bound curated context repo to local agent instruction files.
-- [`tools/single-server.mjs`](tools/single-server.mjs) — Ensures one live T3 server per host.
-- [`tools/quiet-check.mjs`](tools/quiet-check.mjs) — Quiet check helper for Review Manager.
-- [`tools/voa/axstack-voa`](tools/voa/axstack-voa) — VOA ledger, snapshot refresh and weekly cycle helper.
+```sh
+scripts/build.sh ~/.local/bin/axstack.new
+mv ~/.local/bin/axstack.new ~/.local/bin/axstack
+```
+
+| Command | Purpose | Source |
+| --- | --- | --- |
+| `axstack quota [--json]` | Read-only Claude, OpenAI and Google subscription quota | [quota.mjs](tools/quota.mjs) |
+| `axstack context-sync [--apply]` | Sync the curated context repo to local agent instruction files | [sync.mjs](tools/context-sync/sync.mjs) |
+| `axstack single-server` | Keep one live T3 server per host | [single-server.mjs](tools/single-server.mjs) |
+| `axstack quiet-check` | Quiet facts for Review Manager | [quiet-check.mjs](tools/quiet-check.mjs) |
+| `axstack voa <command>` | VOA snapshot, weekly cycle and ledger (`axstack voa help`) | [cli.ts](tools/cli.ts) |
+
+`quota`, `context-sync`, `single-server` and `quiet-check` also run directly with `node`.
 
 See [contributor instructions](AGENTS.md) for review and local checks.
 

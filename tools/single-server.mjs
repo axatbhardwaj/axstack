@@ -152,7 +152,7 @@ export async function run(args = [], {
     for (let i = 0; i < args.length; i++) {
       const flag = args[i];
       if (flag === '--help' && args.length === 1) {
-        output('Usage: node server.mjs [--base-dir DIR] [--proc-root DIR] [--grace-seconds N] [--dry-run] [--help]\n'
+        output('Usage: axstack single-server [--base-dir DIR] [--proc-root DIR] [--grace-seconds N] [--dry-run] [--help]\n'
           + 'Defaults: $HOME/.t3 and /proc. SIGKILL duplicate t3 serve servers and their descendants;\n'
           + 'prefer the unique server-owner.sqlite fd holder, otherwise the runtime pid.\n'
           + 'Newer servers get 120 seconds grace (N: non-negative integer).\n'
