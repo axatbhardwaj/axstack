@@ -21,6 +21,26 @@ cannot change the answer. Synthesize the evidence clearly, separating
 **verified facts**, **inferences** and **gaps**, and state what would
 change the conclusion. Stop here for research alone.
 
+### Specialized scout swarms
+
+Skip swarms whenever the cause or answer is already clear; use them only
+when parallel read-only probing saves real time on non-obvious problems:
+
+- **Bug-hunt scout swarm:** Pin the revision, inputs and environment (for
+  intermittent failures record seed, trial count and failure rate) and find
+  the smallest reproduction. Send parallel Scouts (`[SCT]`) across
+  independent suspects — recent commits, state, caches, callers, config and
+  sibling services — giving each probe its own ports and data (worktrees do
+  not isolate services). Vary one thing per probe and trace symptoms to the
+  first broken invariant; timing alone never proves causation.
+- **Performance scout swarm:** Freeze workload, dataset, concurrency and
+  cache state, prove the harness detects a known slowdown, and run all
+  timing sequentially in one queue on a quiet host (discard contended runs).
+  Send parallel Scouts (`[SCT]`) across bottleneck angles — CPU, algorithms,
+  disk, network, repeated calls, memory, locks, redundant work, startup and
+  rendering — using code, traces and saved profiles. Report which angles are
+  clear and rank worthwhile gains by measured upper bound.
+
 ## Shared rules
 
 Enter any phase directly. Read applicable project instructions and personal
