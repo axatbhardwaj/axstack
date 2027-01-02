@@ -98,3 +98,12 @@ export function append(file, ...records) {
   fs.mkdirSync(dirname(file), { recursive: true });
   fs.appendFileSync(file, records.map(r => JSON.stringify(r) + '\n').join(''));
 }
+
+export function record(id, at, n = 1, turn = 'one', thread = 's', input = 10) {
+  const block = (count, value) => ({ input_tokens: value, cached_input_tokens: 2 * count,
+    cache_write_input_tokens: count, output_tokens: 4 * count, reasoning_output_tokens: count, total_tokens: value + 4 * count });
+  return { type: 'token_usage_record', timestamp: iso(at), payload: {
+    response_id: id, turn_id: turn, thread_id: thread, root_turn_id: turn, session_id: 'resume',
+    usage: block(1, input), turn_token_usage: block(n, input * n), thread_token_usage: block(n + 5, input * (n + 5)),
+  } };
+}

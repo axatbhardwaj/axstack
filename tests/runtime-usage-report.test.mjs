@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
-import { append, codex as request, context, fixture, now, iso, rollout } from './usage-fixture.mjs';
+import { append, codex as request, context, fixture, now, iso, record, rollout } from './usage-fixture.mjs';
 
 const cli = ['runtime/allocation/quota.mjs', 'spend', 'report'];
 const tid = 'hidden-id-thread';
@@ -212,6 +212,7 @@ test('the three-provider export feeds a restricted report directly', t => {
   }
   append(rollout(f, 'private-marker-session'), context('hidden-id-codex', -30), request(20, -10, 20, 1),
     context('hidden-id-open-codex', -5), request(30, -2, 10, 2));
+  append(rollout(f, 'private-marker-session'), record('a', -2, 1, 'hidden-id-open-codex', 'private-marker-session'));
   assert.equal(f.collect().rows.length, 7);
   const before = fs.readFileSync(f.out);
   const flags = ['--permission', '--allow-fs-read=' + resolve('runtime'), '--allow-fs-read=' + f.out];
@@ -492,15 +493,17 @@ test('Codex replaces repeated live usage with the final count or a different tot
   const f = fixture(t), file = rollout(f);
   f.turn(turn('one'));
   append(file, context('one', -30), request(10, -20), request(20, -15), request(30, -1), request(30, -1));
+  append(file, record('a', -20), record('b', -15, 2), record('c', -1, 3), record('c', -1, 3));
   const live = f.collect();
   assert.deepEqual(f.collect(), live);
-  for (const [end, input, state, count] of [[null, 30, 'live', 3], [-1, 30, 'final', 3], [-1, 31, 'incomplete', null]]) {
+  for (const [end, input, state, count] of [[null, 30, 'live', 3], [-1, 30, 'final', 3], [-1, 31, 'incomplete', null], [-1, 21, 'incomplete', null]]) {
     f.turn(turn('one', end, input));
     const [row] = f.collect().rows;
     assert.deepEqual([row.state, row.requests, row.usage?.inp, row.usage?.outp], [state, count, input, 12]);
     const result = report(f);
     assert.equal(result.ranking, end ? 'complete' : 'incomplete');
     assert.equal(result.hosts[0].confirmed, end ? 0 : 1);
+    for (const r of [result, result.hosts[0], result.threads[0]]) assert.equal(/at least/.test(r.measurement), !end);
   }
 });
 
@@ -555,7 +558,7 @@ for (const reason of ['compressed-log', 'unknown-log-name']) test('Codex report 
   for (const end of [null, -5]) {
     f.turn(turn('one', end));
     const doc = f.collect(), row = doc.rows.find(r => r.turnId === 'one');
-    assert.deepEqual(doc.issues, { [reason]: 1 });
+    assert.deepEqual(doc.issues, end ? { [reason]: 1, 'all-unread': 1 } : { [reason]: 1 });
     assert.equal(row.reason, end ? 'requests-unknown' : reason);
     const result = report(f, [f.out], end ? 0 : 2);
     assert.equal(result.ranking, end ? 'complete' : 'incomplete');
@@ -572,7 +575,7 @@ test('Codex missing readings stay visible through completion and late delivery',
     const doc = f.collect(), row = doc.rows.find(r => r.turnId === 'one'), known = end && start === -30;
     assert.equal(doc.issues['no-reading'], 1);
     assert.deepEqual([row.reason, row.usage?.inp], known ? ['requests-unknown', 30] : ['no-reading', undefined]);
-    assert.match(report(f, [f.out], known ? 0 : 2).text, /Codex may have changed/);
+    assert.match(report(f, [f.out], known ? 0 : 2).text, /Codex may have changed.*0\.153\.0/);
   }
   f.turn(turn('one', -5));
   f.turn(turn('latest', -0.5));
@@ -590,7 +593,145 @@ for (const damage of ['before', 'after', 'none']) for (const end of [null, -1]) 
     append(file, request(50, -10, 20, 1));
     if (damage === 'after') fs.appendFileSync(file, '{"type":\n');
     const [row] = f.collect().rows;
-    assert.deepEqual([row.reason, row.usage, row.requests], [damage === 'none' ? 'ambiguous' : 'broken-log', null, null]);
+    assert.deepEqual([row.reason, row.usage, row.requests], [damage === 'none' ? (end ? 'ambiguous' : 'unavailable') : 'broken-log', null, null]);
     assert.equal(report(f, [f.out], damage === 'none' ? 0 : 2).ranking, 'incomplete');
   });
 }
+
+test('Codex waits for its first answer without a source failure', t => {
+  const f = fixture(t);
+  f.turn(turn('one'));
+  append(rollout(f), context('one', -30));
+  const doc = f.collect();
+  assert.deepEqual([doc.rows[0].reason, doc.issues], ['unavailable', {}]);
+  assert.equal(report(f).tokens, null);
+});
+
+for (const size of [9, 257]) for (const start of [-181, -180, -10, null]) {
+  test(`Codex hidden original at file limit, start=${start}, MiB=${size}`, t => {
+    const f = fixture(t), file = rollout(f), known = start !== null && start >= -180;
+    f.turn({ ...turn('one'), start, requested: -10, ...start === null ? { status: 'pending', runStatus: 'starting' } : {} });
+    append(file, record('a', -300));
+    fs.truncateSync(file, size * 1024 ** 2);
+    fs.appendFileSync(file, '\n');
+    append(file, record('a', -1));
+    const [row] = f.collect().rows;
+    assert.deepEqual([row.reason, row.state, row.usage?.inp], ['file-limit', known ? 'live' : 'unknown', known ? 10 : undefined]);
+    const result = report(f, [f.out], 2);
+    assert.match(result.text, /file-limit/);
+    assert.equal(/at least/.test(result.text), known);
+  });
+}
+
+const causes = {
+  'broken-log': ['file', 'folder', 'link', 'damage', 'cut tail'],
+  'compressed-log': ['packed'],
+  'unknown-log-name': ['renamed'],
+  'file-limit': ['line', 'file size'],
+  'export-limit': ['total size'],
+};
+test('Codex unread causes cover every source reason', () => {
+  const reader = fs.readFileSync('runtime/usage/codex.mjs', 'utf8');
+  const reasons = [...reader.matchAll(/(?:group\.problem [^;]+|warnings\.add\([^)]+\))/g)]
+    .flatMap(([s]) => [...s.matchAll(/'([a-z-]+)'/g)].map(m => m[1])).filter(r => r !== 'missing-log');
+  assert.deepEqual(new Set(reasons), new Set(Object.keys(causes)));
+});
+for (const [reason, kinds] of Object.entries(causes)) for (const kind of kinds) {
+  if (kind === 'total size') continue; // Covered at the exact byte boundary in the export suite.
+  test('Codex unread portion ' + kind, t => {
+    const f = fixture(t), file = rollout(f), other = rollout(f, 's_copy');
+    append(file, record('a', -2, 1, 'cross'), record('b', -1));
+    if (kind === 'damage') fs.appendFileSync(file, 'torn\n');
+    if (kind === 'cut tail') fs.writeFileSync(other, JSON.stringify(record('a', -190, 1, 'cross')).slice(0, -1));
+    if (kind === 'link') fs.symlinkSync(file, other);
+    if (kind === 'packed') append(other + '.zst');
+    if (kind === 'renamed') append(other.replace('rollout-', 'other-'));
+    if (kind === 'file') append(other);
+    if (kind === 'folder') fs.writeFileSync(join(f.home, '.codex/archived_sessions'), '');
+    if (kind === 'line' || kind === 'file size') { append(other); fs.truncateSync(other, (kind === 'line' ? 9 : 257) * 1024 ** 2); }
+    const preload = kind === 'file' ? `import fs from 'node:fs'; const open = fs.openSync;
+      fs.openSync = (p, ...args) => { if (p === ${JSON.stringify(other)}) throw Error(); return open(p, ...args); };
+      (await import('node:module')).syncBuiltinESMExports();` : '';
+    f.turn(turn('one'));
+    const warning = ['packed', 'renamed'].includes(kind), failed = !warning && !['damage', 'cut tail'].includes(kind);
+    const doc = f.collect({ preload }), [row] = doc.rows;
+    assert.deepEqual([row.usage?.inp, row.reason], [10, failed ? reason : 'in-progress']);
+    if (warning) assert.equal(doc.issues[reason], 1);
+    assert.match(report(f, [f.out], failed ? 2 : 0).text, /at least/);
+    f.turn({ ...turn('cross'), start: -200 });
+    const cross = f.collect({ preload }).rows.find(r => r.turnId === 'cross');
+    assert.deepEqual([cross.usage, cross.reason], [null, reason]);
+    report(f, [f.out], 2);
+  });
+}
+
+for (const size of [5, 9 * 1024 ** 2]) test('Codex quiet turn after old damage of size ' + size, t => {
+  const f = fixture(t), file = rollout(f);
+  f.turn(turn('one'));
+  append(file, context('old', -2100));
+  fs.appendFileSync(file, 'x'.repeat(size) + '\n');
+  append(file, context('old', -2000), request(10, -1990), context('one', -30));
+  assert.equal(f.collect().rows[0].reason, 'unavailable');
+  report(f);
+  fs.symlinkSync(file, rollout(f, 's_copy'));
+  assert.equal(f.collect().rows[0].reason, 'broken-log');
+});
+
+const damageLines = {
+  old: context('old', -2100), x: context('x', -5), listed: context('listed', -20),
+  y: { type: 'event_msg', timestamp: iso(-10), payload: { type: 'turn_started', turn_id: 'y' } },
+  task: { type: 'event_msg', timestamp: iso(-2), payload: { type: 'task_started', turn_id: 'old' } },
+  header: { type: 'session_meta', timestamp: iso(-2100), payload: {} },
+  before: request(10, -5 - 5 / 60),
+  earlier: request(10, -2090), later: request(20, -2), malformed: context(7, -1),
+};
+for (const [log, expected, used] of [
+  ['old torn x', 'unavailable'],
+  ['old earlier torn torn x', 'unavailable'],
+  ['x torn earlier', 'broken-log'],
+  ['x torn later', 'broken-log'],
+  ['x torn task', 'broken-log'],
+  ['x task torn', 'unavailable'],
+  ['torn old x', 'unavailable'],
+  ['torn old earlier x', 'unavailable'],
+  ['header torn listed x', 'broken-log'],
+  ['header torn x', 'broken-log'],
+  ['x / torn', 'broken-log'],
+  ['old torn later', 'unavailable'],
+  ['old later torn x', 'unavailable'],
+  ['x / old torn', 'unavailable'],
+  ['y torn x', 'unavailable'],
+  ['old torn x', 'no-reading', true],
+  ['x malformed torn', 'broken-log'],
+  ['x limit before', 'file-limit'],
+  ['x limit earlier', 'file-limit'],
+  ['x limit later', 'file-limit'],
+  ['old limit x', 'file-limit'],
+  ['limit old x', 'unavailable'],
+  ['limit old earlier x', 'unavailable'],
+  ['limit listed x', 'file-limit'],
+  ['x limit task earlier', 'unavailable'],
+  ['x task limit', 'file-limit'],
+  ['x / old limit', 'file-limit'],
+  ['x / limit', 'file-limit'],
+  ['x / limit old', 'unavailable'],
+]) test('Codex damage ownership ' + log + ' gives ' + expected, t => {
+  const f = fixture(t);
+  f.turn({ ...turn('x'), start: -5, reading: used ? { updatedAt: iso(-1), inputTokens: 10 } : undefined });
+  if (log.includes('listed')) f.turn(turn('listed', -10));
+  if (log.startsWith('y ')) f.turn({ ...turn('y'), start: -10 });
+  for (const [i, part] of log.split(' / ').entries()) {
+    const file = rollout(f, i ? 's_copy' : 's');
+    append(file);
+    for (const key of part.split(' ')) {
+      if (key === 'torn') fs.appendFileSync(file, '{"type":\n');
+      else if (key === 'limit') fs.appendFileSync(file, 'x'.repeat(9 * 1024 ** 2) + '\n');
+      else append(file, damageLines[key]);
+    }
+  }
+  const { rows } = f.collect();
+  const x = rows.find(row => row.turnId === 'x'), y = rows.find(row => row.turnId === 'y');
+  assert.deepEqual([x.reason, x.usage, x.requests], [expected, null, null]);
+  if (y) assert.equal(y.reason, 'broken-log');
+  report(f, [f.out], y || expected !== 'unavailable' ? 2 : 0);
+});

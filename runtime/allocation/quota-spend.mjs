@@ -37,7 +37,10 @@ Recent usage: one ${RECENT} file per host from spend-export.mjs.
   unknown. Signs before the window are omitted. Rank by input plus output
   tokens. Percentages show each share of measured price-weighted usage.
   Large totals use decimal strings to preserve precision.
-  Live usage is partial. A missing request count prevents a per-request
+  Live Codex usage is at least the sum of the answer records available
+  since Codex 0.153.0. The final T3 total replaces it and can be lower
+  because it excludes completed remote compaction.
+  A missing request count prevents a per-request
   average even when every token is accounted for. IDs stay in the private file.
   Exit 0 if all sources were read, even when some measurements are unknown.
   Exit 2 for missing, stale, malformed, repeated or unreadable sources.
@@ -278,7 +281,7 @@ const aboveHigh = new Set(['xhigh', 'extra_high', 'very_high', 'max', 'ultra', '
 const efforts = new Set([null, 'none', 'minimal', 'low', 'medium', 'high', 'adaptive', ...aboveHigh]);
 const readFailures = ['missing-log', 'broken-log', 'file-limit', 'export-limit'];
 const headerFields = ['format', 'host', 'hours', 'exportedAt', 'migration', 'issues', 'rows'];
-const logWarnings = ['compressed-log', 'unknown-log-name', 'no-reading'];
+const logWarnings = ['legacy-counter', 'compressed-log', 'unknown-log-name', 'no-reading'];
 const issueKeys = [...readFailures, ...logWarnings, 'all-unread', 'invalid', 'subagents'];
 const unknownReasons = [...readFailures, ...logWarnings, 'invalid', 'ambiguous', 'unavailable', 'partial', 'subagents',
   'unsplit', 'overlap', 'no-total', 'window-boundary',
@@ -310,7 +313,7 @@ function validRecentRow(row) {
   if (state === 'incomplete') return requests === null && ['partial', 'subagents', 'requests-unknown'].includes(reason)
     && (reason !== 'requests-unknown' || row.completedAt !== null);
   if (!count(requests) || !requests || !row.startedAt) return false;
-  if (state === 'live') return reason === 'in-progress' && row.completedAt === null;
+  if (state === 'live') return ['in-progress', 'file-limit', 'export-limit', 'broken-log'].includes(reason) && row.completedAt === null;
   return state === 'final' && reason === null && row.completedAt !== null;
 }
 
@@ -374,6 +377,7 @@ function coverage(inputs, expected, now) {
 }
 
 const descriptions = {
+  'legacy-counter': 'Codex cache write count missing',
   'until-ended': 'unknown until the turn ends', 'in-progress': 'still running',
   'not-measured': 'not measured', contradictory: 'contradictory counters',
   'window-boundary': 'too close to or across the window boundary', 'no-total': 'no final total',
@@ -383,7 +387,7 @@ const descriptions = {
 };
 const describe = reason => descriptions[reason] ?? reason;
 const missingUse = row => !row.usage || row.reason !== 'requests-unknown' && row.state !== 'final';
-const partial = 'partial and growing';
+const partial = 'at least this much, partial and growing';
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 const safeNumber = (n) => n <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(n) : null;
 
@@ -509,7 +513,7 @@ function recentReport(inputs, expected, now) {
       if (missingUse(row)) affectedTurns.push({ host, position: row.position,
         measurement: !row.usage ? 'unknown' : row.completedAt ? 'partial' : partial, reason: describe(row.reason) });
     }
-    if (doc.issues['all-unread']) problems.push('Codex may have changed its log format because no readings matched any recorded use on ' + host + '.');
+    if (doc.issues['all-unread']) problems.push('Codex may have changed its log format or be older than 0.153.0. No recorded use matched on ' + host + '.');
     const stats = summary(group.included, Object.keys(doc.issues).filter(k => k !== 'all-unread').map(describe));
     if (stats.tokens !== null && group.included.length) {
       tokens = (tokens ?? 0n) + stats.tokens;

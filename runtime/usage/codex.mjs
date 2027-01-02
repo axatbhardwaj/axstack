@@ -3,7 +3,6 @@ import { join } from 'node:path';
 import { decodeUtf8 } from '../allocation/lib/strict-input.mjs';
 
 export const changed = Error('Codex changed its data format. Update the exporter for this version.');
-export const waiting = Error('No valid Codex request was found. Check --codex-logs or try again after Codex answers.');
 const MiB = 1024 ** 2;
 const positive = usage => usage && Object.values(usage).some(Boolean);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -60,6 +59,7 @@ function* backwards(fd, size, budget, group) {
       if (i < 0 && position) break;
       if (length > 8 * MiB) group.problem = 'file-limit';
       else if (length) yield { bytes: Buffer.concat(pieces.reverse(), length), tail };
+      if (group.owners && length > 8 * MiB) return;
       pieces = [];
       length = 0;
       tail = false;
@@ -71,11 +71,36 @@ function* backwards(fd, size, budget, group) {
 function counters(value) {
   if (!object(value)) throw changed;
   const usage = { inp: value.input_tokens, cached: value.cached_input_tokens,
-    created: value.cache_write_input_tokens, outp: value.output_tokens };
+    created: value.cache_write_input_tokens === undefined ? 0 : value.cache_write_input_tokens, outp: value.output_tokens };
   if (!Object.values(usage).every(n => typeof n === 'number')) throw changed;
   if (!Object.values(usage).every(n => Number.isSafeInteger(n) && n >= 0)
     || usage.cached + usage.created > usage.inp) return null;
   return usage;
+}
+
+function answer(group, p, at) {
+  if (![p?.thread_id, p?.turn_id, p?.response_id].every(id => typeof id === 'string' && id)) throw changed;
+  const usage = counters(p.usage), total = counters(p.turn_token_usage);
+  if (p.usage.cache_write_input_tokens === undefined || p.turn_token_usage.cache_write_input_tokens === undefined) throw changed;
+  const extra = ['reasoning_output_tokens', 'total_tokens'].flatMap(k => [p.usage[k], p.turn_token_usage[k]]);
+  if (extra.some(n => typeof n !== 'number')) throw changed;
+  const turns = group.byId.get(p.turn_id);
+  if (!turns || p.thread_id !== group.session) return;
+  for (const turn of turns) {
+    if (!turn.open) continue;
+    if (!usage || !total || extra.some(n => !Number.isSafeInteger(n) || n < 0)) {
+      turn.problem = 'contradictory';
+      continue;
+    }
+    const owner = group.owners.get(p.response_id);
+    if (owner && owner !== turn) owner.problem = turn.problem = 'ambiguous';
+    group.owners.set(p.response_id, turn);
+    const previous = turn.answers.get(p.response_id);
+    const signature = JSON.stringify([usage, extra[0], extra[2]]);
+    if (turns.length > 1 || previous && previous.signature !== signature) turn.problem = 'ambiguous';
+    if (!previous || at < previous.at) turn.answers.set(p.response_id, { at, usage, signature });
+    for (const k of Object.keys(total)) turn.high[k] = Math.max(turn.high[k] ?? 0, total[k]);
+  }
 }
 
 function event({ bytes, tail }, group, doc) {
@@ -85,11 +110,20 @@ function event({ bytes, tail }, group, doc) {
     if (decoded === null) {
       if (tail) new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: true });
       if (!tail) return { damaged: true };
+      if (group.owners) group.cut = true;
       return;
     }
     value = JSON.parse(decoded);
   } catch (error) {
     if (!tail || !(error instanceof SyntaxError)) return { damaged: true };
+    if (group.owners) group.cut = true;
+    return;
+  }
+  if (group.owners && value?.type !== 'token_usage_record') {
+    const p = value?.payload;
+    const start = value?.type === 'turn_context' ||
+      value?.type === 'event_msg' && ['task_started', 'turn_started'].includes(p?.type);
+    if (start && typeof p?.turn_id === 'string') return { context: p.turn_id };
     return;
   }
   if (!object(value) || typeof value.type !== 'string') throw changed;
@@ -97,6 +131,11 @@ function event({ bytes, tail }, group, doc) {
   try { at = doc.time(value.timestamp); } catch { throw changed; }
   if (at === null) throw changed;
   const p = value.payload;
+  if (group.owners) {
+    try { if (at <= doc.now) answer(group, p, at); }
+    catch (error) { if (error !== changed || at >= group.since) throw error; }
+    return;
+  }
   const reading = value.type === 'event_msg' && p?.type === 'token_count';
   if (!reading && (p?.info?.last_token_usage !== undefined || p?.info?.total_token_usage !== undefined)) throw changed;
   if (value.type === 'session_meta') {
@@ -110,9 +149,11 @@ function event({ bytes, tail }, group, doc) {
     return { at, context: p.turn_id };
   }
   if (!reading || p.info === null) return;
-  if (at < group.since && [p.info?.last_token_usage, p.info?.total_token_usage]
-    .some(block => object(block) && block.cache_write_input_tokens === undefined)) return { at, invalid: true };
+  const legacy = [p.info?.last_token_usage, p.info?.total_token_usage]
+    .some(block => object(block) && block.cache_write_input_tokens === undefined);
+  if (legacy && at < group.since) return { at, invalid: true };
   const usage = counters(p.info?.last_token_usage), total = counters(p.info?.total_token_usage);
+  if (legacy) return { at, legacy, total, invalid: !total };
   if (!usage || !total) return { at, invalid: true };
   return { at, total, usage };
 }
@@ -124,19 +165,31 @@ function scan(file, { listed, branch }, group, doc, budget) {
     const stat = fs.fstatSync(fd);
     if (!stat.isFile() || listed.dev !== stat.dev || listed.ino !== stat.ino
       || fs.realpathSync(file) !== file || fs.lstatSync(file).ino !== stat.ino) throw Error();
-    const key = stat.dev + ':' + stat.ino;
+    const key = stat.dev + ':' + stat.ino + ':' + !!group.owners;
     if (budget.read.has(key)) return;
     budget.read.add(key);
     const events = [];
     let header = false;
     let prior;
+    // Reading backwards, collect damage until its preceding marker is known.
+    let pending = false, following;
+    const previous = group.problem;
     for (const line of backwards(fd, stat.size, budget, group)) {
       const e = event(line, group, doc);
+      if (group.owners) {
+        if (e?.damaged) {
+          group.damaged ??= new Set();
+          pending = true;
+        }
+        if (e?.context) {
+          if (pending && group.byId.has(e.context)) group.damaged.add(e.context);
+          following = e.context;
+          pending = false;
+        }
+        continue;
+      }
       if (!e || e.at > doc.now && e.context === undefined && e.origin === undefined) continue;
       if (e.origin !== undefined) { header = e.origin; continue; }
-      // Evidence of a response survives a later read failure or limit.
-      // Only a complete scan can establish the amount for a turn.
-      if (positive(e.usage) || positive(e.total)) budget.recognized = true;
       events.push(e);
       // Include a preceding counter and its context to catch a resume that
       // starts by replaying the previous turn's final measurement.
@@ -145,6 +198,13 @@ function scan(file, { listed, branch }, group, doc, budget) {
         if (prior && prior.at < doc.from && group.onlyLive) break;
         prior = null;
       } else if (e.total && e.at < group.from) prior = e;
+    }
+    const applies = !following || group.byId.has(following);
+    if (pending && applies) group.unowned = true;
+    if (group.owners && group.problem?.endsWith('-limit')) {
+      group.limit ??= group.problem;
+      if (applies) group.quietLimit ??= group.problem;
+      group.problem = previous;
     }
     if (group.problem === 'file-limit' || group.problem === 'export-limit') return;
     const occurrences = new Map();
@@ -167,6 +227,7 @@ function scan(file, { listed, branch }, group, doc, budget) {
       const before = last;
       last = e;
       if (native == null) continue;
+      if (e.legacy) { group.bad.set(native, 'legacy-counter'); continue; }
       if (e.invalid || before?.invalid) { group.bad.set(native, 'contradictory'); continue; }
       group.seen.add(native);
       const fields = Object.keys(e.total);
@@ -230,23 +291,34 @@ function reconcile(doc, turn) {
     row.lastActivityAt = doc.iso(last);
     row.active = doc.now - last <= 15n * doc.minute;
   }
-  Object.assign(row, { state: 'live', reason: 'in-progress', usage, requests: inside.length });
+  Object.assign(row, { state: 'live', reason: turn.limit ?? 'in-progress', usage, requests: inside.length });
 }
 
 export function readCodex(doc, roots) {
   const groups = new Map(), claims = new Map(), budget = { left: 1024 * MiB, read: new Set() };
-  let required = false;
+  const live = new Map(), scans = [];
   for (const turn of doc.codex) {
-    const { session, native, start, open, used } = turn;
+    const { session, native, start, open } = turn;
     if (!session || typeof session !== 'string') { turn.problem = 'missing-log'; continue; }
     if (!groups.has(session)) groups.set(session, { files: new Map(), warnings: new Set(), byId: new Map(), events: new Map(),
       onlyLive: true, seen: new Set(), bad: new Map(), from: doc.now, since: doc.now });
     const group = groups.get(session);
-    if (used) group.used = true;
+    if (open && native) {
+      live.set(session, group);
+      const since = start ?? doc.from;
+      if (since < (group.liveSince ?? doc.now)) group.liveSince = since;
+      turn.answers = new Map();
+      turn.high = {};
+    }
     if (!native) { turn.problem = 'missing-log'; continue; }
     if (!group.byId.has(native)) group.byId.set(native, []);
     group.byId.get(native).push(turn);
-    if (!open) group.onlyLive = false;
+    if (open && !group.onlyLive) continue;
+    if (!open && group.onlyLive) {
+      group.onlyLive = false;
+      scans.push(group);
+      group.from = group.since = doc.now;
+    }
     if (start !== null && start < group.since) group.since = start;
     const since = start === null || open && start < doc.from ? doc.from : start - doc.minute;
     if (since < group.from) group.from = since;
@@ -259,16 +331,24 @@ export function readCodex(doc, roots) {
     }
   }
   for (const dir of resolved) discover(groups, dir);
+  // Resolve finished rows first. A live marker cannot extend a finished scan.
+  const finished = new Set(doc.codex.filter(t => !t.open).map(t => t.native));
   for (const group of groups.values()) {
+    if (group.onlyLive && [...group.byId.keys()].some(id => finished.has(id))) scans.push(group);
     for (const warning of group.warnings) doc.issues[warning] = (doc.issues[warning] ?? 0) + 1;
+  }
+  for (const [session, group] of live) {
+    scans.push({ ...group, session, owners: new Map(), events: new Map(), since: group.liveSince ?? doc.now });
+    if (!group.onlyLive) group.byId = new Map([...group.byId].filter(([, turns]) => turns.some(t => !t.open)));
+  }
+  for (const group of scans) {
     const warning = group.warnings.values().next().value;
     if (!group.files.size) group.problem ??= warning ?? 'missing-log';
     for (const [file, info] of group.files) {
       try {
         scan(file, info, group, doc, budget);
-        if (group.used) required = true;
       } catch (error) {
-        if (error === changed) throw error;
+        if (error === changed && (group.owners || !group.onlyLive)) throw error;
         group.problem = 'broken-log';
       }
     }
@@ -277,8 +357,8 @@ export function readCodex(doc, roots) {
       if (!turns) continue;
       const previous = claims.get(e.key);
       if (previous || turns.length > 1) {
-        for (const t of turns) t.problem = 'ambiguous';
-        if (previous) previous.problem = 'ambiguous';
+        for (const t of turns) if (!t.open) t.problem = 'ambiguous';
+        if (previous && !previous.open) previous.problem = 'ambiguous';
       } else {
         claims.set(e.key, turns[0]);
         turns[0].requests.push(e);
@@ -286,16 +366,32 @@ export function readCodex(doc, roots) {
     }
     for (const [native, turns] of group.byId) {
       for (const turn of turns) {
-        turn.problem ??= group.problem ?? group.bad.get(native) ?? (turn.requests.length ? null : warning);
-        if (!turn.problem && turn.used && !group.seen.has(native)) {
+        if (turn.open !== !!group.owners) continue;
+        if (turn.open) {
+          turn.requests = [...turn.answers.values()];
+          const all = sum(turn.requests);
+          if (!all || Object.keys(all).some(k => all[k] > turn.high[k])) turn.problem ??= 'contradictory';
+          turn.read = turn.requests.some(e => e.at >= doc.from);
+          const failure = group.problem ?? (turn.read ? group.limit : group.quietLimit);
+          const damage = turn.read ? group.cut || group.damaged !== undefined
+            : group.unowned || group.damaged?.has(native);
+          if (!turn.read || turn.start === null || turn.start < doc.from || turn.start > doc.now) {
+            turn.problem ??= failure ?? (damage ? 'broken-log' : warning);
+          } else turn.limit = failure;
+        } else {
+          turn.read = group.seen.has(native);
+          turn.problem ??= group.problem ?? group.bad.get(native) ?? (turn.requests.length ? null : warning);
+        }
+        if (turn.problem === 'legacy-counter') doc.issues['legacy-counter'] = (doc.issues['legacy-counter'] ?? 0) + 1;
+        if (!turn.problem && turn.used && !turn.read) {
           turn.problem = 'no-reading';
           doc.issues['no-reading'] = (doc.issues['no-reading'] ?? 0) + 1;
         }
       }
     }
   }
-  if (required && !budget.recognized) throw waiting;
-  if (doc.issues['no-reading'] === doc.codex.filter(t => t.used).length) doc.issues['all-unread'] = 1;
+  const used = doc.codex.filter(t => t.used);
+  if (used.length && !used.some(t => t.read)) doc.issues['all-unread'] = 1;
   for (const turn of doc.codex) reconcile(doc, turn);
   return resolved;
 }
