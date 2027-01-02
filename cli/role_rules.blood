@@ -66,7 +66,7 @@ pub fn role_error(policy: SwitchPolicy) -> Option<str> {
     .None
 }
 
-pub fn preferred_lab(role: str, policy: SwitchPolicy) -> str {
+priv fn preferred_lab(role: str, policy: SwitchPolicy) -> str {
     if role == "owner" { return "claude" }
     if role == "reviewer" {
         if policy.purpose == "peer" || contains_str(policy.excluded_labs, "openai") { return "google" }
@@ -119,7 +119,7 @@ priv fn wins(a: CandidateScore, b: CandidateScore, top: f64, prefer: str, sweep:
     a.effort < b.effort
 }
 
-pub fn rank_role(mut rows: Vec<CandidateScore>, role: str, policy: SwitchPolicy, quota: QuotaReport) {
+priv fn rank_role(mut rows: Vec<CandidateScore>, role: str, policy: SwitchPolicy, quota: QuotaReport) {
     let prefer = preferred_lab(role, policy)
     for i in 0..rows.len() {
         let top: f64 = -1.0

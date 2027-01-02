@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import NamedTuple
 from unittest.mock import patch
 
+from tests.test_route import wrappers, usage as route_usage
+
 ROOT = Path(__file__).resolve().parents[1]
 CARDS = ROOT / "tests/fixtures/cards.json"
 NOW = "2026-01-01T05:00:00Z"
@@ -154,6 +156,18 @@ class CliTests(unittest.TestCase):
         cls.node = Path(shutil.which("node") or "").resolve()
         if not cls.node.is_file():
             raise FileNotFoundError("node must be on PATH")
+
+        # Keep host tests independent of model changes. Capture complete replies
+        # once from this checkout, using only invented offline inputs.
+        folder = Path(temp.name)
+        wrappers(folder, str(cls.node))
+        (folder / "usage").write_text(json.dumps(route_usage(dict.fromkeys(LABS, 60))))
+        cls.replies = {}
+        for name, flags in [("launch", ["--role", "axstack-driver", "--task", "other"]),
+                            ("dispatch", ["--role", "axstack-owner"])]:
+            cls.replies[name] = subprocess.check_output(
+                [cls.node, folder / f"{name}.mjs", *flags, "--json"],
+                cwd=folder, env={"HOME": temp.name, "PATH": os.defpath}, text=True, timeout=10)
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -362,13 +376,13 @@ class CliTests(unittest.TestCase):
             saved = json.loads(flock_state.read_text(encoding="utf-8"))
             self.assertEqual(len(saved["history"]), 40, f"lost updates under parallel flock: {len(saved['history'])}/40")
 
-            # 6. CLI flag validations: --threshold works, oversized int exits 1 (not 101), --cooldown-mins 0 exits 1, bogus lab exits 1, half-pair & bogus --strength exit 1
+            # 6. CLI flag validations: --threshold works, oversized int exits 1 (not 101), --cooldown-mins 0 exits 1, bogus lab exits 1, saved reports hold
             self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "--pressure-only", "--quota-json", str(quota_f), "--threshold", "0.50"], capture_output=True, text=True, check=False).returncode, 0)
             self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "--pressure-only", "--quota-json", str(quota_f), "--max-moves", "99999999999999999999"], capture_output=True, text=True, check=False).returncode, 1)
             self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "--pressure-only", "--quota-json", str(quota_f), "--cooldown-mins", "0"], capture_output=True, text=True, check=False).returncode, 1)
             self.assertEqual(subprocess.run([str(axstack_bin), "candidates", "record", "--state", str(flock_state), "--environment", "env-1", "--thread", "t-x", "--from", "nonsense", "--to", "claude", "--now", "2026-12-31T04:50:00Z"], capture_output=True, text=True, check=False).returncode, 1)
             self.assertEqual(subprocess.run([str(axstack_bin), "route", "--cards", str(CARDS), "--quota-json", str(quota_f), "--prompt", "only prompt"], capture_output=True, text=True, check=False).returncode, 1)
-            self.assertEqual(subprocess.run([str(axstack_bin), "route", "--cards", str(CARDS), "--quota-json", str(quota_f), "--strength", "bogus_domain"], capture_output=True, text=True, check=False).returncode, 1)
+            self.assertEqual(subprocess.run([str(axstack_bin), "route", "--cards", str(CARDS), "--quota-json", str(quota_f), "--strength", "bogus_domain"], capture_output=True, text=True, check=False).returncode, 2)
 
             # 7. [JOB]/[WRK]/[RES]/[SUB] protected, unrelated --state refused, monotonic record timestamp, non-ASCII/Feb-31 dates rejected, empty flags rejected
             job_rows_f = tmp_p / "job_rows.json"
@@ -415,7 +429,6 @@ class CliTests(unittest.TestCase):
     def test_picker_parity(self):
         fixture = json.loads(subprocess.check_output(
             [self.node, ROOT / "tests/picker.mjs"], env=self.env))
-        holds = self.load_fixture("", offerable=["host-worker-gpu"])
         cases = fixture["cases"]
         self.assertTrue(fixture["partial"]["google"]["degraded"])
         for pools in (cases[0]["quota"]["pools"], fixture["partial"]):
@@ -436,50 +449,6 @@ class CliTests(unittest.TestCase):
                 else:
                     self.assertEqual(plan["moves"], [])
                     self.assertEqual(plan["skipped"][0]["reason"], "unknown-current-lab")
-        # Neutral cards isolate role order from task-specific score differences.
-        cards = json.loads(CARDS.read_text())
-        for card in cards["models"].values():
-            card["domain_strengths_0_100"]["frontend_ui_design"] = 50
-            for v in card["variants"]:
-                v.update(aa_index_v5_1_1=50, aa_cost_per_task_usd=1)
-        neutral = self.write("neutral", cards)
-        for case in cases:
-            with self.subTest(case=case["name"]):
-                tier = case["tier"]
-                pred = self.write("prediction.json", {
-                    "owner": {"label": "site", "prob": 1},
-                    "workload_flags": {},
-                    "task_strength": {"primary": "frontend_ui_design",
-                                      "probs": {"frontend_ui_design": 1}},
-                    "difficulty_tier": {"label": tier, "effective": tier},
-                    "host_placement": {"status": "advisory_ready",
-                                       "eligible_hosts": ["host-worker-gpu"]},
-                })
-                allowed = case["allowed"]
-                q = self.write("paced.json", case["quota"])
-                args = ["route", "--router-json", pred, "--cards", neutral, "--quota-json", q,
-                        "--node", self.node, "--load-script", holds, *case["args"]]
-                if case["invalid"] or case.get("panelOnly"):
-                    self.cli(*args, code=1, error="--")
-                    continue
-                chosen = json.loads(self.cli(*args, code=0 if allowed else 2))
-                self.assertEqual(chosen["status"], "ok" if allowed else "hold")
-                expected = [(m["model"], m["provider"], m["options"]) for m in allowed]
-                ranked = [(m["model_id"], m["driver"], {m["effort_option"]: m["effort"]})
-                          for m in chosen["ranked_candidates"]]
-                self.assertEqual(ranked, expected)
-                labs = {"codex": "openai", "claudeAgent": "claude", "antigravity": "google"}
-                self.assertEqual([m["lab"] for m in chosen["ranked_candidates"]],
-                                 [labs[m["provider"]] for m in allowed])
-                self.assertEqual(chosen["selected_lab"], labs[expected[0][1]] if allowed else None)
-                if allowed:
-                    options = {chosen["selected_effort_option"]: chosen["selected_effort"]}
-                    self.assertEqual((chosen["selected_model"], chosen["selected_driver"], options), expected[0])
-                else:
-                    self.assertIsNone(chosen["selected_model"])
-                if case["name"] == "verifier-unknown":
-                    self.check_unknown_verifier(case["quota"], chosen)
-
         for dest, source in zip(LABS, LABS[1:] + LABS[:1]):
             with self.subTest(destination=dest):
                 def owner(lab):
@@ -498,115 +467,21 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(move["to_lab"], dest)
                 self.assertEqual(move["modelSelection"], owner(dest))
 
-    def check_unknown_verifier(self, report, chosen):
-        self.assertEqual(chosen["ranked_candidates"], [])
-        pool = report["pools"]["claude"]
-        self.assertEqual(pool["state"], "unknown")
-        for field in ("state", "knownAccounts", "viableAccounts", "degraded", "stale", "hold",
-                      "quotaPressure", "remaining", "sessionRemaining"):
-            with self.subTest(missing=field):
-                damaged = deepcopy(report)
-                del damaged["pools"]["claude"][field]
-                self.cli("route", "--role", "verifier", "--cards", CARDS,
-                         "--quota-json", self.write("bad", damaged), code=2)
-        for change in (dict(stale=True), dict(historicalBlock=True), dict(hold=NOW), dict(remaining=0),
-                       dict(sessionRemaining=0), dict(quotaPressure=0), dict(knownAccounts=1),
-                       dict(viableAccounts=1), dict(state="reserve"), dict(state="bad")):
-            with self.subTest(change=change):
-                damaged = deepcopy(report)
-                damaged["pools"]["claude"].update(change)
-                self.cli("route", "--role", "verifier", "--cards", CARDS,
-                         "--quota-json", self.write("bad", damaged), code=2)
-
-    def test_task_fit_inside_pacing_band(self):
-        cards = json.loads(CARDS.read_text())
-        data = quota()
-        del data["pools"]["openai"]
-        data["pools"]["claude"].update(quotaPressure=2.2848, remaining=68)
-        data["pools"]["google"].update(quotaPressure=2.352, remaining=70)
-        for card in cards["models"].values():
-            card["domain_strengths_0_100"]["coding_bugfix"] = 30
-            for variant in card["variants"]:
-                variant.update(aa_index_v5_1_1=50, aa_cost_per_task_usd=1)
-        for strength, expected in [(30, ["claude", "google"]), (31, ["google", "claude"])]:
-            with self.subTest(strength=strength):
-                cards["models"]["gemini-4-neon"]["domain_strengths_0_100"]["coding_bugfix"] = strength
-                result = json.loads(self.cli("route", "--cards", self.write("cards", cards),
-                                             "--quota-json", self.write("quota", data),
-                                             "--strength", "coding_bugfix", "--tier", "standard"))
-                ranked = result["ranked_candidates"]
-                self.assertEqual([row["lab"] for row in ranked], expected)
-                self.assertEqual(result["selected_lab"], expected[0])
-                self.assertEqual(result["selected_score"], ranked[0]["score"])
-                # Reported scores retain their pressure bonus regardless of order.
-                self.assertAlmostEqual(ranked[0]["score"], 62.0784 if strength == 30 else 63.616)
-
-    def test_cost_decides_ranking(self):
-        for first in ("gpt-6.3-astra", "claude-opus-5.6"):
-            models = [first, "gemini-4-neon"]
-            cards = json.loads(CARDS.read_text())
-            cards["models"] = {name: cards["models"][name] for name in models}
-            ids = [card["dispatch_model_id"] for card in cards["models"].values()]
-            for costs in [(1, 2), (2, 1)]:
-                with self.subTest(first=first, costs=costs):
-                    for card, cost in zip(cards["models"].values(), costs):
-                        card["domain_strengths_0_100"]["coding_bugfix"] = 50
-                        for variant in card["variants"]:
-                            variant.update(aa_index_v5_1_1=50, aa_cost_per_task_usd=cost)
-                    result = json.loads(self.cli("route", "--cards", self.write("cards", cards),
-                                                 "--quota-json", self.quota, "--role", "driver",
-                                                 "--strength", "coding_bugfix", "--tier", "standard"))
-                    expected = ids if first == "gpt-6.3-astra" or costs[0] == 1 else ids[::-1]
-                    self.assertEqual(result["selected_model"], expected[0])
-                    self.assertEqual([c["model_id"] for c in result["ranked_candidates"]], expected)
-
-    def test_role_card_identity(self):
-        for damage, flags in [
-            (dict(lab="google", driver="antigravity", effort_option="thought_level"),
-             ["--role", "reviewer", "--author-lab", "openai"]),
-            (dict(lab="google"), ["--lab", "google"]),
-            (dict(driver="antigravity"), ["--role", "verifier", "--mode", "video"]),
-            (dict(effort_option="effort"), ["--role", "author", "--purpose", "complex"]),
-        ]:
-            with self.subTest(damage=damage):
-                cards = json.loads(CARDS.read_text())
-                astra = "gpt-6.3-astra"
-                cards["models"] = {astra: cards["models"][astra] | damage}
-                result = json.loads(self.cli("route", "--cards", self.write("cards", cards),
-                                             "--quota-json", self.quota, *flags, code=2))
-                self.assertEqual(result["ranked_candidates"], [])
-                self.assertIsNone(result["selected_model"])
-
-    def test_role_preference_before_score(self):
-        cards = json.loads(CARDS.read_text())
-        for card in cards["models"].values():
-            card["domain_strengths_0_100"]["coding_bugfix"] = 100 if card["lab"] == "claude" else 0
-        args = ["route", "--cards", self.write("cards", cards), "--quota-json", self.quota]
-        for flags, lab in [([], "openai"), (["--purpose", "performance"], "google"),
-                           (["--purpose", "investigation"], "google"), (["--role", "sweeper"], "google"),
-                           (["--role", "reviewer", "--exclude-lab", "openai"], "google")]:
-            with self.subTest(flags=flags):
-                result = json.loads(self.cli(*args, *flags))
-                self.assertEqual(result["selected_lab"], lab)
-                self.assertGreater(result["ranked_candidates"][1]["score"], result["selected_score"])
+    def real_allocation(self):
+        wrappers(self.tmp, str(self.node))
+        self.write("usage", route_usage({"openai": 60}))
+        return ["--node", self.node, "--quota-script", self.tmp / "quota.mjs"]
 
     def test_route_cards_and_direct_input(self):
-        args = ["route", "--node", self.node, *self.route_quota()]
-        self.cli(*args, code=1, error="build_model_cards.py --fetch")
-        result = json.loads(self.cli(*args, "--cards", CARDS, "--strength", "coding_bugfix",
-                                     "--tier", "standard", "--role", "driver"))
-        self.assertEqual(result["status"], "ok")
+        args = ["route", "--strength", "coding_bugfix", *self.real_allocation()]
+        self.assertEqual(json.loads(self.cli(*args))["status"], "ok")
+        result = json.loads(self.cli(*args, "--cards", CARDS, "--tier", "standard"))
         for key in ("source", "snapshot_date"):
+            self.assertEqual(result[key], json.loads(CARDS.read_text())[key])
+        for bad in (None, "", "   "):
             cards = json.loads(CARDS.read_text())
-            self.assertEqual(result[key], cards[key])
-            for bad in (None, "", "   "):
-                with self.subTest(field=key, bad=bad):
-                    if bad is None:
-                        del cards[key]
-                    else:
-                        cards[key] = bad
-                    self.cli(*args, "--cards", self.write("bad.json", cards), code=1, error=key)
-        self.cli(*args, "--cards", CARDS, "--role", "scout", "--mode", "video", code=1, error="--mode")
+            cards["snapshot_date"] = bad
+            self.cli(*args, "--cards", self.write("bad.json", cards), code=1, error="--cards")
 
     def test_route_requires_every_strength_like_launch_helper(self):
         helper = ROOT.parent / "runtime/allocation/task-strength.mjs"
@@ -633,7 +508,7 @@ try {{
 
         def route(**kwargs):
             return self.cli(
-                "route", "--cards", path, "--node", self.node, *self.route_quota(),
+                "route", "--cards", path, *self.real_allocation(),
                 "--strength", "coding_bugfix", **kwargs)
 
         for strength in tuple(luna):
@@ -712,6 +587,8 @@ if (process.argv.includes('--holds')) {{
         folder = self.tmp / "allocation"
         folder.mkdir(exist_ok=True)
         script = self.write(folder / "quota.mjs", f"console.log({json.dumps(self.quota.read_text())})")
+        for name, reply in self.replies.items():
+            self.write(folder / f"{name}.mjs", f"process.stdout.write({json.dumps(reply)})")
         return ["--quota-script", script]
 
     def route(self, hosts, script, *flags, code=0):
@@ -719,6 +596,8 @@ if (process.argv.includes('--holds')) {{
                 "--node", self.node, "--load-script", script]
         if hosts is not None:
             args.extend(["--router-json", self.prediction(hosts)])
+        else:
+            args.extend(["--strength", "other"])
         return json.loads(self.cli(*args, *flags, code=code))
 
     def healthy_load(self, *hosts):
@@ -863,7 +742,7 @@ console.log('{"hosts":[]}');
             *args, "--router-json", self.prediction(["worker-held"]), code=2))
         self.assertEqual(result["status"], "hold_device")
         self.assertIsNotNone(result["selected_model"])
-        self.cli(*args, "--live-load", "--load-script", missing, code=1, error="--load-script")
+        self.cli(*args, "--strength", "other", "--live-load", "--load-script", missing, code=1, error="--load-script")
         self.assertFalse((self.tmp / "ssh.log").exists())
 
     def test_only_exact_holds_diagnostics_get_failure_kinds(self):
@@ -946,15 +825,25 @@ console.log(JSON.stringify(rankHosts({
         return self.write("helper.mjs",
                           "import {writeFileSync} from 'node:fs';\n" + body)
 
-    def test_saved_quota_with_host_advice(self):
+    def test_saved_quota_holds_without_allocation(self):
         prediction = self.prediction(["first", "second"])
         args = ["route", "--quota-json", self.quota, "--router-json", prediction]
         held = json.loads(self.cli(*args, "--cards", CARDS, code=2))
-        self.assertEqual(held["status"], "hold_device")
-        self.assertIsNotNone(held["selected_model"])
-        config = self.write("paths.json", {"cards": str(CARDS)})
-        self.assertEqual(json.loads(self.cli(*args, "--config", config, code=2)), held)
+        self.assertEqual(held["status"], "hold")
+        self.assertIsNone(held["selected_model"])
+        self.assertIn("status and candidates", held["reason"])
+        self.real_allocation()
+        self.cli(*args, "--config", "paths.json", code=2)
+        self.assertFalse((self.tmp / "calls").exists())
 
+    def test_allocation_and_host_advice(self):
+        _, quota_script = self.route_quota()
+        config = self.write("paths.json", {"cards": str(CARDS), "node": str(self.node),
+                                           "quota_script": str(quota_script)})
+        args = ["route", "--config", config, "--router-json", self.prediction(["first", "second"])]
+        launch = quota_script.with_name("launch.mjs")
+        launch.write_text("import {appendFileSync} from 'node:fs'; appendFileSync('calls', 'pick\\n');\n"
+                          + launch.read_text())
         report = self.healthy_load("worker-b", "worker-a")
         aliases = self.write("aliases.json", {"aliases": {"worker-a": "first", "worker-b": "second"}})
         script = self.stand_in(json.dumps(report), "process.exitCode = 0",
@@ -967,19 +856,17 @@ appendFileSync('calls', process.argv.slice(2).join(' ') + '\\n');
         for flags in [("--live-load",), ("--load-json", self.write("load.json", report))]:
             with self.subTest(mode=flags[0]):
                 trace.write_text("")
-                result = json.loads(self.cli(*args, "--cards", CARDS, "--node", self.node,
-                                             "--load-script", script, "--aliases", aliases, *flags))
+                result = json.loads(self.cli(*args, "--load-script", script, "--aliases", aliases, *flags))
                 self.assertEqual(result["device"]["selected_host"], "worker-b")
                 self.assertEqual(result["device"]["selected_host_alias"], "second")
-                self.assertEqual(result["selected_model"], held["selected_model"])
+                self.assertIsNotNone(result["selected_model"])
                 probes = ["--json"] if flags[0] == "--live-load" else []
                 self.assertEqual(trace.read_text().splitlines(),
-                                 ["--holds --json", *probes, "--holds --json"])
+                                 ["--holds --json", *probes, "pick", "--holds --json"])
 
-        self.cli(*args, "--cards", CARDS, "--load-json", self.write("bad", "{"),
+        self.cli(*args, "--load-json", self.write("bad", "{"),
                  code=1, error="--load-json")
-        self.cli(*args, "--cards", CARDS, "--node", self.node, "--live-load",
-                 code=1, error="--load-script")
+        self.cli(*args, "--live-load", code=1, error="--load-script")
 
     def test_ranked_load(self):
         report = self.ranked_load(["preferred", "spare", "offline", "disk"])
@@ -1030,7 +917,7 @@ appendFileSync('calls', process.argv.slice(2).join(' ') + '\\n');
         self.sync_holds([])
         (self.tmp / ".config/axstack/fleet.json").unlink()
         script = ROOT.parent / "runtime/fleet/load.mjs"
-        self.cli("route", "--cards", CARDS, *self.route_quota(),
+        self.cli("route", "--strength", "other", "--cards", CARDS, *self.route_quota(),
                  "--live-load", "--node", self.node, "--load-script",
                  script, code=1, error="--load-script")
         # Match the local probe exactly, without invoking SSH.
@@ -1083,7 +970,7 @@ appendFileSync('calls', process.argv.slice(2).join(' ') + '\\n');
 
     def reject_load(self, output, ending):
         script = self.stand_in(output, ending, offerable=[])
-        self.cli("route", "--cards", CARDS, *self.route_quota(),
+        self.cli("route", "--strength", "other", "--cards", CARDS, *self.route_quota(),
                  "--live-load", "--node", self.node, "--load-script",
                  script, code=1, error="--load-script", hide_path=script)
 
@@ -1110,7 +997,7 @@ appendFileSync('calls', process.argv.slice(2).join(' ') + '\\n');
         for damage in ["{", {"version": 1, "accounts": {}, "holds": {"openai": "bad"}}]:
             self.write(cache, damage)
             for args in [["status"], ["candidates", "--pressure-only", "--gate"],
-                         ["candidates", "--threads", self.threads], ["route", "--cards", CARDS]]:
+                         ["candidates", "--threads", self.threads]]:
                 with self.subTest(damage=damage, args=args):
                     self.assertEqual(self.cli(*args, *flags, code=1, error="--quota-script"), "")
         # The real script rejects a cache that aliases its settings.
@@ -1139,14 +1026,14 @@ appendFileSync('calls', process.argv.slice(2).join(' ') + '\\n');
             [self.node, script, "status", "--json", "--no-cache", "--now", NOW,
              "--usage-file", usage], env=self.env, cwd=self.tmp, timeout=10))
 
-    def work_route(self, report, *flags, selected=None):
-        result = json.loads(self.cli("route", "--cards", CARDS, "--quota-json",
-                                     self.write("work-quota", report), *flags,
+    def work_route(self, *flags, selected=None):
+        args = self.real_allocation()
+        shutil.copyfile(self.tmp / "work-usage", self.tmp / "usage")
+        result = json.loads(self.cli("route", "--strength", "other", *args, *flags,
                                      code=0 if selected else 2))
         self.assertEqual(result["selected_lab"], selected)
         if selected is None:
             self.assertIsNone(result["selected_model"])
-            self.assertEqual(result["ranked_candidates"], [])
         return result
 
     def test_new_work_quota_tiers(self):
@@ -1154,86 +1041,57 @@ appendFileSync('calls', process.argv.slice(2).join(' ') + '\\n');
         for remaining in (0, 1, 4.99, 5, 7.59, 10, 10.01):
             for weekly, session in ((remaining, 70), (70, remaining)):
                 with self.subTest(weekly=weekly, session=session):
-                    report = self.work_quota([("openai", weekly, session)])
-                    self.work_route(report, *review, selected="openai" if remaining >= 5 else None)
-                    held = self.work_route(report, "--lab", "openai",
-                                           selected="openai" if remaining > 10 else None)
-                    if 0 < remaining < 5:
-                        self.assertTrue(any("emergency" in row["reason"]
-                                            for row in held["rejected"] if row["lab"] == "openai"))
-                    if remaining == 0:
-                        self.assertFalse(any("emergency" in row["reason"] for row in held["rejected"]))
+                    self.work_quota([("openai", weekly, session)])
+                    self.work_route(*review, selected="openai" if remaining >= 5 else None)
+                    self.work_route("--lab", "openai",
+                                    selected="openai" if remaining > 10 else None)
 
     def test_review_reserve_and_pins(self):
         review = ("--role", "reviewer", "--author-lab", "openai")
         report = self.work_quota([], google=7.59)
         self.assertNotIn("workPools", report)
-        self.work_route(report, *review, "--lab", "google", selected="google")
-        self.work_route(report, *review, "--exclude", "claude", "--lab", "google")
-        self.work_route(report, *review, "--exclude", "claude", "--lab", "google",
-                        "--purpose", "peer", selected="google")
-        report = self.work_quota([("claude", 70, 7.59)], google=20)
-        chosen = self.work_route(report, *review, selected="google")
-        self.assertEqual({row["lab"] for row in chosen["ranked_candidates"]}, {"google"})
-        self.work_route(report, *review, "--lab", "claude")
+        self.work_route(*review, selected="google")
+        self.work_route(*review, "--exclude", "claude")
+        self.work_route(*review, "--exclude", "claude", "--purpose", "peer", selected="google")
+        self.work_quota([("claude", 70, 7.59)], google=20)
+        self.work_route(*review, selected="google")
+        self.cli("route", "--strength", "other", "--config", "paths.json", *review,
+                 "--lab", "claude", code=1, error="launch.mjs")
 
     def test_release_review_reserve(self):
         seats = [("openai", 70, 70), ("claude", 30, 70)]
-        report = self.work_quota(seats, google=7.59)
+        self.work_quota(seats, google=7.59)
         reviewer = ("--role", "reviewer", "--security")
         own = (*reviewer, "--author-lab", "gpt-6.2-sol")
         release = (*own, "--purpose", "release")
         second = ("--exclude", "claude")
 
-        self.work_route(report, *release, selected="claude")
-        self.work_route(report, *release, "--lab", "google")
-        required = self.work_route(report, *release, *second, selected="google")
+        self.work_route(*release, selected="claude")
+        required = self.work_route(*release, *second, selected="google")
         self.assertEqual(required["selected_effort"], "high")
-        self.work_route(report, *own, *second)
-        self.work_route(report, *own, *second, "--purpose", "peer", selected="google")
-        human_peer = self.work_quota([("claude", 30, 70)], google=7.59)
-        self.work_route(human_peer, *reviewer, *second, "--purpose", "peer", selected="google")
-        missing = self.work_route(report, *reviewer, *second, "--purpose", "release")
-        self.assertEqual(missing["reason"], "reviewer_requires_exclude_lab")
-
-        args = ("route", "--cards", CARDS, "--quota-json", self.write("release-quota", report))
-        for lab in ("openai", "claude"):
-            with self.subTest(pin=lab):
-                self.cli(*args, *release, *second, "--lab", lab, code=1, error="--lab")
-        self.work_route(report, *release, *second, "--author-lab", "google")
-        self.cli(*args, "--role", "author", "--purpose", "release", code=1, error="--purpose")
+        self.work_route(*own, *second)
+        self.work_route(*own, *second, "--purpose", "peer", selected="google")
+        self.work_route(*reviewer, *second, "--purpose", "release")
+        self.work_route(*release, *second, "--author-lab", "google")
         self.assertIn("peer|release", self.cli("route", "--help"))
-
-        stale = deepcopy(report)
-        stale["pools"]["google"]["stale"] = True
-        for reason, blocked in (("pool_stale", stale),
-                                ("pool_state_unknown", self.work_quota(seats)),
-                                ("pool_emergency_only", self.work_quota(seats, google=4.99))):
-            with self.subTest(reason=reason):
-                held = self.work_route(blocked, *release, *second, "--lab", "google")
-                self.assertIn(reason, {row["reason"] for row in held["rejected"] if row["lab"] == "google"})
+        for remaining in (None, 4.99):
+            self.work_quota(seats, google=remaining)
+            self.work_route(*release, *second)
 
     def test_owner_floor_falls_back_to_eligible_family(self):
         report = self.work_quota([("openai", 15, 70)], reset="2026-01-03T07:00:00Z")
         self.assertNotIn("workPools", report)
         self.assertLess(report["pools"]["openai"]["quotaPressure"], 0.6)
-        self.work_route(report, "--role", "owner", selected="openai")
-        report["pools"]["openai"].update(stale=True)
-        self.work_route(report, "--role", "owner")
+        self.work_route("--role", "owner", selected="openai")
+        observations = json.loads((self.tmp / "work-usage").read_text())
+        observations[0]["accounts"][0]["usageLimits"]["checkedAt"] = "2025-12-31T00:00:00Z"
+        self.write("work-usage", observations)
+        self.work_route("--role", "owner")
 
     def test_route_preserves_real_work_holds(self):
-        review = ("--role", "reviewer", "--author-lab", "google")
-        report = self.work_quota([("openai", 70, 7.59), ("claude", 20, 70)])
-        chosen = self.work_route(report, *review, selected="claude")
-        self.assertNotIn("openai", {row["lab"] for row in chosen["ranked_candidates"]})
-        for hold in (dict(hold="2026-01-01T06:00:00Z"), dict(stale=True), dict(historicalBlock=True)):
-            with self.subTest(hold=hold):
-                held = deepcopy(report)
-                held["pools"]["openai"].update(hold)
-                self.cli("route", "--cards", CARDS, "--quota-json", self.write("conflict", held),
-                         *review, code=1, error="workPools")
-                held["workPools"]["openai"].update(hold)
-                self.work_route(held, *review, "--lab", "openai")
+        self.work_quota([("openai", 70, 70)])
+        self.write("cache", dict(version=1, accounts={}, holds={"openai": "2026-01-01T06:00:00Z"}))
+        self.work_route("--lab", "openai")
 
     def test_work_pool_changes_do_not_change_idle_planning(self):
         for first in (0, 1):
@@ -1242,8 +1100,8 @@ appendFileSync('calls', process.argv.slice(2).join(' ') + '\\n');
                     report = self.work_quota([("openai", weekly, 70) for weekly in seats])
                     work = report.get("workPools", report["pools"])["openai"]
                     self.assertAlmostEqual(work["remaining"], 7.5 if first else 14)
-                    self.work_route(report, "--lab", "openai", selected=None if first else "openai")
-                    self.work_route(report, "--role", "reviewer", "--author-lab", "google",
+                    self.work_route("--lab", "openai", selected=None if first else "openai")
+                    self.work_route("--role", "reviewer", "--author-lab", "google",
                                     selected="openai")
                     legacy = dict(report)
                     legacy.pop("workPools", None)
@@ -1253,7 +1111,7 @@ appendFileSync('calls', process.argv.slice(2).join(' ') + '\\n');
                             self.cli(*args, "--quota-json", self.write("legacy", legacy)),
                             self.cli(*args, "--quota-json", self.write("dual", report)))
 
-    def test_route_rejects_malformed_work_pools(self):
+    def test_route_holds_on_malformed_saved_work_pools(self):
         report = self.work_quota([("openai", 70, 7.59)])
         pools = report["workPools"]
         partial = {lab: row for lab, row in pools.items() if lab != "openai"}
@@ -1266,7 +1124,7 @@ appendFileSync('calls', process.argv.slice(2).join(' ') + '\\n');
             with self.subTest(damaged=damaged):
                 self.cli("route", "--cards", CARDS, "--quota-json",
                          self.write("damaged", dict(report, workPools=damaged)),
-                         code=1, error="workPools")
+                         code=2)
 
     def quota_series(self, resets, flat, with_source=False):
         settings = self.write("settings", {"providerInstances": {
@@ -1446,18 +1304,18 @@ appendFileSync('calls', process.argv.slice(2).join(' ') + '\\n');
                  shell=True, code=1, error="--gate")
 
     def test_config_and_overrides(self):
-        script = self.write("quota.mjs", f"console.log(JSON.stringify({json.dumps(quota())}))")
+        _, script = self.route_quota()
         load = self.load_fixture('console.log(JSON.stringify({hosts: []}))')
         config = dict(node=str(self.node), quota_script=str(script), load_script=str(load), cards=str(CARDS))
         cfg = self.write("config.json", config)
-        self.cli("route", "--config", cfg, "--live-load")
+        self.cli("route", "--strength", "other", "--config", cfg, "--live-load")
         self.cli("status", "--config", cfg)
         self.cli("candidates", "--threads", self.threads, "--config", cfg)
         self.cli("candidates", "--pressure-only", "--config", cfg)
         self.cli(*self.record, "--config", cfg)
         self.assertEqual(json.loads(self.state.read_text())["history"]["env-1::chat"]["lastSwitchedAt"], NOW)
         self.write("config.json", {key: "/absent" for key in config})
-        self.cli("route", "--cards", CARDS, "--node", self.node, "--quota-script", script,
+        self.cli("route", "--strength", "other", "--cards", CARDS, "--node", self.node, "--quota-script", script,
                  "--load-script", load, "--live-load", "--config", cfg)
         self.cli("status", "--config", cfg, "--quota-json", self.quota)
         self.cli(*self.record, "--now", NOW)
@@ -1468,7 +1326,10 @@ appendFileSync('calls', process.argv.slice(2).join(' ') + '\\n');
         home.mkdir()
         self.env["HOME"] = str(home)
         trace = self.tmp / "ran"
-        script = self.stand_in(json.dumps(quota()), "writeFileSync('ran', 'yes')")
+        _, script = self.route_quota()
+        for file in [script, script.with_name("launch.mjs")]:
+            file.write_text("import {writeFileSync} from 'node:fs'; writeFileSync('ran', 'yes');\n"
+                            + file.read_text())
         load = self.write("load.mjs", """
 import {writeFileSync} from 'node:fs';
 writeFileSync('ran', 'yes');
@@ -1483,9 +1344,8 @@ console.log(JSON.stringify({hosts: []}));
         for flag, args in [
             ("--node", ["status"]),
             ("--quota-script", ["status", "--node", self.node]),
-            ("--load-script", ["route", "--cards", CARDS, *self.route_quota(),
+            ("--load-script", ["route", "--strength", "other", "--cards", CARDS, "--quota-script", script,
                                "--live-load", "--node", self.node]),
-            ("--cards", ["route", "--node", self.node, *self.route_quota()]),
         ]:
             with self.subTest(flag=flag):
                 result = subprocess.run([self.binary, *args], cwd=self.tmp, env=self.env,
@@ -1496,11 +1356,11 @@ console.log(JSON.stringify({hosts: []}));
                 self.assertIn(flag, result.stderr)
                 self.assertIn("no settings file", result.stderr.lower())
                 self.assertRegex(result.stderr, r"(?i)example.*--config \S+")
-        self.cli("route", "--config", cfg, "--live-load")
+        self.cli("route", "--strength", "other", "--config", cfg, "--live-load")
         self.assertTrue(trace.exists())
 
     def test_location_errors(self):
-        route = ["route", "--cards", CARDS, *self.route_quota(), "--live-load"]
+        route = ["route", "--strength", "other", *self.route_quota(), "--live-load"]
         for command, error in [
             (["status"], "--node"), (["status", "--node", self.node], "--quota-script"),
             ([*route, "--node", self.node], "--load-script"),
@@ -1523,9 +1383,9 @@ console.log(JSON.stringify({hosts: []}));
         for path in (self.tmp / "missing", self.write("bad", "{"), self.tmp):
             for flag, command in [
                 ("--config", ["status", "--quota-json", self.quota]),
-                ("--cards", ["route", "--node", self.node, *self.route_quota()]),
+                ("--cards", ["route", "--strength", "other", *self.real_allocation()]),
                 ("--quota-json", ["status"]),
-                ("--load-json", ["route", "--cards", CARDS, "--node", self.node,
+                ("--load-json", ["route", "--strength", "other", "--cards", CARDS, "--node", self.node,
                                  *self.route_quota()]),
                 ("--threads", ["candidates", "--quota-json", self.quota]),
                 ("--protected", ["candidates", "--threads", self.threads, "--quota-json", self.quota]),
@@ -1539,7 +1399,7 @@ console.log(JSON.stringify({hosts: []}));
 
     def script_args(self, flag, script):
         args = (["status"] if flag == "--quota-script" else
-                ["route", "--cards", CARDS, *self.route_quota(), "--live-load"])
+                ["route", "--strength", "other", *self.route_quota(), "--live-load"])
         return [*args, "--node", self.node, flag, script]
 
     def assert_failure(self, args, message):
@@ -1795,7 +1655,7 @@ process.stderr.write("x".repeat({err}));
 
     def test_pool_lab_matches_key(self):
         for command in [["status"], ["candidates", "--threads", self.threads],
-                        ["candidates", "--pressure-only", "--gate"], ["route", "--cards", CARDS]]:
+                        ["candidates", "--pressure-only", "--gate"]]:
             args = [*command, "--quota-json", self.quota]
             data = quota("google")
             self.write("quota.json", data)
@@ -1836,7 +1696,7 @@ process.stderr.write("x".repeat({err}));
     def test_script_errors(self):
         for body, reason in [('console.log("{")', "JSON"), ("process.exit(7)", "exit")]:
             for args, flag in [(["status"], "--quota-script"),
-                               (["route", "--cards", CARDS, "--live-load",
+                               (["route", "--strength", "other", "--live-load",
                                  *self.route_quota()], "--load-script")]:
                 with self.subTest(flag=flag, reason=reason):
                     script = (self.load_fixture(body) if flag == "--load-script"
@@ -1916,7 +1776,7 @@ setTimeout(()=>{}, 70000);
         self.assertEqual(cards["generated_at"], NOW)
         sol = cards["models"]["gpt-6.2-sol"]["variants"][0]
         self.assertEqual(sol["aa_index_v5_1_1"], 50)
-        args = ["route", "--node", self.node, *self.route_quota()]
+        args = ["route", "--strength", "other", "--node", self.node, *self.route_quota()]
         by_flag = self.cli(*args, "--cards", out)
         config = self.write("locations", {"cards": str(out)})
         self.assertEqual(by_flag, self.cli(*args, "--config", config))
@@ -2071,7 +1931,7 @@ setTimeout(()=>{}, 70000);
                 self.assertTrue(all(type(v) in (int, float)
                                     for v in scores.values()))
         after = self.write("old-cards.json", cards)
-        args = ["route", "--node", self.node, *self.route_quota()]
+        args = ["route", "--strength", "coding_bugfix", *self.real_allocation()]
         self.assertEqual(self.cli(*args, "--cards", before),
                          self.cli(*args, "--cards", after))
 
@@ -2085,15 +1945,15 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
         self.assertEqual(json.loads((self.tmp / "args").read_text()), ["status", "--json", "--no-cache"])
 
     def test_each_required_setting(self):
-        script = self.write("quota.mjs", f"console.log(JSON.stringify({json.dumps(quota())}))")
+        _, script = self.route_quota()
         load = self.write("load.mjs", 'console.log(JSON.stringify({hosts: []}))')
         full = dict(node=str(self.node), quota_script=str(script), load_script=str(load), cards=str(CARDS))
-        for missing in full:
+        for missing in ("node", "quota_script", "load_script"):
             settings = {k: v for k, v in full.items() if k != missing}
             flags = [arg for k, v in settings.items() for arg in ("--" + k.replace("_", "-"), v)]
             for args in [flags, ["--config", self.write("settings", settings)]]:
                 with self.subTest(missing=missing, args=args):
-                    self.cli("route", "--live-load", *args, code=1, error="--" + missing.replace("_", "-"))
+                    self.cli("route", "--strength", "other", "--live-load", *args, code=1, error="--" + missing.replace("_", "-"))
 
     def test_direct_and_router_inputs(self):
         pred = self.write("prediction", {
@@ -2115,7 +1975,7 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
         self.env = {"PATH": os.defpath}
         q = self.write("hot", quota("google"))
         args = ["--quota-json", q]
-        self.cli("route", *args, code=1, error="build_model_cards.py --fetch")
+        self.cli("route", *args, code=2)
         self.cli("status", *args)
         plan = json.loads(self.cli("candidates", "--threads", self.threads, *args))
         self.assertEqual(plan["moves"], [])
@@ -2635,7 +2495,7 @@ console.log(JSON.stringify({now:"2026-01-01T05:00:00Z", pools:{}}));
                 pool = dict(quota()["pools"]["google"], state=state)
                 path = self.write("q", {"now": NOW, "pools": {"google": pool}})
                 self.cli("route", "--cards", CARDS, "--quota-json", path,
-                         code=0 if state in ("behind", "ok") else 2)
+                         code=2)
         for count in (0, None):
             data = quota()
             pool = data["pools"]["google"]

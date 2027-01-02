@@ -14,7 +14,7 @@ python3 -m unittest discover -s tests -v
 
 ## Cards and paths
 
-Only `route` needs model cards. Run `python3 build_model_cards.py --fetch`
+Model cards are optional for `route`. Run `python3 build_model_cards.py --fetch`
 to create the ignored `model_cards.json` here, or use `--snapshot FILE`
 with a local snapshot. [Priors](https://mypriors.com/) and the benchmark
 publishers provide the data. Check their reuse terms before republishing
@@ -39,7 +39,7 @@ and can write up to 1 MiB each to standard output and standard error.
 The CLI reports only the kind of failure it recognises. Run the script
 directly to see its own message.
 
-Live reads run `quota.mjs status --json --no-cache` and never store a
+Live `status` and `candidates` reads run `quota.mjs status --json --no-cache` and never store a
 reading. The script needs `HOME` to find its settings. Without it,
 status and move planning hold on unknown pools. Run `quota.mjs status --json` without
 `--no-cache` to keep the series of readings going. You can save the
@@ -51,16 +51,17 @@ pass. A pool with an unread account starts no moves.
 ## Commands
 
 ```sh
-build/axstack route --config paths.json --strength coding_bugfix --tier standard
+build/axstack route --config paths.json --strength coding_bugfix
 build/axstack status --config paths.json
 build/axstack candidates --config paths.json --threads threads.json \
   --state history.json --include-ordinary-chats
 build/axstack candidates --config paths.json --pressure-only --gate
 ```
 
-- `route` ranks eligible models by strength, cost and quota. It reports
-  the card source, snapshot date and host decision. Use `--router-json FILE`
-  instead of direct inputs for a saved prediction. See Route roles below.
+- `route` shows the launch decision and host advice. Give `--strength`
+  or use `--router-json FILE` for the main task and host placement.
+  The output lists ignored scoring hints such as tier and probabilities.
+  Use `--strength other` when no task type fits.
 - `status` shows whether quota is readable and which pools are hot.
   Hot entries can include percentages. Quiet pools have no balance
   row. Each pool in the report has a quota outlook.
@@ -82,19 +83,25 @@ build/axstack candidates record --config paths.json --state history.json \
 
 ## Route roles
 
-`route` recommends one seat from the cards and a single quota report.
-Use dispatch for launch checks, live capabilities, review rounds and panels.
-A saved report works without Node for model selection.
+`route` recommends a model and effort or shows the reason for a hold.
+It starts nothing and grants no permission. It does not check live T3
+models or the review round. Run the usual checks before launching.
 
-| Role | Selection |
+Node runs one script beside `quota_script`. Install the matching release
+if the script is missing. Owners and scouts need no task type. They
+ignore configured cards and reject an explicit `--cards`.
+For now `route --quota-json FILE` holds without reading live quota.
+Saved reports still work without Node for `status` and `candidates`.
+
+| Role | Decision |
 | --- | --- |
-| Driver (default) | Prefer Astra high. `--purpose performance` and `--purpose investigation` prefer Neon high. |
-| Owner | Prefer Opus medium. For a new owner, consider pools below 0.60× pressure only if no eligible pool meets that floor. |
-| Author | Prefer Sol high. Performance and investigation use Astra high for OpenAI and prefer Neon high. `--purpose complex` requires Astra medium. |
-| Reviewer | Prefer Astra high, or Neon high for peer review or an excluded OpenAI lab. |
-| Verifier | Browser and device require Opus medium. `--mode video` requires Astra high. |
-| Sweeper | Take the first eligible `ok` pool in Neon, Opus, Astra order, then the best paced eligible `behind` pool. Both use medium effort. `--purpose maintenance --tokens N` requires Haiku medium and holds above 80000. |
-| Scout | Rank individual medium proposal seats. With `--tokens N`, hold above the panel limit of 80000. Without a count this is an advisory shortlist. Dispatch requires a count and a complete panel with judges. Council has no single-seat route. |
+| Driver (default) | The launch helper can change an open choice on task scores. |
+| Owner | The dispatcher chooses the owner. |
+| Author | The launch helper respects the writing lab and purpose. |
+| Reviewer | The launch helper checks writer and reviewer exclusions. |
+| Verifier | The launch helper uses `--mode browser`, `device` or `video`. |
+| Sweeper | The launch helper requires `--tokens N` for `--purpose maintenance`. |
+| Scout | The dispatcher requires `--tokens N` and returns all proposals and judges or a hold. |
 
 Only reviewers accept `--purpose release`. It selects an independent
 reviewer for a mandatory installation or release review. It grants no
@@ -103,38 +110,23 @@ authority to install or release.
 Repeat `--author-lab` for every writer, including labs that edited the
 change during integration, repairs or discarded attempts. Only
 `--purpose peer` allows you to omit the writer. Repeat `--exclude` for
-prior reviewers and any other labs to skip. Both flags are reviewer-only
-and accept lab names or complete writer model IDs.
-The older `--exclude-lab` declares a writer and retains its aliases.
+prior reviewers and any other labs to skip. Both flags accept lab names
+or complete model IDs. Only reviewers take `--exclude`. Authors can use
+`--author-lab` to continue existing work. Only reviewers can use the older
+`--exclude-lab` alias for `--author-lab`.
 
-`--lab claude|openai|google` pins an eligible lab. A routine sweep must
-already have picked it. Scout rejects pins.
-`--security` sets frontier scoring and raises coordinating Opus to high.
-Scout keeps medium even with that scoring override.
+Use `--lab claude|openai|google` to pin an owner, driver or author.
+`--security` applies the launch path's security rules.
 
-For new assignments, `route` uses the weekly percentage remaining or
-the session percentage if lower. It skips missing, unknown, stale or
-throttled pools, pools with no viable accounts and pools with a manual
-hold or a reported historical block.
+The launch helper (`launch.mjs`) and dispatcher (`dispatch.mjs`) apply
+the same quota and eligibility rules used for launches. Only drivers
+can change models on scores. Pass `--cards FILE` to require a specific
+file or let the helper use its usual file. The reason explains how
+the task affected the decision. A supplied purpose gets its own explanation.
 
-- Above 10%, normal role rules apply.
-- At 5–10% inclusive, `route` reserves the pool for independent review
-  when no eligible pool above 10% can fill the seat. This covers a sole
-  reviewer for our own change and mandatory peer or release reviews.
-  An optional second review cannot use the reserve. With `--exclude`,
-  only `--purpose peer` and `--purpose release` can use it.
-- Below 5%, `route` skips the pool. Positive balances are for emergencies
-  only. Zero means exhausted.
-
-For paced choices, the role preference wins within the picker's scaled
-0.06 band, then task fit (strength, index and cost), then weighted quota
-share and stable lab order. Pressure sets the band.
-The reported `score` and `selected_score` still include the pressure bonus,
-so a lower reported score can rank first. Fixed sweeps ignore scores.
-
-`--allow-expanded-models` widens only routine unpinned driver, owner and
-author recommendations beyond the dispatch table. Extended efforts require
-that opt-in too. These exploratory choices still need dispatch validation.
+`--tier standard` remains accepted. The launch path chooses the effort.
+Omit other tiers, `--allow-expanded-models` and `--allow-extended-effort`.
+They are refused. Use the model and effort the launch path recommends.
 
 ## Route host selection
 

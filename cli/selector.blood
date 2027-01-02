@@ -84,7 +84,7 @@ priv fn is_valid_tier(tier: str) -> bool {
 }
 
 // Keep role-specific bindings ahead of any optional expansion.
-pub fn binding_allowed(
+priv fn binding_allowed(
     dispatch_id: str,
     effort: str,
     policy: SwitchPolicy,
@@ -321,7 +321,7 @@ pub fn pick_device(
     }
 }
 
-pub fn select_route(
+priv fn select_route(
     pred: RouterPrediction,
     cards: ModelCards,
     quota: QuotaReport,

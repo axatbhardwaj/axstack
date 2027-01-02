@@ -1,0 +1,198 @@
+namespace axstack
+
+// Decode only the fields needed for a recommendation. Launch settings never
+// belong to the public result, including on individual scout seats.
+@derive(std.Json)
+priv struct Binding {
+    model: str
+    options: Map<str, str>
+}
+
+@derive(std.Json)
+priv struct Fallback {
+    from: str
+    reason: str
+}
+
+@derive(std.Json)
+priv struct Assignment {
+    target: Binding
+    fallback: Option<Fallback> = .None
+}
+
+@derive(std.Json)
+priv struct QuotaWarning {
+    lab: str
+    reason: str
+    projectedExhaustionAt: Option<str> = .None
+    weeklyResetAt: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct Allocation {
+    action: str
+    reason: str
+    rule: Option<str> = .None
+    taskUsed: Option<bool> = .None
+    dispatchReason: Option<str> = .None
+    purposeChanged: Option<bool> = .None
+    purposeReason: Option<str> = .None
+    quotaWarnings: Vec<QuotaWarning> = []
+    target: Option<Binding> = .None
+    delegateArgs: Option<Assignment> = .None
+    proposals: Vec<Assignment> = []
+    judges: Vec<Assignment> = []
+}
+
+@derive(std.Json)
+priv struct Seat {
+    model: str
+    lab: str
+    driver: str
+    effort_option: str
+    effort: str
+    fallback: Option<Fallback> = .None
+}
+
+@derive(std.Json)
+priv struct CardInfo {
+    source: str = ""
+    snapshot_date: str = ""
+}
+
+@derive(std.Json)
+pub struct Recommendation {
+    status: str = "hold"
+    reason: str = ""
+    source: str = ""
+    snapshot_date: str = ""
+    decided_by: str = "none"
+    notice: str = "Recommendation only. This starts nothing and grants no permission."
+    unchecked: Vec<str> = ["T3 live models"]
+    notes: Vec<str> = []
+    ignored_hints: Vec<str> = []
+    role: str
+    owner: str
+    owner_fallback: bool
+    primary_strength: str
+    device: DeviceDecision
+    rule: Option<str> = .None
+    taskUsed: Option<bool> = .None
+    dispatchReason: Option<str> = .None
+    purposeChanged: Option<bool> = .None
+    purposeReason: Option<str> = .None
+    quotaWarnings: Vec<QuotaWarning> = []
+    selected_model: Option<str> = .None
+    selected_lab: Option<str> = .None
+    selected_driver: Option<str> = .None
+    selected_effort_option: Option<str> = .None
+    selected_effort: Option<str> = .None
+    proposals: Vec<Seat> = []
+    judges: Vec<Seat> = []
+}
+
+priv fn seat(binding: Binding) -> Seat fails { InputError } {
+    let bad = InputError { message: "Invalid allocation binding." }
+    let .Some(lab) = writer_lab(binding.model) else { fail bad }
+    if binding.model == lab || binding.options.keys_view().len() != 1 { fail bad }
+    let option = effort_option_for_lab(lab)
+    let effort = binding.options.get(option) ?? ""
+    if effort.trim().is_empty() { fail bad }
+    Seat { model: binding.model.clone(), lab: lab.clone(), driver: provider_driver_for_lab(lab),
+           effort_option: option, effort }
+}
+
+priv fn panel(rows: Vec<Assignment>) -> Vec<Seat> fails { InputError } {
+    if rows.len() != 3 { fail InputError { message: "Incomplete scout panel." } }
+    let seats: Vec<Seat> = []
+    for row in rows {
+        let member = seat(row.target)?
+        member.fallback = row.fallback.clone()
+        for prior in seats {
+            if prior.lab == member.lab { fail InputError { message: "Duplicate lab in scout panel." } }
+        }
+        seats.push(member)
+    }
+    seats
+}
+
+pub fn ignored_scoring(raw: str, dispatcher: bool) -> Vec<str> fails { InputError } {
+    let value = parse_input<std.json.Value>("--router-json", raw)?
+    let ignored: Vec<str> = []
+    for key in ["difficulty_tier", "task_strength"] {
+        if value.get_view(key) is .Some(group) {
+            for field in ["label", "effective", "prob", "fallback", "active", "probs", "primary"] {
+                if field == "primary" && !dispatcher { continue }
+                if group.get_view(field).is_some() { ignored.push("$key.$field") }
+            }
+        }
+    }
+    ignored
+}
+
+pub fn allocate(mut out: Recommendation, paths: Locations, dispatcher: bool, args: Vec<str>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InputError } {
+    let name = if dispatcher { "dispatch.mjs" } else { "launch.mjs" }
+    let path = paths.quota_script
+    if path.is_empty() { fail InputError { message: "Provide --quota-script or set quota_script in --config for route." } }
+    let end: u64 = 0
+    for i in 0..path.len() {
+        if path.byte(i) == 47 { end = i + 1 }
+    }
+    let script = path[0..end].clone()
+    script.push(name)
+    if !(std.sys.Fs.exists(script) ?? false) {
+        out.reason = "Missing $name beside the quota script. Install the matching release."
+        return
+    }
+    let (output, _) = script_output(paths, name, script, args)?
+    let success = output.status == (std.sys.Exit.Code { code: 0 })
+    if !success && output.status != (std.sys.Exit.Code { code: 2 }) {
+        let hint = if !dispatcher && !paths.cards.is_empty() { " with --cards" } else { "" }
+        fail InputError { message: "Run $name directly$hint to see the error." }
+    }
+    let raw = try { output.stdout.to_str()? } catch {
+        std.Malformed { .. } => fail InputError { message: "Invalid UTF-8 from $name." }
+    }
+    let reply = parse_input<Allocation>(name, raw)?
+    let expected = if success { "pick" } else { "held" }
+    if reply.action != expected || reply.reason.trim().is_empty() {
+        fail InputError { message: "Inconsistent response from $name." }
+    }
+    out.decided_by = if dispatcher { "dispatcher" } else { "launch helper" }
+    out.reason = reply.reason.clone()
+    out.rule = reply.rule.clone()
+    out.taskUsed = reply.taskUsed
+    out.dispatchReason = reply.dispatchReason.clone()
+    out.purposeChanged = reply.purposeChanged
+    out.purposeReason = reply.purposeReason.clone()
+    out.quotaWarnings = reply.quotaWarnings.clone()
+    if !success { return }
+    if out.role == "scout" {
+        out.proposals = panel(reply.proposals)?
+        out.judges = panel(reply.judges)?
+    } else {
+        let missing = InputError { message: "Missing pick from $name." }
+        let pick = if dispatcher {
+            let .Some(target) = reply.target else { fail missing }
+            seat(target)?
+        } else {
+            let .Some(assignment) = reply.delegateArgs else { fail missing }
+            seat(assignment.target)?
+        }
+        out.selected_model = .Some(pick.model.clone())
+        out.selected_lab = .Some(pick.lab.clone())
+        out.selected_driver = .Some(pick.driver.clone())
+        out.selected_effort_option = .Some(pick.effort_option.clone())
+        out.selected_effort = .Some(pick.effort.clone())
+    }
+    // Explicit card provenance is display-only. The helper owns validation and scoring.
+    if !dispatcher && !paths.cards.is_empty() {
+        let info = try {
+            parse_input<CardInfo>("--cards", read_input("--cards", paths.cards)?)?
+        } catch { InputError { .. } => CardInfo {} }
+        out.source = info.source.clone()
+        out.snapshot_date = info.snapshot_date.clone()
+    }
+    out.status = "ok"
+}

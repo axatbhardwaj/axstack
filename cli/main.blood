@@ -3,7 +3,7 @@ namespace axstack
 priv fn top_usage() -> str {
     let s = "Usage: axstack <command> [options]\n\n"
     s.push("Commands:\n")
-    s.push("  route        Quota + model strength + live fleet host selector\n")
+    s.push("  route        Show a launch recommendation and host advice\n")
     s.push("  candidates   Deterministic mid-thread rebalance planner (read-only; 'candidates record' persists)\n")
     s.push("  status       Live quota pool summary & hot-pool check\n\n")
     s.push("Run `axstack <command> --help` for subcommand options.\n")
@@ -12,16 +12,18 @@ priv fn top_usage() -> str {
 
 priv fn route_usage() -> str {
     let s = "Usage: axstack route [options]\n\n"
-    s.push("Input (choose ONE: direct --strength/--tier, OR --router-json FILE):\n")
-    s.push("  --strength DOMAIN          coding_bugfix|agentic_terminal|frontend_ui_design|deep_reasoning_math|long_context|research_factuality|writing_comms\n")
-    s.push("  --tier TIER                light|standard|frontier (default: standard)\n")
+    s.push("Use --strength or --router-json except for owners and scouts. This starts nothing and grants no permission.\n")
+    s.push("  --strength DOMAIN          coding_bugfix|agentic_terminal|frontend_ui_design|deep_reasoning_math|long_context|research_factuality|writing_comms|other\n")
+    s.push("  --tier TIER                Only standard is accepted. The launch path chooses the effort.\n")
     s.push("  --owner LABEL              Optional direct owner label (default: unknown)\n")
-    s.push("  --router-json FILE         Router prediction JSON (or '-' for stdin)\n")
+    s.push("  --router-json FILE         Read the main task and host advice. Ignored scoring hints are listed. Use '-' for stdin.\n")
     s.push(location_usage())
     s.push("  --load-script FILE         Absolute load.mjs path for holds and live load\n")
+    s.push("  Node runs dispatch.mjs for owners and scouts or launch.mjs for other roles beside the quota script.\n")
+    s.push("  Live T3 models and the review round are unchecked. Scouts need a complete panel.\n")
     s.push("Routing options:\n")
-    s.push("  --cards FILE               Model cards (required by flag or config)\n")
-    s.push("  --quota-json FILE          Optional quota.mjs status JSON (default: runs live quota.mjs status --json --no-cache)\n")
+    s.push("  --cards FILE               Optional launch helper scores. Omit for owners and scouts.\n")
+    s.push("  --quota-json FILE          Saved reports hold for now. Use status or candidates to read them.\n")
     s.push("  --load-json FILE           Optional load.mjs --json file (default: runs live load.mjs --json when --live-load)\n")
     s.push("  --live-load                Probe fleet load after checking current holds\n")
     s.push("  --aliases FILE             Optional local_aliases.json mapping real host names to neutral aliases\n")
@@ -29,13 +31,14 @@ priv fn route_usage() -> str {
     s.push("  --mode MODE                Verifier only: browser|device|video (default: browser; video pins Astra high, browser/device pins Opus medium)\n")
     s.push("  --purpose PURPOSE          driver/author: performance|investigation, author: complex, reviewer: peer|release, sweeper: maintenance\n")
     s.push("                             release selects an independent reviewer for a required release or installation review.\n")
-    s.push("  --tokens N                 Required for maintenance, optional Scout context (Haiku limit 80000)\n")
-    s.push("  --lab LAB                  Pin claude|openai|google, or require the routine sweep winner\n")
-    s.push("  --author-lab LAB|MODEL     Repeat for every writer (reviewer only, legacy --exclude-lab)\n")
+    s.push("  --tokens N                 Required for maintenance and scout panels (Haiku limit 80000)\n")
+    s.push("  --lab LAB                  Pin claude|openai|google for a driver, author or owner\n")
+    s.push("  --author-lab LAB|MODEL     Repeat for each writer for review or author continuity\n")
+    s.push("  --exclude-lab LAB|MODEL    Alias for --author-lab for reviewers only\n")
     s.push("  --exclude LAB|MODEL        Additional reviewer exclusion, repeatable\n")
-    s.push("  --security                 Force frontier tier + Opus high for owner/driver (scout/sweeper stay medium; verifier keeps pinned mode)\n")
-    s.push("  --allow-expanded-models    Widen unpinned routine owner/driver/author choices beyond runtime/allocation/quota-pick.mjs\n")
-    s.push("  --allow-extended-effort    Allow xhigh/max efforts when --allow-expanded-models is also set\n")
+    s.push("  --security                 Apply the launch path's security rules\n")
+    s.push("  --allow-expanded-models    Unsupported. Use the launch path's model.\n")
+    s.push("  --allow-extended-effort    Unsupported. Use the launch path's effort.\n")
     s.push("  --help                     Show this help text\n")
     s.push("\nExit codes: 0 ok, 1 usage/validation/parse error, 2 hold (quota, reviewer rule, or device hold).\n")
     s
@@ -167,28 +170,19 @@ priv fn run_route(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Env, st
     let aliases_path = ""
     let live_load = false
     let role = "driver"
-    let verifier_mode = "browser"
-    let mode_set = false
-    let purpose = ""
-    let lab = ""
-    let tokens: Option<i64> = .None
-    let has_writer = false
-    let has_reviewer_exclusion = false
+    let legacy_writer = false
+    let forwarded: Vec<str> = []
     let seen: Vec<str> = []
-    let security = false
-    let allow_extended = false
-    let allow_expanded = false
-    let direct_strength = "coding_bugfix"
-    let direct_tier = "standard"
+    let direct_strength = ""
+    let standard = false
     let direct_owner = "unknown"
     let direct_set = false
-    let excluded_labs: Vec<str> = []
 
     let flags = Locations {}
     let i = start_idx
     while i < args.len() {
         let a = args[i].clone()
-        if contains_str(["--role", "--mode", "--purpose", "--lab", "--tokens", "--security"], a) {
+        if contains_str(["--role", "--mode", "--purpose", "--lab", "--tokens", "--security", "--tier", "--strength"], a) {
             if contains_str(seen, a) { fail InputError { message: "Duplicate route option $a" } }
             seen.push(a.clone())
         }
@@ -220,21 +214,17 @@ priv fn run_route(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Env, st
             if aliases_path.is_empty() { std.sys.Stdio.eprintln("--aliases value cannot be empty"); return 1 }
         } else if a == "--strength" && i + 1 < args.len() {
             i += 1
-            let sv = std.text.ascii_lower_str(args[i].trim())
-            if !is_valid_strength(sv) {
-                std.sys.Stdio.eprintln("Unknown --strength value: $sv")
-                return 1
-            }
+            let sv = args[i].clone()
+            if sv.trim().is_empty() { fail InputError { message: "Give --strength other for an unclassified task." } }
             direct_strength = sv
             direct_set = true
         } else if a == "--tier" && i + 1 < args.len() {
             i += 1
-            let tv = std.text.ascii_lower_str(args[i].trim())
-            if !is_valid_cli_tier(tv) {
-                std.sys.Stdio.eprintln("Unknown --tier value: $tv (supported: light|standard|frontier)")
-                return 1
+            let tv = args[i].clone()
+            if tv != "standard" {
+                fail InputError { message: "Omit --tier and let the launch path choose the effort." }
             }
-            direct_tier = tv
+            standard = true
             direct_set = true
         } else if a == "--owner" && i + 1 < args.len() {
             i += 1
@@ -249,45 +239,30 @@ priv fn run_route(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Env, st
                 return 1
             }
             role = norm
-        } else if a == "--mode" && i + 1 < args.len() {
+        } else if contains_str(["--mode", "--purpose", "--lab", "--tokens",
+                                "--exclude-lab", "--author-lab", "--exclude"], a) && i + 1 < args.len() {
             i += 1
-            let m = std.text.ascii_lower_str(args[i].trim())
-            if m == "browser" || m == "device" || m == "video" {
-                verifier_mode = m
-                mode_set = true
+            let value = args[i].clone()
+            if value.is_empty() || value.starts_with("-") {
+                fail InputError { message: "Invalid value for $a" }
+            }
+            if a == "--exclude-lab" {
+                legacy_writer = true
+                let .Some(writer) = resolve_lab_or_model(value) else {
+                    fail InputError { message: "Use a valid writer for --exclude-lab, the reviewer alias for --author-lab." }
+                }
+                forwarded.push("--author-lab")
+                forwarded.push(writer)
             } else {
-                std.sys.Stdio.eprintln("Unknown --mode value: $m (supported: browser|device|video)")
-                return 1
+                forwarded.push(a.clone())
+                forwarded.push(value)
             }
-        } else if a == "--purpose" && i + 1 < args.len() {
-            i += 1
-            purpose = args[i].clone()
-            if purpose.is_empty() { fail InputError { message: "Empty --purpose" } }
-        } else if a == "--lab" && i + 1 < args.len() {
-            i += 1
-            lab = args[i].clone()
-            if lab != "claude" && lab != "openai" && lab != "google" {
-                fail InputError { message: "Invalid --lab" }
-            }
-        } else if a == "--tokens" && i + 1 < args.len() {
-            i += 1
-            tokens = parse_small_digits(args[i])
-            if tokens.is_none() { fail InputError { message: "Invalid --tokens (expected 0..999999999)" } }
-        } else if (a == "--exclude-lab" || a == "--author-lab" || a == "--exclude") && i + 1 < args.len() {
-            i += 1
-            let raw = args[i].clone()
-            let parsed = if a == "--exclude-lab" { resolve_lab_or_model(raw) } else { writer_lab(raw) }
-            let .Some(resolved) = parsed else { fail InputError { message: "Invalid lab or model for $a" } }
-            if a == "--exclude" { has_reviewer_exclusion = true } else { has_writer = true }
-            excluded_labs.push(resolved)
         } else if a == "--live-load" {
             live_load = true
         } else if a == "--security" {
-            security = true
-        } else if a == "--allow-expanded-models" {
-            allow_expanded = true
-        } else if a == "--allow-extended-effort" {
-            allow_extended = true
+            forwarded.push(a.clone())
+        } else if a == "--allow-expanded-models" || a == "--allow-extended-effort" {
+            fail InputError { message: "Omit $a and use the launch path's model and effort." }
         } else {
             std.sys.Stdio.eprintln("Unknown or incomplete argument: $a")
             std.sys.Stdio.write_out(route_usage())?
@@ -296,50 +271,48 @@ priv fn run_route(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Env, st
         i += 1
     }
 
-    if mode_set && role != "verifier" {
-        std.sys.Stdio.eprintln("--mode is only valid with --role verifier (got --role $role)")
-        return 1
+    if legacy_writer && role != "reviewer" {
+        fail InputError { message: "Only reviewers accept --exclude-lab, so use --author-lab for author continuity." }
     }
-    let policy = SwitchPolicy {
-        role, verifier_mode, purpose, tokens, lab, security, has_writer, has_reviewer_exclusion, excluded_labs,
-        allow_extended_effort: allow_extended,
-        allow_expanded_models: allow_expanded,
+    let dispatcher = role == "owner" || role == "scout"
+    if dispatcher && !flags.cards.is_empty() {
+        fail InputError { message: "Omit --cards because the dispatcher uses no cards for this role." }
     }
-    if role_error(policy) is .Some(problem) { fail InputError { message: problem.clone() } }
     let paths = resolve_locations(move flags)?
-    if paths.cards.is_empty() {
-        let hint = if paths.config.is_empty() {
-            let message = missing_location("--cards")
-            "$message\n"
-        } else {
-            "Provide --cards or configure cards. "
-        }
-        std.sys.Stdio.eprintln("${hint}Build them with python3 build_model_cards.py --fetch.")
-        return 1
-    }
     if router_set && direct_set {
         std.sys.Stdio.eprintln("Use --router-json or direct --strength/--tier/--owner, not both.")
         return 1
     }
 
+    let ignored: Vec<str> = []
     let pred = if router_set {
         let router_raw = if router_path == "-" {
             std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
         } else {
             read_input("--router-json", router_path)?
         }
+        ignored = ignored_scoring(router_raw, dispatcher)?
         parse_input<RouterPrediction>("--router-json $router_path", router_raw)?
     } else {
-        build_direct_prediction(direct_owner, direct_strength, direct_tier)
+        build_direct_prediction(direct_owner, direct_strength, "standard")
     }
 
-    let cards_path = paths.cards.clone()
-    let cards_raw = read_input("--cards (python3 build_model_cards.py --fetch)", cards_path)?
-    let cards = parse_input<ModelCards>("--cards", cards_raw)?
-    if cards.source.trim().is_empty() || cards.snapshot_date.trim().is_empty() {
-        fail InputError { message: "--cards requires nonempty source and snapshot_date" }
+    forwarded.push("--json")
+    forwarded.push("--role")
+    forwarded.push("axstack-$role")
+    let task = pred.task_strength.primary.clone()
+    if !dispatcher && quota_path.is_empty() {
+        if task.trim().is_empty() || task.starts_with("-") || task.contains("\0") {
+            fail InputError { message: "Give --strength or --router-json, using --strength other for an unclassified task." }
+        }
+        forwarded.push("--task")
+        forwarded.push(task.clone())
+        if !paths.cards.is_empty() {
+            if paths.cards.starts_with("-") { fail InputError { message: "Invalid --cards path." } }
+            forwarded.push("--cards")
+            forwarded.push(paths.cards.clone())
+        }
     }
-    let quota = quota_report(paths, quota_path, .Route)?
     let aliases = if !aliases_path.is_empty() {
         let af_raw = read_input("--aliases", aliases_path)?
         let af = parse_input<AliasFile>("--aliases $aliases_path", af_raw)?
@@ -363,24 +336,32 @@ priv fn run_route(args: Vec<str>, start_idx: u64) -> i32 needs { std.sys.Env, st
         .None
     }
 
-    // Load can outlive a change to the synced holds. Recheck before offering.
+    let decision = Recommendation {
+        role: role.clone(), owner: pred.owner.label.clone(), owner_fallback: pred.owner.fallback,
+        primary_strength: task, ignored_hints: ignored,
+        device: DeviceDecision { status: "pending" },
+    }
+    if role == "reviewer" { decision.unchecked.push("review round") }
+    if standard { decision.notes.push("--tier standard is accepted for compatibility and the launch path chooses the effort.") }
+    if dispatcher && !router_set && !direct_strength.is_empty() { decision.ignored_hints.push("--strength") }
+    if !quota_path.is_empty() {
+        decision.reason = "The launch path cannot read a saved quota report yet. Both status and candidates still accept saved reports."
+        decision.unchecked.push("live quota")
+    } else {
+        allocate(mut decision, paths, dispatcher, forwarded)?
+    }
+    // Load and allocation can both outlive a change to the synced holds.
     if holds.report.is_some() {
         holds = try { host_holds(paths)? } catch { InputError { .. } => FleetHoldCheck {} }
     }
-    let decision = select_route(
-        pred,
-        cards,
-        quota,
-        load_opt,
-        aliases,
-        holds,
-        policy,
-    )
-
-    decision.source = cards.source.clone()
-    decision.snapshot_date = cards.snapshot_date.clone()
+    let device = pick_device(pred.host_placement, load_opt, aliases, holds)
+    if holds.report is .Some(report) { device.held_hosts = report.hosts.clone() }
+    if decision.status == "ok" && device.status.starts_with("hold_") {
+        decision.status = "hold_device"
+    }
+    decision.device = device
     let is_hold = decision.status != "ok"
-    let encoded = std.json.encode<SwitchDecision>(decision)
+    let encoded = std.json.encode<Recommendation>(decision)
     let pretty = std.json.format_pretty(encoded)?
     std.sys.Stdio.write_out("$pretty\n")?
     if is_hold {
