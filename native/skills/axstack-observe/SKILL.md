@@ -141,6 +141,20 @@ so work converges instead of spiraling:
 - **High-risk or sensitive changes** (auth, secrets, funds or money paths,
   migrations, production config, security, stop policies): require **two
   fresh high-effort reviewers** from distinct outside model families.
+- **Security audit swarm (security-surface specs and PRs only):** Run **only**
+  when a spec, plan or PR touches network exposure, auth, secrets/PII,
+  funds/signing, migrations, production config, permissions or untrusted
+  external input — skip completely for internal refactors, docs or layout
+  tweaks. Fan out **three fast read-only Scouts** (`[SCT]`, one per family:
+  **Haiku**, **Terra** and **Helium** at `medium`) across disjoint threat
+  lenses: (1) network exposure, auth, permissions and write/command
+  boundaries; (2) untrusted inputs, injection, XSS and parser/path
+  boundaries; (3) secrets, PII, caching, error disclosure and recovery.
+  Have **one rotating outside-family SOTA reviewer** (`Opus`, `Astra` or
+  `Neon` at `high`, rotating across healthy quota) synthesize their notes,
+  **discard hypothetical or theoretical noise**, and block **only** on
+  concrete, exploitable risks or genuine security/data-loss defects (record
+  non-blocking edge cases in the spec or PR description instead).
 - **Verify reviews plainly:** Confirm each reviewer ran fresh on the exact
   head and proof, from an outside family, and resolve real dissent before
   approving. Skip heavy activity-paging audits unless a run is missing or

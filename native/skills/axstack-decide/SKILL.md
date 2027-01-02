@@ -45,7 +45,10 @@ check. For substantial work, produce one concise reviewable packet:
 
 - **Spec:** Lead with a worked example. Define outcome, boundaries,
   alternatives, failure and recovery behavior and observable acceptance.
-  Include clear container, state and sequence diagrams. Stop for a
+  Include clear container, state and sequence diagrams. When the design
+  touches network exposure, auth, secrets/PII, funds, permissions or
+  untrusted external input, include a concise **trust-boundary and threat
+  check** (skip for purely internal refactors or docs). Stop for a
   spec-only request.
 - **Plan:** Use the project's tracker. Split independent outcomes into
   parallel tickets with a dependency graph, design diagram, owner,
@@ -54,5 +57,7 @@ check. For substantial work, produce one concise reviewable packet:
 
 Have an independent outside-family reviewer check the spec and plan against
 the original request and approved scope (two outside high-effort reviewers
-for high-risk work), capped at 2 rounds. Verify authority separately before
-filing tickets or implementing.
+for high-risk work, plus the
+[Security audit swarm](../axstack-observe/SKILL.md#evidence-and-council)
+when a security surface is touched), capped at 2 rounds. Verify authority
+separately before filing tickets or implementing.

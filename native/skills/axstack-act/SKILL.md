@@ -82,7 +82,11 @@ design to Decide. Keep unrelated work moving.
   Obtain **one fresh outside reviewer** for ordinary changes (capped at 2
   rounds), or **two fresh high-effort outside reviewers** for high-risk or
   sensitive changes (auth, secrets, funds, migrations, production config,
-  security). Reviewers block **only** on real bugs, unmet spec requirements
+  security). When a PR touches a security surface, pair review with the
+  [Security audit swarm](../axstack-observe/SKILL.md#evidence-and-council)
+  (Haiku, Terra and Helium scouts + one rotating outside-family SOTA
+  synthesizer) to catch real exploitable risks without over-engineering.
+  Reviewers block **only** on real bugs, unmet spec requirements
   or genuine security/data-loss risks; note non-blocking or hypothetical
   edge cases cleanly in the PR description instead of blocking.
 
