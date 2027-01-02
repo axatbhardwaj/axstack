@@ -607,6 +607,16 @@ test('query plans restrict history to newest rows and use indexes for live work'
   assert.deepEqual(f.collect(), doc);
 });
 
+test('history stops after exactly 32 consecutive old starts', t => {
+  const f = fixture(t);
+  f.turn(done('visible', c, 10));
+  for (let i = 0; i < 32; i++) {
+    f.turn(done('old' + i, c, 10, { start: -2000, end: -1999 }));
+    if (i >= 30) assert.equal(f.collect().rows.length, 31 - i);
+  }
+  assert.match(run(f.home, ['--help'], 0).stdout, /32/);
+});
+
 const start = (id = 'one', session = 's') => live(id, x, -200, null, { session, ...quiet });
 const finish = (input = 30) => done('one', x, input, { start: -200, end: -5, session: 's',
   total: { ...total(input), cachedInputTokens: 6, cacheCreationTokens: 3, outputTokens: 12 } });
