@@ -624,7 +624,7 @@ for (const size of [9, 257]) for (const start of [-181, -180, -10, null]) {
 }
 
 const causes = {
-  'broken-log': ['file', 'folder', 'link', 'damage'],
+  'broken-log': ['file', 'folder', 'link', 'damage', 'cut tail'],
   'compressed-log': ['packed'],
   'unknown-log-name': ['renamed'],
   'file-limit': ['line', 'file size'],
@@ -642,6 +642,7 @@ for (const [reason, kinds] of Object.entries(causes)) for (const kind of kinds) 
     const f = fixture(t), file = rollout(f), other = rollout(f, 's_copy');
     append(file, record('a', -2, 1, 'cross'), record('b', -1));
     if (kind === 'damage') fs.appendFileSync(file, 'torn\n');
+    if (kind === 'cut tail') fs.writeFileSync(other, JSON.stringify(record('a', -190, 1, 'cross')).slice(0, -1));
     if (kind === 'link') fs.symlinkSync(file, other);
     if (kind === 'packed') append(other + '.zst');
     if (kind === 'renamed') append(other.replace('rollout-', 'other-'));
@@ -652,7 +653,7 @@ for (const [reason, kinds] of Object.entries(causes)) for (const kind of kinds) 
       fs.openSync = (p, ...args) => { if (p === ${JSON.stringify(other)}) throw Error(); return open(p, ...args); };
       (await import('node:module')).syncBuiltinESMExports();` : '';
     f.turn(turn('one'));
-    const warning = ['packed', 'renamed'].includes(kind), failed = !warning && kind !== 'damage';
+    const warning = ['packed', 'renamed'].includes(kind), failed = !warning && !['damage', 'cut tail'].includes(kind);
     const doc = f.collect({ preload }), [row] = doc.rows;
     assert.deepEqual([row.usage?.inp, row.reason], [10, failed ? reason : 'in-progress']);
     if (warning) assert.equal(doc.issues[reason], 1);
