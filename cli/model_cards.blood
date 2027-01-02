@@ -64,9 +64,21 @@ test "resolve_lab_or_model and normalize_role check exact names and case" {
     assert resolve_lab_or_model("gemini-helium") == .Some("google")
     assert resolve_lab_or_model("claude-bogus").is_none()
     assert resolve_lab_or_model("anthropc").is_none()
-    assert normalize_role("Reviewer") == .Some("reviewer")
+    let roles = replay_roles()
+    let expected_roles = ["driver", "scout", "sweeper", "owner", "verifier", "reviewer"]
+    assert roles.len() == expected_roles.len()
+    for i in 0..roles.len() { assert normalize_role(roles[i]) == .Some(expected_roles[i].clone()) }
     assert normalize_role("axstack-Driver") == .Some("driver")
     assert normalize_role("unknown").is_none()
+    let labs = replay_labs()
+    let drivers = ["claudeAgent", "codex", "antigravity"]
+    let options = ["effort", "reasoningEffort", "thought_level"]
+    assert labs.len() == drivers.len() && labs.len() == options.len()
+    for i in 0..labs.len() {
+        assert canonical_lab(labs[i]) == labs[i]
+        assert provider_driver_for_lab(labs[i]) == drivers[i]
+        assert effort_option_for_lab(labs[i]) == options[i]
+    }
 }
 
 pub fn provider_driver_for_lab(lab: str) -> str {
@@ -83,4 +95,12 @@ pub fn effort_option_for_lab(lab: str) -> str {
     if c == "openai" { return "reasoningEffort" }
     if c == "google" { return "thought_level" }
     "effort"
+}
+
+priv fn replay_roles() -> Vec<str> {
+    ["driver", "scout", "sweeper", "owner", "verifier", "Reviewer"]
+}
+
+priv fn replay_labs() -> Vec<str> {
+    ["claude", "openai", "google"]
 }
