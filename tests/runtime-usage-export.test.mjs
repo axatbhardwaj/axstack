@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { append, codex, context, defaults, fixture, iso, prefix, rollout, run } from './usage-fixture.mjs';
+import { append, codex, context, defaults, fixture, iso, prefix, record, rollout, run } from './usage-fixture.mjs';
 
 const read = (file) => fs.readFileSync(file, 'utf8');
 const format = 'T3 changed its data format. Update the exporter for this version.';
@@ -55,7 +55,7 @@ function done(id, provider, n, fields = {}) {
 }
 function live(id, provider, start = -5, sign = -1, fields = {}) {
   return { id, provider, start, end: null, steps: [sign], reading: provider === g ? undefined : reading(sign),
-    usage: null, reason: provider === g ? 'until-ended' : provider === x ? 'unavailable' : 'not-measured', last: sign,
+    usage: null, reason: provider === g ? 'until-ended' : provider === x ? 'no-reading' : 'not-measured', last: sign,
     active: sign !== null && sign >= -15, ...fields };
 }
 const unknown = (reason) => ({ usage: null, reason });
@@ -493,7 +493,7 @@ test('only classified columns and payload properties are read', t => {
 
 const states = 'final live pending unknown incomplete';
 const reasons = 'invalid unavailable subagents partial requests-unknown no-total not-measured until-ended ' +
-  'window-boundary unsplit contradictory in-progress overlap ambiguous missing-log broken-log no-reading compressed-log unknown-log-name file-limit export-limit';
+  'legacy-counter window-boundary unsplit contradictory in-progress overlap ambiguous missing-log broken-log no-reading compressed-log unknown-log-name file-limit export-limit';
 test('the private schema is closed and the hand tally excludes uncertain rows', t => {
   const f = projection(t);
   for (const r of replay) f.turn(r);
@@ -623,6 +623,7 @@ const finish = (input = 30) => done('one', x, input, { start: -200, end: -5, ses
 test('Codex split includes the opening instant and requires full agreement', t => {
   const f = fixture(t);
   append(rollout(f), context('one', -200), codex(10, -190), codex(20, -180), codex(30, -100));
+  append(rollout(f), record('a', -190), record('b', -180, 2), record('c', -100, 3));
   for (const [turn, state] of [[start(), 'live'], [finish(), 'final'], [finish(40), 'unknown']]) {
     f.turn(turn);
     const [row] = f.collect().rows;
@@ -638,7 +639,7 @@ test('Codex activity uses only available signs through the snapshot', t => {
   for (const age of [14, 15, 16]) {
     const id = 'turn' + age;
     f.turn(start(id, id));
-    append(rollout(f, id), context(id, -30), codex(10, -age), codex(20, 1));
+    append(rollout(f, id), record('a', -age, 1, id, id), record('b', 1, 2, id, id));
   }
   for (const r of f.collect().rows) {
     if (r.turnId === 'missing') assert.deepEqual([r.usage, r.reason, r.lastActivityAt], [null, 'missing-log', iso(-5)]);
@@ -649,14 +650,14 @@ test('Codex activity uses only available signs through the snapshot', t => {
   }
 });
 
-const wait = 'No valid Codex request was found. Check --codex-logs or try again after Codex answers.';
 const changed = 'Codex changed its data format. Update the exporter for this version.';
-for (const open of [false, true]) test('Codex waits for request evidence, open=' + open, t => {
+for (const open of [false, true]) test('Codex flags missing request evidence, open=' + open, t => {
   const f = fixture(t);
   f.turn(open ? { ...start(), reading: reading(-1) } : { ...finish(), start: -30 });
   append(rollout(f));
-  preserve(f, wait);
+  assert.deepEqual(f.collect().issues, { 'no-reading': 1, 'all-unread': 1 });
   append(rollout(f), context('one', -30), codex(10, -10), codex(20, -8), codex(30, -5));
+  if (open) append(rollout(f), record('a', -10), record('b', -8, 2), record('c', -5, 3));
   assert.equal(f.collect().rows[0].requests, 3);
 });
 
@@ -674,27 +675,27 @@ test('Codex conflicts and invalid counts never yield a smaller amount', t => {
   const f = fixture(t);
   for (const id of ['a', 'b']) {
     f.turn({ ...start(id, id), nativeId: 'one' }, d => { d.turn.nativeTurnRef.nativeId = 'one'; });
-    append(rollout(f, id), context('one', -20), codex(10, -10));
+    append(rollout(f, id), record('a', -10, 2, 'one', id), record('a', -9, 2, 'one', id, 11));
   }
   f.turn(start('bad', 'bad'));
-  append(rollout(f, 'bad'), context('bad', -20), codex(10, -10), codex(11, -9, 1));
+  append(rollout(f, 'bad'), record('bad', -1, 1, 'bad', 'bad', 1));
   for (const row of f.collect().rows) {
     assert.equal(row.usage, null);
     assert.equal(row.reason, row.turnId === 'bad' ? 'contradictory' : 'ambiguous');
   }
 });
 
-test('each byte of an unfinished Codex line preserves the prior readings', t => {
-  const f = fixture(t), line = JSON.stringify(codex(210, -1));
+test('each byte of an unfinished Codex record preserves earlier answers', t => {
+  const f = fixture(t), line = JSON.stringify(record('last', -1, 21, 'cut0000', 'cut0000'));
   for (let i = 0; i <= line.length; i++) {
-    const id = 'cut' + i;
+    const id = 'cut' + String(i).padStart(4, '0');
     f.turn(start(id, id));
-    append(rollout(f, id), context(id, -30), ...Array.from({ length: 20 }, (_, j) => codex(10 * (j + 1), j - 25)));
-    fs.appendFileSync(rollout(f, id), line.slice(0, i));
+    append(rollout(f, id), ...Array.from({ length: 20 }, (_, j) => record(String(j), j - 25, j + 1, id, id)));
+    fs.appendFileSync(rollout(f, id), line.replaceAll('cut0000', id).slice(0, i));
   }
   const doc = f.collect();
   assert.equal(doc.rows.length, line.length + 1);
-  for (const r of doc.rows) assert.equal(r.requests, r.turnId === 'cut' + line.length ? 21 : 20);
+  for (const r of doc.rows) assert.equal(r.requests, Number(r.turnId.slice(3)) === line.length ? 21 : 20);
 });
 
 const task = { type: 'event_msg', timestamp: iso(-30), payload: { type: 'task_started', turn_id: 'one' } };
@@ -724,6 +725,12 @@ for (const recent of [true, false]) for (const cancelled of [true, false]) {
         if (mode === 'rename') obj.changed = obj[key];
         if (mode === 'type') obj[key] = ['private-marker-value'];
         else delete obj[key];
+        if (key === 'cache_write_input_tokens' && mode !== 'type') {
+          fs.rmSync(file, { force: true });
+          append(file, task, copy);
+          assert.equal(f.collect().issues['legacy-counter'], 1);
+          continue;
+        }
         probe(record.payload.info ? [task, copy] : [copy, codex(20, -8)]);
       }
     }
@@ -763,7 +770,7 @@ test('Codex damage and links cannot publish a smaller sum', t => {
   fs.symlinkSync(outside, file);
   check();
   fs.unlinkSync(file);
-  append(file, task, codex(10, -5));
+  append(file, record('a', -5));
   const bytes = () => [file, f.path, f.path + '-wal'].map(path => fs.readFileSync(path));
   const before = bytes();
   assert.equal(f.collect({ args }).rows[0].requests, 1);
@@ -778,29 +785,11 @@ test('file and export limits erase dependent live amounts', t => {
     append(file, context(id, -90));
     fs.truncateSync(file, 257 * 1024 ** 2);
     fs.appendFileSync(file, '\n');
-    append(file, context(id, -30), codex(10, -1));
+    append(file, record('a', -1, 1, id, id));
   }
   const { rows } = f.collect();
   assert.deepEqual([...new Set(rows.map(r => r.reason))].sort(), ['export-limit', 'file-limit']);
   assert.ok(rows.every(r => r.usage === null && r.requests === null));
-});
-
-test('Codex stops reading after a baseline before the relevant turns', t => {
-  const f = fixture(t), file = rollout(f);
-  f.turn({ ...start(), start: -10 });
-  append(file, 42, context('old', -100), codex(10, -95), task, codex(10, -10),
-    { type: 'event_msg', timestamp: iso(-8), payload: { type: 'token_count', info: null } },
-    { type: 'extension', timestamp: iso(-8), payload: { text: 'private-marker-extension' } }, codex(20, -1));
-  assert.equal(f.collect().rows[0].requests, 1);
-});
-
-test('flat totals add nothing even when last usage changes', t => {
-  const f = fixture(t), original = codex(10, -10), conflict = structuredClone(original);
-  f.turn(start());
-  conflict.payload.info.last_token_usage.input_tokens = 9;
-  append(rollout(f), task, original, conflict);
-  const [row] = f.collect().rows;
-  assert.deepEqual([row.usage, row.requests], [amount(10), 1]);
 });
 
 test('a missing native reference affects only the dependent Codex measurement', t => {
@@ -815,8 +804,8 @@ test('a missing native reference affects only the dependent Codex measurement', 
 test('a failed second file in a Codex session cannot hide use', t => {
   const f = fixture(t), other = rollout(f, 's', join(f.home, '.codex/archived_sessions'));
   f.turn(start());
-  append(rollout(f), task, codex(10, -10));
-  append(other, context('base', -50), codex(10, -45), task, codex(20, -1));
+  append(rollout(f), record('a', -10));
+  append(other, record('b', -1, 2));
   assert.equal(f.collect().rows[0].requests, 2);
   const preload = hook(`const open = fs.openSync;
     fs.openSync = (file, ...args) => {
@@ -824,17 +813,7 @@ test('a failed second file in a Codex session cannot hide use', t => {
       return open(file, ...args);
     };`);
   const [row] = f.collect({ preload }).rows;
-  assert.deepEqual([row.usage, row.reason], [null, 'broken-log']);
-});
-
-test('zero Codex readings reset the baseline without adding requests', t => {
-  const f = fixture(t), zero = codex(100, -5);
-  f.turn(start());
-  for (const key of counterFields) zero.payload.info.last_token_usage[key] = 0;
-  append(rollout(f), context('old', -210), codex(100, -209), task, zero);
-  assert.equal(f.collect().rows[0].usage, null);
-  append(rollout(f), codex(100, -4), codex(110, -2));
-  assert.equal(f.collect().rows[0].requests, 1);
+  assert.deepEqual([row.usage, row.reason], [amount(10), 'in-progress']);
 });
 
 test('partial and nested T3 amounts keep their marks even with matching requests', t => {
@@ -850,14 +829,14 @@ test('positive T3 input still requires a Codex request when a cache count is abs
   const f = fixture(t);
   f.turn(done('one', x, 10, { session: 's', total: { ...total(10), cachedInputTokens: undefined } }));
   append(rollout(f));
-  preserve(f, wait);
+  assert.equal(f.collect().issues['no-reading'], 1);
 });
 
 test('an oversized line alone provides no request evidence', t => {
   const f = fixture(t);
   f.turn({ ...start(), reading: reading(-1) });
   append(rollout(f), task, { type: 'image', timestamp: iso(-5), payload: 'x'.repeat(9 * 1024 ** 2) });
-  preserve(f, wait);
+  assert.equal(f.collect().rows[0].reason, 'file-limit');
 });
 
 for (const mode of ['home link', 'root link', 'alias', 'hard link', 'dangling']) test('Codex folder ' + mode, t => {
@@ -866,7 +845,7 @@ for (const mode of ['home link', 'root link', 'alias', 'hard link', 'dangling'])
   const args = mode === 'home link' ? [] : ['--codex-logs', link];
   f.turn(mode === 'dangling' ? start() : { ...start(), reading: reading(-1) });
   const file = rollout(f, 's', folder);
-  append(file, task, codex(10, -5));
+  append(file, record('a', -5));
   if (mode === 'hard link') {
     fs.mkdirSync(link);
     fs.linkSync(file, rollout(f, 's', link));
@@ -893,23 +872,6 @@ function mixed(t) {
   return f;
 }
 
-for (const [totals, last, expected, requests] of [
-  [[100, 600, 700], [100, 100, 100], 700, 3],
-  [[100, 100, 400], [100, 0, 0], 400, 2],
-  [[100, 110, 10, 20], [100, 10, 10, 10], 130, 4],
-]) test('Codex spending across ' + totals, t => {
-  const f = mixed(t);
-  f.turn(start());
-  let count = 0;
-  append(rollout(f), { ...task, payload: { ...task.payload, type: 'turn_started' } }, ...totals.map((n, i) => {
-    if (n < totals[i - 1]) count = 0;
-    if (n !== totals[i - 1]) count++;
-    return codex(n, i - 10, last[i], count);
-  }));
-  const row = f.row();
-  assert.deepEqual([row.usage.inp, row.requests], [expected, requests]);
-});
-
 for (const origin of ['rollback', 'history_base', 'parent_thread_id', 'forked_from_id', 'copy']) {
   test('Codex inherited history via ' + origin, t => {
     const f = mixed(t), rollback = origin === 'rollback', copy = origin === 'copy';
@@ -919,7 +881,7 @@ for (const origin of ['rollback', 'history_base', 'parent_thread_id', 'forked_fr
     if (copy) append(file, meta({}), context('parent', -31), codex(10, -31));
     append(file, task, codex(copy ? 20 : 10, -29));
     f.turn({ ...start(), start: -30, reading: reading(-1) });
-    assert.deepEqual([f.row().usage?.inp, f.row().requests], copy ? [10, 1] : [undefined, null]);
+    assert.deepEqual([f.row().reason, f.row().usage], ['no-reading', null]);
     if (!rollback) return;
     append(file, codex(20, -28), codex(30, -27));
     assert.equal(f.row().usage, null);
@@ -928,7 +890,7 @@ for (const origin of ['rollback', 'history_base', 'parent_thread_id', 'forked_fr
     append(file, context('next', -25), codex(40, -20), codex(50, -10));
     assert.deepEqual([f.row().usage.inp, f.row().usage.outp, f.row().requests], [20, 8, null]);
     const next = f.row({}, 'next');
-    assert.deepEqual([next.requests, next.usage.inp], [2, 20]);
+    assert.deepEqual([next.requests, next.usage], [null, null]);
   });
 }
 
@@ -936,8 +898,8 @@ for (const mode of ['crash', 'old', 'deleted', 'copy time']) test('Codex history
   const f = mixed(t), file = rollout(f);
   f.turn({ ...start(), start: mode === 'copy time' ? -200 : -30 });
   if (mode === 'copy time') {
-    append(file, task, codex(10, -10));
-    append(rollout(f, 's', join(f.home, '.codex/archived_sessions')), context('one', -200), codex(10, -181));
+    append(file, record('a', -10));
+    append(rollout(f, 's', join(f.home, '.codex/archived_sessions')), record('a', -181));
     return assert.equal(f.row().usage, null);
   }
   const old = codex(10, -60);
@@ -951,8 +913,7 @@ for (const mode of ['crash', 'old', 'deleted', 'copy time']) test('Codex history
   if (mode === 'crash') fs.appendFileSync(file, '{"type":\n');
   else f.turn({ ...start('old', 'other'), start: -80 });
   append(file, task, codex(20, -10));
-  assert.equal(f.row().usage?.inp, mode === 'old' ? undefined : 10);
-  if (mode === 'old') assert.equal(f.row().reason, 'contradictory');
+  assert.equal(f.row().reason, mode === 'crash' ? 'broken-log' : 'no-reading');
   if (mode === 'crash') assert.deepEqual([f.row({}, 'old').usage.inp, f.row({}, 'old').requests], [10, null]);
 });
 
@@ -988,27 +949,6 @@ for (const mode of ['missing', 'empty', 'file', 'loop', 'denied']) test('Codex s
   assert.equal(f.row(options, 'end').usage.inp, 10);
 });
 
-for (const missing of ['cache writes', 'turn ID']) test('old Codex record just before start lacks ' + missing, t => {
-  const f = mixed(t), prior = context('prior', -31), entry = codex(10, -30.1);
-  if (missing === 'cache writes') delete entry.payload.info.last_token_usage.cache_write_input_tokens;
-  else delete prior.payload.turn_id;
-  f.turn({ ...start(), start: -30 });
-  append(rollout(f), prior, entry, task, codex(20, -28));
-  assert.equal(f.row().usage?.inp, missing === 'turn ID' ? 10 : undefined);
-});
-
-test('a Codex reset can revisit a vector before an unexplained output drop', t => {
-  const f = mixed(t), drop = codex(30, -2);
-  f.turn(start());
-  drop.payload.info.total_token_usage.output_tokens = 1;
-  append(rollout(f), task, codex(10, -10), codex(20, -9),
-    { type: 'event_msg', timestamp: iso(-8), payload: { type: 'thread_rolled_back' } },
-    codex(10, -7), codex(20, -6));
-  assert.deepEqual([f.row().usage.inp, f.row().requests], [40, 4]);
-  append(rollout(f), drop);
-  assert.deepEqual([f.row().usage, f.row().requests, f.row().reason], [null, null, 'ambiguous']);
-});
-
 test('a compressed Codex sibling explains missing readings', t => {
   const f = mixed(t), file = rollout(f);
   f.turn({ ...finish(), start: -30 });
@@ -1029,7 +969,7 @@ test('readable Codex turns coexist with renamed logs and migration drafts', t =>
   const f = mixed(t), file = rollout(f, 'session-uuid');
   f.turn(start('one', 'session-uuid'));
   f.turn(start('two', 'session-uuid'));
-  append(file, task, codex(10, -5));
+  append(file, record('a', -5, 1, 'one', 'session-uuid'));
   append(file.replace('/rollout-', '/.rollout-') + '.rewrite.tmp', 42);
   assert.deepEqual(f.collect().issues, {});
   append(file.replace('.jsonl', '-extra.jsonl'), 42);
@@ -1037,25 +977,9 @@ test('readable Codex turns coexist with renamed logs and migration drafts', t =>
   assert.equal(f.row({}, 'two').reason, 'unknown-log-name');
 });
 
-test('a malformed Codex header cannot make inherited usage look fresh', t => {
-  const f = mixed(t);
-  f.turn(start());
-  append(rollout(f), meta(null), task, codex(10, -5));
-  preserve(f, changed);
-});
-
-test('a rise spanning a torn Codex request is not all charged to the next turn', t => {
-  const f = mixed(t), file = rollout(f);
-  f.turn({ ...start(), start: -30 });
-  append(file, context('old', -60), codex(10, -45));
-  fs.appendFileSync(file, JSON.stringify(codex(20, -40)).slice(0, -5) + '\n');
-  append(file, task, codex(30, -10));
-  assert.deepEqual([f.row().usage, f.row().reason], [null, 'ambiguous']);
-});
-
-for (const origin of ['fork', 'rollback']) for (const [first, earlier, finished, known] of [
-  [-200, false, false, true], [-200, true, false, true],
-  [-180, false, false, false], [-170, false, false, false], [-200, false, true, false],
+for (const origin of ['fork', 'rollback']) for (const [first, earlier, finished] of [
+  [-200, false, false], [-200, true, false],
+  [-180, false, false], [-170, false, false], [-200, false, true],
 ]) test(`long Codex ${origin} first=${first} earlier=${earlier} finished=${finished}`, t => {
   const f = mixed(t), file = rollout(f, origin === 'rollback' ? 's_branch' : 's');
   append(file, meta(origin === 'fork' ? { forked_from_id: 'parent' } : {}));
@@ -1067,15 +991,7 @@ for (const origin of ['fork', 'rollback']) for (const [first, earlier, finished,
     total: finished ? { ...total(20), outputTokens: 8, cachedInputTokens: 4, cacheCreationTokens: 2 } : undefined });
   append(file, context('one', -210), codex(50, first), codex(60, -100));
   const row = f.row();
-  assert.deepEqual([row.usage, row.requests], known ? [amount(10), 1] : [null, null]);
-});
-
-test('Codex accepts anonymous context and future starts, but excludes future usage', t => {
-  const f = mixed(t), file = rollout(f);
-  f.turn(start());
-  append(file, meta({ forked_from_id: 'p' }), context(undefined, -31), codex(10, -30),
-    { ...task, timestamp: iso(1 / 60) }, context(null, -5), codex(20, -4), codex(30, 1));
-  assert.deepEqual([f.row().requests, f.row().usage.inp], [1, 10]);
+  assert.deepEqual([row.usage, row.requests], [null, null]);
 });
 
 test('a full Codex context alone never makes the host wait', t => {
@@ -1083,20 +999,6 @@ test('a full Codex context alone never makes the host wait', t => {
   f.turn({ ...start(), reading: { updatedAt: iso(-1), usedTokens: 100, inputTokens: 0, outputTokens: 0 } });
   append(rollout(f), task, codex(0, -1, 0, 0));
   assert.equal(f.row().usage, null);
-});
-
-test('Codex counts only attributable first readings', t => {
-  const f = mixed(t);
-  for (const [id, base, last, expected] of [['lost', 0, 20], ['gap', 5, 20], ['incomplete', 0, 0], ['compact', 10, 0, 47]]) {
-    const file = rollout(f, id);
-    f.turn(start(id, id));
-    if (base) append(file, context('before', -90), codex(base, -80, base, 1));
-    if (last) append(file, context('lost', -60));
-    const n = base ? 2 : 1, sum = base + (last ? 30 : base ? 40 : 100);
-    append(file, context(id, -30), codex(sum, -20, last, n), codex(sum + (base ? 7 : 200), -5, base ? 7 : 200, n + 1));
-    const row = f.row({}, id);
-    assert.deepEqual([row.usage?.inp, row.requests, row.reason], [expected, expected ? 2 : null, expected ? 'in-progress' : 'ambiguous']);
-  }
 });
 
 test('generated Codex histories preserve bookings across starts, endings and log edits', t => {
@@ -1138,6 +1040,7 @@ test('generated Codex histories preserve bookings across starts, endings and log
           const label = [kind, ending, replay, edit, id].join(' ');
           if (!open && begin >= -180) assert.deepEqual(row.usage, { inp: sum, outp: 4 * n, cached: 2 * n, created: n }, label);
           if (partial) assert.equal(row.reason, 'partial', label);
+          if (open) return assert.deepEqual([row.usage, row.reason], [null, 'no-reading'], label);
           if (!partial && ['intact', 'repeat'].includes(edit) && local) assert.ok(row.usage, label);
           if (!row.usage) return assert.equal(row.requests, null, label);
           assert.ok(row.usage.inp > 0, label);
@@ -1149,7 +1052,7 @@ test('generated Codex histories preserve bookings across starts, endings and log
       }
   const doc = f.collect(), rows = new Map(doc.rows.map(row => [row.turnId, row]));
   checks.forEach((check, i) => check(rows.get('id' + i)));
-  for (const id of successors) assert.deepEqual([rows.get(id).usage, rows.get(id).reason], [null, 'ambiguous'], id);
+  for (const id of successors) assert.deepEqual([rows.get(id).usage, rows.get(id).reason], [null, 'no-reading'], id);
 });
 
 test('a resumed Codex turn with only a replay leaves a partial booking unchanged', t => {
@@ -1167,6 +1070,97 @@ for (const [begin, end] of [[-200, null], [-200, -1], [-60, -1]]) {
     append(file, context('one', begin), codex(10, begin + 5), codex(100, -40, 90, 2), codex(50, -10, 20, 1));
     const row = f.row();
     if (begin === -60) assert.deepEqual([row.usage.inp, row.requests], [120, null]);
-    else assert.deepEqual([row.usage, row.requests, row.reason], [null, null, 'ambiguous']);
+    else assert.deepEqual([row.usage, row.requests, row.reason], [null, null, end ? 'ambiguous' : 'no-reading']);
   });
 }
+
+test('Codex never credits a lost prior answer to a refused turn', t => {
+  const f = mixed(t), file = rollout(f);
+  f.turn({ ...start(), start: -30, reading: reading(-1) });
+  append(file, context('old', -60), codex(60, -55, 60), task, codex(80, -10, 20));
+  assert.deepEqual([f.row().reason, f.row().usage], ['no-reading', null]);
+  append(file, codex(100, -5), context(7, -290), context(undefined, -4), meta(null), codex(20, -3),
+    { type: 'compacted', timestamp: iso(-1), payload: { latest_token_usage_record: record('copy', -1).payload } });
+  assert.equal(f.row().usage, null);
+});
+
+test('Codex checks record types only when relevant and preserves the last export', t => {
+  const f = fixture(t), file = rollout(f);
+  f.turn(start());
+  for (const key of ['thread_id', 'turn_id', 'response_id', 'usage', 'turn_token_usage',
+    ...['usage', 'turn_token_usage'].flatMap(b => Object.keys(record('a', -1).payload.usage).map(k => b + '.' + k))]) {
+    const bad = record('a', -900), [block, field] = key.split('.');
+    if (field) bad.payload[block][field] = '10';
+    else delete bad.payload[block];
+    fs.rmSync(file, { force: true });
+    append(file, bad, record('b', -1));
+    assert.equal(f.collect().rows[0].usage.inp, 10);
+    fs.unlinkSync(f.out);
+    append(file, { ...bad, timestamp: iso(-1) });
+    preserve(f, changed);
+  }
+});
+
+for (const fault of ['negative', 'fraction', 'cached', 'total', 'conflict']) test('Codex record ' + fault, t => {
+  const f = mixed(t), a = record('a', -190), b = record('b', -10, 2);
+  f.turn(start());
+  if (fault === 'negative') b.payload.usage.output_tokens = -1;
+  if (fault === 'fraction') b.payload.usage.input_tokens = 1.5;
+  if (fault === 'cached') b.payload.usage.cached_input_tokens = 10;
+  if (fault === 'total') b.payload.turn_token_usage.output_tokens--;
+  append(rollout(f), b, a);
+  if (fault === 'conflict') append(rollout(f, 's_copy'), record('b', -5, 2, 'one', 's', 9));
+  assert.deepEqual([f.row().reason, f.row().usage], [fault === 'conflict' ? 'ambiguous' : 'contradictory', null]);
+});
+
+test('seeded Codex answer histories never exceed true usage', t => {
+  const f = fixture(t), histories = new Map();
+  let seed = 91753;
+  const random = n => Math.floor((seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) * n / 2 ** 32);
+  for (let i = 0; i < 250; i++) {
+    const id = 'run' + i, file = rollout(f, id), fork = rollout(f, id + '_branch');
+    const truth = [-181, -180, -10, 0, 1].map((at, j) => ({ at, key: 'id' + j, input: 5 + random(30) }));
+    const log = truth.map(({ at, key, input }) => record(key, at, 100, id, id, input));
+    const faults = truth.map(() => random(5)), kept = [];
+    f.turn(start(id, id));
+    append(file, record('other', -1, 100, 'other', id), record('child', -2, 100, id, 'child'));
+    append(fork, meta({ forked_from_id: 'p' }), context('old', -290), codex(10, -290));
+    for (const j of [3, 0, 2, 4, 1]) {
+      const line = log[j], fault = faults[j];
+      if (!fault) continue;
+      if (fault === 1) { fs.appendFileSync(file, '{"type":\n'); continue; }
+      append(fault === 2 ? fork : file, line);
+      if (fault === 3) append(file, line);
+      if (fault === 4) append(fork, { ...line, payload: { ...line.payload, session_id: 'resumed' } });
+      if (truth[j].at >= -180 && truth[j].at <= 0) kept.push(truth[j]);
+    }
+    histories.set(id, { truth, faults, kept });
+  }
+  const rows = f.collect().rows;
+  assert.equal(rows.length, histories.size);
+  for (const row of rows) {
+    const history = histories.get(row.turnId), n = history.kept.length;
+    const inp = history.kept.reduce((sum, a) => sum + a.input, 0);
+    const expected = n ? { inp, cached: n * 2, created: n, outp: n * 4 } : null;
+    assert.deepEqual([row.usage, row.requests], [expected, n || null], JSON.stringify(history));
+  }
+});
+
+test('Codex scans past an old turn and ignores markers and clock setbacks', t => {
+  const f = mixed(t), file = rollout(f);
+  f.turn(start());
+  f.turn(done('prior', x, 10, { start: -50, end: -40, session: 's' }));
+  append(file, record('a', -10), context('old', -300), codex(10, -290), context('prior', -50), codex(20, -40),
+    task, codex(30, -10), codex(10, -200), record('b', -15, 2));
+  assert.deepEqual([f.row().usage.inp, f.row().requests], [20, 2]);
+  assert.equal(f.row({}, 'prior').requests, 1);
+});
+
+test('Codex keeps answers across unreadable markers and divergent reading copies', t => {
+  const f = mixed(t), file = rollout(f);
+  f.turn(start());
+  append(file, codex(10, -20), context(7, -15), codex(20, -10), record('a', -10));
+  fs.appendFileSync(file, 'damaged\n');
+  append(rollout(f, 's_copy'), meta({ forked_from_id: 'p' }), task, codex(10, -20), codex(25, -10, 15, 2), record('a', -5));
+  assert.deepEqual([f.row().usage, f.row().requests], [amount(10), 1]);
+});
