@@ -167,8 +167,10 @@ test "emergency_quota and review_reserve use tightest remaining window" {
     let reserve_weekly = PoolState { lab: "google", remaining: .Some(7.5), sessionRemaining: .Some(50.0) }
     let healthy = PoolState { lab: "claude", remaining: .Some(20.0), sessionRemaining: .Some(20.0) }
     let empty = PoolState { lab: "claude", remaining: .Some(0.0), sessionRemaining: .Some(50.0) }
+    let weekly_only = PoolState { lab: "openai", remaining: .Some(60.0), sessionRemaining: .None }
     assert emergency_quota(low_session) && !emergency_quota(reserve_weekly) && !emergency_quota(empty)
     assert review_reserve(reserve_weekly) && review_reserve(low_session) && !review_reserve(healthy)
+    assert !emergency_quota(weekly_only) && !review_reserve(weekly_only)
 }
 
 test "quota report decodes null quotaPressure, null fable, and null fable.used" {
