@@ -77,6 +77,22 @@ design to Decide. Keep unrelated work moving.
   deterministic checks (file, link, anchor and whitespace checks) plus diff
   review only — never spin up agent reruns or eval sessions to test skill
   updates.
+- **Break and stress-test swarm (mandatory after non-trivial builds):**
+  Skip only for tiny, obvious single-step edits; skills and Markdown docs
+  stay deterministic-only. After building a non-trivial feature or system,
+  run an adversarial
+  [Shared board swarm](../axstack-observe/SKILL.md#shared-board-swarms)
+  (2 waves on hard or high-risk systems) probing edge cases, malformed
+  inputs, fault injection, race conditions, boundary invariants, recovery
+  paths and load or stress behavior. Target local isolated instances only —
+  never run fault injection or load against shared, staging or production
+  services without explicit consent. Give every probe isolated ports and
+  temp data (worktrees do not isolate services), keep performance timings
+  strictly sequential on one quiet host and treat probes as throwaway
+  (turn only confirmed breaks into lasting tests). Workers post
+  reproducible `break` entries with exact repro steps and sources; `Neon`,
+  `Opus` and `Sol` synthesize confirmed breaks versus noise so builders
+  repair real defects before final review.
 - **Independent verification (proportionate review):** Follow
   [Evidence and Council](../axstack-observe/SKILL.md#evidence-and-council).
   Obtain **one fresh outside reviewer** for ordinary changes (capped at 2

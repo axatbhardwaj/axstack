@@ -12,6 +12,14 @@ no implementation plan.
 
 ## Choose a design
 
+- **Spec and plan swarm (mandatory for non-trivial specs and plans):**
+  Skip only for tiny, obvious single-step changes. Before locking a design,
+  spec, or multi-ticket plan, run a
+  [Shared board swarm](../axstack-observe/SKILL.md#shared-board-swarms)
+  (2 waves on hard problems) across requirements, live callers, prior art,
+  failure modes, edge cases and dependency risks. Have `Neon`, `Opus` and
+  `Sol` synthesize the frozen board blind into design options, trade-offs
+  and unresolved dissent before finalizing the spec or plan.
 - **Exhaust the design space proportionally:** For non-trivial or
   hard-to-reverse choices, compare two or three structurally distinct
   options — always including doing nothing, subtracting complexity or the

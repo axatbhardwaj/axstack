@@ -16,17 +16,24 @@ designers and reviewers can test the direction itself.
 ## Grill me
 
 1. **Observe first:** Check what already works and resolve factual
-   questions through Observe before asking the user. Never stall on a fact
-   you can verify yourself. If records disagree, name the conflict.
+   questions through Observe before asking the user. For non-trivial
+   scoping or planning that depends on broad codebase, caller, doc, or
+   prior-art facts, run a [Shared board swarm](../axstack-observe/SKILL.md#shared-board-swarms)
+   first. Never stall on a fact you can verify yourself. If records
+   disagree, name the conflict.
 2. **Attack the premise and choose the smallest adequate change:** Test
    assumptions against a concrete example. Push back candidly with evidence
    when doing nothing, subtracting complexity or removing an unneeded guard
-   beats building something new. For substantial or ambiguous work (skip for
-   routine, clear requests), run a quick **multi-family premise check** —
-   ask both outside model families independently what could invalidate the
-   premise, which constraints conflict and what questions would change
-   scope — reserving [Council](../axstack-observe/SKILL.md#evidence-and-council)
-   for consequential or genuinely disputed choices.
+   beats building something new. For non-trivial planning or ambiguous
+   scope (skip only for tiny, obvious single-step requests), run a
+   **planning and premise swarm** via
+   [Shared board swarms](../axstack-observe/SKILL.md#shared-board-swarms)
+   (reusing step 1's frozen board when it already covers the premise) so
+   cheap workers surface hidden constraints, live callers and
+   counter-examples on the board and frontier synthesizers (`Neon`, `Opus`,
+   `Sol`) challenge the premise before locking scope — reserving
+   [Council](../axstack-observe/SKILL.md#evidence-and-council) for
+   consequential or genuinely disputed choices.
 3. **One material question at a time:** Map which decisions depend on
    others. When scope crosses module or service boundaries, name each side's
    independent contract upfront so unrelated concerns stay decoupled. Ask
