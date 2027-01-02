@@ -758,7 +758,7 @@ test('Claude waits silently with its last T3 time and no amount', t => {
 
 test('three providers keep their hand totals when Claude finishes', t => {
   const f = fixture(t);
-  const pending = 'unknown until the turn ends';
+  const pending = 'usage unknown until the turn ends';
   const claudeTurn = (id, start, end, input) => ({
     ...turn(id, end, input, 1), thread: tid + 'c', provider: 'claudeAgent', start,
   });
@@ -787,6 +787,11 @@ test('three providers keep their hand totals when Claude finishes', t => {
       [[end ? 65 : 54, null, null], [38, 2, 15], [14, null, null]]);
     assert.equal(result.ranking, 'incomplete');
     assert.equal(host.confirmed, end ? 2 : 3);
+    if (!end) {
+      assert.match(result.text, /thread at row .*claudeAgent-sample.*tokens 54 \(partial\).*usage unknown until the turn ends/);
+      assert.match(result.text, /Incomplete coverage · ranking incomplete/);
+      assert.match(host.measurement, /partial/);
+    }
     const gaps = {
       edge: 'too close to or across the window boundary',
       one: 'still running',
@@ -797,5 +802,33 @@ test('three providers keep their hand totals when Claude finishes', t => {
     assert.equal(result.affectedTurns.length, result.affectedCount);
     assert.deepEqual(Object.fromEntries(result.affectedTurns.map(r => [rows[r.position - 1].turnId, r.reason])), gaps);
     for (const r of result.affectedTurns) assert.ok(result.text.includes('row ' + r.position + '  ' + r.measurement + '  ' + r.reason));
+  }
+});
+
+test('Claude warns once only when all completed totals disappear despite usage', t => {
+  const reading = { inputTokens: 7, updatedAt: iso(-5) };
+  const unavailable = { usageStatus: 'unavailable', hasSubagents: false };
+  for (const [status, sign, total, warn] of [
+    ['completed', reading, undefined, true],
+    ['completed', reading, unavailable, false],
+    ['completed', reading, turn('ok', -1).total, false],
+    ['completed', undefined, undefined, false],
+    ['completed', { ...reading, inputTokens: 0 }, undefined, false],
+    ['cancelled', reading, undefined, false],
+    ['interrupted', reading, undefined, false],
+    ['failed', reading, undefined, false],
+  ]) {
+    const f = fixture(t);
+    const base = { provider: 'claudeAgent', start: -30, end: -5, status, reading: sign };
+    f.turn({ ...base, id: 'one', total: null });
+    f.turn({ ...base, id: 'two', total });
+    f.turn({ ...base, id: 'outside', start: -210, end: -200, total: unavailable });
+    const doc = f.collect();
+    assert.deepEqual(doc.issues, warn ? { 'no-claude-totals': 1 } : {});
+    const result = report(f);
+    assert.equal(result.ranking, 'incomplete');
+    assert.equal(result.problems.length, Number(warn));
+    assert.equal(result.text.split('T3 may have changed').length, warn ? 2 : 1);
+    if (warn) assert.match(result.problems[0], /No completed Claude turn on alpha/);
   }
 });
