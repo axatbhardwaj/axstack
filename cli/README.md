@@ -122,8 +122,8 @@ The launch helper (`launch.mjs`) and dispatcher (`dispatch.mjs`) apply
 the same quota and eligibility rules used for launches. Only drivers
 can change models on scores. The `cards` entry in `--config` goes only
 to drivers. Pass `--cards FILE` to require a specific file for any of
-the five launch helper roles, or omit it to let the helper use its
-usual file for drivers. A cards file older than 30 days is refused for
+the five launch helper roles. Leave out both `--cards` and the `cards`
+entry in `--config` to let the helper use its usual file for drivers. A cards file older than 30 days is refused for
 a driver from `--config` and for all five launch helper roles with
 `--cards`. Rebuild the file or remove the `cards` entry from `--config`.
 The reason explains how the task affected the decision. A supplied
