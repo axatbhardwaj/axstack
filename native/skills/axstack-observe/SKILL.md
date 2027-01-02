@@ -120,7 +120,7 @@ Do not build or invoke custom CLI routers to enforce it.
 | **Routine and feature implementation** (`[CRW]`) | Sol (high), Astra (medium/high), or Neon (high) | One writing family per PR; prefer available capacity |
 | **Read-only scouting and triage** (`[SCT]`) | Haiku, Terra, or Helium (medium) | Disjoint read-only slices; synthesize on a frontier model |
 | **Independent review** (`[INS]`) | Fresh outside-family frontier model (high) | Must be a different family from the author; a Commander's model may review freshly if it did not write or repair |
-| **High-risk Council** (`[ELD]`) | Claude, OpenAI and Google (high) | Only for consequential, disputed or high-risk choices; proceed with two healthy families if one is exhausted |
+| **High-risk Council** (`[ELD]`) | Opus (`max`), Astra (`max`) and Neon (`xhigh`) | Run all three together. If one family is exhausted, use the two healthy families. |
 
 Keep capacity balanced across healthy families, avoid running any family
 dry, never silently substitute an unavailable model mid-turn and never use
@@ -145,7 +145,9 @@ so work converges instead of spiraling:
   head and proof, from an outside family, and resolve real dissent before
   approving. Skip heavy activity-paging audits unless a run is missing or
   contested.
-- **Council (sparingly):** Use blind proposals and fresh high-effort judges
-  (excluding self-votes) **only** for consequential, irreversible or
-  genuinely disputed design choices — never for routine implementation
-  details or infinite retry loops.
+- **Council (sparingly):** Reserve Council for consequential or genuinely
+  disputed choices. Never use it to restart a stalled review loop. Apply
+  the [Council settings](#model-routing) to blind proposals and fresh judges.
+  Exclude self-votes. In every brief,
+  ask for the **simplest and most suitable design** that meets the spec.
+  Note speculative edge cases instead of building for them.

@@ -32,7 +32,7 @@ no implementation plan.
   future needs.
 - **Use Council sparingly:** Reserve
   [Council](../axstack-observe/SKILL.md#evidence-and-council) for
-  consequential, irreversible or genuinely disputed architectural choices.
+  consequential or genuinely disputed architectural choices.
 - **Prototype risky unknowns:** If one technical unknown could flip the
   choice, run a short isolated throwaway proof of concept with a clear
   failure criterion and capped scope. Record what happened and what remains
