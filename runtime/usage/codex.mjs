@@ -117,13 +117,17 @@ function event({ bytes, tail }, group, doc) {
     if (!tail || !(error instanceof SyntaxError)) return { damaged: true };
     return;
   }
-  if (group.owners && value?.type !== 'token_usage_record') return;
+  if (group.owners && value?.type !== 'token_usage_record') {
+    try { group.edge = doc.time(value?.timestamp) ?? doc.now; } catch { group.edge = doc.now; }
+    return;
+  }
   if (!object(value) || typeof value.type !== 'string') throw changed;
   let at;
   try { at = doc.time(value.timestamp); } catch { throw changed; }
   if (at === null) throw changed;
   const p = value.payload;
   if (group.owners) {
+    group.edge = at;
     try { if (at <= doc.now) answer(group, p, at); }
     catch (error) { if (error !== changed || at >= group.since) throw error; }
     return;
@@ -163,9 +167,11 @@ function scan(file, { listed, branch }, group, doc, budget) {
     const events = [];
     let header = false;
     let prior;
+    // The next dated line bounds older damage only for turns without answers.
+    group.edge = doc.now;
     for (const line of backwards(fd, stat.size, budget, group)) {
       const e = event(line, group, doc);
-      if (e?.damaged) group.damaged = true;
+      if (e?.damaged && (group.damaged === undefined || group.edge > group.damaged)) group.damaged = group.edge;
       if (group.owners) continue;
       if (!e || e.at > doc.now && e.context === undefined && e.origin === undefined) continue;
       if (e.origin !== undefined) { header = e.origin; continue; }
@@ -277,7 +283,8 @@ export function readCodex(doc, roots) {
     const group = groups.get(session);
     if (open && native) {
       live.set(session, group);
-      if (start !== null && start < (group.liveSince ?? doc.now)) group.liveSince = start;
+      const since = start ?? doc.from;
+      if (since < (group.liveSince ?? doc.now)) group.liveSince = since;
       turn.answers = new Map();
       turn.high = {};
     }
@@ -303,8 +310,9 @@ export function readCodex(doc, roots) {
   }
   for (const dir of resolved) discover(groups, dir);
   // Resolve finished rows first. A live marker cannot extend a finished scan.
+  const finished = new Set(doc.codex.filter(t => !t.open).map(t => t.native));
   if (scans.length) for (const group of groups.values()) {
-    if (group.onlyLive && group.byId.size) scans.push(group);
+    if (group.onlyLive && [...group.byId.keys()].some(id => finished.has(id))) scans.push(group);
   }
   for (const group of groups.values()) {
     for (const warning of group.warnings) doc.issues[warning] = (doc.issues[warning] ?? 0) + 1;
@@ -318,7 +326,12 @@ export function readCodex(doc, roots) {
     if (!group.files.size) group.problem ??= warning ?? 'missing-log';
     for (const [file, info] of group.files) {
       try {
+        const previous = group.problem;
         scan(file, info, group, doc, budget);
+        if (group.owners && group.problem?.endsWith('-limit')) {
+          if (!group.limit || group.edge > group.limit.at) group.limit = { at: group.edge, reason: group.problem };
+          group.problem = previous;
+        }
       } catch (error) {
         if (error === changed && (group.owners || !group.onlyLive)) throw error;
         group.problem ??= 'broken-log';
@@ -344,11 +357,12 @@ export function readCodex(doc, roots) {
           const all = sum(turn.requests);
           if (!all || Object.keys(all).some(k => all[k] > turn.high[k])) turn.problem ??= 'contradictory';
           turn.read = turn.requests.some(e => e.at >= doc.from);
-          if (group.problem === 'file-limit' || group.problem === 'export-limit') {
-            if (turn.read && turn.start !== null && turn.start >= doc.from && turn.start <= doc.now) turn.limit = group.problem;
-            else turn.problem = group.problem;
-          }
-          if (!turn.read) turn.problem ??= group.problem ?? (group.damaged ? 'broken-log' : warning);
+          const since = turn.read ? null : turn.start ?? doc.from;
+          const failure = group.problem ?? (group.limit && (since === null || group.limit.at >= since) ? group.limit.reason : null);
+          const damage = group.damaged !== undefined && (since === null || group.damaged >= since);
+          if (!turn.read || turn.start === null || turn.start < doc.from || turn.start > doc.now) {
+            turn.problem ??= failure ?? (damage ? 'broken-log' : warning);
+          } else turn.limit = failure;
         } else {
           turn.read = group.seen.has(native);
           turn.problem ??= group.problem ?? group.bad.get(native) ?? (turn.requests.length ? null : warning);
