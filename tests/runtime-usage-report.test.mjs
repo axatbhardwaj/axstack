@@ -607,16 +607,18 @@ test('Codex waits for its first answer without a source failure', t => {
   assert.equal(report(f).tokens, null);
 });
 
-for (const start of [-181, -180, -10, null]) test('Codex hidden original at file limit, start=' + start, t => {
-  const f = fixture(t), file = rollout(f), known = start !== null && start >= -180;
-  f.turn({ ...turn('one'), start, requested: -10, ...start === null ? { status: 'pending', runStatus: 'starting' } : {} });
-  append(file, record('a', -300));
-  fs.truncateSync(file, 257 * 1024 ** 2);
-  fs.appendFileSync(file, '\n');
-  append(file, record('a', -1));
-  const [row] = f.collect().rows;
-  assert.deepEqual([row.reason, row.state, row.usage?.inp], ['file-limit', known ? 'live' : 'unknown', known ? 10 : undefined]);
-  const result = report(f, [f.out], 2);
-  assert.match(result.text, /file-limit/);
-  assert.equal(/at least/.test(result.text), known);
-});
+for (const size of [9, 257]) for (const start of [-181, -180, -10, null]) {
+  test(`Codex hidden original at file limit, start=${start}, MiB=${size}`, t => {
+    const f = fixture(t), file = rollout(f), known = start !== null && start >= -180;
+    f.turn({ ...turn('one'), start, requested: -10, ...start === null ? { status: 'pending', runStatus: 'starting' } : {} });
+    append(file, record('a', -300));
+    fs.truncateSync(file, size * 1024 ** 2);
+    fs.appendFileSync(file, '\n');
+    append(file, record('a', -1));
+    const [row] = f.collect().rows;
+    assert.deepEqual([row.reason, row.state, row.usage?.inp], ['file-limit', known ? 'live' : 'unknown', known ? 10 : undefined]);
+    const result = report(f, [f.out], 2);
+    assert.match(result.text, /file-limit/);
+    assert.equal(/at least/.test(result.text), known);
+  });
+}
