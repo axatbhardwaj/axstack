@@ -1,48 +1,36 @@
 # Working on Axstack
 
 Start with the [skill that fits the request](native/README.md), because
-each phase can run independently. Keep the six folders together under
-`native/skills/`, because the other five link to Observe's shared rules.
+each phase can run independently. Keep the four folders together under
+`native/skills/`, because the other three link to Observe's shared rules.
 
 ## Changes and review
 
-- Use T3 Code and its `delegate_task` for all delegation, so that one
-  Commander can reconcile every attempt. Keep writers in isolated worktrees
-  with disjoint files and one writing family per PR. Workers never push or merge.
-- Keep facts and plans read-only, because a proposal or workflow result
+- Keep Axstack pure Markdown. Do not reintroduce CLI dispatchers, runtime
+  code, or code-enforced routing without an explicit user decision.
+- Use T3 Code's `delegate_task` for delegated work. Keep parallel writers
+  in isolated worktrees with disjoint files and one writing family per PR.
+  Workers never push or merge.
+- Keep facts and plans read-only, because a proposal or research note
   cannot grant authority. Respect user holds, repository protections and
-  human-only credentials. Obtain the required human consent before live
-  effects, staging or production changes and irreversible actions.
-- Treat **every change here as sensitive** and use `--security` on applicable
-  dispatch and PR checks, because these skills guide other projects.
-  Require the fresh high-effort blind outside reviewers governed by
-  [Observe](native/skills/axstack-observe/SKILL.md#evidence-and-council).
-  Have them independently check the original intent, exact base, head, diff
-  and proof. Resolve dissent and repeat review after repairs. Keep internal
-  reviews private.
+  human-only credentials. Obtain human consent before live effects,
+  staging or production changes and irreversible actions.
+- **Proportionate review (capped at 2 rounds):**
+  - **Ordinary changes** (skills, docs, workflow improvements): require
+    **one fresh independent reviewer** from a different model family than
+    the author to check intent, diff, links and CI. Stop and escalate to
+    the user if unresolved after 2 rounds.
+  - **High-risk changes** (stop policy [`.axstack/stops.json`](.axstack/stops.json),
+    security, auth, funds, migrations or production configuration):
+    require **two fresh high-effort reviewers** from distinct outside model
+    families.
 - Honor [the stop policy](.axstack/stops.json) from the base revision, so
-  that a proposed change cannot authorize itself. Changes to that stop-policy
-  file still require enhanced paired review and all usual merge checks.
-- Verify discovery and sibling links in disposable profiles. Leave live
-  profiles untouched. Reuse real task evidence and try a few targeted real
-  examples only for gaps in changed behavior. Skill Markdown or wording alone
-  requires no disposable Review Manager passes, failing baselines, blind A/B
-  trials, judges, wording assertions or prose unit tests.
-- Keep operational safeguards for changes to live review authority, routing,
-  publishing, state or recovery, even in Markdown. For installations, require
-  clearance, separate backups, private file protections, interruption recovery,
-  undo and readback. Verify the next naturally scheduled pass.
-- During ordinary review, flag tests that duplicate coverage or pin incidental
-  wording without catching a distinct failure. Keep meaningful behavior,
-  migration, rollback and safety checks regardless of size. Consider size
-  exceptions case by case. Never remove tests wholesale, weaken required
-  outside review or add a separate round or gate for this check.
-- Use signed, single-file conventional commits and run the repository hook,
-  so that each change can be checked independently. In a trusted new clone,
-  inspect [.husky/pre-commit](.husky/pre-commit) before enabling it with
-  `git config --local core.hooksPath .husky`. This setting affects linked worktrees.
-- Verify all applicable gates at the exact head before publishing or merging,
-  because CI checks repository integrity only. A merge installs nothing.
+  that a proposed change cannot authorize itself.
+- Keep live skill installs untouched until verified. Run local integrity
+  and link checks before pushing or merging.
+- Use signed conventional commits and run the repository hook. In a trusted
+  new clone, inspect [.husky/pre-commit](.husky/pre-commit) before enabling
+  it with `git config --local core.hooksPath .husky`.
 
 ## Dependabot
 
