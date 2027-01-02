@@ -87,11 +87,6 @@ priv fn missing_for(command: str, flag: str) -> str {
     "No settings file was given. Provide $flag or use --config. Example: axstack $command --config paths.json"
 }
 
-pub fn missing_location(flag: str) -> str {
-    let command = if flag == "--load-script" { "route --live-load" } else if flag == "--cards" { "route" } else { "status" }
-    missing_for(command, flag)
-}
-
 pub fn require_path(paths: Locations, flag: str, path: str, command: str) needs { std.sys.Fs } fails { InputError } {
     if path.is_empty() && paths.config.is_empty() { fail InputError { message: missing_for(command, flag) } }
     if path.is_empty() { fail InputError { message: "Provide $flag or set it in --config" } }
