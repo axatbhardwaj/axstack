@@ -649,7 +649,8 @@ for (const [reason, kinds] of Object.entries(causes)) for (const kind of kinds) 
     if (kind === 'folder') fs.writeFileSync(join(f.home, '.codex/archived_sessions'), '');
     if (kind === 'line' || kind === 'file size') { append(other); fs.truncateSync(other, (kind === 'line' ? 9 : 257) * 1024 ** 2); }
     const preload = kind === 'file' ? `import fs from 'node:fs'; const open = fs.openSync;
-      fs.openSync = (p, ...args) => { if (p === ${JSON.stringify(other)}) throw Error(); return open(p, ...args); };` : '';
+      fs.openSync = (p, ...args) => { if (p === ${JSON.stringify(other)}) throw Error(); return open(p, ...args); };
+      (await import('node:module')).syncBuiltinESMExports();` : '';
     f.turn(turn('one'));
     const warning = ['packed', 'renamed'].includes(kind), failed = !warning && kind !== 'damage';
     const doc = f.collect({ preload }), [row] = doc.rows;
@@ -671,4 +672,6 @@ for (const size of [5, 9 * 1024 ** 2]) test('Codex quiet turn after old damage o
   append(file, context('old', -2000), request(10, -1990), context('one', -30));
   assert.equal(f.collect().rows[0].reason, 'unavailable');
   report(f);
+  fs.symlinkSync(file, rollout(f, 's_copy'));
+  assert.equal(f.collect().rows[0].reason, 'broken-log');
 });
