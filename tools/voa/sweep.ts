@@ -2,7 +2,7 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "n
 import { homedir } from "node:os";
 // Results of the 90-minute VOA sweep, saved by `axstack-voa sweep` and merged by refresh.ts.
 const minute = 60000;
-const current = 135 * minute;
+export const sweepFreshnessMs = 135 * minute;
 export const slack = 5 * minute;
 const largest = 128 * 1024;
 const tabs = ["Blockers", "Production", "Linear", "Teams", "Notion"];
@@ -56,7 +56,7 @@ export function parseSweep(raw: string, now: number) {
   if (!Array.isArray(listed)) return unreadable("gaps");
   const own = listed.filter((g, n) => n < 20 && text(g, 200));
   const errors = Array(listed.length - own.length).fill("invalid gap") as string[];
-  const until = s.at + current;
+  const until = s.at + sweepFreshnessMs;
   let count = 0;
   for (const [tab, rows] of Object.entries<any>(s.feeds)) {
     if (!tabs.includes(tab) || !Array.isArray(rows)) {

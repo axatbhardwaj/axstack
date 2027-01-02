@@ -11,9 +11,10 @@ const AGY_FRESH_MS = 390_000;
 const INSTANCE_ID = /^[a-zA-Z0-9_-]+$/;
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isPct = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 100;
+const defaultSettings = () => path.join(os.homedir(), '.t3', 'userdata', 'settings.json');
 
 function parseArgs(argv) {
-  let settingsPath = path.join(os.homedir(), '.t3', 'userdata', 'settings.json');
+  let settingsPath = defaultSettings();
   let json = false;
   let help = false;
   for (let i = 0; i < argv.length; i++) {
@@ -63,7 +64,7 @@ async function managementFetch(config, endpoint, body) {
   const res = await fetch(new URL(`v0/management/${endpoint}`, base), {
     method: body === undefined ? 'GET' : 'POST',
     redirect: 'error',
-    signal: AbortSignal.timeout(15_000),
+    signal: config.signal ? AbortSignal.any([config.signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000),
     headers: { Authorization: `Bearer ${config.managementKey}`, 'Content-Type': 'application/json' },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
@@ -137,7 +138,7 @@ async function fetchAccount(config, account) {
   }
 }
 
-async function readCliproxyPools(settings, settingsPath) {
+async function readCliproxyPools(settings, settingsPath, signal) {
   const sources = Object.entries(settings.usageLimitSources ?? {})
     .filter(([, s]) => s?.enabled === true && s?.kind === 'cliproxy');
   if (sources.length !== 1) return { claude: unavailablePool('no enabled cliproxy source'), openai: unavailablePool('no enabled cliproxy source') };
@@ -149,12 +150,13 @@ async function readCliproxyPools(settings, settingsPath) {
     return { claude: unavailablePool('hub management key missing or unsafe'), openai: unavailablePool('hub management key missing or unsafe') };
   }
   try {
-    const config = { ...source, managementKey: key };
+    const config = { ...source, managementKey: key, signal };
     const raw = await managementFetch(config, 'auth-files');
     if (!Array.isArray(raw.files)) throw new Error('invalid');
     const active = raw.files.filter((a) => !a.disabled && (a.provider === 'claude' || a.provider === 'codex'));
     const results = [];
     for (let i = 0; i < active.length; i += 4) {
+      signal?.throwIfAborted();
       results.push(...await Promise.all(active.slice(i, i + 4).map((a) => fetchAccount(config, a))));
     }
     return {
@@ -238,37 +240,43 @@ function formatTable(pools) {
   return lines.join('\n');
 }
 
-function main() {
-  let opts;
-  try {
-    opts = parseArgs(process.argv.slice(2));
-  } catch {
-    console.error('Usage: axstack quota [status] [--json] [--settings FILE]');
-    process.exitCode = 1;
-    return Promise.resolve();
-  }
-  const { settingsPath, json, help } = opts;
-  if (help) {
-    console.log('Usage: axstack quota [status] [--json] [--settings FILE]');
-    return Promise.resolve();
-  }
+export async function readQuota({ settingsPath = defaultSettings(), signal } = {}) {
+  signal?.throwIfAborted();
   let settings;
   try {
     settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
   } catch {
-    console.error('settings file unreadable or invalid');
-    process.exitCode = 1;
-    return Promise.resolve();
+    throw new Error('settings file unreadable or invalid');
   }
   const now = Date.now();
-  return readCliproxyPools(settings, settingsPath).then((cliproxy) => {
-    const google = readGooglePool(settings, settingsPath, now);
-    const out = { checkedAt: new Date(now).toISOString(), pools: { ...cliproxy, google } };
-    console.log(json ? JSON.stringify(out, null, 2) : formatTable(out.pools));
-  });
+  const cliproxy = await readCliproxyPools(settings, settingsPath, signal);
+  signal?.throwIfAborted();
+  const google = readGooglePool(settings, settingsPath, now);
+  return { checkedAt: new Date(now).toISOString(), pools: { ...cliproxy, google } };
 }
 
-main().catch(() => {
-  console.error('quota check failed');
-  process.exitCode = 1;
-});
+export async function main(argv = process.argv.slice(2)) {
+  const usage = 'Usage: axstack quota [status] [--json] [--settings FILE]';
+  let opts;
+  try {
+    opts = parseArgs(argv);
+  } catch {
+    console.error(usage);
+    process.exitCode = 1;
+    return;
+  }
+  const { settingsPath, json, help } = opts;
+  if (help) {
+    console.log(usage);
+    return;
+  }
+  try {
+    const out = await readQuota({ settingsPath });
+    console.log(json ? JSON.stringify(out, null, 2) : formatTable(out.pools));
+  } catch (error) {
+    console.error(error?.message === 'settings file unreadable or invalid' ? error.message : 'quota check failed');
+    process.exitCode = 1;
+  }
+}
+
+if (import.meta.main) main();

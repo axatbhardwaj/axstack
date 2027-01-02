@@ -25,6 +25,7 @@ const voaHelp = `axstack voa <command>
   refresh                  Read Executor and Teams history, then write a private snapshot
   sweep FILE               Save checked VOA sweep results for the next refresh
   cycle prepare|publish    Collect evidence, or publish votes read from stdin
+  serve [--help]           Serve the read-only VOA dashboard
 Other commands edit ${state}/work.json. Refresh to publish edits.
 Linear owns linked leaf completion.
 `;
@@ -49,6 +50,7 @@ async function voa([command = "help", ...args]: string[]) {
     case "refresh": return script([], () => import("./voa/refresh.ts"));
     case "week": return script(["week", ...args], () => import("./voa/voa-cycle/run.ts"));
     case "cycle": return script(args, () => import("./voa/voa-cycle/run.ts"));
+    case "serve": return (await import("./voa/serve/server.ts")).main(args);
     case "status": return status();
     case "sweep":
       if (!args[0]) throw new Error("Give a sweep file");
@@ -62,7 +64,7 @@ async function voa([command = "help", ...args]: string[]) {
 
 async function main([command = "help", ...args]: string[]) {
   switch (command) {
-    case "quota": return script(args, () => import("./quota.mjs"));
+    case "quota": return (await import("./quota.mjs")).main(args);
     case "context-sync": return script(args, () => import("./context-sync/sync.mjs"));
     case "owner-sync": return ownerSync(args);
     case "single-server": process.exitCode = await singleServer(args); return;
