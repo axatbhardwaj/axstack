@@ -682,6 +682,7 @@ const damageLines = {
   y: { type: 'event_msg', timestamp: iso(-10), payload: { type: 'turn_started', turn_id: 'y' } },
   task: { type: 'event_msg', timestamp: iso(-2), payload: { type: 'task_started', turn_id: 'old' } },
   header: { type: 'session_meta', timestamp: iso(-2100), payload: {} },
+  before: request(10, -5 - 5 / 60),
   earlier: request(10, -2090), later: request(20, -2), malformed: context(7, -1),
 };
 for (const [log, expected, used] of [
@@ -702,6 +703,18 @@ for (const [log, expected, used] of [
   ['y torn x', 'unavailable'],
   ['old torn x', 'no-reading', true],
   ['x malformed torn', 'broken-log'],
+  ['x limit before', 'file-limit'],
+  ['x limit earlier', 'file-limit'],
+  ['x limit later', 'file-limit'],
+  ['old limit x', 'file-limit'],
+  ['limit old x', 'unavailable'],
+  ['limit old earlier x', 'unavailable'],
+  ['limit listed x', 'file-limit'],
+  ['x limit task earlier', 'unavailable'],
+  ['x task limit', 'file-limit'],
+  ['x / old limit', 'file-limit'],
+  ['x / limit', 'file-limit'],
+  ['x / limit old', 'unavailable'],
 ]) test('Codex damage ownership ' + log + ' gives ' + expected, t => {
   const f = fixture(t);
   f.turn({ ...turn('x'), start: -5, reading: used ? { updatedAt: iso(-1), inputTokens: 10 } : undefined });
@@ -712,6 +725,7 @@ for (const [log, expected, used] of [
     append(file);
     for (const key of part.split(' ')) {
       if (key === 'torn') fs.appendFileSync(file, '{"type":\n');
+      else if (key === 'limit') fs.appendFileSync(file, 'x'.repeat(9 * 1024 ** 2) + '\n');
       else append(file, damageLines[key]);
     }
   }
