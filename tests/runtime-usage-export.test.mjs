@@ -829,7 +829,7 @@ test('a failed second file in a Codex session cannot hide use', t => {
       return open(file, ...args);
     };`);
   const [row] = f.collect({ preload }).rows;
-  assert.deepEqual([row.usage, row.reason], [amount(10), 'in-progress']);
+  assert.deepEqual([row.usage, row.reason], [null, 'broken-log']);
 });
 
 test('zero Codex readings followed by a rise prove no live answers', t => {
@@ -999,7 +999,7 @@ test('readable Codex turns coexist with renamed logs and migration drafts', t =>
   append(file.replace('/rollout-', '/.rollout-') + '.rewrite.tmp', 42);
   assert.deepEqual(f.collect().issues, {});
   append(file.replace('.jsonl', '-extra.jsonl'), 42);
-  assert.equal(f.row().usage.inp, 10);
+  assert.deepEqual([f.row().usage, f.row().reason], [null, 'unknown-log-name']);
   assert.equal(f.row({}, 'two').reason, 'unknown-log-name');
 });
 
@@ -1148,7 +1148,7 @@ test('seeded Codex answer histories never exceed true usage', t => {
     const truth = [-181, -180, -10, 0, 1].map((at, j) => ({ at, key: 'id' + j, input: 5 + random(30) }));
     const log = truth.map(({ at, key, input }) => record(key, at, 100, id, id, input));
     const faults = truth.map(() => random(5)), kept = [];
-    f.turn(start(id, id));
+    f.turn({ ...start(id, id), start: i % 2 ? -180 : -200 });
     append(file, record('other', -1, 100, 'other', id), record('child', -2, 100, id, 'child'));
     append(fork, meta({ forked_from_id: 'p' }), context('old', -290), codex(10, -290));
     for (const j of [3, 0, 2, 4, 1]) {
@@ -1160,12 +1160,12 @@ test('seeded Codex answer histories never exceed true usage', t => {
       if (fault === 4) append(fork, { ...line, payload: { ...line.payload, session_id: 'resumed' } });
       if (truth[j].at >= -180 && truth[j].at <= 0) kept.push(truth[j]);
     }
-    histories.set(id, { truth, faults, kept });
+    histories.set(id, { truth, faults, kept, crossing: i % 2 === 0 });
   }
   const rows = f.collect().rows;
   assert.equal(rows.length, histories.size);
   for (const row of rows) {
-    const history = histories.get(row.turnId), n = history.kept.length;
+    const history = histories.get(row.turnId), n = history.faults.includes(1) && history.crossing ? 0 : history.kept.length;
     const inp = history.kept.reduce((sum, a) => sum + a.input, 0);
     const expected = n ? { inp, cached: n * 2, created: n, outp: n * 4 } : null;
     assert.deepEqual([row.usage, row.requests], [expected, n || null], JSON.stringify(history));
@@ -1185,7 +1185,7 @@ test('Codex scans past an old turn and ignores markers and clock setbacks', t =>
 
 test('Codex keeps answers across unreadable markers and divergent reading copies', t => {
   const f = mixed(t), file = rollout(f);
-  f.turn(start());
+  f.turn({ ...start(), start: -30 });
   append(file, codex(10, -20), context(7, -15), codex(20, -10), record('a', -10));
   fs.appendFileSync(file, 'damaged\n');
   append(rollout(f, 's_copy'), meta({ forked_from_id: 'p' }), task, codex(10, -20), codex(25, -10, 15, 2), record('a', -5));
@@ -1244,7 +1244,7 @@ for (const kind of ['line', 'file', 'export', 'damage', 'waiting', 'inside', 'ea
       if (kind === 'export' || kind === 'five') {
         for (let i = 0; i < 5; i++) {
           const id = 'other' + i;
-          paddedLog(rollout(f, id), kind === 'five' ? 240 * mib : i ? 200 * mib : 219 * mib + delta - fs.statSync(file).size,
+          paddedLog(rollout(f, id), kind === 'five' ? 240 * mib : i ? 200 * mib : 224 * mib + delta - fs.statSync(file).size,
             [...old, record('answer', -1, 1, id, id)]);
           f.turn(start(id, id));
         }
@@ -1275,4 +1275,14 @@ test('Codex keeps conflicting finished claims separate from live answers', t => 
   append(rollout(f, 'other'), record('a', -1, 1, 'one', 'other'));
   assert.equal(f.row().reason, 'ambiguous');
   assert.equal(f.row({}, 'second').usage.inp, 10);
+});
+
+test('Codex pending turns validate records from the window edge', t => {
+  const f = fixture(t), file = rollout(f);
+  f.turn({ ...start(), start: null, requested: -1, status: 'pending', runStatus: 'starting' });
+  append(file, { ...record('a', -181), payload: false });
+  assert.equal(f.collect().rows[0].usage, null);
+  fs.unlinkSync(f.out);
+  append(file, { ...record('a', -180), payload: false });
+  preserve(f, changed);
 });
