@@ -64,6 +64,7 @@ States and reasons
 
 Codex request measurements
   live      The sum can grow (in-progress).
+            A partial read can give file-limit, export-limit or broken-log.
   final     Both counts are known and the reason is null.
   overlap and ambiguous flag uncertain attribution. missing-log and
   broken-log flag source problems. file-limit and export-limit flag
