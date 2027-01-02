@@ -151,7 +151,8 @@ for (const p of ['cursor', 'nextAgent']) form(p + ' omits totals', done('k', p, 
 form('open limit', live('l', c, -5, -1, { reading: { ...reading(-1), maxTokens: null } }));
 form('one millisecond early', done('x', c, 72, { start: -179 - 1 / 60000, end: -170, ...edge }));
 form('cache exceeds input', done('x', c, 71, { total: { ...total(71), cachedInputTokens: 90 }, ...unknown('contradictory') }));
-for (const p of [c, x, g]) form('reject missing total ' + p, done('k', p, 0, absent));
+form('missing total claudeAgent', done('k', c, 0, absent));
+for (const p of [x, g]) form('reject missing total ' + p, done('k', p, 0, absent));
 form('reject selective loss', done('k', x, 0, absent), done('m', 'cursor', 0, absent));
 form('reject missing status', done('k', 'nextAgent', 73, { total: { ...total(73), usageStatus: undefined }, ...unknown('unavailable') }));
 
@@ -1311,14 +1312,16 @@ test('Claude waits for a provider turn to start and ignores unrelated steps', t 
 });
 
 test('Claude uses a late total after an unavailable or cancelled turn', t => {
-  for (const fields of [{ ...failed, status: 'completed' }, { ...absent, status: 'cancelled' }]) {
+  for (const fields of [absent, { ...absent, total: null }, { ...failed, status: 'completed' }, { ...absent, status: 'cancelled' }]) {
     const f = fixture(t);
+    const neighbour = done('neighbour', c, 33);
+    f.turn(neighbour);
     const missing = done('late', c, 7, fields);
     f.turn(missing);
-    compare(f, [missing]);
+    compare(f, [missing, neighbour]);
     const supplied = done('late', c, 7);
     f.turn(supplied);
-    compare(f, [supplied]);
+    compare(f, [supplied, neighbour]);
   }
 });
 
