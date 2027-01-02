@@ -162,40 +162,11 @@ pub fn review_reserve(pool: PoolState) -> bool {
     tightest_remaining(pool) <= RESERVE_MAX_REMAINING_PCT + QUOTA_TOLERANCE
 }
 
-priv fn route_block_reason(pool: PoolState, model: str) -> Option<str> {
-    if invalid_pool_facts(pool) { return .Some("pool_state_unknown") }
-    if pool.historicalBlock { return .Some("historical_block") }
-    if pool.hold is .Some(_) {
-        return .Some("lab_on_hold")
-    }
-    let state = pool.state
-    if state != "ok" && state != "behind" && state != "reserve" && state != "emergency" {
-        return .Some("pool_state_${pool.state}")
-    }
-    if pool.stale is .Some(true) {
-        return .Some("pool_stale")
-    }
-    if pool.viableAccounts <= 0 {
-        return .Some("no_viable_accounts")
-    }
-    let .Some(pressure) = pool.quotaPressure else {
-        return .Some("quota_pressure_unknown")
-    }
-    if !(pressure >= 0.0 && pressure <= std.f64.MAX) { return .Some("quota_pressure_unknown") }
-    if pool.remaining.is_none() {
-        return .Some("remaining_unknown")
-    }
-    if model.starts_with("claude-fable") {
-        let .Some(fable) = pool.fable else { return .Some("fable_quota_unknown") }
-        if !fable.autoOk || fable.used.is_none() {
-            return .Some("fable_auto_blocked")
-        }
-    }
-    let remaining = tightest_remaining(pool)
-    if remaining <= 0.0 { return .Some("pool_state_exhausted") }
-    if emergency_quota(pool) || state == "emergency" {
-        return .Some("pool_emergency_only")
-    }
-    if state == "reserve" && !review_reserve(pool) { return .Some("pool_state_reserve") }
-    .None
+test "quota report decodes null quotaPressure, null fable, and null fable.used" {
+    let raw = r#"{"action":"status","pools":{"claude":{"lab":"claude","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":0,"quotaPressure":null,"remaining":0,"fable":null,"state":"exhausted"},"openai":{"lab":"openai","degraded":false,"stale":false,"hold":null,"sessionRemaining":null,"viableAccounts":1,"quotaPressure":2.0,"remaining":60,"fable":{"used":null,"elapsed":0,"autoOk":false,"councilOk":true},"state":"ok"}}}"#
+    let report = std.json.decode<QuotaReport>(raw)?
+    let .Some(claude) = report.pools.claude else { assert false; return }
+    let .Some(openai) = report.pools.openai else { assert false; return }
+    assert claude.quotaPressure.is_none() && claude.fable.is_none()
+    assert openai.fable is .Some(f) && f.used.is_none()
 }
