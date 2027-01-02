@@ -35,7 +35,7 @@ jobs:
                        "LICENSE", ".axstack/stops.json", ".husky/pre-commit",
                        "tools/quota.mjs", "tools/single-server.mjs",
                        "tools/quiet-check.mjs", "tools/context-sync/sync.mjs",
-                       "tools/voa/axstack-voa"):
+                       "tools/cli.ts", "scripts/build.sh"):
               require(Path(name))
           for phase in ("observe", "orient", "decide", "act"):
               require(Path(f"native/skills/axstack-{phase}/SKILL.md"))
@@ -57,3 +57,19 @@ jobs:
                       headings = re.findall(r"^#+ (.+)$", target.read_text(), re.M)
                       if anchor not in {h.lower().replace(" ", "-") for h in headings}:
                           raise SystemExit(f"{doc}: broken anchor: {link}")
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+
+      - name: Build the axstack binary and check every command starts
+        run: |
+          scripts/build.sh "$RUNNER_TEMP/axstack"
+          cd "$RUNNER_TEMP"
+          ./axstack help
+          ./axstack quota --help
+          ./axstack single-server --help
+          ./axstack quiet-check --help
+          ./axstack voa help
+          # An unbound home holds (exit 2), and still proves the sync bundle loads.
+          HOME=$(mktemp -d) ./axstack context-sync || test $? -eq 2

@@ -79,4 +79,4 @@ if (command === "prepare") {
       console.log(a.model, "·", a.note.replace(/[\x00-\x1f\x7f-\x9f]/g, " "));
     if (report.gaps.length) console.log("Coverage", report.gaps.join(", "));
   }
-} else throw Error("Use axstack-voa week [--json]");
+} else throw Error("Use axstack voa week [--json]");

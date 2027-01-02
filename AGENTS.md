@@ -7,8 +7,10 @@ each phase can run independently. Keep the four folders together under
 ## Changes and review
 
 - Axstack consists of four Markdown OODA skills under `native/skills/` plus
-  tiny standalone Node helpers under `tools/` (no build step, no CLI router
-  or dispatcher enforcement).
+  tiny standalone helpers under `tools/`. [tools/cli.ts](tools/cli.ts) only
+  dispatches to them, and [scripts/build.sh](scripts/build.sh) compiles them
+  with Bun into one `axstack` binary. Keep routing policy and dispatcher
+  enforcement out of it.
 - Verify skill and Markdown updates deterministically only (file, link,
   anchor and whitespace checks plus diff review) — never run agent reruns
   or eval sessions to test skill edits. Verify changes under `tools/`

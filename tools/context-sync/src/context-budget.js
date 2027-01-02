@@ -1,12 +1,9 @@
-import { createRequire } from 'node:module';
 import { projectContext } from './context-block.js';
+import { budget } from './token-counter.js';
 
-const require = createRequire(import.meta.url);
-
-// Load on demand, because recovery and restore must work without the counter.
+// A counter failure is reported as a gap, because recovery and restore must still work.
 export function checkGlobalBudget(path, core, gaps) {
   try {
-    const { budget } = require('./token-counter.js');
     const { count, limit, error } = budget('global', [projectContext('', core, null)]);
     if (!Number.isSafeInteger(count) || count < 0 || !Number.isSafeInteger(limit) || count > limit) {
       gaps.push(`${path} global: ${error ?? count} (limit ${limit} tokens)`);

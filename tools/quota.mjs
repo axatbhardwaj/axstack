@@ -243,13 +243,13 @@ function main() {
   try {
     opts = parseArgs(process.argv.slice(2));
   } catch {
-    console.error('Usage: node tools/quota.mjs [status] [--json] [--settings FILE]');
+    console.error('Usage: axstack quota [status] [--json] [--settings FILE]');
     process.exitCode = 1;
     return Promise.resolve();
   }
   const { settingsPath, json, help } = opts;
   if (help) {
-    console.log('Usage: node tools/quota.mjs [status] [--json] [--settings FILE]');
+    console.log('Usage: axstack quota [status] [--json] [--settings FILE]');
     return Promise.resolve();
   }
   let settings;

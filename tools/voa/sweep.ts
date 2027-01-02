@@ -86,8 +86,8 @@ export function parseSweep(raw: string, now: number) {
     return { feeds: {}, notes: [], errors, gaps: ["Sweep · out of date, last " + stamp(s.at)] };
   return { feeds, notes: ["Sweep " + stamp(s.at) + " · " + count + " updates"], gaps, errors };
 }
-if (import.meta.main) {
-  const raw = readFileSync(process.argv[2] ?? "/dev/stdin", "utf8");
+export function main(path = "/dev/stdin") {
+  const raw = readFileSync(path, "utf8");
   const { errors, gaps, notes } = parseSweep(raw, Date.now());
   if (errors.length || !notes.length) {
     console.error("Sweep not saved. " + (errors.join("; ") || gaps.join("; ")));
@@ -102,3 +102,4 @@ if (import.meta.main) {
   renameSync(temp, file);
   console.log(notes[0]);
 }
+if (import.meta.main) main(process.argv[2]);

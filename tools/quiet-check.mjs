@@ -19,8 +19,8 @@ export function compareQuietPRs(previous, current, { optionalHeads = false } = {
 }
 
 const QUIET_HELP = `Quiet checker v3 — offline facts for the persistent Review Manager Captain
-  node quiet/check.mjs --input FILE --continuity FILE [--now ISO]
-  node quiet/check.mjs --help
+  axstack quiet-check --input FILE --continuity FILE [--now ISO]
+  axstack quiet-check --help
   --input FILE  UTF-8 JSON with observedAt, repository (owner/name), login and:
     searches: two raw gh search prs arrays (review-requested then involves, limit 1000).
       Both must return <1000 rows. Compare only returned heads, never invent missing OIDs.
@@ -550,11 +550,11 @@ function quietFacts(args) {
   return { version: 3, observedAt, terms, counts };
 }
 
-if (import.meta.main) {
-  if (process.argv.length === 3 && process.argv[2] === '--help') console.log(QUIET_HELP);
+export function main(argv) {
+  if (argv.length === 1 && argv[0] === '--help') console.log(QUIET_HELP);
   else {
     let args;
-    try { args = quietOptions(process.argv.slice(2)); }
+    try { args = quietOptions(argv); }
     catch (error) {
       console.error('quiet-facts: ' + error.message);
       process.exitCode = 1;
@@ -566,3 +566,5 @@ if (import.meta.main) {
     }
   }
 }
+
+if (import.meta.main) main(process.argv.slice(2));
