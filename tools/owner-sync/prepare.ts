@@ -2,13 +2,12 @@ import {
   blobSha, canonical, checkOwner, digest, errorMessage, ownerDirectory, readOwner, readWatermarks, withScratch,
   type Options, type Owner, type Watermark,
 } from "./common";
-import { fileSources, gitHubSources, prKey } from "./sources";
+import { fileChanges, fileSources, gitHubSources, prKey } from "./sources";
 import { threadSources } from "./thread";
 
 function collect(owner: Owner, previous: Watermark | undefined, now: number) {
   const { heads, pullRequests } = gitHubSources(owner, now);
-  const fileState = fileSources(owner);
-  const files = Object.fromEntries(fileState.map(({ path, hash }) => [path, hash]));
+  const files = fileSources(owner);
   const { thread, messages } = threadSources(owner, previous?.thread ?? []);
   const sources = { heads, pullRequests, files, thread };
   const candidateWatermark = { fingerprint: digest(canonical(sources)), ...sources };
@@ -23,9 +22,11 @@ function collect(owner: Owner, previous: Watermark | undefined, now: number) {
     pullRequests: [...new Set([...oldPRs.keys(), ...newPRs.keys()])].flatMap(key => {
       const before = oldPRs.get(key) ?? null;
       const after = newPRs.get(key) ?? null;
+      // Falling out of the 48-hour window says nothing new about a merge already seen.
+      if (before?.state === "MERGED" && !after) return [];
       return canonical(before) === canonical(after) ? [] : [{ before, after }];
     }),
-    files: fileState.filter(({ path, hash }) => previous?.files[path] !== hash),
+    files: fileChanges(files, previous?.files),
     messages,
   };
   return { candidateWatermark, delta };
@@ -55,7 +56,7 @@ function collectOwners(options: Options, repo: string) {
       const currentMd = readOwner(repo, owner);
       const previous = watermarks.get(slug);
       const state = collect(owner, previous, now);
-      if (state.candidateWatermark.fingerprint === previous?.fingerprint) {
+      if (previous && Object.values(state.delta).every(entries => entries.length === 0)) {
         skipped.push(slug);
       } else {
         changed.push({

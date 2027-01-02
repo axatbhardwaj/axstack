@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import {
-  assert, canonical, commandJson, digest, gitSha, isRecord, localPath, repoName,
-  type Owner, type PullRequest,
+  assert, canonical, commandJson, gitSha, isRecord, localPath, repoName,
+  type FileSnapshot, type Owner, type PullRequest, type Watermark,
 } from "./common";
 
 const fields = "number,state,isDraft,headRefOid,reviewDecision";
@@ -110,7 +110,11 @@ export function gitHubSources(owner: Owner, now: number) {
   return { heads, pullRequests };
 }
 
-function progress(text: string): string {
+function pathPart(value: string) {
+  return value.replaceAll("~", "~0").replaceAll("/", "~1");
+}
+
+function progress(text: string): FileSnapshot {
   const sections = new Map<string, string[]>();
   let section: string[] | undefined;
   let rotating = false;
@@ -132,28 +136,72 @@ function progress(text: string): string {
     }
   }
   assert(sections.size === 2, "Review Manager progress is missing its lane state or open holds");
-  return ["## Open holds", "## Lane state"].map(title => title + "\n" + sections.get(title)!.join("\n").trim()).join("\n\n");
+  const entries = new Map<string, string>();
+  const occurrences = new Map<string, number>();
+  for (const [title, lines] of sections) {
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const label = /^\s*[-*+]\s+([^:]+):/.exec(line)?.[1] ?? line.trim().slice(0, 100);
+      const key = "/" + pathPart(title.slice(3)) + "/" + pathPart(label);
+      const occurrence = (occurrences.get(key) ?? 0) + 1;
+      occurrences.set(key, occurrence);
+      entries.set(occurrence === 1 ? key : key + "/" + occurrence, line);
+    }
+  }
+  return Object.fromEntries(entries);
 }
 
-function voa(text: string): string {
+function voa(text: string): FileSnapshot {
   const parsed: unknown = JSON.parse(text);
   assert(isRecord(parsed), "Invalid VOA state");
-  const meaningful = Object.fromEntries(voaKeys.filter(key => Object.hasOwn(parsed, key)).map(key => [key, parsed[key]]));
-  assert(Object.keys(meaningful).length, "Missing meaningful fields in VOA state");
-  return canonical(JSON.parse(JSON.stringify(meaningful,
-    (key, value) => key === "at" || key === "stamp" ? undefined : value)));
+  const fields = voaKeys.filter(key => Object.hasOwn(parsed, key));
+  assert(fields.length, "Missing meaningful fields in VOA state");
+
+  const entries = new Map<string, string>();
+  function visit(path: string, value: unknown) {
+    if (Array.isArray(value)) {
+      entries.set(path, "[]");
+      value.forEach((item, index) => visit(path + "/" + index, item));
+      return;
+    }
+    if (isRecord(value)) {
+      const fields = Object.keys(value).filter(key => key !== "at" && key !== "stamp");
+      if (fields.length) {
+        for (const key of fields) visit(path + "/" + pathPart(key), value[key]);
+        return;
+      }
+      entries.set(path, "{}");
+      return;
+    }
+    entries.set(path, canonical(value));
+  }
+  for (const key of fields) visit("/" + key, parsed[key]);
+  return Object.fromEntries(entries);
 }
 
-export function fileSources(owner: Owner) {
-  const sources: [string, (text: string) => string][] = (owner.voaFiles ?? []).map(path => [path, voa]);
+export function fileSources(owner: Owner): Record<string, FileSnapshot> {
+  const sources: [string, (text: string) => FileSnapshot][] = (owner.voaFiles ?? []).map(path => [path, voa]);
   if (owner.progressFile) sources.unshift([owner.progressFile, progress]);
-  return sources.map(([path, select]) => {
+  return Object.fromEntries(sources.map(([path, select]) => {
     try {
-      const body = select(readFileSync(localPath(path), "utf8"));
-      return { path, hash: digest(body), excerpt: body.slice(0, 1700) };
+      return [path, select(readFileSync(localPath(path), "utf8"))];
     } catch (error) {
       const detail = error instanceof SyntaxError ? "Invalid JSON" : error instanceof Error ? error.message : String(error);
       throw new Error("Cannot read meaningful state from " + path + ": " + detail, { cause: error });
     }
+  }));
+}
+
+export function fileChanges(files: Record<string, FileSnapshot>, prior: Watermark["files"] = {}) {
+  const paths = new Set([...Object.keys(prior), ...Object.keys(files)]);
+  return [...paths].flatMap(path => {
+    const saved = prior[path];
+    // Hash-only watermarks cannot identify changed entries. Send a baseline on their next update.
+    const before = typeof saved === "string" ? {} : saved ?? {};
+    const after = files[path] ?? {};
+    const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+    const changes = [...keys].sort().flatMap(key => before[key] === after[key]
+      ? [] : [{ entry: key, before: before[key] ?? null, after: after[key] ?? null }]);
+    return changes.length ? [{ path, changes }] : [];
   });
 }

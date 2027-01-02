@@ -35,7 +35,17 @@ export function messageId(message: ThreadMessage): string {
   return message.messageId ?? message.id ?? digest(canonical([message.runId, message.role, message.text]));
 }
 
-const quietReply = /^(?:[*_#\s-]*)(?:NO_REPLY\b|HEARTBEAT_OK\b|quiet pass\b|(?:no|zero) (?:material |meaningful )?(?:changes|updates|deltas)\b|nothing (?:new|changed|material)\b)/i;
+const quietStatus = /^(?:NO_REPLY|HEARTBEAT_OK|quiet pass|(?:no|zero)(?: +\w+){0,3} +(?:changes|updates|deltas)(?: at \d{1,2}:\d{2} [A-Z]{2,5})?|nothing (?:new|changed|material))$/i;
+const quietFollowUp = /^(?:no new alerts(?: on the private matter)?|\[[^\]\n]+\]\(https:\/\/github\.com\/[^)\n]+\) is still open)$/i;
+
+function isQuietReply(message: ThreadMessage): boolean {
+  if (message.quiet === true) return true;
+  const text = message.text.trim().replace(/^[*_# -]+|[.!*_]+$/g, "");
+  const [status, ...followUps] = text.split(/, and /i);
+  return quietStatus.test(status!) &&
+    (followUps.length === 0 || (followUps.length === 1 && quietFollowUp.test(followUps[0]!)));
+}
+
 const unfinished = new Set(["preparing", "queued", "starting", "running", "failed", "cancelled", "interrupted", "rolled_back"]);
 
 function schedulerMessage(message: ThreadMessage): boolean {
@@ -52,11 +62,13 @@ export function threadSources(owner: Owner, prior: string[]) {
   const excerpts: { id: string; runId: string; role: ThreadMessage["role"]; excerpt: string }[] = [];
   for (const [runId, turn] of runs) {
     if (runId === thread.activeRunId || (runId === thread.latestRunId && unfinished.has(String(thread.status)))) continue;
-    const assistant = turn.filter(message => message.role === "assistant").at(-1);
-    if (!assistant || turn.some(message => message.status && unfinished.has(message.status))) continue;
+    const replies = turn.filter(message => message.role === "assistant");
+    if (!replies.length || turn.some(message => message.status && unfinished.has(message.status))) continue;
     const scheduled = turn.some(schedulerMessage);
     const hasUserMessage = turn.some(message => message.role === "user");
-    if (assistant.quiet === true || ((scheduled || !hasUserMessage) && quietReply.test(assistant.text))) continue;
+    if (replies.every(reply => reply.quiet === true) || ((scheduled || !hasUserMessage) && replies.every(isQuietReply))) {
+      continue;
+    }
     for (const message of turn) {
       if (schedulerMessage(message) && message.role === "user") continue;
       const id = messageId(message);

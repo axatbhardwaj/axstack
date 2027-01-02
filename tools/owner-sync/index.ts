@@ -6,10 +6,11 @@ import { validateFile } from "./validate";
 
 const help = "axstack owner-sync <command>\n" +
   "  prepare   Read pilot owner sources and print JSON for changed owners\n" +
-  "  validate  Check a registered Markdown handoff and print validation JSON\n" +
+  "  validate  Check a Captain or Yonko handoff and print validation JSON\n" +
   "  publish   Publish validated results from stdin and advance their watermarks\n\n" +
   "Prepare and publish accept --repo-url, --repo-dir, --watermarks and --owners.\n" +
-  "Validate requires --file and accepts --prior, --repo, --resolved-holds and --owners.\n" +
+  "Validate requires --file and accepts --prior, --repo and --resolved-holds.\n" +
+  "Tracker closure clears only a hold awaiting that single item. Other holds require direct human clearance.\n" +
   "Publish reads { prepared, results } and accepts --no-sign for local test remotes.";
 
 const value = { type: "string" } as const;
@@ -34,7 +35,7 @@ export async function ownerSync([action = "help", ...args]: string[]) {
     }
     case "validate": {
       const { values } = parseArgs({ args, options: {
-        file: value, prior: value, repo: value, "resolved-holds": value, owners: value,
+        file: value, prior: value, repo: value, "resolved-holds": value,
       } });
       try {
         const result = validateFile(values);

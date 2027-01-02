@@ -261,9 +261,9 @@ test("validate enforces line limits, exact front matter, the full profile and pa
   symlinkSync(prior, file);
   expect(validate().result.errors[0]).toContain("Symlink");
   expect(f.invoke("validate", ["--file", dirname(file) + "/../captains/" + basename(file)]).status).toBe(1);
-  const unregistered = join(dirname(file), "unregistered.md");
-  put(unregistered, current("axstack"));
-  expect(f.invoke("validate", ["--file", unregistered]).status).toBe(1);
+  const invalidPath = join(dirname(file), "invalid_name.md");
+  put(invalidPath, current("axstack"));
+  expect(f.invoke("validate", ["--file", invalidPath]).status).toBe(1);
 });
 
 test("validate requires exact hold lines or verified hold-specific clearance", () => {
@@ -397,4 +397,140 @@ test("publish rejects invalid edits and malformed unchanged results independentl
   ]);
   expect(f.git(f.remote, "diff-tree", "--no-commit-id", "--name-only", "-r", "main")).toBe(pilots[3]!.file);
   expect(watermarks(f.watermarks)).toEqual(["defi-architecture"]);
+}, 30_000);
+
+test("scheduled Delivery status replies stay quiet and requests for decisions reach the updater", () => {
+  const f = fixture();
+  const baseline = subset(f.prepare(), "defi-delivery");
+  expect(f.publish(baseline, [keep("defi-delivery")]).status).toBe(0);
+  const delivery = pilots[2]!.threadId;
+  const scheduled = (runId: string, text: string): Message[] => [
+    { role: "user", runId, text: "Run Delivery's scheduled check", createdBy: "agent", creationSource: "mcp" },
+    { role: "assistant", runId, text },
+  ];
+  f.gh.threads[delivery] = [
+    ...scheduled("1181", "No Defi changes at 09:34 IST."),
+    ...scheduled("1187", "No Defi changes at 10:34 IST."),
+    ...scheduled("1192", "No Defi changes at 12:04 IST, and [interfaces#179](https://github.com/defi-com/interfaces/pull/179) is still open."),
+    ...scheduled("1214", "No Defi changes at 17:04 IST, and no new alerts on the private matter."),
+  ];
+  f.save();
+  expect(f.prepare().skipped).toContain("defi-delivery");
+
+  const decision = '**Please choose "payment option 1" or "payment option 2" today if you can, because the contract it affects may merge without your answer.**';
+  const followUp = "No Defi changes at 10:34 IST.\nPlease approve the updated release order.";
+  f.gh.threads[delivery].splice(4, 0, ...scheduled("1188", decision), ...scheduled("1189", followUp));
+  f.save();
+  const result = f.prepare().changed.find(owner => owner.slug === "defi-delivery")!;
+  expect(result.delta.messages.map(message => message.excerpt)).toEqual([decision, followUp]);
+}, 30_000);
+
+test("file deltas show changed progress rows and the final VOA checkpoint beyond 100 KB", () => {
+  const f = fixture();
+  const lane = "## Lane state\n- Pending writes: []\n## Open holds\n";
+  const old = "- HOLD-removed: A closed issue";
+  const stable = Array.from({ length: 170 }, (_, i) => "- HOLD-existing-" + i + ": " + "x".repeat(610)).join("\n");
+  const modified = "- HOLD-updated: Awaiting a decision";
+  const added = "- HOLD-last: Request a release decision";
+  put(f.progress, [lane.trimEnd(), old, modified, stable, ""].join("\n"));
+  expect(readFileSync(f.progress).length).toBeGreaterThan(100_000);
+  const checkpoint = Array.from({ length: 170 }, (_, i) => ({ id: "check-" + i, status: "Open", note: "x".repeat(610) }));
+  json(f.snapshot, { slices: [{ id: "delivery", checkpoints: checkpoint }], gaps: [] });
+  const baseline = subset(f.prepare(), "review-manager", "defi-delivery");
+  expect(f.publish(baseline, [keep("review-manager"), keep("defi-delivery")]).status).toBe(0);
+
+  const revised = "- HOLD-updated: Decision made, rollout still held";
+  put(f.progress, [lane.trimEnd(), revised, stable, added, ""].join("\n"));
+  checkpoint.at(-1)!.status = "Verified";
+  json(f.snapshot, { slices: [{ id: "delivery", checkpoints: checkpoint }], gaps: [] });
+  json(f.week, { week: 1, tracks: [{ id: "track", stamp: 1 }], cycle: "new cycle" });
+  const changed = f.prepare().changed.filter(owner => owner.slug === "review-manager" || owner.slug === "defi-delivery");
+  expect(changed.map(({ slug }) => slug)).toEqual(["review-manager", "defi-delivery"]);
+  expect(changed[0]!.delta.files[0]).toMatchObject({
+    changes: expect.arrayContaining([
+      expect.objectContaining({ before: old }),
+      expect.objectContaining({ before: modified, after: revised }),
+      expect.objectContaining({ after: added }),
+    ]),
+  });
+  const delivery = JSON.stringify(changed[1]!.delta.files);
+  expect(delivery).toContain("Verified");
+  expect(delivery).toContain("new cycle");
+  expect(delivery).toContain("status");
+  expect(delivery.length).toBeLessThan(3_000);
+  expect(JSON.stringify(changed[0]!.delta.files).length).toBeLessThan(3_000);
+}, 30_000);
+
+test("a merged PR cannot clear the Middleware ownership and swap hold", () => {
+  const f = fixture();
+  const owner = pilots[5]!;
+  const file = join(f.seed, owner.file);
+  const prior = join(f.root, "prior.md");
+  const holdId = "mw-pr804-ownership-and-swap";
+  const tracker = "https://github.com/defi-com/mobile/pull/804";
+  put(prior, current(owner.slug) +
+    "- **HOLD (mw-pr804-ownership-and-swap):** Verify ownership and watch status before resuming [mobile PR 804](https://github.com/defi-com/mobile/pull/804), and preserve all active [swap adoption](https://linear.app/deficom/issue/DEF-4548) holds until explicitly cleared.\n");
+  f.gh.tracker["defi-com/mobile/pulls/804"] = { state: "closed", merged: true };
+  const thread = "t3-thread://v2/" + owner.environmentId + "/" + owner.threadId + "#run=human:1";
+  f.gh.threads[owner.threadId]!.push({ role: "user", runId: "human:1", text: "I clear HOLD (" + holdId + ").", createdBy: "user" });
+  f.save();
+  const validate = (evidence: string) => f.invoke("validate", ["--file", file, "--prior", prior,
+    "--resolved-holds", JSON.stringify([{ holdId, evidence }])]);
+  expect(validate(tracker).status).toBe(1);
+  expect(validate(thread).status).toBe(0);
+
+  put(prior, current(owner.slug) + "- **HOLD (" + holdId + "):** Verify ownership and watch status before resuming " + tracker + ".\n");
+  expect(validate(tracker).status).toBe(1);
+});
+
+test("human clearance accepts raw and URL-encoded MCP run references", () => {
+  const f = fixture();
+  const owner = pilots[0]!;
+  const file = join(f.seed, owner.file);
+  const prior = join(f.root, "prior.md");
+  const holdId = "human-clearance";
+  const runId = "run:thread:" + encodeURIComponent(owner.threadId) + ":ordinal:1473";
+  expect(runId).toContain("mcp%3Alaunch%3A");
+  put(prior, current(owner.slug) + "- **HOLD (" + holdId + "):** Axat must explicitly clear release.\n");
+  f.gh.threads[owner.threadId]!.push({ role: "user", runId, text: "I clear HOLD (" + holdId + ").", createdBy: "user" });
+  f.save();
+  const link = "t3-thread://v2/" + owner.environmentId + "/" + owner.threadId + "#run=";
+  for (const reference of [runId, encodeURIComponent(runId), decodeURIComponent(runId)]) {
+    const { status } = f.invoke("validate", ["--file", file, "--prior", prior,
+      "--resolved-holds", JSON.stringify([{ holdId, evidence: link + reference }])]);
+    expect(status).toBe(0);
+  }
+});
+
+test("standalone validation supports new handoffs while publish confines edits to the registry", () => {
+  const f = fixture();
+  const file = "modules/captains/haoshoku.md";
+  put(join(f.seed, file), current("haoshoku"));
+  expect(f.invoke("validate", ["--file", join(f.seed, file)]).status).toBe(0);
+  const prepared = subset(f.prepare(), "axstack");
+  prepared.changed[0] = { ...prepared.changed[0]!, slug: "haoshoku", file };
+  const published = f.publish(prepared, [edit("haoshoku")]);
+  expect(published.status).toBe(1);
+  expect(published.result.rejected).toEqual([{ slug: "haoshoku", error: "Result has no valid prepared owner" }]);
+  expect(published.result.updated).toEqual([]);
+}, 30_000);
+
+test("an acknowledged merged PR aging out is quiet, while a newly merged PR still wakes the owner", () => {
+  const f = fixture();
+  const repo = "defi-com/interfaces";
+  const pr = { number: 73, state: "MERGED", isDraft: false, headRefOid: f.initialHead,
+    reviewDecision: "", mergedAt: new Date(Date.now() - 47 * 3_600_000).toISOString() };
+  f.gh.prs[repo] = [pr];
+  f.save();
+  const baseline = subset(f.prepare(), "defi-architecture");
+  expect(baseline.changed[0]!.candidateWatermark.pullRequests).toMatchObject([{ number: 73 }]);
+  expect(f.publish(baseline, [keep("defi-architecture")]).status).toBe(0);
+
+  pr.mergedAt = new Date(Date.now() - 49 * 3_600_000).toISOString();
+  f.save();
+  expect(f.prepare().skipped).toContain("defi-architecture");
+  f.gh.prs[repo]!.push({ ...pr, number: 74, mergedAt: new Date().toISOString() });
+  f.save();
+  const changed = f.prepare().changed.find(owner => owner.slug === "defi-architecture")!;
+  expect(changed.delta.pullRequests).toMatchObject([{ before: null, after: { number: 74 } }]);
 }, 30_000);

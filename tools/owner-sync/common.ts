@@ -29,11 +29,13 @@ export type PullRequest = {
   reviewDecision: string;
 };
 
+export type FileSnapshot = Record<string, string>;
+
 export type Watermark = {
   fingerprint: string;
   heads: Record<string, string>;
   pullRequests: PullRequest[];
-  files: Record<string, string>;
+  files: Record<string, FileSnapshot | string>;
   thread: string[];
 };
 
@@ -270,7 +272,9 @@ export function isWatermark(value: unknown): value is Watermark {
       Number.isSafeInteger(pr.number) && (pr.number as number) > 0 &&
       (pr.state === "OPEN" || pr.state === "MERGED") && typeof pr.isDraft === "boolean" &&
       gitSha(pr.headRefOid) && typeof pr.reviewDecision === "string") &&
-    isRecord(files) && Object.values(files).every(hash => typeof hash === "string" && /^[a-f0-9]{64}$/.test(hash)) &&
+    isRecord(files) && Object.values(files).every(file =>
+      typeof file === "string" ? /^[a-f0-9]{64}$/.test(file)
+        : isRecord(file) && Object.values(file).every(entry => typeof entry === "string")) &&
     Array.isArray(thread) && thread.length <= 10 && thread.every(id => typeof id === "string" && id.length > 0) &&
     Object.keys(sources).length === 4 && fingerprint === digest(canonical(sources));
 }
