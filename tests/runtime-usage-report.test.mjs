@@ -39,13 +39,13 @@ function report(f, files = [f.out], status = 0, args = [], preload, flags) {
 test('fresh Claude activity survives an unmeasured running turn', t => {
   const f = fixture(t);
   f.turn({ id: 'hidden-id-turn', thread: tid, provider: 'claudeAgent', start: -5, end: null, steps: [-1] });
-  assert.equal(f.collect().rows[0].reason, 'not-measured');
+  assert.equal(f.collect().rows[0].reason, 'until-ended');
   const result = report(f);
   assert.equal(result.hosts[0].confirmed, 1);
   assert.equal(result.tokens, null);
   assert.equal(result.threads[0].tokens, null);
   assert.equal(result.ranking, 'incomplete');
-  assert.match(result.text, /not measured/i);
+  assert.match(result.text, /unknown until the turn ends/i);
 });
 
 const snapshot = (rows, extra = {}) => ({ format: 'axstack-spend-export/2', host: 'alpha',
@@ -232,7 +232,7 @@ test('the three-provider export feeds a restricted report directly', t => {
   assert.equal(result.affectedCount, 4);
   assert.equal(result.ranking, 'incomplete');
   assert.equal(result.hosts[0].averageInput, null);
-  assert.equal(result.affectedTurns.filter(r => /not measured/.test(r.reason)).length, 1);
+  assert.equal(result.affectedTurns.filter(r => /unknown until the turn ends/.test(r.reason)).length, 2);
   assert.match(result.text, /unknown until the turn ends/i);
   assert.match(result.text, /window boundary/i);
 });
@@ -734,4 +734,101 @@ for (const [log, expected, used] of [
   assert.deepEqual([x.reason, x.usage, x.requests], [expected, null, null]);
   if (y) assert.equal(y.reason, 'broken-log');
   report(f, [f.out], y || expected !== 'unavailable' ? 2 : 0);
+});
+
+test('Claude waits silently with its last T3 time and no amount', t => {
+  const f = fixture(t);
+  f.turn({ id: 'waiting', provider: 'claudeAgent', start: -40, end: null, runStatus: 'waiting',
+    reading: { updatedAt: iso(-16), inputTokens: 200 }, steps: [-20] });
+  f.turn({ id: 'old', provider: 'claudeAgent', start: -400, end: null, steps: [-300] });
+  assert.equal(f.collect().rows.length, 2);
+  const result = report(f);
+  assert.equal(result.oldRows, 1);
+  assert.equal(result.hosts[0].unknownActivity, 1);
+  assert.equal(result.threads[0].lastActivityAt, iso(-16));
+  assert.equal(result.tokens, null);
+  assert.match(result.text, /activity unknown.*11:44/i);
+  assert.match(result.text, /unknown until the turn ends/);
+  const help = run(f.home, [...cli, '--help'], 0).stdout;
+  for (const text of [help, result.scope, result.text]) {
+    assert.match(text, /Claude and Google.*turn ends/);
+    assert.match(text, /reads no Claude log/);
+  }
+});
+
+test('three providers keep their hand totals when Claude finishes', t => {
+  const f = fixture(t);
+  const pending = 'usage unknown until the turn ends';
+  const claudeTurn = (id, start, end, input) => ({
+    ...turn(id, end, input, 1), thread: tid + 'c', provider: 'claudeAgent', start,
+  });
+  f.turn(claudeTurn('edge', -180, -60, 99));
+  f.turn(claudeTurn('first', -60, -20, 50));
+  f.turn(turn('prior', -10, 20, 1));
+  f.turn({ ...turn('one'), start: -10 });
+  append(rollout(f), context('prior', -30), request(20, -12, 20, 1),
+    context('one', -10), record('a', -2), record('a', -2));
+  const googleTurn = { provider: 'antigravity', thread: tid + 'g' };
+  f.turn({ ...turn('done', -10, 10, 1), ...googleTurn });
+  f.turn({ ...turn('open'), ...googleTurn, start: -10, steps: [-2] });
+  // Claude 54, Codex 24 + 14, Google 14. Claude adds 7 + 4 on completion.
+  for (const [end, tokens] of [[null, 106], [-1, 117]]) {
+    f.turn({ ...claudeTurn('current', -20, end, 7), reading: { updatedAt: iso(-2), inputTokens: 200 } });
+    const { rows } = f.collect();
+    assert.equal(rows.length, 7);
+    assert.equal(rows.reduce((n, r) => n + (r.usage ? r.usage.inp + r.usage.outp : 0), 0), tokens);
+    const current = rows.find(row => row.turnId === 'current');
+    assert.deepEqual([current.state, current.reason, current.requests, current.usage?.inp],
+      end ? ['incomplete', 'requests-unknown', null, 7] : ['pending', 'until-ended', null, undefined]);
+    const result = report(f);
+    const [host] = result.hosts;
+    assert.deepEqual([result.tokens, host.tokens, host.runs, host.averageInput], [tokens, tokens, 7, null]);
+    assert.deepEqual(result.threads.map(r => [r.tokens, r.requests, r.averageInput]),
+      [[end ? 65 : 54, null, null], [38, 2, 15], [14, null, null]]);
+    assert.equal(result.ranking, 'incomplete');
+    assert.equal(host.confirmed, end ? 2 : 3);
+    if (!end) {
+      assert.match(result.text, /thread at row .*claudeAgent-sample.*tokens 54 \(partial\).*usage unknown until the turn ends/);
+      assert.match(result.text, /Incomplete coverage · ranking incomplete/);
+      assert.match(host.measurement, /partial/);
+    }
+    const gaps = {
+      edge: 'too close to or across the window boundary',
+      one: 'still running',
+      open: pending,
+    };
+    if (!end) gaps.current = pending;
+    assert.equal(result.affectedCount, Object.keys(gaps).length);
+    assert.equal(result.affectedTurns.length, result.affectedCount);
+    assert.deepEqual(Object.fromEntries(result.affectedTurns.map(r => [rows[r.position - 1].turnId, r.reason])), gaps);
+    for (const r of result.affectedTurns) assert.ok(result.text.includes('row ' + r.position + '  ' + r.measurement + '  ' + r.reason));
+  }
+});
+
+test('Claude warns once only when all completed totals disappear despite usage', t => {
+  const reading = { inputTokens: 7, updatedAt: iso(-5) };
+  const unavailable = { usageStatus: 'unavailable', hasSubagents: false };
+  for (const [status, sign, total, warn] of [
+    ['completed', reading, undefined, true],
+    ['completed', reading, unavailable, false],
+    ['completed', reading, turn('ok', -1).total, false],
+    ['completed', undefined, undefined, false],
+    ['completed', { ...reading, inputTokens: 0 }, undefined, false],
+    ['cancelled', reading, undefined, false],
+    ['interrupted', reading, undefined, false],
+    ['failed', reading, undefined, false],
+  ]) {
+    const f = fixture(t);
+    const base = { provider: 'claudeAgent', start: -30, end: -5, status, reading: sign };
+    f.turn({ ...base, id: 'one', total: null });
+    f.turn({ ...base, id: 'two', total });
+    f.turn({ ...base, id: 'outside', start: -210, end: -200, total: unavailable });
+    const doc = f.collect();
+    assert.deepEqual(doc.issues, warn ? { 'no-claude-totals': 1 } : {});
+    const result = report(f);
+    assert.equal(result.ranking, 'incomplete');
+    assert.equal(result.problems.length, Number(warn));
+    assert.equal(result.text.split('T3 may have changed').length, warn ? 2 : 1);
+    if (warn) assert.match(result.problems[0], /No completed Claude turn on alpha/);
+  }
 });

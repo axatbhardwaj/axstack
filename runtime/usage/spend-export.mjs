@@ -57,7 +57,10 @@ States and reasons
             start or began less than 60 seconds after it. We also apply this
             margin to unrecognized providers. Codex and Google totals count
             from the start of the window.
-  pending   Google reports usage only at completion (until-ended).
+  pending   Claude and Google report usage only when the turn ends (until-ended).
+            The exporter reads no Claude log.
+            no-claude-totals warns when T3 shows use but no completed Claude
+            turn has a total record. Without a usage reading this loss is invisible.
   incomplete   The amount is known but the request count is unknown
             (requests-unknown).
             partial marks an estimate. subagents flags nested work.
@@ -198,12 +201,17 @@ function project(doc, row, steps) {
   const latest = reading == null ? null : time(reading.updatedAt);
   const driver = ref?.driver;
   if (driver === 'codex') requireShape(ref.nativeId === null || text(ref.nativeId));
-  const required = row.status === 'completed' && ['claudeAgent', 'codex', 'antigravity'].includes(driver);
+  const required = row.status === 'completed' && ['codex', 'antigravity'].includes(driver);
   const outside = !open && end !== null && end < doc.from;
   const total = totals(turn?.turnTokenUsage, required && !outside);
   if (outside) return;
   if (hasTurn && row.attempt === null) return issue(doc, 'subagents');
 
+  if (driver === 'claudeAgent' && row.status === 'completed') {
+    if (turn.turnTokenUsage != null) doc.hasClaudeTotal = true;
+    else if (reading && ['inputTokens', 'outputTokens', 'cachedInputTokens', 'cacheCreationTokens']
+      .some(key => Number.isSafeInteger(reading[key]) && reading[key] > 0)) doc.hasClaudeUse = true;
+  }
   const selection = row.runData === null ? null : payload(row.runData).modelSelection;
   const config = row.runData === null ? { model: field(doc, model, turn?.model), effort: null, tier: null }
     : settings(doc, selection, turn?.model);
@@ -217,12 +225,12 @@ function project(doc, row, steps) {
   if (open) {
     Object.assign(result, activity(doc, row, steps, latest));
     result.reason = 'not-measured';
-    if (driver === 'antigravity') {
+    if (driver === 'antigravity' || driver === 'claudeAgent') {
       result.reason = 'until-ended';
       result.state = 'pending';
     }
   } else if (start === null || end === null || start > end || end > doc.now) {
-    result.reason = 'unavailable';
+    if (driver !== 'claudeAgent' || total.reason !== 'no-total') result.reason = 'unavailable';
   } else if (total.usage) {
     if (start < doc.from && driver !== 'claudeAgent') result.reason = 'unsplit';
     else if (driver !== 'antigravity' && driver !== 'codex' && start < doc.from + minute) result.reason = 'window-boundary';
@@ -322,6 +330,7 @@ function snapshot(path, hours) {
     const now = BigInt(Date.now()) * millisecond;
     const doc = { migration, now, from: now - BigInt(hours) * hour, issues: {}, rows: [], codex: [], time, iso, minute };
     projections(db, doc);
+    if (doc.hasClaudeUse && !doc.hasClaudeTotal) issue(doc, 'no-claude-totals');
     verify();
     db.exec('COMMIT');
     return { doc, identities, verify };
